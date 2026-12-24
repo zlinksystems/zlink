@@ -15,6 +15,9 @@ import java.util.function.Function;
 
 /** Framework-private repository for decoded location and relocation state. */
 public interface ZLinkLocationRepository {
+    /** A repository without a durable namespace always holds the same Store. */
+    ZLinkStoreId IN_PROCESS_STORE_ID = new ZLinkStoreId(0L, 0L);
+
     default CompletionStage<ZLinkLocationWriteResult> updateMeshNode(
             ZLinkMeshNodeDescriptor descriptor, ZLinkLocationWriteIntent intent) {
         return updateMeshNode(descriptor, (ZLinkDescriptorWriteIntent) intent);
@@ -67,9 +70,30 @@ public interface ZLinkLocationRepository {
     CompletionStage<ZLinkLocationPage<ZLinkFanoutPublisherDescriptor>> listFanoutPublishers(
             String channelName, ZLinkPageRequest page);
 
+    /** Reports each Store time and a detected rollback. Without a durable Store nothing is. */
+    default void observeStore(ZLinkStoreObserver observer) {}
+
+    /** Drops what was remembered about the Store, because it was replaced or went back. */
+    default void storeReplaced() {}
+
+    /** Every MeshNode descriptor of the namespace, across mesh names. */
+    default CompletionStage<List<ZLinkMeshNodeDescriptor>> listAllMeshNodes() {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("This repository cannot list all meshes"));
+    }
+
+    /**
+     * Reads the ID of the Store namespace and creates it when there is none. A host that remembers
+     * a Store ID must not call this: an emptied Store would then look like the one it left.
+     */
+    default CompletionStage<ZLinkStoreId> readOrCreateStoreId(ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.completedFuture(IN_PROCESS_STORE_ID);
+    }
+
     /** Completes any persistent format conversion required before startup writes. */
-    default CompletionStage<Void> convertStoreFormat(ZLinkStoreCancellation cancellation) {
-        return CompletableFuture.completedFuture(null);
+    default CompletionStage<ZLinkStoreFormatResult> convertStoreFormat(
+            ZLinkStoreId storeId, ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.completedFuture(ZLinkStoreFormatResult.READY);
     }
 
     CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(String ownerId, Duration leaseTtl);
@@ -78,6 +102,7 @@ public interface ZLinkLocationRepository {
     default CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
             String ownerId,
             Duration leaseTtl,
+            ZLinkStoreId storeId,
             Function<Set<String>, CompletionStage<Void>> discard) {
         return claimOwnerLease(ownerId, leaseTtl);
     }
@@ -109,7 +134,7 @@ public interface ZLinkLocationRepository {
     }
 
     default CompletionStage<Boolean> cleanupIsolation(
-            String key, Duration minimumAge, ZLinkStoreCancellation cancellation) {
+            String key, ZLinkStoreCancellation cancellation) {
         return java.util.concurrent.CompletableFuture.completedFuture(false);
     }
 

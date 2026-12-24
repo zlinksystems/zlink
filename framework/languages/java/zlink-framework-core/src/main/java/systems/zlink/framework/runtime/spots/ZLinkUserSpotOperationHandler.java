@@ -29,6 +29,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
@@ -96,18 +97,37 @@ final class ZLinkUserSpotOperationHandler
                 new ZLinkCreationOperationIdentity(
                         request.sourceNodeRid(), request.sourceNodeGeneration(),
                         request.operationHigh(), request.operationLow());
+        Creation creation;
+        try {
+            creation = lifecycle.startCreation();
+        } catch (ZLinkFrameworkException closed) {
+            return create(request, operation, null, closed);
+        }
+        // The operation can end before the factory does.
+        var created = create(request, operation, creation, null);
+        return creation == null ? created : creation.untilLost(created);
+    }
+
+    private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> create(
+            ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            ZLinkCreationOperationIdentity operation,
+            Creation creation,
+            ZLinkFrameworkException closed) {
         return authorityStore
                 .readCreationTerminal(operation, OPEN)
                 .thenCompose(
                         terminal ->
                                 terminal instanceof ZLinkCreationTerminalFound found
                                         ? replayTerminal(request, found.terminalEnvelope())
-                                        : createWithoutTerminal(request, operation));
+                                        : createWithoutTerminal(
+                                                request, operation, creation, closed));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> createWithoutTerminal(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
-            ZLinkCreationOperationIdentity operation) {
+            ZLinkCreationOperationIdentity operation,
+            Creation creation,
+            ZLinkFrameworkException closed) {
         var intent = request.intent();
         var key = ZLinkAuthorityKeyCodec.spot(intent.spotId());
         return authorityStore
@@ -132,9 +152,25 @@ final class ZLinkUserSpotOperationHandler
                                                 null));
                             }
                             var admission = validate(request, key, snapshot);
+                            if (closed != null)
+                                return abortCreation(admission.reservation(), closed);
+                            if (creation != null) {
+                                creation.reservedAs(admission.reservation());
+                                try {
+                                    creation.requireHeld(admission.reservation().targetOwner());
+                                } catch (ZLinkFrameworkException lost) {
+                                    return abortCreation(admission.reservation(), lost);
+                                }
+                            }
                             return activationAdmission.admit(
                                     "User Spot '" + intent.spotId() + "'",
-                                    () -> readReserved(request, operation, snapshot, admission),
+                                    () ->
+                                            readReserved(
+                                                    request,
+                                                    operation,
+                                                    creation,
+                                                    snapshot,
+                                                    admission),
                                     full -> abortCreation(admission.reservation(), full));
                         });
     }
@@ -142,6 +178,7 @@ final class ZLinkUserSpotOperationHandler
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> readReserved(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             ZLinkAuthoritySnapshot snapshot,
             Admission admission) {
         var expired = abortIfExpired(request, admission);
@@ -160,7 +197,12 @@ final class ZLinkUserSpotOperationHandler
                         (stored, failure) ->
                                 failure == null
                                         ? createFromRecord(
-                                                request, operation, snapshot, admission, stored)
+                                                request,
+                                                operation,
+                                                creation,
+                                                snapshot,
+                                                admission,
+                                                stored)
                                         : abortCreation(admission.reservation(), unwrap(failure)))
                 .thenCompose(stage -> stage);
     }
@@ -168,6 +210,7 @@ final class ZLinkUserSpotOperationHandler
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> createFromRecord(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             ZLinkAuthoritySnapshot snapshot,
             Admission admission,
             Optional<byte[]> stored) {
@@ -194,7 +237,7 @@ final class ZLinkUserSpotOperationHandler
         } catch (IllegalArgumentException invalid) {
             return failCreate(request, operation, admission.reservation(), invalid);
         }
-        return prepare(request, operation, snapshot, admission, createRequest);
+        return prepare(request, operation, creation, snapshot, admission, createRequest);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> abortIfExpired(
@@ -212,6 +255,7 @@ final class ZLinkUserSpotOperationHandler
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> prepare(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             ZLinkAuthoritySnapshot snapshot,
             Admission admission,
             ZLinkMessage createRequest) {
@@ -227,7 +271,11 @@ final class ZLinkUserSpotOperationHandler
                                         snapshot.objectGeneration(),
                                         createRequest,
                                         request.intent().deadlineUnixMs()))
-                .thenCompose(prepared -> finish(request, operation, snapshot, admission, prepared))
+                .thenCompose(
+                        prepared ->
+                                finish(
+                                        request, operation, creation, snapshot, admission,
+                                        prepared))
                 .exceptionallyCompose(
                         failure -> {
                             var cause = unwrap(failure);
@@ -809,10 +857,13 @@ final class ZLinkUserSpotOperationHandler
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> finish(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             ZLinkAuthoritySnapshot snapshot,
             Admission admission,
             ZLinkSpotLifecycle.PreparedUserSpot prepared) {
         try {
+            // §5.1: a result under an ended lease is neither recorded nor used.
+            if (creation != null) creation.requireHeld(admission.reservation().targetOwner());
             runtime.ensureOwnerAdmissionOpen();
         } catch (ZLinkFrameworkException failure) {
             return SpotActivationBase.finishCleanup(failure, lifecycle.discardReserved(prepared))

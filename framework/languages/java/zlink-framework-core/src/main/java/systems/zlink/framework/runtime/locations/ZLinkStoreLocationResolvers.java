@@ -41,6 +41,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.UnaryOperator;
 
 /** Resolves public handles from durable authority without legacy location rows. */
@@ -72,7 +73,14 @@ public final class ZLinkStoreLocationResolvers
         }
     }
 
+    private BiConsumer<String, List<ZLinkMeshNodeDescriptor>> meshNodesListed =
+            (meshName, nodes) -> {};
     private Runnable routeReadAdmission = () -> {};
+
+    /** Receives each complete MeshNode list that discovery read for a MeshName of this host. */
+    public void meshNodesListed(BiConsumer<String, List<ZLinkMeshNodeDescriptor>> listener) {
+        meshNodesListed = Objects.requireNonNull(listener, "listener");
+    }
 
     public void routeReadAdmission(Runnable admission) {
         routeReadAdmission = Objects.requireNonNull(admission);
@@ -93,13 +101,14 @@ public final class ZLinkStoreLocationResolvers
     }
 
     public CompletionStage<SpotRoute> resolveSpot(String spotId) {
+        // §5: a closed host starts no new work, whether or not it already knows the location.
+        routeReadAdmission.run();
         SpotRoute cached = cached(spotRoutes, spotId);
         if (cached != null) {
             return CompletableFuture.completedFuture(cached);
         }
         SpotRouteRead pending = beginSpotRead(spotId);
         try {
-            routeReadAdmission.run();
             return observeAuthorityRead(
                             stores.unifiedStore()
                                     .read(ZLinkAuthorityKeyCodec.spot(spotId), () -> false))
@@ -112,6 +121,7 @@ public final class ZLinkStoreLocationResolvers
     }
 
     public CompletionStage<ActorRoute> resolveActor(String actorId) {
+        routeReadAdmission.run();
         ActorRoute cached = cached(actorRoutes, actorId);
         if (cached != null) {
             return CompletableFuture.completedFuture(cached);
@@ -204,10 +214,11 @@ public final class ZLinkStoreLocationResolvers
                 };
         return listMeshNodes(stores.unifiedStore(), meshName, null, new ArrayList<>(), admission)
                 .thenCompose(
-                        nodes ->
-                                admission.isCancellationRequested()
-                                        ? stoppedPlacement()
-                                        : liveRows.meshNodes(nodes, admission))
+                        nodes -> {
+                            if (admission.isCancellationRequested()) return stoppedPlacement();
+                            meshNodesListed.accept(meshName, nodes);
+                            return liveRows.meshNodes(nodes, admission);
+                        })
                 .thenCompose(
                         nodes ->
                                 admission.isCancellationRequested()

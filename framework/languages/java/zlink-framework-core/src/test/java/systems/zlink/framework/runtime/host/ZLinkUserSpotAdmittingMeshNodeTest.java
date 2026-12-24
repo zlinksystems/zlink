@@ -33,7 +33,6 @@ final class ZLinkUserSpotAdmittingMeshNodeTest {
         RoutingId lobbyRid = RoutingId.from("admit-lobby-" + suffix);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addRouteMesh("game")
                 .listen("inproc://admit-game-" + suffix)
                 .setRoutingId(gameRid)

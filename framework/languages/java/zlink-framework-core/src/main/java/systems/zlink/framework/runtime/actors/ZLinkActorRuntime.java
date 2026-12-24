@@ -806,7 +806,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             String selectedMesh,
             Duration timeout) {
         requireActorId(actorId);
-        locations.ensureOwnerAdmissionOpen();
         if (draining || relocating) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
@@ -5151,27 +5150,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             actorRef.actorId(),
                             state::steady,
                             this::relocating,
-                            snapshot ->
-                                    dispatches
-                                            .relocationLaneAsync(state.actorId())
-                                            .thenCompose(
-                                                    lane ->
-                                                            lane.enqueueLifecycleBarrier(
-                                                                    () -> {
-                                                                        spotNode
-                                                                                .rememberActorAuthority(
-                                                                                        state
-                                                                                                .actorRef(),
-                                                                                        snapshot
-                                                                                                .authorityOwnerGeneration(),
-                                                                                        snapshot
-                                                                                                .ownerLeaseGeneration(),
-                                                                                        spotNode
-                                                                                                .localNodeGeneration());
-                                                                        return CompletableFuture
-                                                                                .completedFuture(
-                                                                                        null);
-                                                                    })),
                             () ->
                                     state.spot() == null
                                             ? null

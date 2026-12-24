@@ -70,7 +70,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         observation.closingRelease.complete(null);
         current = observation;
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(new ObservedStore(spotId, observation));
         options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(MESH)
@@ -120,7 +119,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         ObservedStore store = new ObservedStore(spotId, observation);
         store.changeCapacityBeforeReady.set(true);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -173,7 +171,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         current = observation;
         ObservedStore store = new ObservedStore(spotId, observation);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.setDefaultRequestTimeout(Duration.ofSeconds(7));
         options.addLocationStore(store);
         options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
@@ -244,7 +241,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
             ObservedStore store = new ObservedStore(spotId, observation);
             var repository = new ZLinkProviderLocationRepository(store);
             var options = new DefaultZLinkFrameworkOptions();
-            options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             options.addLocationStore(store);
             options.addRelocationStore(
                     new systems.zlink.framework.runtime.InMemoryRelocationStore());
@@ -344,9 +340,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         failure = assertInstanceOf(ZLinkFrameworkException.class, terminal);
                     } else {
                         var sourceOptions = new DefaultZLinkFrameworkOptions();
-                        sourceOptions
-                                .configureLocations()
-                                .setOwnerLeaseFencingMargin(Duration.ofNanos(1));
                         sourceOptions.addLocationStore(store.inner);
                         sourceOptions
                                 .addRouteMesh(MESH)
@@ -508,7 +501,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         Observation observation = new Observation(false, false);
         current = observation;
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(new ObservedStore(spotId, observation));
         options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -609,7 +601,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         ObservedStore store = new ObservedStore(spotId, observation);
         var repository = new ZLinkProviderLocationRepository(store);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(MESH)
@@ -793,7 +784,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         ObservedStore store = new ObservedStore(spotId, observation);
         ZLinkProviderLocationRepository repository = new ZLinkProviderLocationRepository(store);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh(MESH);
@@ -807,7 +797,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         if (!host.equals("Serving")) addRelocationHold(objects);
         if (host.equals("Relocating")) {
             targetOptions = new DefaultZLinkFrameworkOptions();
-            targetOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             targetOptions.addLocationStore(store.inner);
             var targetObjects =
                     targetOptions

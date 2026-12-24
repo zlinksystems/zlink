@@ -267,6 +267,11 @@ final class ZLinkSpotLifecycle {
                 .thenCompose(ignored -> activation.context.finishActivationPreparation());
     }
 
+    /** Ties one User Spot creation to the owner lease that admits it now. */
+    ZLinkLocationRuntime.Creation startCreation() {
+        return locations.startCreation();
+    }
+
     CompletionStage<Void> discardReserved(PreparedUserSpot prepared) {
         if (prepared.created().activation() != null) {
             SpotActivation activation = prepared.created().activation();

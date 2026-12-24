@@ -123,7 +123,6 @@ final class ZLinkRelocationObservationPublicTest {
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             var gatewayOptions = new DefaultZLinkFrameworkOptions();
             gatewayOptions.addLocationStore(locations);
-            gatewayOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             gatewayOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
             var gatewayMesh =
                     gatewayOptions
@@ -1297,7 +1296,6 @@ final class ZLinkRelocationObservationPublicTest {
             Consumer<ZLinkMeshObjectServerBuilder> factories) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         options.configureLocations().setMessageFollowDuration(Duration.ofSeconds(5));

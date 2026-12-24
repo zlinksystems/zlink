@@ -6,6 +6,8 @@ import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.locations.ZLinkDescriptorWriteIntent.AutomaticRidRejoin;
+import systems.zlink.framework.runtime.internal.locations.ZLinkDescriptorWriteIntent.FixedRidNewClaim;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkMeshNodeMonitoringProjection;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
@@ -91,96 +93,108 @@ public final class ZLinkObjectServerDescriptorPublisher {
             return CompletableFuture.failedFuture(
                     new UnconfirmedPublicationException(ownerAdmissionClosed));
         }
-        long leaseGeneration = owner.leaseGeneration();
         List<CompletionStage<?>> writes = new ArrayList<>();
         for (ZLinkMeshNodeDescriptor fresh : descriptors(owner, state)) {
-            String meshName = fresh.meshName();
-            Claim current = claims.get(meshName);
-            boolean confirmed = current != null && current.everConfirmed();
-            boolean pending =
-                    current != null
-                            && current.leaseGeneration() == leaseGeneration
-                            && !confirmed
-                            && current.descriptor() != null;
-            ZLinkMeshNodeDescriptor descriptor = pending ? current.descriptor() : fresh;
-            Claim attempt = pending ? current : new Claim(leaseGeneration, descriptor, confirmed);
-            claims.put(meshName, attempt);
-            ZLinkDescriptorWriteIntent intent =
-                    confirmed
-                            ? ZLinkLocationWriteIntent.RENEW
-                            : registration.meshNodes().stream()
-                                            .filter(
-                                                    candidate ->
-                                                            candidate
-                                                                    .meshName()
-                                                                    .equals(descriptor.meshName()))
-                                            .anyMatch(MeshNodeRegistration::hasExplicitRoutingId)
-                                    ? systems.zlink.framework.runtime.internal.locations
-                                            .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                            .FIXED_RID_NEW_CLAIM
-                                    : ZLinkLocationWriteIntent.NEW_CLAIM;
+            Claim attempt =
+                    claims.compute(
+                            fresh.meshName(), (name, current) -> nextClaim(current, owner, fresh));
             writes.add(
                     CompletableFuture.completedFuture(null)
                             .thenCompose(
                                     ignored ->
-                                            runtime.writeDescriptor(
-                                                    new ZLinkMeshNodeDescriptorKey(
-                                                            descriptor.meshName(),
-                                                            descriptor.rid()),
-                                                    () ->
-                                                            store.updateMeshNode(descriptor, intent)
-                                                                    .thenCompose(
-                                                                            result -> {
-                                                                                if (result.status()
-                                                                                        != ZLinkLocationWriteStatus
-                                                                                                .STORED) {
-                                                                                    throw new ZLinkLocationStoreFailureException(
-                                                                                            ZLinkFrameworkErrorKind
-                                                                                                    .NOT_CONFIGURED,
-                                                                                            "MeshNode"
-                                                                                                    + " descriptor"
-                                                                                                    + " publication"
-                                                                                                    + " failed"
-                                                                                                    + " [mesh="
-                                                                                                    + descriptor
-                                                                                                            .meshName()
-                                                                                                    + ", status="
-                                                                                                    + result
-                                                                                                            .status()
-                                                                                                    + "]",
-                                                                                            null);
-                                                                                }
-                                                                                nodes.get(
-                                                                                                descriptor
-                                                                                                        .meshName())
-                                                                                        .confirmLocalOwnerFence(
-                                                                                                new ZLinkInternalMeshNode
-                                                                                                        .PeerAuthorityFence(
-                                                                                                        descriptor
-                                                                                                                .rid(),
-                                                                                                        descriptor
-                                                                                                                .lifecycleGeneration(),
-                                                                                                        descriptor
-                                                                                                                .ownerId(),
-                                                                                                        descriptor
-                                                                                                                .leaseGeneration()));
-                                                                                if (claims.replace(
-                                                                                        meshName,
-                                                                                        attempt,
-                                                                                        new Claim(
-                                                                                                leaseGeneration,
-                                                                                                null,
-                                                                                                true))) {
-                                                                                    return observePublication
-                                                                                            .apply(
-                                                                                                    descriptor);
-                                                                                }
-                                                                                return CompletableFuture
-                                                                                        .completedFuture(
-                                                                                                null);
-                                                                            }))));
+                                            runtime.writeDescriptor(() -> writeClaim(attempt))));
         }
-        return requirePublicationResults(writes);
+        // §5: only the complete batch confirms the lease that every descriptor names.
+        return requirePublicationResults(writes)
+                .thenRun(() -> runtime.descriptorPublished(owner));
+    }
+
+    private static Claim nextClaim(
+            Claim current, ZLinkLocationOwnerToken owner, ZLinkMeshNodeDescriptor fresh) {
+        if (current == null) return new Claim(owner, fresh, false, false);
+        boolean sameOwnerId = current.owner().ownerId().equals(owner.ownerId());
+        boolean confirmed = current.everConfirmed() && sameOwnerId;
+        boolean unsettled =
+                current.owner().equals(owner) && !confirmed && current.descriptor() != null;
+        return unsettled
+                ? current
+                : new Claim(
+                        owner,
+                        fresh,
+                        confirmed,
+                        !confirmed && (current.rejoins() || current.everConfirmed()));
+    }
+
+    private CompletionStage<Void> writeClaim(Claim attempt) {
+        ZLinkMeshNodeDescriptor descriptor = attempt.descriptor();
+        return store.updateMeshNode(descriptor, intentOf(attempt))
+                .thenCompose(
+                        result ->
+                                result.status() == ZLinkLocationWriteStatus.STORED
+                                        ? CompletableFuture.<Void>completedFuture(null)
+                                        : rejected(attempt, result.status()))
+                .thenCompose(
+                        ignored -> {
+                            nodes.get(descriptor.meshName())
+                                    .confirmLocalOwnerFence(
+                                            new ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                    descriptor.rid(),
+                                                    descriptor.lifecycleGeneration(),
+                                                    descriptor.ownerId(),
+                                                    descriptor.leaseGeneration()));
+                            boolean settled =
+                                    claims.replace(
+                                            descriptor.meshName(),
+                                            attempt,
+                                            new Claim(attempt.owner(), null, true, false));
+                            return settled
+                                    ? observePublication.apply(descriptor)
+                                    : CompletableFuture.completedFuture(null);
+                        });
+    }
+
+    private ZLinkDescriptorWriteIntent intentOf(Claim attempt) {
+        if (attempt.everConfirmed()) return ZLinkLocationWriteIntent.RENEW;
+        if (hasFixedRid(attempt)) return FixedRidNewClaim.FIXED_RID_NEW_CLAIM;
+        return attempt.rejoins()
+                ? AutomaticRidRejoin.AUTOMATIC_RID_REJOIN
+                : ZLinkLocationWriteIntent.NEW_CLAIM;
+    }
+
+    private boolean hasFixedRid(Claim attempt) {
+        return registration.meshNodes().stream()
+                .filter(node -> node.meshName().equals(attempt.descriptor().meshName()))
+                .anyMatch(MeshNodeRegistration::hasExplicitRoutingId);
+    }
+
+    /** What a write the Store did not apply means for this host (§5.1). */
+    private CompletionStage<Void> rejected(Claim attempt, ZLinkLocationWriteStatus status) {
+        ZLinkMeshNodeDescriptor descriptor = attempt.descriptor();
+        String message =
+                "MeshNode descriptor publication failed [mesh="
+                        + descriptor.meshName()
+                        + ", status="
+                        + status
+                        + "]";
+        if (status == ZLinkLocationWriteStatus.REJECTED_CONFLICT && attempt.rejoins()) {
+            // The other node may end, so a fixed RID is tried again at each renewal.
+            return CompletableFuture.failedFuture(
+                    hasFixedRid(attempt)
+                            ? new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.UNAVAILABLE, message)
+                            : new RoutingIdCollisionException(message));
+        }
+        return store.readOwnerLease(attempt.owner().ownerId())
+                .thenAccept(
+                        lease -> {
+                            // The lease ended first, so the next renewal joins again.
+                            if (!(lease instanceof ZLinkOwnerLeaseFound found)
+                                    || !found.token().equals(attempt.owner()))
+                                throw new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE, message);
+                            throw new ZLinkLocationStoreFailureException(
+                                    ZLinkFrameworkErrorKind.NOT_CONFIGURED, message, null);
+                        });
     }
 
     public CompletionStage<Void> recoverAfterOwnerLease(
@@ -362,9 +376,25 @@ public final class ZLinkObjectServerDescriptorPublisher {
                         .toArray(CompletableFuture[]::new));
     }
 
-    /** Tracks the pending descriptor and confirmed publication for one mesh lifecycle. */
+    /**
+     * The publication of one mesh under one OwnerId.
+     *
+     * @param descriptor what is still written, or {@code null} once the Store confirmed it
+     * @param everConfirmed whether the Store has held a descriptor with this OwnerId
+     * @param rejoins whether the Store held one with an earlier OwnerId of this process
+     */
     private record Claim(
-            long leaseGeneration, ZLinkMeshNodeDescriptor descriptor, boolean everConfirmed) {}
+            ZLinkLocationOwnerToken owner,
+            ZLinkMeshNodeDescriptor descriptor,
+            boolean everConfirmed,
+            boolean rejoins) {}
+
+    /** A running host found another node under its automatic RID (Listener identity §6.2). */
+    public static final class RoutingIdCollisionException extends IllegalStateException {
+        RoutingIdCollisionException(String message) {
+            super(message);
+        }
+    }
 
     /**
      * Location runtime §5 and §10: the publication result is unknown, so the host stays Preparing

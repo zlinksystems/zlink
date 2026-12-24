@@ -1,0 +1,235 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+package systems.zlink.framework.runtime.locations;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStorePut;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locations.ZLinkPageRequest;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
+import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.testing.ZLinkReplaceableStore;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+
+/** A running host publishes its nodes again after its Store was replaced (§5.1). */
+final class ZLinkStoreRejoinTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theSameNodeIsPublishedUnderTheNewOwnerId(boolean fixedRid) {
+        var store = new ZLinkReplaceableStore();
+        try (var host = start(store, fixedRid)) {
+            var original = descriptors(store).getFirst();
+            store.empty();
+            assertTrue(renew(host));
+
+            var published = descriptors(store).getFirst();
+            assertEquals(original.rid(), published.rid());
+            assertEquals(original.lifecycleGeneration(), published.lifecycleGeneration());
+            assertNotEquals(original.ownerId(), published.ownerId());
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.SERVING,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+        }
+    }
+
+    /** The own row names an OwnerId that this process gave up, so its lease is not waited for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStoreThatWentBackKeepsTheOwnRowUntilTheNodeReplacesIt(boolean fixedRid) {
+        var store = new ZLinkReplaceableStore();
+        var repository = new ZLinkProviderLocationRepository(store);
+        try (var host = start(store, repository, fixedRid)) {
+            var original = descriptors(store).getFirst();
+            var counter =
+                    new ZLinkStorePut(
+                            new ZLinkStoreKey("zlink:v11:owner-counter"),
+                            "1".getBytes(StandardCharsets.UTF_8),
+                            null);
+            await(
+                    store.write(
+                            new ZLinkStoreWriteRequest(List.of(), List.of(counter)),
+                            () -> false));
+            // This process learns of it the next time it reads the counter.
+            await(repository.claimOwnerLease("somebody", Duration.ofHours(1)));
+            awaitAdmissionUnderAnotherOwnerId(host, original.ownerId());
+
+            assertEquals(1, descriptors(store).size());
+            var published = descriptors(store).getFirst();
+            assertEquals(original.rid(), published.rid());
+            assertNotEquals(original.ownerId(), published.ownerId());
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+        }
+    }
+
+    /** An automatic RID is not worth a wait, so the host does not take over an ended node. */
+    @Test
+    void anAutomaticRidIsNotTakenBackFromAnEndedNode() {
+        var store = new ZLinkReplaceableStore();
+        try (var host = start(store, false)) {
+            var original = descriptors(store).getFirst();
+            store.empty();
+            var others = new ZLinkProviderLocationRepository(store);
+            var other = publishOtherNode(others, original);
+            await(
+                    others.releaseOwnerLease(
+                            new ZLinkLocationOwnerToken(
+                                    other.ownerId(), other.leaseGeneration())));
+
+            renew(host);
+            assertEquals(List.of(other), descriptors(store));
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.ERROR, ZLinkFrameworkRuntimeTestAccess.state(host));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRidThatAnotherNodeTookKeepsAdmissionClosed(boolean fixedRid) {
+        var store = new ZLinkReplaceableStore();
+        try (var host = start(store, fixedRid)) {
+            var original = descriptors(store).getFirst();
+            store.empty();
+            var others = new ZLinkProviderLocationRepository(store);
+            var other = publishOtherNode(others, original);
+
+            renew(host);
+            assertEquals(List.of(other), descriptors(store));
+            assertFalse(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+            assertEquals(
+                    fixedRid
+                            ? ZLinkFrameworkRuntimeState.SERVING
+                            : ZLinkFrameworkRuntimeState.ERROR,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+
+            // The other node ends. Only a host that owns a fixed RID may take it back.
+            assertEquals(
+                    ZLinkLocationWriteStatus.STORED,
+                    await(
+                            others.removeMeshNode(
+                                    new ZLinkMeshNodeDescriptorKey(other.meshName(), other.rid()),
+                                    new ZLinkLocationOwnerToken(
+                                            other.ownerId(), other.leaseGeneration()))));
+            renew(host);
+            assertEquals(fixedRid ? 1 : 0, descriptors(store).size());
+            assertEquals(fixedRid, ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+        }
+    }
+
+    private static ZLinkFrameworkRuntime start(ZLinkReplaceableStore store, boolean fixedRid) {
+        return start(store, new ZLinkProviderLocationRepository(store), fixedRid);
+    }
+
+    private static ZLinkFrameworkRuntime start(
+            ZLinkReplaceableStore store, ZLinkLocationRepository repository, boolean fixedRid) {
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        options.configureLocations().setOwnerLeaseTtl(Duration.ofHours(1));
+        options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(10));
+        options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofSeconds(30));
+        options.configureLocations().setOwnerIsolationTimeout(Duration.ofHours(2));
+        options.configureLocations().setPollingInterval(Duration.ofHours(1));
+        var mesh = options.addRouteMesh("game").listen("inproc://rejoin-" + UUID.randomUUID());
+        if (fixedRid) mesh.setRoutingId(RoutingId.from("rejoin"));
+        var host =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .locationStores(
+                                        ZLinkRegisteredLocationStores.fromUnified(repository)));
+        return ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(host);
+    }
+
+    /** The host renews by itself here, at once and not after its interval. */
+    private static void awaitAdmissionUnderAnotherOwnerId(
+            ZLinkFrameworkRuntime host, String previousOwnerId) {
+        var runtime = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
+        var rejoined = new CompletableFuture<Void>();
+        runtime.addOwnerAdmissionListener(
+                open -> {
+                    if (open && !runtime.ownerId().equals(previousOwnerId)) rejoined.complete(null);
+                });
+        await(rejoined);
+    }
+
+    private static boolean renew(ZLinkFrameworkRuntime host) {
+        return await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host));
+    }
+
+    private static List<ZLinkMeshNodeDescriptor> descriptors(ZLinkReplaceableStore store) {
+        return await(
+                        new ZLinkProviderLocationRepository(store)
+                                .listMeshNodes("game", ZLinkPageRequest.firstPage()))
+                .items();
+    }
+
+    private static ZLinkMeshNodeDescriptor publishOtherNode(
+            ZLinkLocationRepository store, ZLinkMeshNodeDescriptor taken) {
+        var owner =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                await(store.claimOwnerLease("other-owner", Duration.ofHours(1))))
+                        .token();
+        var other =
+                new ZLinkMeshNodeDescriptor(
+                        taken.meshName(),
+                        taken.rid(),
+                        taken.lifecycleGeneration() + 1,
+                        1,
+                        "inproc://other-" + UUID.randomUUID(),
+                        taken.channelWeights(),
+                        taken.applicationVersion(),
+                        taken.objectCapabilities(),
+                        taken.objectRole(),
+                        taken.entrySpotId(),
+                        taken.placementWeight(),
+                        taken.capacity(),
+                        taken.activationConcurrency(),
+                        taken.maintenanceWave(),
+                        taken.state(),
+                        taken.securityIdentity(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        taken.updatedAt());
+        assertEquals(
+                ZLinkLocationWriteStatus.STORED,
+                await(store.updateMeshNode(other, ZLinkLocationWriteIntent.NEW_CLAIM)).status());
+        return other;
+    }
+
+    private static <T> T await(CompletionStage<T> stage) {
+        return stage.toCompletableFuture().copy().orTimeout(30, TimeUnit.SECONDS).join();
+    }
+}

@@ -15,7 +15,6 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.*;
 
-import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.*;
 
@@ -57,7 +56,6 @@ final class ZLinkSpotCloseInLeave4432Test {
         logger.setLevel(java.util.logging.Level.ALL);
         System.out.println("Message flow file: " + flowPath);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.DETAILED);
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         var objects =

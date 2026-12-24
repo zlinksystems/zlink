@@ -62,6 +62,7 @@ public class ZLinkEndedActorOwnerIntegrationTest {
                 locations.setOwnerLeaseRenewTimeout(Duration.ofSeconds(1));
                 locations.setOwnerLeaseFencingMargin(Duration.ofSeconds(2));
                 locations.setOwnerLeaseTtl(Duration.ofSeconds(10));
+                locations.setOwnerIsolationTimeout(Duration.ofSeconds(27));
                 System.out.println("LEASE_TTL_MS=" + locations.ownerLeaseTtl().toMillis());
                 renewInterval = locations.ownerLeaseRenewInterval();
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

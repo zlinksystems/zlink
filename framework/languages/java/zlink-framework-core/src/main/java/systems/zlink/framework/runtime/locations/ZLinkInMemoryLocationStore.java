@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.locations;
 
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
@@ -103,9 +101,9 @@ public final class ZLinkInMemoryLocationStore
         this(clock, System::nanoTime, Duration.ZERO);
     }
 
-    ZLinkInMemoryLocationStore(Clock clock, LongSupplier monotonicNanos, Duration fencingMargin) {
+    ZLinkInMemoryLocationStore(Clock clock, LongSupplier monotonicNanos, Duration releaseWait) {
         this.clock = Objects.requireNonNull(clock, "clock");
-        this.ownerLeaseWait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos, fencingMargin);
+        this.ownerLeaseWait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos, releaseWait);
         this.opaque = new ZLinkInMemoryProviderLocationStore(clock);
         this.authority =
                 new ZLinkInMemoryAuthorityStore(
@@ -322,24 +320,12 @@ public final class ZLinkInMemoryLocationStore
                             meshNodeKey(
                                     new ZLinkMeshNodeDescriptorKey(
                                             descriptor.meshName(), descriptor.rid()));
-                    String waitKey = ZLinkOwnerLeaseWaitTracker.descriptorRecordKey(key);
-                    var observedWait = ownerLeaseWait.snapshot(waitKey);
                     ZLinkMeshNodeDescriptor current = meshNodes.rows.get(key);
                     boolean fixedRidClaim = intent.isFixedRidNewClaim();
                     boolean newClaim = intent.isNewClaim();
-                    if (current == null) {
-                        if (fixedRidClaim && ownerLeaseWait.shouldWait(waitKey, owner, true)) {
-                            throw new ZLinkReleaseWaitPendingException();
-                        }
-                        if (!fixedRidClaim) ownerLeaseWait.clearIfUnchanged(waitKey, observedWait);
-                    }
                     if (current != null
                             && (newClaim || intent == ZLinkLocationWriteIntent.RENEW)
                             && hasSameDescriptorFields(current, descriptor)) {
-                        ownerLeaseWait.clear(
-                                waitKey,
-                                new ZLinkLocationOwnerToken(
-                                        current.ownerId(), current.leaseGeneration()));
                         return completed(
                                 ZLinkLocationWriteResult.stored(
                                         current.lifecycleGeneration(), current.updatedAt()));
@@ -349,15 +335,11 @@ public final class ZLinkInMemoryLocationStore
                                 new ZLinkLocationOwnerToken(
                                         current.ownerId(), current.leaseGeneration());
                         if (isExactOwnerLeaseLive(previousOwner)) {
-                            if (fixedRidClaim)
-                                ownerLeaseWait.shouldWait(waitKey, previousOwner, false);
                             return completed(ZLinkLocationWriteResult.rejectedConflict());
                         }
                         if (fixedRidClaim
-                                && ownerLeaseWait.shouldWait(waitKey, previousOwner, true))
-                            throw new ZLinkFrameworkException(
-                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                    "Fixed RID claim is waiting for the previous owner lease release delay.");
+                                && ownerLeaseWait.shouldWait(previousOwner, clock.instant()))
+                            throw new ZLinkReleaseWaitPendingException();
                     }
                     if (intent == ZLinkLocationWriteIntent.TAKEOVER
                             && current != null
@@ -385,12 +367,6 @@ public final class ZLinkInMemoryLocationStore
                     }
                     Instant now = clock.instant();
                     meshNodes.rows.put(key, copyDescriptor(descriptor, now));
-                    ownerLeaseWait.clear(
-                            waitKey,
-                            current == null
-                                    ? owner
-                                    : new ZLinkLocationOwnerToken(
-                                            current.ownerId(), current.leaseGeneration()));
                     bumpMeshNodeStamp(descriptor.meshName());
                     return completed(
                             ZLinkLocationWriteResult.stored(descriptor.lifecycleGeneration(), now));
@@ -409,9 +385,6 @@ public final class ZLinkInMemoryLocationStore
                         return completed(ZLinkLocationWriteStatus.IGNORED_STALE);
                     }
                     meshNodes.rows.remove(meshNodeKey(key));
-                    ownerLeaseWait.clear(
-                            ZLinkOwnerLeaseWaitTracker.descriptorRecordKey(meshNodeKey(key)),
-                            owner);
                     bumpMeshNodeStamp(key.meshName());
                     return completed(ZLinkLocationWriteStatus.STORED);
                 });

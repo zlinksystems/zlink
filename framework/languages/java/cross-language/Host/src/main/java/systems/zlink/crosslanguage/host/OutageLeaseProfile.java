@@ -22,11 +22,6 @@ public final class OutageLeaseProfile {
     public static Duration duration(String key) {
         return Duration.ofMillis(Long.parseLong(VALUES.getProperty(key)));
     }
-    public static boolean retention() {
-        if (!"true".equals(VALUES.getProperty("storeOutageRetention")))
-            throw new IllegalStateException("outage profile requires StoreOutageRetention");
-        return true;
-    }
     public static long lifetimeNanos() {
         return duration("ttlMs").plus(duration("fencingMarginMs").multipliedBy(2)).toNanos();
     }

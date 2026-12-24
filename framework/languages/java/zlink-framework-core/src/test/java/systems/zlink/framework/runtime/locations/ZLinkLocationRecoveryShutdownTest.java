@@ -68,7 +68,6 @@ final class ZLinkLocationRecoveryShutdownTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         timeout,
-                        Duration.ZERO,
                         clock::get,
                         scheduler,
                         new ZLinkStateLane(Runnable::run))) {
@@ -110,7 +109,6 @@ final class ZLinkLocationRecoveryShutdownTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         Duration.ofMillis(500),
-                        Duration.ZERO,
                         () -> 0L,
                         new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
                         new ZLinkStateLane(Runnable::run))) {
@@ -181,7 +179,6 @@ final class ZLinkLocationRecoveryShutdownTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         Duration.ofMillis(500),
-                        Duration.ZERO,
                         () -> 0L,
                         new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
                         lane);

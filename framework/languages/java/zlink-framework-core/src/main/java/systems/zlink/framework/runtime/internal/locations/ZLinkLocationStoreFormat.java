@@ -36,18 +36,35 @@ final class ZLinkLocationStoreFormat {
     private final ZLinkLocationStore provider;
     private final ZLinkStoreCancellation cancellation;
     private final ZLinkProviderAuthorityRepository authority;
+    private final ZLinkStoreIdRecord storeIds;
+    private final ZLinkStoreId storeId;
     private final Map<String, List<RoutingId>> descriptorRids = new HashMap<>();
 
     ZLinkLocationStoreFormat(
             ZLinkLocationStore provider,
             ZLinkStoreCancellation cancellation,
-            ZLinkProviderAuthorityRepository authority) {
+            ZLinkProviderAuthorityRepository authority,
+            ZLinkStoreIdRecord storeIds,
+            ZLinkStoreId storeId) {
         this.provider = provider;
         this.cancellation = cancellation;
         this.authority = authority;
+        this.storeIds = storeIds;
+        this.storeId = storeId;
     }
 
-    CompletionStage<Void> convert() {
+    CompletionStage<ZLinkStoreFormatResult> convert() {
+        return prepare()
+                .handle(
+                        (ignored, failure) -> {
+                            if (failure == null) return ZLinkStoreFormatResult.READY;
+                            if (unwrap(failure) instanceof StoreChanged)
+                                return ZLinkStoreFormatResult.STORE_CHANGED;
+                            throw new CompletionException(unwrap(failure));
+                        });
+    }
+
+    private CompletionStage<Void> prepare() {
         return CompletableFuture.completedFuture(FORMAT)
                 .thenCompose(this::read)
                 .thenCompose(
@@ -59,7 +76,7 @@ final class ZLinkLocationStoreFormat {
                                 return CompletableFuture.completedFuture(null);
                             }
                             return authority
-                                    .settleLegacyAggregates(cancellation)
+                                    .settleLegacyAggregates(this::write, cancellation)
                                     .exceptionallyCompose(
                                             ZLinkLocationStoreFormat::settlementFailure)
                                     .thenCompose(ignored -> ensureFloor())
@@ -185,7 +202,8 @@ final class ZLinkLocationStoreFormat {
         var counters = ZLinkLegacyCapacity.decode(oldKey, bytes).counterPuts(target);
         // Zero-valued counters are not target keys: only Put keys are conditioned and counted.
         var counterKeys = counters.stream().map(ZLinkStorePut::key).toList();
-        if (counters.size() >= ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS)
+        // The batch also names the old row and the Store ID.
+        if (counters.size() + 2 > ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS)
             throw new ZLinkConfigurationException(
                     "v11 capacity conversion exceeds the Location Store batch key limit for "
                             + oldKey.value());
@@ -298,9 +316,35 @@ final class ZLinkLocationStoreFormat {
         return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, PAGE_SIZE), cancellation);
     }
 
+    /**
+     * A Store that was emptied can accept every other condition of these batches, so each one also
+     * holds the remembered Store ID.
+     */
     private CompletionStage<ZLinkStoreWriteResult> write(ZLinkStoreWriteRequest request) {
-        return CompletableFuture.completedFuture(request)
-                .thenCompose(batch -> provider.write(batch, cancellation));
+        var conditions = new ArrayList<>(request.conditions());
+        conditions.add(ZLinkStoreIdRecord.condition(storeId));
+        return CompletableFuture.completedFuture(conditions)
+                .thenCompose(
+                        bound ->
+                                provider.write(
+                                        new ZLinkStoreWriteRequest(bound, request.mutations()),
+                                        cancellation))
+                .thenCompose(
+                        result ->
+                                result instanceof ZLinkStoreWriteConflict
+                                        ? storeIds.isCurrent(storeId, cancellation)
+                                                .thenApply(
+                                                        current -> {
+                                                            if (!current) throw new StoreChanged();
+                                                            return result;
+                                                        })
+                                        : CompletableFuture.completedFuture(result));
+    }
+
+    private static final class StoreChanged extends RuntimeException {
+        StoreChanged() {
+            super("The Location Store no longer holds the remembered Store ID", null, false, false);
+        }
     }
 
     private static byte[] decodeRid(ZLinkStoreKey key, String encoded) {

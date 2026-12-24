@@ -34,6 +34,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.spots.ZLinkSpotKind;
@@ -482,11 +483,22 @@ public final class ZLinkActorCreationCoordinator
     @Override
     public CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> create(
             ZLinkInternalMeshNode.ActorCreateRequest request) {
-        return serializeTarget(request.intent().actorId(), () -> executeTarget(request));
+        String actorId = request.intent().actorId();
+        Creation creation;
+        try {
+            creation = actors.locations.startCreation();
+        } catch (ZLinkFrameworkException closed) {
+            return serializeTarget(actorId, () -> executeTarget(request, null, closed));
+        }
+        // The operation can end before the factory does; the tail still waits for the factory.
+        var created = serializeTarget(actorId, () -> executeTarget(request, creation, null));
+        return creation == null ? created : creation.untilLost(created);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> executeTarget(
-            ZLinkInternalMeshNode.ActorCreateRequest request) {
+            ZLinkInternalMeshNode.ActorCreateRequest request,
+            Creation creation,
+            ZLinkFrameworkException closed) {
         var operation =
                 new ZLinkCreationOperationIdentity(
                         request.sourceNodeRid(), request.sourceNodeGeneration(),
@@ -498,16 +510,19 @@ public final class ZLinkActorCreationCoordinator
                             if (read instanceof ZLinkCreationTerminalFound found) {
                                 return verifiedResponse(found.terminalEnvelope());
                             }
+                            if (closed != null)
+                                return executeReserved(request, operation, null, closed);
                             return activationAdmission.admit(
                                     "Actor '" + request.intent().actorId() + "'",
-                                    () -> awaitRetirement(request, operation),
-                                    full -> executeReserved(request, operation, full));
+                                    () -> awaitRetirement(request, operation, creation),
+                                    full -> executeReserved(request, operation, creation, full));
                         });
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> awaitRetirement(
             ZLinkInternalMeshNode.ActorCreateRequest request,
-            ZLinkCreationOperationIdentity operation) {
+            ZLinkCreationOperationIdentity operation,
+            Creation creation) {
         var intent = request.intent();
         return ZLinkObjectCreationDeadline.runWithinDeadline(
                         intent.deadlineUnixMs(),
@@ -515,12 +530,13 @@ public final class ZLinkActorCreationCoordinator
                                 actors.awaitReservedActorRetirement(
                                         intent.actorId(), intent.reservation().objectGeneration()))
                 .handle((ignored, failure) -> failure)
-                .thenCompose(failure -> executeReserved(request, operation, failure));
+                .thenCompose(failure -> executeReserved(request, operation, creation, failure));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> executeReserved(
             ZLinkInternalMeshNode.ActorCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             Throwable preparationFailure) {
         String key = ZLinkAuthorityKeyCodec.actor(request.intent().actorId());
         return locations
@@ -540,6 +556,14 @@ public final class ZLinkActorCreationCoordinator
                                 reservation = validateReservation(request, key, snapshot);
                             } catch (ZLinkFrameworkException invalid) {
                                 return replayAfterConflict(operation, invalid);
+                            }
+                            if (creation != null) {
+                                creation.reservedAs(reservation);
+                                try {
+                                    creation.requireHeld(reservation.targetOwner());
+                                } catch (ZLinkFrameworkException lost) {
+                                    return abortReserved(request, reservation, lost);
+                                }
                             }
                             if (expired != null) {
                                 return abortReserved(request, reservation, expired);
@@ -571,6 +595,7 @@ public final class ZLinkActorCreationCoordinator
                                                             ? createFromRecord(
                                                                     request,
                                                                     operation,
+                                                                    creation,
                                                                     snapshot,
                                                                     reservation,
                                                                     stored)
@@ -583,6 +608,7 @@ public final class ZLinkActorCreationCoordinator
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> createFromRecord(
             ZLinkInternalMeshNode.ActorCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             ZLinkAuthoritySnapshot snapshot,
             ZLinkObjectReservation reservation,
             Optional<byte[]> stored) {
@@ -614,7 +640,12 @@ public final class ZLinkActorCreationCoordinator
                                         snapshot.authorityOwnerGeneration(),
                                         intent.deadlineUnixMs()))
                 .thenCompose(
-                        result -> completeTarget(request, operation, snapshot, reservation, result))
+                        result -> {
+                            // §5.1: a result under an ended lease is neither recorded nor used.
+                            if (creation != null) creation.requireHeld(reservation.targetOwner());
+                            return completeTarget(
+                                    request, operation, snapshot, reservation, result);
+                        })
                 .exceptionallyCompose(
                         failure -> {
                             var cause = unwrap(failure);

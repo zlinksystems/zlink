@@ -361,6 +361,7 @@ final class JavaTargetContractGapTest {
                 new String[] {
                     "ownerLeaseRenewInterval",
                     "ownerLeaseFencingMargin",
+                    "ownerIsolationTimeout",
                     "routeCacheMaxAge",
                     "messageFollowDuration",
                     "maxActiveOutboundRelocations",

@@ -112,11 +112,10 @@ final class ZLinkLocationFirstHeartbeatTest {
                                 Duration.ofSeconds(15),
                                 Duration.ofMillis(100),
                                 Duration.ofSeconds(1),
-                                Duration.ofSeconds(5),
                                 clock::get,
                                 scheduler)) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
-            // The owner deadline task (admission lifetime ~10 s) is not a heartbeat.
+            // The task that judges the clock again (after about 1.1 s) is not a heartbeat.
             var heartbeat =
                     scheduler.tasks.stream()
                             .filter(task -> !task.isCancelled())
@@ -155,7 +154,7 @@ final class ZLinkLocationFirstHeartbeatTest {
             return nextTask(task -> true);
         }
 
-        /** The next scheduled task that matches, such as a heartbeat beside the deadline task. */
+        /** The next scheduled task that matches, such as a heartbeat beside the judgment task. */
         CompletableFuture<ScheduledTask<?>> nextTask(
                 java.util.function.Predicate<ScheduledTask<?>> filter) {
             var next = new CompletableFuture<ScheduledTask<?>>();

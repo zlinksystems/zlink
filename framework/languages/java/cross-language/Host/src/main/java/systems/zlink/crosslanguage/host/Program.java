@@ -48,7 +48,6 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotManager;
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
@@ -198,7 +197,6 @@ public final class Program {
         return options -> {
             if (args.option("outage-control-prefix", null) != null) {
                 var locations = options.configureLocations();
-                locations.setStoreOutageRetention(OutageLeaseProfile.retention());
                 locations.setOwnerLeaseTtl(OutageLeaseProfile.duration("ttlMs"));
                 locations.setOwnerLeaseRenewInterval(OutageLeaseProfile.duration("renewIntervalMs"));
                 locations.setOwnerLeaseFencingMargin(OutageLeaseProfile.duration("fencingMarginMs"));

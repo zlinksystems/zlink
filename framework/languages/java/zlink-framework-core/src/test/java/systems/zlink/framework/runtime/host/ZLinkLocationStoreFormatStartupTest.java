@@ -45,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkLocationStoreFormatStartupTest {
+    private static final ZLinkStoreKey STORE_ID = new ZLinkStoreKey("store-id");
     private static final ZLinkStoreKey FORMAT = new ZLinkStoreKey("zlink:v12:format");
     private static final ZLinkStoreKey FLOOR = new ZLinkStoreKey("zlink:v12:generation-floor");
     private static final String LEGACY_PREFIX = "zlink:v11:capacity:";
@@ -398,20 +399,21 @@ final class ZLinkLocationStoreFormatStartupTest {
 
     @Test
     void omitsZeroCountersFromTheBatchAndRejectsAnOversizedBatchAtomically() throws Exception {
+        // One batch holds 2048 keys: the Store ID, the old record and 2046 counters.
         ProbeStore fit = new ProbeStore();
-        put(fit.inner, legacy("a"), legacyUsage(types(2046, 1), types(20, 0), 1, 0));
+        put(fit.inner, legacy("a"), legacyUsage(types(2045, 1), types(20, 0), 1, 0));
         try (var host = start(fit)) {
             startup(host);
         }
         assertEquals("converted", value(fit.inner, FORMAT));
         assertEquals(
-                "1", value(fit.inner, capacity("61", "spot-type\0userSpot\0type2045", "active")));
+                "1", value(fit.inner, capacity("61", "spot-type\0userSpot\0type2044", "active")));
         assertNull(value(fit.inner, capacity("61", "spot-type\0userSpot\0type0", "pending")));
         assertNull(value(fit.inner, legacy("a")));
         assertEquals(1, fit.moved.get());
 
         ProbeStore oversized = new ProbeStore();
-        put(oversized.inner, legacy("a"), legacyUsage(types(2047, 1), "{}", 1, 0));
+        put(oversized.inner, legacy("a"), legacyUsage(types(2046, 1), "{}", 1, 0));
         try (var host = start(oversized)) {
             assertInstanceOf(ZLinkConfigurationException.class, startupFailure(host));
         }
@@ -711,11 +713,15 @@ final class ZLinkLocationStoreFormatStartupTest {
                 return CompletableFuture.failedFuture(
                         new ZLinkConfigurationException("injected startup interruption"));
             }
+            boolean storeId =
+                    request.mutations().size() == 1
+                            && request.mutations().getFirst() instanceof ZLinkStorePut put
+                            && put.key().equals(STORE_ID);
             boolean formatMetadata =
                     request.mutations().size() == 1
                             && request.mutations().getFirst() instanceof ZLinkStorePut put
                             && (put.key().equals(FLOOR) || put.key().equals(FORMAT));
-            if (!convertsRecord && !formatMetadata && value(inner, FORMAT) == null) {
+            if (!convertsRecord && !storeId && !formatMetadata && value(inner, FORMAT) == null) {
                 prematureWrites.incrementAndGet();
             }
             return inner.write(request, cancellation)

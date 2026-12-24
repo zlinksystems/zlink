@@ -59,16 +59,16 @@ final class ZLinkActorLocationCoordinator {
             String key,
             java.util.function.BooleanSupplier steady,
             java.util.function.BooleanSupplier relocating,
-            java.util.function.Function<
-                            systems.zlink.framework.runtime.internal.locations
-                                    .ZLinkAuthoritySnapshot,
-                            CompletionStage<Void>>
-                    apply,
             java.util.function.Supplier<String> parent,
             java.util.function.Supplier<CompletionStage<Void>> cleanup) {
         return lifecycle == null
                 ? null
-                : lifecycle.executionAsync(key, steady, relocating, apply, parent, cleanup);
+                : lifecycle.executionAsync(key, steady, relocating, parent, cleanup);
+    }
+
+    /** Null on a host without a Location Store: no lease can end its creations. */
+    systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation startCreation() {
+        return lifecycle == null ? null : lifecycle.startCreation();
     }
 
     void ensureOwnerAdmissionOpen() {

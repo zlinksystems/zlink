@@ -38,11 +38,15 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRelease
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewStale;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreFormatResult;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -61,6 +65,8 @@ import java.util.logging.Logger;
 
 final class ZLinkLocationRuntimeRecoveryTest {
     private static final Duration HEARTBEAT = Duration.ofSeconds(1);
+    // Together with the interval this is also the stall limit of rule 4, so a slow run stays open.
+    private static final Duration CLAIM_TIMEOUT = Duration.ofMillis(500);
 
     @Test
     void descriptorPublicationDeadlineEndsOnlyTheWaitAndNextRenewalCanRepublish() throws Exception {
@@ -77,7 +83,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         timeout,
-                        Duration.ZERO,
                         clock::get,
                         scheduler)) {
             var scheduled = scheduler.nextTask();
@@ -162,7 +167,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 Duration.ofSeconds(15),
                                 Duration.ofSeconds(1),
                                 Duration.ofSeconds(5),
-                                Duration.ofSeconds(1),
                                 clock::get,
                                 scheduler);
                 var metrics =
@@ -245,7 +249,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(5),
-                        Duration.ofSeconds(1),
                         clock::get,
                         scheduler,
                         new ZLinkStateLane(Runnable::run))) {
@@ -319,10 +322,9 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(15),
                         Duration.ofHours(1),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(1))) {
+                        Duration.ofSeconds(5))) {
             runtime.setOwnerLeaseRecoveryListener(
-                    admissionWasOpen -> {
+                    published -> {
                         republishStarted.countDown();
                         return republish;
                     });
@@ -381,8 +383,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(15),
                         Duration.ofHours(1),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(1))) {
+                        Duration.ofSeconds(5))) {
             var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
             // Stop from the success observer before the earlier cleanup observer runs.
             var stopped = startup.thenApply(ignored -> runtime.stop()).thenCompose(stage -> stage);
@@ -438,8 +439,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(15),
                         Duration.ofHours(1),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(1))) {
+                        Duration.ofSeconds(5))) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
             var oldRenewal = runtime.renewOwnerLeaseOnce().toCompletableFuture();
             runtime.stop().toCompletableFuture().join();
@@ -485,21 +485,24 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofMillis(100),
                         Duration.ofSeconds(5),
-                        Duration.ofSeconds(1),
                         clock::get,
                         scheduler)) {
             var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
             clock.addAndGet(Duration.ofMillis(150).toNanos());
             assertFalse(startup.isDone());
             assertEquals(0, renewCount.get());
-            assertEquals(1, scheduler.tasks.size(), "only the claim timeout is scheduled");
-            assertEquals(5000, scheduler.tasks.getFirst().getDelay(TimeUnit.MILLISECONDS));
+            // The judgment task after interval and timeout (5.1 s) is no heartbeat either.
+            var waiting =
+                    scheduler.tasks.stream()
+                            .filter(task -> task.getDelay(TimeUnit.MILLISECONDS) <= 5000)
+                            .toList();
+            assertEquals(1, waiting.size(), "only the claim timeout is scheduled");
+            assertEquals(5000, waiting.getFirst().getDelay(TimeUnit.MILLISECONDS));
             Instant now = Instant.now();
             claim.complete(
                     new ZLinkOwnerLeaseClaimed(
                             new ZLinkLocationOwnerToken("owner-a", 1), now.plusSeconds(15), now));
             startup.get(1, TimeUnit.SECONDS);
-            // The owner deadline task (admission lifetime) is scheduled with the heartbeat.
             var heartbeat =
                     scheduler.tasks.stream()
                             .filter(task -> task.getDelay(TimeUnit.MILLISECONDS) < 1000)
@@ -516,7 +519,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                     0,
                     scheduler.tasks.stream()
                             .filter(task -> !task.isDone())
-                            // Owner admission and renew timeout tasks are not heartbeat tasks.
+                            // Judgment and renew timeout tasks are not heartbeat tasks.
                             .filter(task -> task.getDelay(TimeUnit.MILLISECONDS) < 1000)
                             .count(),
                     "a pending renewal must not schedule an overlapping renewal");
@@ -542,10 +545,9 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(1),
                         Duration.ofMillis(20),
-                        Duration.ofMillis(10),
-                        Duration.ofMillis(100))) {
+                        CLAIM_TIMEOUT)) {
             runtime.setOwnerLeaseRecoveryListener(
-                    admissionWasOpen -> {
+                    published -> {
                         republished.countDown();
                         return CompletableFuture.completedFuture(null);
                     });
@@ -574,10 +576,9 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(1),
                         Duration.ofMillis(20),
-                        Duration.ofMillis(10),
-                        Duration.ofMillis(100))) {
+                        CLAIM_TIMEOUT)) {
             runtime.setOwnerLeaseRecoveryListener(
-                    admissionWasOpen -> {
+                    published -> {
                         republished.countDown();
                         return CompletableFuture.completedFuture(null);
                     });
@@ -602,8 +603,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(1),
-                        Duration.ofMillis(10),
-                        Duration.ofMillis(100))) {
+                        Duration.ofMillis(10))) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
 
             assertFalse(runtime.ownerLeaseHealthy());
@@ -653,7 +653,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             Duration.ofSeconds(15),
                             Duration.ofSeconds(5),
                             timeout,
-                            Duration.ofSeconds(1),
                             now::get,
                             java.util.concurrent.Executors.newSingleThreadScheduledExecutor())) {
                 var failure =
@@ -687,7 +686,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         renewTimeout,
-                        Duration.ZERO,
                         clock::get,
                         scheduler)) {
             var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
@@ -721,7 +719,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         Duration.ofMillis(100),
-                        Duration.ZERO,
                         clock::get,
                         scheduler)) {
             var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
@@ -760,7 +757,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 Duration.ofSeconds(15),
                                 Duration.ofSeconds(1),
                                 Duration.ofMillis(100),
-                                Duration.ZERO,
                                 clock::get,
                                 scheduler)) {
             long stopDeadline = runtime.monotonicNow.getAsLong() + TimeUnit.SECONDS.toNanos(10);
@@ -804,7 +800,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 Duration.ofSeconds(15),
                                 Duration.ofSeconds(1),
                                 Duration.ofMillis(100),
-                                Duration.ZERO,
                                 clock::get,
                                 scheduler)) {
             var runtime =
@@ -867,8 +862,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(1),
-                        Duration.ofSeconds(5),
-                        Duration.ofMillis(100))) {
+                        Duration.ofSeconds(5))) {
             CompletableFuture<Void> startup =
                     runtime.start(RoutingId.from("node-a")).toCompletableFuture();
             // A state lane turn publishes its completion on the common pool. Occupying that
@@ -924,7 +918,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         Duration.ofMillis(100),
-                        Duration.ZERO,
                         clock::get,
                         scheduler)) {
             var startup = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
@@ -958,8 +951,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             "owner-a",
                             Duration.ofSeconds(5),
                             Duration.ofSeconds(1),
-                            Duration.ofSeconds(1),
-                            Duration.ofMillis(100))) {
+                            Duration.ofSeconds(1))) {
                 var first = runtime.start(RoutingId.from("node-a")).toCompletableFuture();
                 assertTrue(first.cancel(true));
                 var oldStopping = runtime.stop().toCompletableFuture();
@@ -996,7 +988,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(1),
-                        Duration.ofMillis(100),
                         Duration.ofMillis(100))) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().get(1, TimeUnit.SECONDS);
             assertFalse(runtime.ownerLeaseHealthy());
@@ -1020,7 +1011,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(1),
-                        Duration.ofMillis(100),
                         Duration.ofMillis(100))) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().get(1, TimeUnit.SECONDS);
             assertFalse(runtime.ownerLeaseHealthy());
@@ -1047,7 +1037,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                             "owner-a",
                             Duration.ofSeconds(5),
                             Duration.ofSeconds(1),
-                            Duration.ofMillis(100),
                             Duration.ofMillis(100))) {
                 long deadline =
                         runtime.monotonicNow.getAsLong()
@@ -1087,8 +1076,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(1),
-                        Duration.ofSeconds(1),
-                        Duration.ofMillis(100))) {
+                        Duration.ofSeconds(1))) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().get(1, TimeUnit.SECONDS);
             var first = runtime.stop().toCompletableFuture();
             assertTrue(store.releaseCalled.await(1, TimeUnit.SECONDS));
@@ -1110,7 +1098,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(1),
-                        Duration.ofMillis(100),
                         Duration.ofMillis(100))) {
             long deadline =
                     runtime.monotonicNow.getAsLong()
@@ -1151,8 +1138,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(1),
-                        Duration.ofSeconds(1),
-                        Duration.ofMillis(100))) {
+                        Duration.ofSeconds(1))) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().get(1, TimeUnit.SECONDS);
             assertTrue(runtime.ownerLeaseHealthy());
             assertEquals(store.current, runtime.currentOwnerToken());
@@ -1168,14 +1154,16 @@ final class ZLinkLocationRuntimeRecoveryTest {
                 new ZLinkLocationRuntime(
                         store, "owner-a", Duration.ofSeconds(30), Duration.ofSeconds(5))) {
             runtime.setOwnerLeaseRecoveryListener(
-                    admissionWasOpen -> {
+                    published -> {
                         republishRequested.set(true);
                         return CompletableFuture.completedFuture(null);
                     });
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
 
             AtomicInteger disposed = new AtomicInteger();
-            var execution = runtime.execution(() -> false, disposed::incrementAndGet);
+            var execution =
+                    ZLinkLocationStoreOutageTest.objectExecution(
+                            runtime, () -> true, disposed::incrementAndGet);
             execution.ready().toCompletableFuture().join();
             store.onClaim = () -> assertEquals(1, disposed.get(), "terminal before new claim");
             assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
@@ -1225,7 +1213,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
 
                     @Override
                     public CompletionStage<Boolean> cleanupIsolation(
-                            String key, Duration minimumAge, ZLinkStoreCancellation cancellation) {
+                            String key, ZLinkStoreCancellation cancellation) {
                         cleanupCalls.incrementAndGet();
                         cancellationSignal.complete(cancellation);
                         return pendingCleanup;
@@ -1256,8 +1244,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                                 "owner-a",
                                 Duration.ofSeconds(30),
                                 Duration.ofSeconds(5),
-                                Duration.ofSeconds(2),
-                                Duration.ofSeconds(1));
+                                Duration.ofSeconds(2));
                 AutoCloseable releaseCleanup = () -> pendingCleanup.complete(false)) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
             assertTrue(
@@ -1302,7 +1289,6 @@ final class ZLinkLocationRuntimeRecoveryTest {
                     runtime.execution(
                             "actor\0isolated",
                             () -> false,
-                            ignored -> CompletableFuture.completedFuture(null),
                             () -> null,
                             disposed::incrementAndGet);
             freshIncarnation
@@ -1366,7 +1352,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
 
                     @Override
                     public CompletionStage<Boolean> cleanupIsolation(
-                            String key, Duration minimumAge, ZLinkStoreCancellation cancellation) {
+                            String key, ZLinkStoreCancellation cancellation) {
                         return CompletableFuture.completedFuture(false);
                     }
 
@@ -1383,14 +1369,13 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(30),
                         Duration.ofSeconds(5),
-                        Duration.ofHours(1),
-                        Duration.ofSeconds(1))) {
+                        Duration.ofHours(1))) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
             var previousRenewedAt = runtime.ownerLeaseRenewedAt();
             runtime.executionAsync(
                             () -> "actor\0isolated",
                             () -> false,
-                            ignored -> CompletableFuture.completedFuture(null),
+                            () -> false,
                             () -> null,
                             () -> {
                                 cleanupStarted.countDown();
@@ -1425,6 +1410,63 @@ final class ZLinkLocationRuntimeRecoveryTest {
             assertEquals(2, renewSubmissions.get());
             assertTrue(runtime.ownerLeaseRenewedAt().isAfter(previousRenewedAt));
         }
+    }
+
+    /** Location Store §1: an emptied Store is another Store, which no old OwnerId enters. */
+    @Test
+    void aStoreEmptiedBeforeTheStartupClaimIsJoinedWithANewOwnerIdByTheNextRenewal() {
+        var store = preparedStore();
+        store.beforeNextWrite = store::empty;
+        try (var runtime = runtimeOn(store)) {
+            runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
+            assertFalse(runtime.ownerLeaseHealthy());
+            assertEquals(List.of(), store.keys());
+            assertRejoinsWithANewOwnerId(runtime);
+        }
+    }
+
+    @Test
+    void aRunningHostJoinsTheStoreThatReplacedItsOwnWithANewOwnerId() {
+        var store = preparedStore();
+        try (var runtime = runtimeOn(store)) {
+            runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
+            assertTrue(runtime.ownerLeaseHealthy());
+            var discarded = new CompletableFuture<Void>();
+            ZLinkLocationStoreOutageTest.objectExecution(
+                            runtime, () -> true, () -> discarded.complete(null))
+                    .ready()
+                    .toCompletableFuture()
+                    .join();
+            store.empty();
+            assertRejoinsWithANewOwnerId(runtime);
+            assertTrue(discarded.isDone(), "no object of the previous Store runs on");
+        }
+    }
+
+    private static void assertRejoinsWithANewOwnerId(ZLinkLocationRuntime runtime) {
+        assertEquals("owner-a", runtime.ownerId());
+        assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join(), runtime::lastError);
+        assertNotEquals("owner-a", runtime.ownerId());
+        assertEquals(runtime.ownerId(), runtime.currentOwnerToken().ownerId());
+    }
+
+    /** A Store whose ID and format another host already wrote: the next batch is the claim. */
+    private static ZLinkReplaceableStore preparedStore() {
+        var store = new ZLinkReplaceableStore();
+        var other = new ZLinkProviderLocationRepository(store);
+        var id = other.readOrCreateStoreId(() -> false).toCompletableFuture().join();
+        assertEquals(
+                ZLinkStoreFormatResult.READY,
+                other.convertStoreFormat(id, () -> false).toCompletableFuture().join());
+        return store;
+    }
+
+    private static ZLinkLocationRuntime runtimeOn(ZLinkReplaceableStore store) {
+        return new ZLinkLocationRuntime(
+                new ZLinkProviderLocationRepository(store),
+                "owner-a",
+                Duration.ofSeconds(30),
+                Duration.ofSeconds(5));
     }
 
     private static final class StaleThenClaimStore extends ZLinkLocationStoreTestAdapter {
@@ -1478,8 +1520,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
                         "owner-a",
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(1),
-                        Duration.ofMillis(20),
-                        Duration.ofMillis(100))) {
+                        Duration.ofMillis(20))) {
             var failure =
                     assertThrows(
                             java.util.concurrent.CompletionException.class,
