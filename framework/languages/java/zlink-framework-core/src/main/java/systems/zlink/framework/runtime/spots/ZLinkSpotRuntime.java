@@ -3497,6 +3497,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             recordInstanceCount(activation, 1);
             signalCountChanged();
         }
+        // This host can lose the authority before the Spot is registered. Its cleanup then found
+        // nothing to remove, so it is done here. The cleanup marks the execution before it looks
+        // for the Spot, so it finds every Spot that is not marked yet.
+        var execution = activation.context.execution;
+        if (execution != null && execution.discarded()) discardInstanceSpotActivation(activation);
     }
 
     private void startInstanceIdleEviction(ZLinkInstanceSpotActivation activation) {

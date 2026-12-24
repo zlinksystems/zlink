@@ -828,7 +828,8 @@ struct overlap_batch_t
         std::vector<client_server::received_application_record_t> received;
         const auto deadline = std::chrono::steady_clock::now () + 5s;
         while (received.size () < count && std::chrono::steady_clock::now () < deadline) {
-            auto permit = jobs->try_reserve_supply ();
+            auto permit = jobs->try_reserve_supply (
+              zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
             assert (permit);
             (void) server->drain_monitor_events ();
             (void) server
@@ -1545,7 +1546,8 @@ void verify_empty_server_receive_turn_has_no_progress ()
     auto server = std::make_shared<client_server::raw_client_server_server_t> (
       options, std::make_shared<zlink::context_t> ());
     auto jobs = std::make_shared<application_job_queue_t> (application_job_queue_configuration_t{});
-    auto permit = jobs->try_reserve_supply ();
+    auto permit = jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     assert (permit);
     assert (
       !client_server::pump_server_transport (
@@ -1623,7 +1625,8 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     application_job_queue_configuration_t configuration;
     configuration.effective_max_queued_application_jobs = queue_capacity;
     auto jobs = std::make_shared<application_job_queue_t> (configuration);
-    auto first = jobs->try_reserve_supply ();
+    auto first = jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     assert (first);
     if (seal_after_receive) {
         // A received record is still a reservation; only mailbox admission makes it a queued
@@ -1638,7 +1641,8 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
         assert (result == client_server::client_server_pump_result_t::application);
         assert (received.size () == 1);
         assert (jobs->snapshot ().queued_application_jobs == 0);
-        assert (jobs->snapshot ().permits_in_use == 1);
+        assert (jobs->snapshot ().reserved_supply_permits == 0);
+        assert (jobs->snapshot ().permits_in_use == 0);
         server->mailbox ().close ();
         assert (server->enqueue_application_records (received).result ().value ()
                 == client_server::client_server_pump_result_t::backpressured);
@@ -1685,8 +1689,8 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
 
 void verify_server_receive_turn_reads_queued_records ()
 {
-    // The Application Job Queue supply stops the turn: 5 permits for 8 queued records.
-    assert (server_receive_turn_records (5, 64, 8) == 5);
+    // Pausable ClientServer Server continues receiving past M (gated by job memory, not count).
+    assert (server_receive_turn_records (5, 64, 8) == 8);
     // The receive batch budget stops the turn: 3 messages for 8 queued records.
     assert (server_receive_turn_records (64, 3, 8) == 3);
     // Neither stops it: the turn reads every queued record.

@@ -121,11 +121,14 @@ void check_liveness (std::string_view transport,
         require (!peer.closed && !peer.closing, "The session closed before the permit hold");
 
         const auto reservation_deadline = steady_clock::now () + 100ms;
-        while (!(held_permit = jobs.try_reserve_supply ())
+        while (!(held_permit =
+                   jobs.try_reserve_supply (rt::application_job_queue_t::source_kind_t::unpausable))
                && steady_clock::now () < reservation_deadline)
             client.advance ();
-        require (held_permit && jobs.snapshot ().permits_in_use == 1 && !jobs.try_reserve_supply (),
-                 "Test could not occupy the only application permit");
+        require (
+          held_permit && jobs.snapshot ().permits_in_use == 1
+            && !jobs.try_reserve_supply (rt::application_job_queue_t::source_kind_t::unpausable),
+          "Test could not occupy the only application permit");
     }
     const auto start = steady_clock::now ();
     auto server_pings_at_wait = peer.server_pings;

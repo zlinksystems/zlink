@@ -14,6 +14,7 @@
 #include <zlink/framework/contracts/dispatch/request_task.hpp>
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
+#include "runtime/backend/raw_route_port.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/locations/service_descriptor_registry.hpp"
 #include "runtime/fanout/raw_fanout_owner.hpp"
@@ -111,6 +112,277 @@ void verify_liveness_shared_record_contract ()
                 != expired.timed_out_nodes.end ());
     }
     assert (count == 9);
+}
+
+void verify_liveness_pause_suspends_deadline_and_keeps_probes ()
+{
+    const auto start = mesh::service_liveness_registry_t::clock_t::time_point{};
+
+    // (1) 10s quiet -> 20s pause (probes keep firing, disconnect is immediate,
+    // next_activity excludes deadlines) -> resume with no receive expires at +5s.
+    // A peer admitted while paused keeps its full 15s remaining on resume.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        const auto peer = bytes ("paused-peer");
+        const auto connection = bytes ("paused-conn");
+        const auto gone = bytes ("disconnect-while-paused");
+        const auto gone_conn = bytes ("disconnect-conn");
+        const auto late = bytes ("admitted-while-paused");
+        const auto late_conn = bytes ("late-conn");
+        owner.admit (peer, connection, start);
+        owner.admit (gone, gone_conn, start);
+        assert (owner.tick (start).probes.size () == 2);
+        assert (owner.tick (start + 5s).timed_out_nodes.empty ());
+        assert (owner.tick (start + 10s).timed_out_nodes.empty ());
+
+        (void) owner.begin_receive_turn (false, start + 10s);
+        assert (owner.next_activity () == start + 15s);
+        assert (owner.disconnect (gone, gone_conn));
+        assert (!owner.connection (gone));
+
+        owner.admit (late, late_conn, start + 15s);
+        for (const auto step : {15s, 20s, 25s, 30s}) {
+            const auto ticked = owner.tick (start + step);
+            assert (ticked.timed_out_nodes.empty ());
+            assert (ticked.probes.size () == 2);
+            // Even after peer's original deadline (start + 15s), next_activity
+            // must report the next probe instant, never a paused deadline.
+            assert (owner.next_activity () == start + step + 5s);
+        }
+
+        const auto resume_at = start + 30s;
+        assert (owner.begin_receive_turn (true, resume_at));
+        owner.receive_drained (resume_at);
+        assert (!owner.begin_receive_turn (true, resume_at));
+        assert (owner.tick (resume_at + 5s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 5s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{peer});
+        assert (owner.tick (resume_at + 15s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 15s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{late});
+    }
+
+    // (2) Cycling pause/resume every 3s still expires after 15s total active time.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        const auto peer = bytes ("cycling-peer");
+        owner.admit (peer, bytes ("cycling-conn"), start);
+        for (int i = 0; i < 4; ++i) {
+            const auto cycle_start = start + i * 6s;
+            assert (owner.tick (cycle_start + 3s).timed_out_nodes.empty ());
+            (void) owner.begin_receive_turn (false, cycle_start + 3s);
+            assert (owner.tick (cycle_start + 6s).timed_out_nodes.empty ());
+            (void) owner.begin_receive_turn (true, cycle_start + 6s);
+            owner.receive_drained (cycle_start + 6s);
+        }
+        const auto after_cycles = start + 24s; // 12s active, 12s paused -> 3s remaining.
+        assert (owner.tick (after_cycles + 3s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (after_cycles + 3s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{peer});
+    }
+
+    // (3) A reply during the pause leaves the peer paused with a full 15s
+    // remaining: no expiry while the pause lasts, and never more than 15s after it.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        const auto peer = bytes ("buffered-peer");
+        owner.admit (peer, bytes ("buffered-conn"), start);
+        (void) owner.begin_receive_turn (false, start + 14s);
+        assert (owner.tick (start + 20s).timed_out_nodes.empty ());
+        owner.connection (peer)->record_received (start + 21s);
+        assert (owner.tick (start + 60s).timed_out_nodes.empty ());
+        const auto resume_at = start + 61s;
+        (void) owner.begin_receive_turn (true, resume_at);
+        owner.receive_drained (resume_at);
+        assert (owner.connection (peer)->deadline.load () == resume_at + 15s);
+        assert (owner.tick (resume_at + 15s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 15s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{peer});
+    }
+
+    // (4) A peer admitted during the pause is paused from its admission, with no
+    // tick in between: all of its 15s remain when the pause ends.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        const auto peer = bytes ("untouched-peer");
+        (void) owner.begin_receive_turn (false, start);
+        owner.admit (peer, bytes ("untouched-conn"), start + 1s);
+        const auto resume_at = start + 31s;
+        (void) owner.begin_receive_turn (true, resume_at);
+        owner.receive_drained (resume_at);
+        assert (owner.tick (resume_at + 15s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 15s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{peer});
+    }
+}
+
+void verify_liveness_pause_ends_at_the_peers_own_first_read ()
+{
+    const auto start = mesh::service_liveness_registry_t::clock_t::time_point{};
+    const auto resume_at = start + 60s;
+    const auto busy = bytes ("busy-peer");
+    const auto quiet = bytes ("quiet-peer");
+    // Two peers with 1ms left each, blocked, then readable again but not read yet.
+    const auto resumed = [&] (mesh::service_liveness_registry_t &owner) {
+        owner.admit (busy, bytes ("busy-conn"), start);
+        owner.admit (quiet, bytes ("quiet-conn"), start);
+        (void) owner.tick (start);
+        (void) owner.begin_receive_turn (false, start + 15s - 1ms);
+        assert (owner.tick (resume_at).timed_out_nodes.empty ());
+        assert (owner.begin_receive_turn (true, resume_at));
+    };
+
+    // (1) Neither the return of supply, nor another peer's record, nor a turn
+    // that ended at its limit is this peer's turn.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        resumed (owner);
+        assert (owner.tick (resume_at + 5s).timed_out_nodes.empty ());
+        owner.received (*owner.connection (busy), resume_at + 5s);
+        assert (owner.tick (resume_at + 10s).timed_out_nodes.empty ());
+        assert (owner.begin_receive_turn (true, resume_at + 10s));
+        assert (owner.tick (resume_at + 15s).timed_out_nodes.empty ());
+        // The busy peer was read: its own 15s run.
+        assert (owner.tick (resume_at + 20s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{busy});
+        // The quiet peer's record arrives last and gives it a full timeout.
+        owner.received (*owner.connection (quiet), resume_at + 20s);
+        assert (owner.tick (resume_at + 35s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 35s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{quiet});
+    }
+
+    // (2) An empty socket, or a second record of one peer, proves that every
+    // peer had its turn. A silent peer then keeps only what it had left.
+    for (const bool drained : {true, false}) {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        resumed (owner);
+        owner.received (*owner.connection (busy), resume_at);
+        if (drained)
+            owner.receive_drained (resume_at);
+        else
+            owner.received (*owner.connection (busy), resume_at);
+        assert (!owner.begin_receive_turn (true, resume_at));
+        assert (owner.next_activity () == resume_at + 1ms);
+        assert (owner.tick (resume_at + 1ms - 1ns).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 1ms).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{quiet});
+    }
+
+    // (3) Supply that ends again before the first read keeps the first pause.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        resumed (owner);
+        (void) owner.begin_receive_turn (false, resume_at + 5s);
+        (void) owner.begin_receive_turn (true, resume_at + 10s);
+        owner.receive_drained (resume_at + 10s);
+        assert (owner.tick (resume_at + 10s + 1ms - 1ns).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 10s + 1ms).timed_out_nodes.size () == 2);
+    }
+}
+
+void verify_liveness_expired_deadline_does_not_pause ()
+{
+    zlink::framework::runtime::state_lane_t owner_lane;
+    mesh::service_liveness_registry_t owner (owner_lane);
+    const auto start = mesh::service_liveness_registry_t::clock_t::time_point{};
+    const auto expired = bytes ("expired-peer");
+    const auto alive = bytes ("alive-peer");
+    owner.admit (expired, bytes ("expired-conn"), start);
+    owner.admit (alive, bytes ("alive-conn"), start + 1ms);
+    // No tick ran since the deadline passed; the pause must not hide it.
+    (void) owner.begin_receive_turn (false, start + 15s);
+    assert (owner.tick (start + 15s).timed_out_nodes
+            == std::vector<std::vector<std::uint8_t>>{expired});
+    assert (owner.tick (start + 60s).timed_out_nodes.empty ());
+}
+
+namespace
+{
+// One ROUTER owner, one peer with a long backlog and one with 1ms left. Returns
+// whether the ROUTER handed out one record of each peer in its first two reads;
+// that needs both to have arrived.
+bool paused_short_peer_survives_backlog (std::chrono::milliseconds arrival)
+{
+    using clock_t = mesh::service_liveness_registry_t::clock_t;
+    using zlink::framework::detail::backend::route_connection_id;
+    auto context = std::make_shared<zlink::context_t> ();
+    mesh::raw_mesh_node_owner_t node (
+      zlink::framework::test::runtime_failure_options (
+        mesh::raw_mesh_node_options_t{descriptor ("liveness-paused-node")}),
+      context);
+    node.start ();
+    const auto busy = descriptor ("liveness-busy-peer");
+    const auto quiet = descriptor ("liveness-short-peer");
+    zlink::dealer_socket_t busy_socket (*context);
+    zlink::dealer_socket_t quiet_socket (*context);
+    busy_socket.set_routing_id (zlink::routing_id_t::from (busy.node_routing_id));
+    quiet_socket.set_routing_id (zlink::routing_id_t::from (quiet.node_routing_id));
+    busy_socket.connect (node.endpoint ());
+    quiet_socket.connect (node.endpoint ());
+    const auto routed = [&] (const auto &peer) {
+        return node.peer_route (peer.node_routing_id).first != 0;
+    };
+    const auto selected_by = clock_t::now () + 2s;
+    while ((!routed (busy) || !routed (quiet)) && clock_t::now () < selected_by)
+        (void) node.observe_routes ();
+    assert (routed (busy) && routed (quiet));
+    const auto start = clock_t::now ();
+    for (const auto *peer : {&busy, &quiet})
+        assert (node.admit_peer (
+                  *peer, route_connection_id (node.peer_route (peer->node_routing_id).first), start)
+                == mesh::peer_admission_result_t::admitted);
+    (void) await_task (node.tick_liveness (start));
+
+    // 1ms remains for both when supply ends; the records arrive during the pause.
+    (void) await_task (node.pump_one (start + 15s - 1ms, false));
+    const auto send = [] (zlink::dealer_socket_t &socket) {
+        const auto record = protocol::encode_control_record (
+          protocol::encode_liveness (protocol::service_command_t::kLivenessAck, 1));
+        socket.send ().message (zlink::message_t::from (record)).submit ();
+    };
+    for (int count = 0; count < 200; ++count)
+        send (busy_socket);
+    send (quiet_socket);
+    std::this_thread::sleep_for (arrival);
+
+    const auto resume_at = start + 60s;
+    assert (await_task (node.tick_liveness (resume_at)).timed_out_nodes.empty ());
+    const auto deadline = [&] (const auto &peer) {
+        return node.liveness ().connection (peer.node_routing_id)->deadline.load ();
+    };
+    const auto read = [&] (const auto &peer) { return deadline (peer) == resume_at + 15s; };
+    // The clock passes what the short peer had left after every single read.
+    (void) await_task (node.pump_one (resume_at, true));
+    assert (await_task (node.tick_liveness (resume_at + 2ms)).timed_out_nodes.empty ());
+    const bool first = read (busy) != read (quiet);
+    (void) await_task (node.pump_one (resume_at, true));
+    const bool both = first && read (busy) && read (quiet);
+    if (both) {
+        for (int count = 0; count < 100; ++count)
+            (void) await_task (node.pump_one (resume_at, true));
+        assert (await_task (node.tick_liveness (resume_at + 15s - 1ms)).timed_out_nodes.empty ());
+    }
+    node.close ();
+    return both;
+}
+}
+
+void verify_liveness_backlog_does_not_expire_a_paused_peer ()
+{
+    // Only the arrival over TCP is outside the test's control.
+    for (const auto arrival : {50ms, 200ms, 800ms, 3000ms}) {
+        if (paused_short_peer_survives_backlog (arrival))
+            return;
+    }
+    assert (!"the ROUTER never served both peers in turn");
 }
 
 void verify_liveness_reuses_probe_and_fences_reconnect ()

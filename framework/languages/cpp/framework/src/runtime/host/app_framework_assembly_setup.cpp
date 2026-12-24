@@ -64,8 +64,18 @@ void app_state_t::framework_assembly_t::configure_job_queue_and_host_capacity (
 {
     auto &options = _options;
     const auto &_state = _app_state;
+    auto configured_job_queue = job_queue_configuration;
+    const auto configured_memory_limit = options.core_hwm_memory_limit_bytes ();
+    const auto resolved_memory_limit =
+      configured_memory_limit != 0
+        ? configured_memory_limit
+        : detail::zlink_builder_access_t::shared_core_context (_state->zlink)
+            ->core_hwm_budget_snapshot ()
+            .resolved_memory_limit_bytes ();
+    configured_job_queue.memory_limit_bytes =
+      runtime::calculate_application_job_memory_limit_bytes (resolved_memory_limit);
     _state->application_job_queue = std::make_shared<runtime::application_job_queue_t> (
-      job_queue_configuration,
+      configured_job_queue,
       [monitoring] {
           detail::monitoring_runtime_t (monitoring).publish_application_job_queue_failure ();
       },
