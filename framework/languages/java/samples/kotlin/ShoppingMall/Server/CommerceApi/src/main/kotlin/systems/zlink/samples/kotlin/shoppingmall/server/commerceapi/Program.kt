@@ -160,11 +160,13 @@ private val httpRequests = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 /** Frees the HTTP server's only thread, so an order that waits doesn't hold up the others. */
 private fun HttpExchange.runSafely(json: ObjectMapper, action: suspend () -> Any) {
     httpRequests.launch {
-        try {
-            writeJson(json, 200, action())
-        } catch (error: Throwable) {
-            writeJson(json, 500, mapOf("error" to (error.message ?: error.javaClass.simpleName)))
-        }
+        val (status, body) =
+            try {
+                200 to action()
+            } catch (error: Throwable) {
+                500 to mapOf("error" to (error.message ?: error.javaClass.simpleName))
+            }
+        writeJson(json, status, body)
     }
 }
 
