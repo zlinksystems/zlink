@@ -160,6 +160,26 @@ void service_liveness_registry_t::set_admission_pending_owned (bool pending)
     publish_next_due_owned ();
 }
 
+void service_liveness_registry_t::set_receive_paused (bool paused, clock_t::time_point now)
+{
+    _lane.run ([this, paused, now] { set_receive_paused_owned (paused, now); }).get ();
+}
+
+void service_liveness_registry_t::set_receive_paused_owned (bool paused, clock_t::time_point now)
+{
+    if (paused == _receive_paused_at.has_value ())
+        return;
+    if (paused) {
+        _receive_paused_at = now;
+    } else {
+        const auto paused_at = *_receive_paused_at;
+        _receive_paused_at.reset ();
+        for (const auto &[_, peer] : _peers)
+            peer->shift_deadline (paused_at, now);
+    }
+    publish_next_due_owned ();
+}
+
 bool service_liveness_registry_t::due (clock_t::time_point now) const noexcept
 {
     const auto next = _next_due.load (std::memory_order_acquire);
@@ -174,7 +194,9 @@ void service_liveness_registry_t::publish_next_due_owned () const
     auto next = admission_due;
     for (const auto &[_, peer] : _peers) {
         const auto candidate =
-          std::min (peer->deadline.load (std::memory_order_relaxed), peer->next_probe);
+          _receive_paused_at
+            ? peer->next_probe
+            : std::min (peer->deadline.load (std::memory_order_relaxed), peer->next_probe);
         next = std::min (next, candidate.time_since_epoch ().count ());
     }
     _next_due.store (next, std::memory_order_release);
@@ -194,7 +216,8 @@ service_liveness_tick_t service_liveness_registry_t::tick_owned (clock_t::time_p
 
     service_liveness_tick_t result;
     for (auto entry = _peers.begin (); entry != _peers.end ();) {
-        if (entry->second->deadline.load (std::memory_order_relaxed) <= now) {
+        if (!_receive_paused_at
+            && entry->second->deadline.load (std::memory_order_relaxed) <= now) {
             result.timed_out_nodes.push_back (entry->first);
             entry = _peers.erase (entry);
             continue;

@@ -2481,7 +2481,7 @@ void public_host_runtime_t::admit_local_application (
                                                  "application operation ended before admission"));
                   return;
               }
-              dispatch.application_permit.mark_queued ();
+              dispatch.application_permit.mark_queued (0);
               mesh::service_mailbox_application_t original;
               original.emplace (std::move (application));
               host->publish_local_application (std::move (original));
@@ -2500,7 +2500,7 @@ void public_host_runtime_t::admit_local_application (
                     framework_error_kind_t::unavailable, "application admission lane closed"));
           }
       },
-      application_job_queue_t::origin_t::local);
+      application_job_queue_t::origin_t::local, application_job_queue_t::source_kind_t::pausable);
     *pending = std::move (registration.waiter);
     _options.mesh.application_jobs->deliver_immediate (registration, *pending);
 }

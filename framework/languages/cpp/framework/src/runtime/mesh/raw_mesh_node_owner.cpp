@@ -2770,8 +2770,11 @@ raw_mesh_node_owner_t::enqueue_received (service_mailbox_record_t record,
     catch (const protocol::service_wire_error_t &) {
         // Body parsing and rejection belong to the mailbox consumer.
     }
-    if (_mailbox.try_enqueue (std::move (record), admitted))
+    if (_mailbox.try_enqueue (std::move (record), admitted)) {
+        if (_options.application_jobs)
+            _options.application_jobs->publish_pressure ();
         return accepted_result;
+    }
     return raw_mesh_pump_result_t::backpressured;
 }
 
@@ -2780,7 +2783,7 @@ raw_mesh_node_owner_t::pump_one (service_liveness_registry_t::clock_t::time_poin
                                  bool accept_application_receive)
 {
     _last_pump_bytes.store (0, std::memory_order_relaxed);
-    const auto readiness = begin_receive_turn ();
+    const auto readiness = begin_receive_turn ({}, accept_application_receive);
     if (!readiness)
         co_return raw_mesh_pump_result_t::protocol_error;
     // The ROUTER carries every ordinary record, including control and
@@ -2805,16 +2808,18 @@ std::shared_ptr<detail::backend::raw_route_port_t> raw_mesh_node_owner_t::lease_
 }
 
 raw_mesh_node_owner_t::receive_turn_t
-raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_t> waited)
+raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_t> waited,
+                                           bool accept_application_receive)
 {
     auto port = lease_receive_port ();
     if (!port)
         return {std::move (port), zlink::poll_event_flag_t::none};
     zlink::poll_event_flag_t readiness = zlink::poll_event_flag_t::none;
     try {
-        readiness = waited ? *waited
-                           : port->poll (std::chrono::milliseconds::zero ())
-                               .value_or (zlink::poll_event_flag_t::none);
+        readiness = waited
+                      ? *waited
+                      : port->poll (std::chrono::milliseconds::zero (), accept_application_receive)
+                          .value_or (zlink::poll_event_flag_t::none);
     }
     catch (...) {
         return {std::move (port), std::nullopt};
@@ -3051,6 +3056,16 @@ raw_mesh_node_owner_t::wait_for_activity_impl (std::chrono::milliseconds timeout
 
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     try {
+        const bool paused = !accept_application_receive;
+        if (_receive_paused.exchange (paused, std::memory_order_acq_rel) != paused) {
+            try {
+                _liveness.set_receive_paused (paused, service_liveness_registry_t::clock_t::now ());
+            }
+            catch (...) {
+                _receive_paused.store (!paused, std::memory_order_release);
+                throw;
+            }
+        }
         auto next_activity = _liveness.next_activity ();
         if (next_activity) {
             const auto now = foundation::operation_registry_t::clock_t::now ();

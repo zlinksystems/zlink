@@ -11,9 +11,12 @@
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/utils/available_processor_count.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/fanout/fanout_location_runtime.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/fanout/raw_fanout_owner.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "../support/fanout_location_runtime_test_access.hpp"
 
 #include <gtest/gtest.h>
 
@@ -913,4 +916,189 @@ TEST (CppFrameworkFanoutSubscription, ManualSubscriberReportsResumedHandlerFailu
 TEST (CppFrameworkFanoutSubscription, ManualSubscriberDrainsSuspendedHandlerScopes)
 {
     verify_manual_subscriber_suspend (false, true);
+}
+
+TEST (CppFrameworkFanoutSubscription, PumpTicksSilentPublisherAndReconnectsAtDeadline)
+{
+    namespace fw = zlink::framework;
+    namespace rt = fw::runtime;
+    auto builder = fw::test::runtime_failure_builder ();
+    fw::service_collection_t services;
+    auto provider = services.build_provider ();
+    fw::serializer_registry_t serializers;
+    fw::handler_registry_t handlers;
+    rt::in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    rt::location_runtime_t locations (store);
+    fw::channel_snapshot_t channel;
+    channel.name = "silent-pub";
+    channel.subscriber.enabled = true;
+    channel.subscriber.discovery = true;
+    channel.subscriber.subscription_topics = configured_subscription_topics ({"order"});
+    auto executor = std::make_shared<rt::offload_executor_t> ();
+    auto jobs =
+      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
+    fanout::fanout_location_runtime_t runtime (
+      builder.message_bus (), {channel}, locations, store, store, provider, serializers, handlers,
+      [] { return fw::framework_runtime_state_t::serving; }, executor, {}, {}, jobs);
+
+    fanout::raw_fanout_publisher_t publisher ("tcp://127.0.0.1:0", {}, false, std::nullopt,
+                                              std::make_shared<rt::runtime_failure_collector_t> ());
+    publisher.start ();
+    const auto publisher_id = bytes ("silent-publisher");
+
+    fanout::fanout_location_runtime_test_access_t::start_subscriber (runtime, channel);
+    auto subscriber =
+      fanout::fanout_location_runtime_test_access_t::subscriber (runtime, channel.name);
+    subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+      publisher_id, 1, publisher.endpoint (), mesh::service_node_state_t::serving}});
+
+    const auto receive_now = std::chrono::steady_clock::now ();
+    wait_for_beacon (publisher, *subscriber, publisher_id, receive_now);
+    publisher.close ();
+
+    // No POLLIN arrives after the publisher disappears, yet pump() must still
+    // run subscriber->tick(now) so the dead connection is closed and reopened.
+    fanout::fanout_location_runtime_test_access_t::pump_at (
+      runtime, receive_now + fanout::fanout_receive_deadline - 1ms);
+    EXPECT_TRUE (subscriber->ready (publisher_id));
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+
+    fanout::fanout_location_runtime_test_access_t::pump_at (
+      runtime, receive_now + fanout::fanout_receive_deadline);
+    EXPECT_FALSE (subscriber->ready (publisher_id));
+    const auto snapshots = subscriber->connection_snapshots ();
+    ASSERT_EQ (1u, snapshots.size ());
+    EXPECT_EQ (fanout::raw_fanout_connection_state_t::reconnecting, snapshots.front ().state);
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+    executor->drain ();
+}
+
+TEST (CppFrameworkFanoutSubscription, PausedSubscriberFreezesDeadlineAndResumesRemainingTime)
+{
+    namespace fw = zlink::framework;
+    namespace rt = fw::runtime;
+    auto builder = fw::test::runtime_failure_builder ();
+    fw::service_collection_t services;
+    auto provider = services.build_provider ();
+    fw::serializer_registry_t serializers;
+    fw::handler_registry_t handlers;
+    rt::in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    rt::location_runtime_t locations (store);
+    fw::channel_snapshot_t channel;
+    channel.name = "paused-pub";
+    channel.subscriber.enabled = true;
+    channel.subscriber.discovery = true;
+    channel.subscriber.subscription_topics = configured_subscription_topics ({"order"});
+    auto executor = std::make_shared<rt::offload_executor_t> ();
+    auto jobs =
+      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
+    fanout::fanout_location_runtime_t runtime (
+      builder.message_bus (), {channel}, locations, store, store, provider, serializers, handlers,
+      [] { return fw::framework_runtime_state_t::serving; }, executor, {}, {}, jobs);
+
+    fanout::fanout_location_runtime_test_access_t::start_subscriber (runtime, channel);
+    auto subscriber =
+      fanout::fanout_location_runtime_test_access_t::subscriber (runtime, channel.name);
+
+    // (1) 10s quiet -> 20s pause -> resume with nothing received -> expires at +5s.
+    {
+        fanout::raw_fanout_publisher_t publisher (
+          "tcp://127.0.0.1:0", {}, false, std::nullopt,
+          std::make_shared<rt::runtime_failure_collector_t> ());
+        publisher.start ();
+        const auto publisher_id = bytes ("paused-pub-1");
+        subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+          publisher_id, 1, publisher.endpoint (), mesh::service_node_state_t::serving}});
+        const auto t0 = std::chrono::steady_clock::now ();
+        wait_for_beacon (publisher, *subscriber, publisher_id, t0);
+        publisher.close ();
+
+        const auto pause_at = t0 + 10s;
+        subscriber->set_pollin_enabled (false, pause_at);
+        EXPECT_TRUE (subscriber->tick (pause_at + 20s).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+
+        const auto resume_at = pause_at + 20s;
+        subscriber->set_pollin_enabled (true, resume_at);
+        EXPECT_TRUE (subscriber->tick (resume_at + 5s - 1ms).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+        EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{publisher_id},
+                   subscriber->tick (resume_at + 5s));
+        EXPECT_FALSE (subscriber->ready (publisher_id));
+    }
+
+    // (2) Cycling pause/resume every 3s still expires after 15s total active time.
+    {
+        fanout::raw_fanout_publisher_t publisher (
+          "tcp://127.0.0.1:0", {}, false, std::nullopt,
+          std::make_shared<rt::runtime_failure_collector_t> ());
+        publisher.start ();
+        const auto publisher_id = bytes ("paused-pub-2");
+        subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+          publisher_id, 2, publisher.endpoint (), mesh::service_node_state_t::serving}});
+        const auto t0 = std::chrono::steady_clock::now ();
+        wait_for_beacon (publisher, *subscriber, publisher_id, t0);
+        publisher.close ();
+
+        for (int i = 0; i < 4; ++i) {
+            const auto cycle_start = t0 + i * 6s;
+            EXPECT_TRUE (subscriber->tick (cycle_start + 3s).empty ());
+            subscriber->set_pollin_enabled (false, cycle_start + 3s);
+            EXPECT_TRUE (subscriber->tick (cycle_start + 6s).empty ());
+            subscriber->set_pollin_enabled (true, cycle_start + 6s);
+            EXPECT_TRUE (subscriber->ready (publisher_id));
+        }
+        const auto after_cycles = t0 + 24s; // 12s active, 12s paused -> 3s remaining.
+        EXPECT_TRUE (subscriber->tick (after_cycles + 3s - 1ms).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+        EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{publisher_id},
+                   subscriber->tick (after_cycles + 3s));
+        EXPECT_FALSE (subscriber->ready (publisher_id));
+    }
+
+    // (3) Paused 20s at cap -> resume receives buffered message and resets to 15s.
+    {
+        fanout::raw_fanout_publisher_t publisher (
+          "tcp://127.0.0.1:0", {}, false, std::nullopt,
+          std::make_shared<rt::runtime_failure_collector_t> ());
+        publisher.start ();
+        const auto publisher_id = bytes ("paused-pub-3");
+        subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+          publisher_id, 3, publisher.endpoint (), mesh::service_node_state_t::serving}});
+        const auto t0 = std::chrono::steady_clock::now ();
+        wait_for_beacon (publisher, *subscriber, publisher_id, t0);
+
+        subscriber->set_pollin_enabled (false, t0);
+        publisher
+          .publish (channel.name, "order",
+                    protocol::application_payload_t{"Order", "text/plain", bytes ("ok")})
+          .result ()
+          .value ();
+        EXPECT_TRUE (subscriber->tick (t0 + 20s).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+
+        const auto resume_at = t0 + 20s;
+        subscriber->set_pollin_enabled (true, resume_at);
+        bool received_application = false;
+        const auto wait_deadline = std::chrono::steady_clock::now () + 2s;
+        while (!received_application && std::chrono::steady_clock::now () < wait_deadline) {
+            auto [status, message] = subscriber->try_receive (resume_at);
+            if (status == fanout::fanout_receive_status_t::application && message) {
+                EXPECT_EQ (bytes ("ok"), message->payload.payload_bytes ());
+                received_application = true;
+                break;
+            }
+            std::this_thread::sleep_for (1ms);
+        }
+        EXPECT_TRUE (received_application);
+        publisher.close ();
+        EXPECT_TRUE (subscriber->tick (resume_at + fanout::fanout_receive_deadline - 1ms).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+        EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{publisher_id},
+                   subscriber->tick (resume_at + fanout::fanout_receive_deadline));
+        EXPECT_FALSE (subscriber->ready (publisher_id));
+    }
+    executor->drain ();
 }

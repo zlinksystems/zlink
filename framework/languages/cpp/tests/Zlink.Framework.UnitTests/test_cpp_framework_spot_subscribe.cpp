@@ -199,7 +199,8 @@ TEST_F (SpotSubscribe, ContextFrameKeepsNamedChannelThroughLocalDelivery)
                                                    logging.create_logger ("spot-subscribe"));
     auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
       fw::runtime::application_job_queue_configuration_t{});
-    auto held_supply = jobs->try_reserve_supply ();
+    auto held_supply =
+      jobs->try_reserve_supply (fw::runtime::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held_supply);
     mesh::service_node_descriptor_t descriptor;
     descriptor.mesh_name = "mesh";

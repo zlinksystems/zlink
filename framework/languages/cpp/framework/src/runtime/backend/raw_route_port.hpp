@@ -259,6 +259,7 @@ class raw_route_port_t
              std::shared_ptr<task_completion_source_t<void>> admitted = {});
     std::optional<zlink::poll_event_flag_t> poll (std::chrono::milliseconds timeout,
                                                   bool accept_application_receive = true);
+    void set_pollin_enabled (bool enabled) noexcept;
     void signal_activity () noexcept;
     bool receive_if_ready (zlink::received_t &record, zlink::poll_event_flag_t revents);
     std::optional<raw_received_t> receive_if_ready (zlink::poll_event_flag_t revents);
@@ -289,6 +290,7 @@ class raw_route_port_t
                        runtime::mesh::service_liveness_registry_t::connection_t admission,
                        std::shared_ptr<task_completion_source_t<void>> admitted);
 
+    void apply_interest_locked (bool accept_application_receive);
     std::function<runtime::mesh::service_liveness_registry_t::connection_t (
       std::span<const std::uint8_t>)>
       _request_receive_source;
@@ -301,6 +303,7 @@ class raw_route_port_t
     std::mutex _poller_mutex;
     std::shared_ptr<std::mutex> _socket_mutex;
     zlink::poll_event_flag_t _receive_events;
+    bool _pollin_enabled = true;
     runtime::eventing::runtime_wake_timer_t _wake_timer;
 };
 

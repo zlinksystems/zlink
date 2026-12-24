@@ -3,6 +3,7 @@
 
 #include "runtime/execution/state_lane.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <atomic>
 #include <memory>
@@ -60,6 +61,7 @@ class service_liveness_registry_t
             connection_id (std::move (identity)),
             deadline (now + timeout),
             next_probe (now),
+            _admitted_at (now),
             _timeout (timeout)
         {
         }
@@ -74,12 +76,32 @@ class service_liveness_registry_t
             }
         }
 
+        // Shift deadline forward by the paused duration while preserving the
+        // monotonic max rule against concurrent record_received() calls and
+        // avoiding over-crediting peers admitted after paused_at.
+        void shift_deadline (clock_t::time_point paused_at, clock_t::time_point resumed_at) noexcept
+        {
+            const auto effective_pause = std::max (paused_at, _admitted_at);
+            if (resumed_at <= effective_pause)
+                return;
+            const auto shift = resumed_at - effective_pause;
+            const auto max_deadline = resumed_at + _timeout;
+            auto previous = deadline.load (std::memory_order_relaxed);
+            while (previous < max_deadline) {
+                const auto candidate =
+                  shift >= max_deadline - previous ? max_deadline : previous + shift;
+                if (deadline.compare_exchange_weak (previous, candidate, std::memory_order_relaxed))
+                    return;
+            }
+        }
+
         std::vector<std::uint8_t> connection_id;
         std::atomic<clock_t::time_point> deadline;
         clock_t::time_point next_probe;
         std::optional<std::uint64_t> outstanding_probe;
 
       private:
+        const clock_t::time_point _admitted_at;
         const std::chrono::milliseconds _timeout;
     };
     using connection_t = std::shared_ptr<peer_t>;
@@ -105,6 +127,12 @@ class service_liveness_registry_t
     // Publish whether admission work needs a retry at the probe interval.
     // The registry lane serializes this write with deadline publication.
     void set_admission_pending (bool pending);
+    // Pause or resume peer receive deadlines across the shared socket.
+    // While paused, tick() keeps emitting probes without expiring peers, and
+    // next_activity() excludes deadlines. On resume, every peer's deadline
+    // advances by the paused duration (counting only from admission for peers
+    // admitted while paused).
+    void set_receive_paused (bool paused, clock_t::time_point now);
     service_liveness_tick_t tick (clock_t::time_point now);
     std::optional<clock_t::time_point> next_activity () const;
     std::size_t size () const;
@@ -117,6 +145,7 @@ class service_liveness_registry_t
     friend class raw_mesh_node_owner_t;
     friend class service_topology_registry_t;
     void set_admission_pending_owned (bool pending);
+    void set_receive_paused_owned (bool paused, clock_t::time_point now);
     connection_t admit_owned (std::vector<std::uint8_t> node_routing_id,
                               std::vector<std::uint8_t> connection_id,
                               clock_t::time_point now);
@@ -152,6 +181,9 @@ class service_liveness_registry_t
     static constexpr clock_t::rep unknown_due = std::numeric_limits<clock_t::rep>::min ();
     // The start of the current admission retry interval; absent after ADMIT.
     std::optional<clock_t::time_point> _admission_activity;
+    // Empty while receiving; stores the pause timestamp while paused so resume
+    // can advance each peer's deadline by the paused duration.
+    std::optional<clock_t::time_point> _receive_paused_at;
     static constexpr clock_t::rep never_due = std::numeric_limits<clock_t::rep>::max ();
     mutable std::atomic<clock_t::rep> _next_due{unknown_due};
     void publish_next_due_owned () const;

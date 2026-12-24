@@ -113,6 +113,92 @@ void verify_liveness_shared_record_contract ()
     assert (count == 9);
 }
 
+void verify_liveness_pause_suspends_deadline_and_keeps_probes ()
+{
+    const auto start = mesh::service_liveness_registry_t::clock_t::time_point{};
+
+    // (1) 10s quiet -> 20s pause (probes keep firing, disconnect is immediate,
+    // next_activity excludes deadlines) -> resume with no receive expires at +5s.
+    // A peer admitted while paused keeps its full 15s remaining on resume.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        const auto peer = bytes ("paused-peer");
+        const auto connection = bytes ("paused-conn");
+        const auto gone = bytes ("disconnect-while-paused");
+        const auto gone_conn = bytes ("disconnect-conn");
+        const auto late = bytes ("admitted-while-paused");
+        const auto late_conn = bytes ("late-conn");
+        owner.admit (peer, connection, start);
+        owner.admit (gone, gone_conn, start);
+        assert (owner.tick (start).probes.size () == 2);
+        assert (owner.tick (start + 5s).timed_out_nodes.empty ());
+        assert (owner.tick (start + 10s).timed_out_nodes.empty ());
+
+        owner.set_receive_paused (true, start + 10s);
+        assert (owner.next_activity () == start + 15s);
+        assert (owner.disconnect (gone, gone_conn));
+        assert (!owner.connection (gone));
+
+        owner.admit (late, late_conn, start + 15s);
+        for (const auto step : {15s, 20s, 25s, 30s}) {
+            const auto ticked = owner.tick (start + step);
+            assert (ticked.timed_out_nodes.empty ());
+            assert (ticked.probes.size () == 2);
+            // Even after peer's original deadline (start + 15s), next_activity
+            // must report the next probe instant, never a paused deadline.
+            assert (owner.next_activity () == start + step + 5s);
+        }
+
+        const auto resume_at = start + 30s;
+        owner.set_receive_paused (false, resume_at);
+        assert (owner.tick (resume_at + 5s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 5s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{peer});
+        assert (owner.tick (resume_at + 15s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 15s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{late});
+    }
+
+    // (2) Cycling pause/resume every 3s still expires after 15s total active time.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        const auto peer = bytes ("cycling-peer");
+        owner.admit (peer, bytes ("cycling-conn"), start);
+        for (int i = 0; i < 4; ++i) {
+            const auto cycle_start = start + i * 6s;
+            assert (owner.tick (cycle_start + 3s).timed_out_nodes.empty ());
+            owner.set_receive_paused (true, cycle_start + 3s);
+            assert (owner.tick (cycle_start + 6s).timed_out_nodes.empty ());
+            owner.set_receive_paused (false, cycle_start + 6s);
+        }
+        const auto after_cycles = start + 24s; // 12s active, 12s paused -> 3s remaining.
+        assert (owner.tick (after_cycles + 3s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (after_cycles + 3s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{peer});
+    }
+
+    // (3) Paused 20s -> resume + receive before tick resets deadline to 15s,
+    // and shift_deadline never pushes a deadline past resumed_at + timeout.
+    {
+        zlink::framework::runtime::state_lane_t owner_lane;
+        mesh::service_liveness_registry_t owner (owner_lane);
+        const auto peer = bytes ("buffered-peer");
+        owner.admit (peer, bytes ("buffered-conn"), start);
+        owner.set_receive_paused (true, start);
+        assert (owner.tick (start + 20s).timed_out_nodes.empty ());
+        owner.connection (peer)->record_received (start + 18s);
+        const auto resume_at = start + 20s;
+        owner.set_receive_paused (false, resume_at);
+        assert (owner.connection (peer)->deadline.load () == resume_at + 15s);
+        owner.connection (peer)->record_received (resume_at);
+        assert (owner.tick (resume_at + 15s - 1ms).timed_out_nodes.empty ());
+        assert (owner.tick (resume_at + 15s).timed_out_nodes
+                == std::vector<std::vector<std::uint8_t>>{peer});
+    }
+}
+
 void verify_liveness_reuses_probe_and_fences_reconnect ()
 {
     {

@@ -658,7 +658,8 @@ void verify_local_application_enqueue_wakes_dispatch_wait ()
     auto publisher = fenced->entry_spot ();
     auto original = fenced->get_or_create_spot ("recreated-subscriber");
     original.set_subscription ("local", "wake");
-    auto held = application_jobs->try_reserve_supply ();
+    auto held = application_jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     assert (held);
     auto pending =
       publisher.publish ("local", "wake", {zlink::message_t::from (std::string ("payload"))});
@@ -690,12 +691,13 @@ void verify_local_application_enqueue_wakes_dispatch_wait ()
     assert ((delivered == std::vector<std::string>{"recreated-subscriber"}));
 
     assert (replacement.close ());
-    held = application_jobs->try_reserve_supply ();
+    held = application_jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     assert (held);
     await_task (
       publisher.publish ("local", "wake", {zlink::message_t::from (std::string ("payload"))}));
     const auto closed_target_capacity = application_jobs->snapshot ();
-    assert (closed_target_capacity.reserved_supply_permits == 1);
+    assert (closed_target_capacity.reserved_supply_permits == 0);
     assert (closed_target_capacity.queued_application_jobs == 0);
     assert (closed_target_capacity.capacity_waiters == 0);
     held.reset ();

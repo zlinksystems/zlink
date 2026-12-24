@@ -48,6 +48,7 @@ void verify_application_owner_drain_transitions ();
 void verify_independent_mailbox_domains_and_claim_fence ();
 void verify_completion_receipt_without_application_receive ();
 void verify_liveness_shared_record_contract ();
+void verify_liveness_pause_suspends_deadline_and_keeps_probes ();
 void verify_liveness_reuses_probe_and_fences_reconnect ();
 void verify_liveness_physical_close (bool receive, bool replacement);
 void verify_liveness_without_selected_route ();

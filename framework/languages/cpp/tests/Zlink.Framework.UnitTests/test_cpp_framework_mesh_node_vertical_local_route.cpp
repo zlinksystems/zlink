@@ -196,15 +196,16 @@ void verify_local_node_submit_bridge ()
           [released_capacity] (std::optional<permit_t> permit) {
               released_capacity->set_value (std::move (permit));
           },
-          zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+          zlink::framework::runtime::application_job_queue_t::origin_t::remote,
+          zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
         assert (available.wait_for (1s) == std::future_status::ready);
         auto permit = available.get ();
         assert (permit);
         const auto capacity_while_handlers_are_pending = application_jobs->snapshot ();
         assert (capacity_while_handlers_are_pending.effective_max_queued_application_jobs == 1);
-        assert (capacity_while_handlers_are_pending.reserved_supply_permits == 1);
+        assert (capacity_while_handlers_are_pending.reserved_supply_permits == 0);
         assert (capacity_while_handlers_are_pending.queued_application_jobs == 0);
-        assert (capacity_while_handlers_are_pending.permits_in_use == 1);
+        assert (capacity_while_handlers_are_pending.permits_in_use == 0);
     };
     verify_released_capacity ();
 

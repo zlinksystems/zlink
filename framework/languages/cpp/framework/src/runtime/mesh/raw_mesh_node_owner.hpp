@@ -521,7 +521,8 @@ class raw_mesh_node_owner_t
         explicit operator bool () const noexcept { return readiness.has_value (); }
         zlink::poll_event_flag_t operator* () const noexcept { return *readiness; }
     };
-    receive_turn_t begin_receive_turn (std::optional<zlink::poll_event_flag_t> readiness = {});
+    receive_turn_t begin_receive_turn (std::optional<zlink::poll_event_flag_t> readiness = {},
+                                       bool accept_application_receive = true);
     raw_mesh_pump_result_t receive_next (const receive_turn_t &turn,
                                          service_liveness_registry_t::clock_t::time_point now);
     /* Wait for ROUTER input or an already admitted mailbox/control record.
@@ -762,6 +763,7 @@ class raw_mesh_node_owner_t
     std::unique_ptr<zlink::poller_t> _ingress_poller;
     std::shared_ptr<detail::backend::raw_route_port_t> _port;
     std::atomic<std::uint64_t> _activity_sequence{0};
+    std::atomic_bool _receive_paused{false};
     service_liveness_registry_t _liveness;
     service_topology_registry_t _topology;
     service_mailbox_t _mailbox;

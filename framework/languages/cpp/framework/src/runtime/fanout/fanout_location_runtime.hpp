@@ -105,8 +105,9 @@ class fanout_location_runtime_t final : public fanout_runtime_t
     bool is_observable_channel (std::string_view channel_name) const noexcept;
     static bool snapshot_equivalent (const fanout_channel_snapshot_t &left,
                                      const fanout_channel_snapshot_t &right) noexcept;
-    void pump ();
-    void wait_for_activity (std::chrono::milliseconds timeout) noexcept;
+    void pump (bool had_pollin = false,
+               std::optional<std::chrono::steady_clock::time_point> now_override = std::nullopt);
+    bool wait_for_activity (std::chrono::milliseconds timeout) noexcept;
     void stop_publishers (std::chrono::steady_clock::time_point deadline);
     void stop_subscribers ();
     task_t<void> publish (const std::string &channel_name,
@@ -154,6 +155,7 @@ class fanout_location_runtime_t final : public fanout_runtime_t
     mutable std::map<std::string, fanout_channel_snapshot_t> _last_snapshots;
     mutable std::map<std::string, std::vector<std::weak_ptr<observer_t>>> _observers;
     std::size_t _subscriber_pump_cursor = 0;
+    bool _subscriber_pollin_enabled = true;
     std::stop_source _stop;
     std::thread _thread;
 };

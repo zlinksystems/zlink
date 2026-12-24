@@ -313,7 +313,8 @@ TEST (ManualIngressWait, ManagementWakeDoesNotReserveApplicationSupply)
     fw::runtime::application_job_queue_configuration_t configuration;
     configuration.effective_max_queued_application_jobs = 1;
     auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (configuration);
-    auto held = jobs->try_reserve_supply ();
+    auto held =
+      jobs->try_reserve_supply (fw::runtime::application_job_queue_t::source_kind_t::unpausable);
     ASSERT_TRUE (held);
     ASSERT_EQ (1u, jobs->snapshot ().permits_in_use);
     manual_source_t source (jobs);

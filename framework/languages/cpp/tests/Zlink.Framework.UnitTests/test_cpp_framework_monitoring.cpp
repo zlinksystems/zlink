@@ -124,12 +124,14 @@ bool capacity_collection_preserves_epoch_without_status_queries ()
     fw::runtime::host_capacity_runtime_t capacity (context, jobs, std::nullopt, std::nullopt,
                                                    fw::core_hwm_profile_t::balanced, monitoring);
 
-    auto permit = jobs->try_reserve_supply ();
+    auto permit = jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     if (!permit)
         return false;
-    permit->mark_queued ();
+    permit->mark_queued (0);
     auto waiter = jobs->wait_for_supply (
-      [] (auto) {}, zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+      [] (auto) {}, zlink::framework::runtime::application_job_queue_t::origin_t::remote,
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     if (!waiter.cancel ())
         return false;
     // No status query and no collection occurred while the queue accumulated.

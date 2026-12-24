@@ -26,10 +26,10 @@ bool verify_durable_head_owner_transitions ()
     test::manual_internal_scheduler_t worker;
     auto source = std::make_shared<serial_execution_queue_t> (worker);
     auto target = std::make_shared<serial_execution_queue_t> (worker);
-    auto held = jobs->try_reserve_supply ();
+    auto held = jobs->try_reserve_supply (application_job_queue_t::source_kind_t::pausable);
     if (!held)
         return false;
-    held->mark_queued ();
+    held->mark_queued (0);
     auto record = std::make_shared<serial_application_record_t> ();
     record->payload ().emplace ();
     record->admission.jobs = jobs;
@@ -153,8 +153,8 @@ bool verify_durable_head_rejection_and_close ()
                                            spot_queue);
     auto jobs = std::make_shared<application_job_queue_t> (
       application_job_queue_configuration_t{application_job_queue_profile_t::balanced, 1u, 1, 1});
-    auto held = jobs->try_reserve_supply ();
-    held->mark_queued ();
+    auto held = jobs->try_reserve_supply (application_job_queue_t::source_kind_t::pausable);
+    held->mark_queued (0);
     auto record = std::make_shared<serial_application_record_t> ();
     record->payload ().emplace ();
     record->admission.jobs = jobs;

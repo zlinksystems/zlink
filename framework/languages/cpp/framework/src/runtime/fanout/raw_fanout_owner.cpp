@@ -373,9 +373,10 @@ raw_fanout_subscriber_t::try_receive (std::chrono::steady_clock::time_point now)
             connection.deadline = now + fanout_receive_deadline;
             auto topic = _received.topic ();
             auto retained = std::make_shared<zlink::topic_message_t> (_received);
+            const auto wire_bytes = header_bytes.size () + body_bytes.size ();
             return {fanout_receive_status_t::application,
                     fanout_received_t{intent.routing_id, std::move (topic), std::move (payload),
-                                      std::move (retained)}};
+                                      std::move (retained), wire_bytes}};
         }
     }
     return {fanout_receive_status_t::no_data, std::nullopt};
@@ -385,6 +386,8 @@ std::vector<std::vector<std::uint8_t>>
 raw_fanout_subscriber_t::tick (std::chrono::steady_clock::time_point now)
 {
     std::lock_guard lock (_mutex);
+    if (_pollin_paused_at)
+        return {};
     std::vector<std::vector<std::uint8_t>> timed_out;
     for (auto &[intent, connection] : _connections) {
         if (connection.ready && now >= connection.deadline) {
@@ -402,6 +405,38 @@ bool raw_fanout_subscriber_t::ready (const std::vector<std::uint8_t> &publisher_
       _connections.begin (), _connections.end (), [&publisher_routing_id] (const auto &entry) {
           return entry.first.routing_id == publisher_routing_id && entry.second.ready;
       });
+}
+
+void raw_fanout_subscriber_t::set_pollin_enabled (
+  bool enabled, std::chrono::steady_clock::time_point now) noexcept
+{
+    std::lock_guard lock (_mutex);
+    if (enabled == !_pollin_paused_at.has_value ())
+        return;
+    const auto paused_at = _pollin_paused_at;
+    if (enabled)
+        _pollin_paused_at.reset ();
+    else
+        _pollin_paused_at = now;
+    const auto events = enabled ? zlink::poll_event_flag_t::pollin : zlink::poll_event_flag_t::none;
+    for (auto &[_, connection] : _connections) {
+        if (enabled && connection.ready && paused_at && now > *paused_at) {
+            const auto shift = now - *paused_at;
+            const auto max_deadline = now + fanout_receive_deadline;
+            if (connection.deadline < max_deadline) {
+                connection.deadline = shift >= max_deadline - connection.deadline
+                                        ? max_deadline
+                                        : connection.deadline + shift;
+            }
+        }
+        if (!connection.socket)
+            continue;
+        try {
+            _poller->modify (*connection.socket, events);
+        }
+        catch (...) {
+        }
+    }
 }
 
 std::size_t raw_fanout_subscriber_t::publisher_count () const
@@ -487,7 +522,9 @@ void raw_fanout_subscriber_t::reopen_locked (connection_t &connection)
     socket->options ().linger (std::chrono::milliseconds (0));
     apply_fanout_subscriptions (*socket, _application_topics);
     socket->connect (connection.endpoint);
-    _poller->add (*socket, zlink::poll_event_flag_t::pollin, connection.poller_slot);
+    const auto events =
+      !_pollin_paused_at ? zlink::poll_event_flag_t::pollin : zlink::poll_event_flag_t::none;
+    _poller->add (*socket, events, connection.poller_slot);
     connection.socket = std::move (socket);
     connection.ready = false;
     connection.reconnecting = true;
