@@ -13,6 +13,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Contracts.Timers;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Configuration;
@@ -88,8 +89,19 @@ internal sealed class DestroyHost : IAsyncDisposable
                 );
         });
         var app = builder.Build();
-        await app.StartAsync();
-        return new DestroyHost(app, own);
+        try
+        {
+            await app.StartAsync();
+            return new DestroyHost(app, own);
+        }
+        catch (Exception failure)
+        {
+            var failures = new ZLinkFailureCollector(failure);
+            failures.Capture(own.Reset);
+            await failures.CaptureAsync(() => DisposeAppAsync(app));
+            failures.ThrowIfAny();
+            throw;
+        }
     }
 
     internal async Task<ActorRef> CreateAsync(string actorId) =>
@@ -295,8 +307,18 @@ internal sealed class DestroyHost : IAsyncDisposable
     {
         Store.Reset();
         using var deadline = new CancellationTokenSource(Limit);
-        await _app.StopAsync(deadline.Token);
-        _app.Dispose();
+        var failures = new ZLinkFailureCollector();
+        await failures.CaptureAsync(() => new ValueTask(_app.StopAsync(deadline.Token)));
+        await failures.CaptureAsync(() => DisposeAppAsync(_app));
+        failures.ThrowIfAny();
+    }
+
+    private static ValueTask DisposeAppAsync(IHost app)
+    {
+        if (app is IAsyncDisposable disposable)
+            return disposable.DisposeAsync();
+        app.Dispose();
+        return ValueTask.CompletedTask;
     }
 }
 

@@ -1,0 +1,98 @@
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/ActorDestroyAcceptanceHost.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/ActorDestroyAcceptanceHost.cs
+@@ -88,7 +88,7 @@
+                     factory => factory.DisableRelocation()
+                 );
+         });
+-        var app = builder.Build();
++        IHost app = new LifecycleProbe(builder.Build());
+         try
+         {
+             await app.StartAsync();
+@@ -417,8 +417,8 @@
+ 
+     internal async Task RunAsync(CancellationToken cancellationToken)
+     {
++        await Release.Task.WaitAsync(cancellationToken);
+         Started.TrySetResult();
+-        await Release.Task.WaitAsync(cancellationToken);
+         if (failure is not null)
+             throw failure;
+     }
+@@ -615,3 +615,38 @@
+             await probe.RunAsync(new DestroyWork(work));
+     }
+ }
++
++internal sealed class LifecycleProbe(IHost host) : IHost, IAsyncDisposable
++{
++    internal static int Built;
++    internal static int Released;
++    internal static bool InjectStartFailure;
++    internal static readonly InvalidOperationException Error = new("Host fixture injection.");
++    private readonly int _number = ++Built;
++    public IServiceProvider Services => host.Services;
++
++    public Task StartAsync(CancellationToken token = default) =>
++        _number == 2 && InjectStartFailure ? Task.FromException(Error) : host.StartAsync(token);
++
++    public async Task StopAsync(CancellationToken token = default)
++    {
++        await host.StopAsync(token);
++        if (_number == 2 && !InjectStartFailure)
++            throw Error;
++    }
++
++    public void Dispose()
++    {
++        host.Dispose();
++        Released++;
++    }
++
++    public async ValueTask DisposeAsync()
++    {
++        if (host is IAsyncDisposable resource)
++            await resource.DisposeAsync();
++        else
++            host.Dispose();
++        Released++;
++    }
++}
+--- a/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/ActorRemoteDestroyAcceptanceTests.cs
++++ b/framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Runtime/ActorRemoteDestroyAcceptanceTests.cs
+@@ -210,6 +210,22 @@
+         Assert.Equal(1UL, hosts.Commands);
+     }
+ 
++    [Theory]
++    [InlineData(true)]
++    [InlineData(false)]
++    public async Task Host_pair_releases_both_apps(bool start)
++    {
++        LifecycleProbe.Built = LifecycleProbe.Released = 0;
++        LifecycleProbe.InjectStartFailure = start;
++        var fault = await Assert.ThrowsAnyAsync<Exception>(async () =>
++        {
++            await using var pair = await RemoteDestroyHosts.StartAsync();
++        });
++        Assert.Contains("Host fixture injection.", fault.ToString());
++        Assert.Equal(2, LifecycleProbe.Built);
++        Assert.Equal(2, LifecycleProbe.Released);
++    }
++
+     [Fact]
+     public async Task An_authority_that_stays_Ready_ends_with_the_call_deadline()
+     {
+@@ -219,10 +235,9 @@
+         var closing = hosts.Owner.Store.Closing = new StoreStep(
+             new InvalidOperationException("Injected Closing failure.")
+         );
++        await hosts.AssertFailureAsync(ZLinkFrameworkErrorKind.DeadlineExceeded);
++        Assert.False(closing.Started.Task.IsCompleted);
+         closing.Release.SetResult();
+-
+-        await hosts.AssertFailureAsync(ZLinkFrameworkErrorKind.DeadlineExceeded);
+-
+         await closing.Started.Task.WaitAsync(DestroyHost.Limit);
+         Assert.Equal("ready", await hosts.Owner.AuthorityAsync());
+         Assert.Equal(1UL, hosts.Commands);
