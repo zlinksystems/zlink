@@ -312,6 +312,10 @@ export class ZLinkSpotActivation {
     return this.joinedActors.size > 0;
   }
 
+  memberActorIds(): IterableIterator<string> {
+    return this.joinedActors.keys();
+  }
+
   get departedActors(): ReadonlySet<string> {
     return this.departedActorIds;
   }

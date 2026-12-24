@@ -4084,7 +4084,7 @@ for (const stage of ['already-terminal', 'queued', 'awaiting-physical']) {
   });
 }
 
-test('a relocated Spot source closes once its last member left and its held messages were forwarded', async () => {
+test('a relocated Spot source closes once its last member left and its held messages were forwarded', { timeout: 10_000 }, async (t) => {
   const {
     ZLinkRuntimeTaskErrorSink,
     ZLinkRuntimeTaskRunner
@@ -4093,6 +4093,7 @@ test('a relocated Spot source closes once its last member left and its held mess
   const forwardingStarted = new Promise((resolve) => (forwarding = resolve));
   let forward;
   const forwarded = new Promise((resolve) => (forward = resolve));
+  t.after(() => forward());
   let closed;
   const closing = new Promise((resolve) => (closed = resolve));
   const events = [];
