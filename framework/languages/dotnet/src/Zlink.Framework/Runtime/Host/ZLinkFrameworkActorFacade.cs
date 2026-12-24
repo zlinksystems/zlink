@@ -93,7 +93,7 @@ internal sealed class ZLinkFrameworkActorFacade(
                 localActivation,
                 request,
                 cancellationToken,
-                (effectiveDeadline, deadline),
+                deadline,
                 absoluteDeadline
             )
             .ConfigureAwait(false);
@@ -148,7 +148,7 @@ internal sealed class ZLinkFrameworkActorFacade(
         ZLinkSpotActivation localActivation,
         ZLinkMessage request,
         CancellationToken cancellationToken,
-        (DateTimeOffset Utc, TimeSpan Monotonic) deadline,
+        TimeSpan deadline,
         DateTimeOffset? absoluteDeadline
     )
     {
@@ -161,7 +161,7 @@ internal sealed class ZLinkFrameworkActorFacade(
         return await ZLinkActorRemoteJoiner
             .ExecuteWithDeadlineAsync(
                 JoinLocalActorCoreAsync,
-                _remoteJoiner.RemainingTimeout(deadline.Monotonic),
+                _remoteJoiner.RemainingTimeout(deadline),
                 cancellationToken,
                 registration.TimeProvider
             )
@@ -172,7 +172,7 @@ internal sealed class ZLinkFrameworkActorFacade(
         )
         {
             var joinResult = await localActivation
-                .JoinActorAsync(actor, request, cancellationToken, deadline.Utc)
+                .JoinActorAsync(actor, request, cancellationToken)
                 .ConfigureAwait(false);
             var reply = joinResult.Reply ?? ZLinkMessage.Empty;
             return joinResult.Accepted

@@ -1,0 +1,12 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkActorInboundPipeline.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkActorInboundPipeline.cs
+@@ -824,9 +824,6 @@
+                 // stop, not a handler failure.
+                 if (
+                     runtime.DrainAdmission.IsSealedForShutdown
+-                    && exception
+-                        is OperationCanceledException
+-                            or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Rejected }
+                 )
+                     failure = CreateShuttingDownError();
+                 else
