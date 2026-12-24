@@ -1037,6 +1037,10 @@ final class CompletionOwner implements AutoCloseable {
             return (claims & CLOSING) != 0;
         }
 
+        boolean cancelled() {
+            return (claims & (CANCEL_ADMISSION | CANCEL_REPLY)) != 0;
+        }
+
         AttemptState claim(int bit) {
             return new AttemptState(phase, id, claims | bit);
         }
@@ -1180,21 +1184,23 @@ final class CompletionOwner implements AutoCloseable {
                 } while (!STATE.compareAndSet(this, current, publishing));
                 if (phase == Phase.REPLY) {
                     releaseRetained();
-                    if (!admitted.settle(null, null, 0)
-                            || (publishing.claims & (CANCEL_ADMISSION | CANCEL_REPLY)) != 0)
+                    admitted.settle(null, null, 0);
+                    // The application may also have ended admission without cancelling it.
+                    if (admitted.isCancelled() || publishing.cancelled())
                         future.settle(null, null, CANCEL_REPLY);
                 }
             }
             do {
                 current = state;
-                if (current.closing()) {
-                    finish(null, terminated(), retry);
-                    return;
-                }
-                if (phase == Phase.WRITABLE && current.claims != 0) {
+                // Closing rejects later claims, so a recorded cancellation came first.
+                if (phase == Phase.WRITABLE && current.cancelled()) {
                     if (withdraw(current, retry))
                         return;
                     continue;
+                }
+                if (current.closing()) {
+                    finish(null, terminated(), retry);
+                    return;
                 }
                 if (STATE.compareAndSet(this, current, new AttemptState(phase, id, current.claims)))
                     break;
