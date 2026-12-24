@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/framework.hpp>
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "stream_capture.hpp"
 #include <iostream>
 #include <memory>
@@ -154,7 +155,8 @@ bool verify_spot_startup_metadata (bool supply_dependency)
         app.advanced ().services ().add_scoped<startup_dependency_t> ();
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
     options.add_route_mesh ("metadata")
       .listen ("tcp://127.0.0.1:0")

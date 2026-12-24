@@ -202,6 +202,104 @@ TEST (ZLinkFrameworkLocationRuntime, RejectsLeaseRenewalWindowOverflow)
                   zlink::framework::framework_exception_t);
 }
 
+// Which relation of Location runtime section 5 the options break.
+enum class lease_relation_t
+{
+    none,
+    renewal_retry,
+    store_clock_error,
+    expiry_news
+};
+
+lease_relation_t broken_relation (const location_options_t &options)
+{
+    try {
+        zlink::framework::detail::validate_location_options (options);
+    }
+    catch (const zlink::framework::framework_exception_t &error) {
+        const std::string_view reason = error.what ();
+        if (reason.find ("max(owner_lease_renew_interval, owner_lease_renew_timeout)") != std::string_view::npos)
+            return lease_relation_t::renewal_retry;
+        if (reason.find ("0.0005 * (owner_isolation_timeout") != std::string_view::npos)
+            return lease_relation_t::store_clock_error;
+        if (reason.find ("(10 seconds + owner_lease_renew_timeout + owner_lease_ttl)") != std::string_view::npos)
+            return lease_relation_t::expiry_news;
+        ADD_FAILURE () << "the error names no relation: " << reason;
+    }
+    return lease_relation_t::none;
+}
+
+TEST (ZLinkFrameworkLocationRuntime, EachLeaseRelationHoldsUpToItsBoundary)
+{
+    using namespace std::chrono_literals;
+    location_options_t options;
+    // 5 s + 3 s < TTL - 5 s
+    options.owner_lease_ttl = 13s;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::renewal_retry);
+    options.owner_lease_ttl = 13s + 1ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+
+    // 0.0005 * (isolation + 5 s) + 1 s <= 5 s
+    options = {};
+    options.owner_isolation_timeout = 7'995'000ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+    options.owner_isolation_timeout = 7'995'001ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::store_clock_error);
+
+    // The same relation from the other side: 0.0005 * (60 s + 1031 ms) + 1 s = 1030.5155 ms
+    options = {};
+    options.owner_lease_fencing_margin = 1030ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::store_clock_error);
+    options.owner_lease_fencing_margin = 1031ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+
+    // 43 s + 13 s < isolation + 5 s
+    options = {};
+    options.owner_isolation_timeout = 51s;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::expiry_news);
+    options.owner_isolation_timeout = 51s + 1ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+}
+
+TEST (ZLinkFrameworkLocationRuntime, LeaseRelationsDoNotOverflow)
+{
+    using namespace std::chrono_literals;
+    constexpr auto longest = std::chrono::milliseconds::max ();
+    location_options_t options;
+    options.owner_lease_ttl = longest;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::store_clock_error);
+    options.owner_lease_fencing_margin = longest / 1000;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+    options.owner_lease_renew_interval = longest / 4;
+    options.owner_lease_renew_timeout = longest / 4;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::expiry_news);
+
+    options = {};
+    options.owner_lease_ttl = longest;
+    options.owner_isolation_timeout = longest;
+    options.owner_lease_fencing_margin = longest - 9s;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::none);
+    options.owner_isolation_timeout = 1ms;
+    EXPECT_EQ (broken_relation (options), lease_relation_t::expiry_news);
+}
+
+TEST (ZLinkFrameworkLocationRuntime, OwnerIsolationTimeoutDefaultsToTheLeaseAndThirtySeconds)
+{
+    using namespace std::chrono_literals;
+    using zlink::framework::detail::effective_owner_isolation_timeout;
+    location_options_t options;
+    EXPECT_EQ (effective_owner_isolation_timeout (options), 60s);
+    options.owner_lease_ttl = 45s;
+    EXPECT_EQ (effective_owner_isolation_timeout (options), 75s);
+    options.owner_isolation_timeout = 100s;
+    EXPECT_EQ (effective_owner_isolation_timeout (options), 100s);
+    for (const auto invalid : {0ms, -1ms}) {
+        options.owner_isolation_timeout = invalid;
+        EXPECT_THROW (zlink::framework::detail::validate_location_options (options),
+                      zlink::framework::framework_exception_t);
+    }
+}
+
 class timed_renew_repository_t final : public in_memory_location_repository_t
 {
   public:

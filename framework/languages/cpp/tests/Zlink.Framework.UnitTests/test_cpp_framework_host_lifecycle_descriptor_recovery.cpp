@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/host_lifecycle_degraded_object_spot.hpp"
 #include "host_lifecycle_tests.hpp"
 
@@ -212,7 +213,8 @@ bool verify_degraded_host_republishes_descriptor_after_owner_claim ()
     locations.owner_lease_renew_interval = std::chrono::milliseconds (10);
     locations.owner_lease_renew_timeout = renew_timeout;
     locations.owner_lease_ttl = std::chrono::seconds (3);
-    locations.owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    locations.owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     locations.polling_interval = std::chrono::milliseconds (5);
     auto degraded_mesh = options.add_route_mesh ("degraded-location-host");
     degraded_mesh.channel_name ("degraded-object-channel").server ();

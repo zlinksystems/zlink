@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/host_lifecycle_remote_create_spot.hpp"
 #include "host_lifecycle_tests.hpp"
 
@@ -62,7 +63,8 @@ void configure_remote_actor_create_app (
                               before_accept = std::move (before_accept)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (location_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
         auto mesh = options.add_route_mesh ("host-remote-actor-create-mesh");

@@ -250,6 +250,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/mesh/service_topology_registry.cpp
   framework/src/runtime/locations/relocation_completion_store.cpp
   framework/src/runtime/locations/location_store_format.cpp
+  framework/src/runtime/locations/execution_right.cpp
   framework/src/runtime/locations/location_runtime.cpp
   framework/src/runtime/locations/location_runtime_resolvers.cpp
   framework/src/runtime/locations/provider_location_repository.cpp
@@ -3750,6 +3751,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_test_program(test_cpp_framework_location_runtime COUNT_ALLOCATIONS
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_destruction.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_publication.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_execution_right.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_heartbeat.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_lease_startup.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_location_runtime_auto_connect_worker.cpp

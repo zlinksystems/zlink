@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/host_lifecycle_degraded_object_spot.hpp"
 #include "../support/host_lifecycle_blocking_stop.hpp"
 #include "../support/host_lifecycle_ready_probe.hpp"
@@ -105,7 +106,8 @@ bool verify_degraded_host_blocks_and_resumes_relocation ()
     locations.owner_lease_renew_interval = std::chrono::milliseconds (10);
     locations.owner_lease_renew_timeout = std::chrono::milliseconds (50);
     locations.owner_lease_ttl = std::chrono::seconds (3);
-    locations.owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    locations.owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     locations.polling_interval = std::chrono::milliseconds (5);
     auto degraded_mesh = options.add_route_mesh ("degraded-relocation-host");
     degraded_mesh.channel_name ("degraded-relocation-channel").server ();
@@ -199,7 +201,8 @@ void configure_retry_relocation_app (
                               routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (location_store);
         options.add_relocation_store (relocation_store);
         options.configure_locations ().polling_interval = std::chrono::milliseconds (10);
@@ -245,7 +248,8 @@ lone_host_relocation_t relocate_lone_host (std::string routing_id,
                               routing_id = std::move (routing_id)] (
                                zlink::framework::zlink_framework_options_t &options) {
         options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-        options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (
           std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ());
         options.add_relocation_store (

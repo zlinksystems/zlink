@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/locked_value.hpp"
@@ -612,7 +613,8 @@ TEST_F (ActorDestroyContract, RemoteDestroyWithoutAdmittedOwnerIsUnavailable)
     caller.app.logging ().use_file (std::string (second_rid) + ".flow");
     options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::detailed);
     options.configure_locations ().owner_lease_renew_interval = 10ms;
-    options.configure_locations ().owner_lease_fencing_margin = 1ms;
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (store);
     options.add_route_mesh (mesh_name)
       .set_object_role (fw::object_role_t::client)

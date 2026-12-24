@@ -2,6 +2,7 @@
 #include <zlink/json.hpp>
 
 #include <zlink/framework.hpp>
+#include "../support/owner_lease_options.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/fanout/fanout_location_runtime.hpp"
@@ -282,7 +283,8 @@ void configure (app_t &app, const std::shared_ptr<held_lease_repository_t> &stor
 {
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     // Use the repository port so claim rejection and pending responses are controlled
     // directly; the production Location runtime and descriptor publishers run unchanged.
     app.advanced ().services ().add_factory<location_repository_t> (
@@ -646,6 +648,7 @@ TEST_P (ChannelWeightPublication, PublishesBeforeNextDiscoveryOrRenewal)
     framework.configure_locations ().polling_interval = 10s;
     framework.configure_locations ().owner_lease_renew_interval = 10s;
     framework.configure_locations ().owner_lease_renew_timeout = 5s;
+    framework.configure_locations ().owner_isolation_timeout = 70s;
     framework.add_route_mesh ("startup-lease")
       .listen ("tcp://127.0.0.1:0")
       .set_automatic_routing_id_prefix ("weight-test")

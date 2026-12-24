@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/owner_lease_options.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -332,7 +333,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
         auto &options = app.add_zlink_framework ();
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1s;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.configure_locations ().polling_interval = 5ms;
         options.add_location_store (store);
         options.add_relocation_store (

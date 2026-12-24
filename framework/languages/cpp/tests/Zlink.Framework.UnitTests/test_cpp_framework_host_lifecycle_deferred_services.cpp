@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "host_lifecycle_tests.hpp"
 
 #include <zlink/json.hpp>
@@ -69,7 +70,8 @@ bool verify_deferred_framework_apply_preserves_hosted_service_order ()
       std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (location_store);
     options.add_relocation_store (relocation_store);
     auto mesh = options.add_route_mesh (std::string (mesh_name));

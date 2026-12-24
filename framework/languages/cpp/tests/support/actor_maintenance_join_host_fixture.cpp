@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "owner_lease_options.hpp"
 #include "actor_maintenance_join_host_fixture.hpp"
 #include "actor_maintenance_join_actors.hpp"
 #include "public_host_runtime_test_access.hpp"
@@ -170,8 +171,12 @@ void configure (host_t &host,
     if (owner_lease_renew_interval >= std::chrono::seconds (10)) {
         options.configure_locations ().owner_lease_ttl =
           owner_lease_renew_interval * 2 + options.configure_locations ().owner_lease_renew_timeout;
+        options.configure_locations ().owner_isolation_timeout =
+          options.configure_locations ().owner_lease_ttl + owner_lease_renew_interval
+          + std::chrono::seconds (30);
     }
-    options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
+    options.configure_locations ().owner_lease_fencing_margin =
+      zlink::framework::test::short_owner_lease_fencing_margin;
     options.add_location_store (store);
     options.add_relocation_store (relocations);
     auto mesh = options.add_route_mesh (mesh_name);

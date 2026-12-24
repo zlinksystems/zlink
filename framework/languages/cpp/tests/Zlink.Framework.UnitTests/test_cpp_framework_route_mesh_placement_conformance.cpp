@@ -11,6 +11,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
+#include "../support/owner_lease_options.hpp"
 #include "../support/cpp_source_root.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/locked_value.hpp"
@@ -446,9 +447,13 @@ void configure_host (host_t &host,
       std::chrono::milliseconds (lease.at ("renewIntervalMs").get<int> ());
     locations.owner_lease_renew_timeout =
       std::chrono::milliseconds (lease.at ("renewTimeoutMs").get<int> ());
-    locations.owner_lease_ttl = std::chrono::milliseconds (lease.at ("ttlMs").get<int> ());
-    locations.owner_lease_fencing_margin =
-      std::chrono::milliseconds (lease.at ("fencingMarginMs").get<int> ());
+    // The margins of the shared vectors are shorter than startup accepts. The lease lifetime before
+    // the margin stays that of the vector.
+    locations.owner_lease_fencing_margin = zlink::framework::test::short_owner_lease_fencing_margin;
+    locations.owner_lease_ttl =
+      std::chrono::milliseconds (lease.at ("ttlMs").get<int> ()
+                                 - lease.at ("fencingMarginMs").get<int> ())
+      + locations.owner_lease_fencing_margin;
     locations.polling_interval = polling_interval;
     for (const auto &node : mesh_nodes) {
         const auto mesh_name = node.at ("meshName").get<std::string> ();

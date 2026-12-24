@@ -5,6 +5,7 @@
 // sender, and the source starts none of them after the Location Store holds the target's commit.
 // Both relocation coordination modes follow the same rule.
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"
@@ -429,7 +430,8 @@ class two_hosts_t
     {
         auto &options = host.app.add_zlink_framework ();
         options.configure_locations ().owner_lease_renew_interval = 10ms;
-        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.configure_locations ().owner_lease_fencing_margin =
+          zlink::framework::test::short_owner_lease_fencing_margin;
         options.add_location_store (_scenario.locations);
         options.add_relocation_store (_relocations);
         auto mesh = options.add_route_mesh (mesh_name);

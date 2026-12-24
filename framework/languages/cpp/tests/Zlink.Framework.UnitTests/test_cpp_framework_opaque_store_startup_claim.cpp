@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/owner_lease_options.hpp"
 #include "../support/opaque_store_descriptor_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -45,6 +46,10 @@ using namespace std::chrono_literals;
 using namespace zlink::framework;
 using namespace zlink::framework::runtime;
 using namespace zlink::framework::test::opaque_store;
+
+// Differs from the margin of the earlier host, so a wait of three margins shows whose it is.
+constexpr auto restart_fencing_margin =
+  zlink::framework::test::short_owner_lease_fencing_margin + 6ms;
 
 class reclaim_count_store_t final : public location_store_t
 {
@@ -170,7 +175,7 @@ void configure_review_host (app_t &app,
     options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
     auto &locations = options.configure_locations ();
     locations.owner_lease_renew_interval = 10ms;
-    locations.owner_lease_fencing_margin = 7ms;
+    locations.owner_lease_fencing_margin = restart_fencing_margin;
     for (unsigned index = 0; index < meshes; ++index) {
         const auto name = "startup-review-" + std::to_string (index);
         auto mesh = options.add_route_mesh (name);
@@ -246,7 +251,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidCompetingStartupRejectsLoserAfter
             ASSERT_TRUE (owner.has_value ());
             owners[index] = *owner;
         }
-        clock.advance (21ms);
+        clock.advance (3 * restart_fencing_margin);
         if (store->hold_claims) {
             ASSERT_TRUE (store->wait_held ());
             store->releases[0].complete (result_t<void>::success ());
@@ -441,7 +446,7 @@ void verify_startup_failure_joins_shutdown (bool handoff_before_run_check)
             probes[index]->start_release.complete (result_t<void>::success ());
     }
     hold_mesh_reads.store (true);
-    clock.advance (21ms);
+    clock.advance (3 * restart_fencing_margin);
     {
         std::unique_lock lock (mutex);
         ASSERT_TRUE (changed.wait_for (lock, 5s, [&] { return held_reads >= 2; }));
@@ -554,7 +559,7 @@ TEST (CppFrameworkOpaqueLocationStore, LeaseLessStartupObservesAllFixedRidsOnFir
     ASSERT_TRUE (view->wait_reads (2));
     EXPECT_EQ (location_reclaim_test_access_t::observations (*repository), 2u);
     EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
-    clock.advance (20ms);
+    clock.advance (3 * restart_fencing_margin - 1ms);
     const auto reads = view->read_count ();
     ASSERT_TRUE (view->wait_reads (reads + 2));
     EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
@@ -617,7 +622,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidStartupStaysPreparingWithoutClaim
         options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
         auto &locations = options.configure_locations ();
         locations.owner_lease_renew_interval = 10ms;
-        locations.owner_lease_fencing_margin = 7ms;
+        locations.owner_lease_fencing_margin = restart_fencing_margin;
         auto mesh = options.add_route_mesh ("fixed-restart");
         mesh.channel_name ("fixed-restart-channel").server ();
         mesh.set_object_role (object_role_t::none)
@@ -648,7 +653,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidStartupStaysPreparingWithoutClaim
         EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
         EXPECT_EQ (store->mesh_claims.load (), claims);
         EXPECT_EQ (stored_owner (), owner.owner_id);
-        clock.advance (20ms);
+        clock.advance (3 * restart_fencing_margin - 1ms);
         // Two observations fence a renewal already in flight before the clock advance.
         const auto observed = view->read_count ();
         ASSERT_TRUE (view->wait_reads (observed + 2));
@@ -688,7 +693,9 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartWaitsWithMissingDesc
             options.add_relocation_store (std::make_shared<in_memory_relocation_store_t> ());
             auto &locations = options.configure_locations ();
             locations.owner_lease_renew_interval = 10ms;
-            locations.owner_lease_fencing_margin = restarting ? 7ms : 1ms;
+            locations.owner_lease_fencing_margin =
+              restarting ? restart_fencing_margin
+                         : zlink::framework::test::short_owner_lease_fencing_margin;
             auto mesh = options.add_route_mesh ("normal-restart");
             mesh.channel_name ("normal-restart-channel").server ();
             mesh.set_object_role (object_role_t::none)
@@ -725,7 +732,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartWaitsWithMissingDesc
                 EXPECT_TRUE (
                   repository->list_mesh_nodes ("normal-restart").result ().value ().items.empty ());
                 EXPECT_TRUE (view->owner_lease_healthy ());
-                clock.advance (20ms);
+                clock.advance (3 * restart_fencing_margin - 1ms);
                 if (!app.is_ready ()) {
                     const auto reads = view->read_count ();
                     ASSERT_TRUE (view->wait_reads (reads + 2));
