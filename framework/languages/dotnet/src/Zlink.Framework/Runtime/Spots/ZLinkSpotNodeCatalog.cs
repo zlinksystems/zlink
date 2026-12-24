@@ -52,6 +52,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     internal Func<ValueTask> CloseRegistrationReleasedBeforeTerminal { get; set; } =
         static () => ValueTask.CompletedTask;
     internal Action? CloseTransactionJoined { get; set; }
+    internal Action? CloseFollowed { get; set; }
     private Task? _idleEvictionTask;
     private ZLinkSpotId? _idleEvictionCursor;
     private int _idleEvictionStopped;
@@ -1203,6 +1204,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                 );
             activation = await _activationFactory
                 .CreateInstanceAsync(
+                    stableType,
                     factory.SpotType,
                     nativeSpot,
                     requestedSpotId,
@@ -1756,6 +1758,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             if (activation is null)
                 return default;
             var transaction = new TaskCompletionSource<bool>(
+                activation,
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             pending = _closes.GetOrAdd(key, transaction);
@@ -1787,13 +1790,18 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     internal ValueTask<int> CloseTransactionCountAsync() => _lane.RunAsync(() => _closes.Count);
 
-    // This node closes the Spot: the registration lives until the Close result is known.
-    internal bool IsClosing(string spotId)
+    // The Instance Spot that this node is closing and whose authority, as far as this node
+    // knows, is not released yet (Spot messaging §7).
+    internal ZLinkInstanceSpotActivation? FindUnreleasedClose(string spotId)
     {
         foreach (var close in _closes)
-            if (StringComparer.Ordinal.Equals(close.Key.SpotId, spotId))
-                return true;
-        return false;
+            if (
+                StringComparer.Ordinal.Equals(close.Key.SpotId, spotId)
+                && close.Value.Task.AsyncState
+                    is ZLinkInstanceSpotActivation { HasEndedAuthority: false } activation
+            )
+                return activation;
+        return null;
     }
 
     internal Task? FindClose(string spotId, ulong objectGeneration) =>
@@ -2620,6 +2628,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                         );
                     successor = await _activationFactory
                         .CreateInstanceAsync(
+                            stableType,
                             activation.Spot.GetType(),
                             nativeSpot,
                             activation.SpotId,

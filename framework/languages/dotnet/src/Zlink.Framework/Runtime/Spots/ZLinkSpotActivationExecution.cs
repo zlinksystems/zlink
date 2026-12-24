@@ -1134,6 +1134,10 @@ internal abstract partial class ZLinkSpotActivation
     internal ZLinkSpotActivation? CompletedSuccessor =>
         _successor is { Task.IsCompletedSuccessfully: true } outcome ? outcome.Task.Result : null;
 
+    // The Close result is known, and no incarnation that followed holds the authority.
+    internal bool HasEndedAuthority =>
+        HasCompletedClose && CompletedSuccessor is not { HasEndedAuthority: false };
+
     // The queue turn comes first and `commit` takes the catalog lane inside it: the catalog lane
     // never waits for a queue turn.
     internal async ValueTask SetSuccessorAsync(

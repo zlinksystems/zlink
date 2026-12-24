@@ -408,6 +408,7 @@ internal sealed class ZLinkUserSpotActivation
 internal sealed class ZLinkInstanceSpotActivation : ZLinkSpotActivation, IZLinkInstanceSpotContext
 {
     internal ZLinkInstanceSpotActivation(
+        string stableType,
         ZLinkFrameworkRuntime runtime,
         AsyncServiceScope scope,
         IZLinkBackendSpot nativeSpot,
@@ -432,8 +433,11 @@ internal sealed class ZLinkInstanceSpotActivation : ZLinkSpotActivation, IZLinkI
             timerScheduler: timerScheduler
         )
     {
+        StableType = stableType;
         Handlers = new ZLinkInstanceSpotHandlerRegistrySurface(this);
     }
+
+    internal string StableType { get; }
 
     internal override ZLinkSpotKind SpotKind => ZLinkSpotKind.Instance;
 

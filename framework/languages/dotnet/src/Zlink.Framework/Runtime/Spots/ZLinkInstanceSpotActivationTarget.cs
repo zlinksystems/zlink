@@ -582,7 +582,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         }
     }
 
-    public bool IsClosing(string spotId) => catalog.IsClosing(spotId);
+    public bool IsClosing(string spotId) => catalog.FindUnreleasedClose(spotId) is not null;
 
     public async Task<InstanceSpotActivationTerminal?> FollowCloseAsync(
         InstanceSpotActivationOperation operation,
@@ -592,13 +592,12 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         CancellationToken cancellationToken
     )
     {
-        // Read at arrival: a message that came before the release belongs to the next
-        // incarnation, however long it then waits for its turn.
-        var arrival = Task.Run(ReadOwnedAsync, cancellationToken);
+        // Decided at arrival, from what this node's own Close knows: a message that came before
+        // the release belongs to the next incarnation, however long it then waits for its turn.
+        if (catalog.FindUnreleasedClose(operation.Target.TargetSpotId) is not { } closing)
+            return null;
         if (!instanceIntent)
-            return
-                await arrival.ConfigureAwait(false)
-                    is { State: ZLinkInstanceSpotAuthorityState.Closing }
+            return closing is { HasCommittedClose: true, HasCompletedClose: false }
                 ? new InstanceSpotActivationTerminal(
                     RequestResult.NotFound,
                     Pb.FrameworkErrorCode.SpotRouteNotFound,
@@ -606,27 +605,31 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 )
                 : null;
 
+        var followed = operation with
+        {
+            Target = operation.Target with
+            {
+                MeshName = registration.SpotNodeName,
+                StableType = closing.StableType,
+            },
+        };
         // The gate of this Spot ID is entered before the first await, so messages keep their
         // arrival order with each other and with cold activations.
-        var terminal = await operationGate
-            .RunAsync(operation.Target.TargetSpotId, FollowAsync, _ => FollowAsync())
-            .ConfigureAwait(false);
-        return ReferenceEquals(terminal, NotClosing) ? null : await terminal.ConfigureAwait(false);
+        var entered = operationGate.RunAsync(
+            operation.Target.TargetSpotId,
+            FollowAsync,
+            _ => FollowAsync()
+        );
+        catalog.CloseFollowed?.Invoke();
+        var terminal = await entered.ConfigureAwait(false);
+        return ReferenceEquals(terminal, OwnedElsewhere)
+            ? null
+            : await terminal.ConfigureAwait(false);
 
         async Task<Task<InstanceSpotActivationTerminal>> FollowAsync()
         {
             try
             {
-                if (await arrival.ConfigureAwait(false) is not { } authority)
-                    return NotClosing;
-                var followed = operation with
-                {
-                    Target = operation.Target with
-                    {
-                        MeshName = registration.SpotNodeName,
-                        StableType = authority.StableType,
-                    },
-                };
                 return followed.IsRequest
                     ? await RunBeforeDeadlineAsync(
                             token => ActivateCoreAsync(followed, true, metadata, payload, token),
@@ -643,20 +646,10 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 return Task.FromException<InstanceSpotActivationTerminal>(error);
             }
         }
-
-        async Task<ZLinkInstanceSpotAuthorityPayload?> ReadOwnedAsync() =>
-            await authorityStore
-                .ReadAuthorityAsync(
-                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.Target.TargetSpotId),
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
-                is ZLinkAuthorityReadResult.Found { Snapshot: var snapshot }
-                ? OwnedActive(snapshot)
-                : null;
     }
 
-    private static readonly Task<InstanceSpotActivationTerminal> NotClosing =
+    // A message on a Ready route ends as a stale route: another owner holds the authority.
+    private static readonly Task<InstanceSpotActivationTerminal> OwnedElsewhere =
         new TaskCompletionSource<InstanceSpotActivationTerminal>().Task;
 
     // The incarnation refuses before admission once step 3 of its Close decided to release it.
@@ -703,7 +696,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
     private async Task<Task<InstanceSpotActivationTerminal>> ActivateCoreAsync(
         InstanceSpotActivationOperation operation,
-        bool followsClose,
+        bool onReadyRoute,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken
@@ -711,12 +704,25 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     {
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(operation.Target.TargetSpotId);
         ZLinkServiceWireCodec.RequestSourceFence? acceptedSource = null;
-        string? versionWithoutSpot = null;
+        // A message on a Ready route is here because its Spot closes.
+        var followsClose = onReadyRoute;
+        string? versionWithoutClose = null;
         while (true)
         {
             var read = await authorityStore
                 .ReadAuthorityAsync(key, cancellationToken)
                 .ConfigureAwait(false);
+            // An activation that this node has not finished is not another owner.
+            if (
+                onReadyRoute
+                && read is ZLinkAuthorityReadResult.Found { Snapshot: var current }
+                && OwnedActive(current) is null
+                && (
+                    current.Allocation.State != ZLinkPlacementAllocationState.Reserved
+                    || current.Allocation.Descriptor.Rid != node.RoutingId
+                )
+            )
+                return OwnedElsewhere;
             ValidateTarget(operation);
             if (!registration.InstanceSpotFactories.ContainsKey(operation.Target.StableType))
                 throw new ZLinkFrameworkException(
@@ -787,21 +793,20 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         existing.SpotId,
                         activation?.ObjectGeneration ?? saved.Snapshot.ObjectGeneration
                     );
+                    followsClose |= close is not null || activation is not null;
                     if (close is not null)
+                    {
                         await close
                             .WaitAsync(cancellationToken)
                             .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (close is not null || activation is not null)
-                    {
-                        followsClose = true;
+                        cancellationToken.ThrowIfCancellationRequested();
                         continue;
                     }
                     // The Close can also end between the read and the lookup. The same record
-                    // read twice without a Spot is the current one.
-                    if (versionWithoutSpot != saved.Snapshot.StoreVersion)
+                    // read twice without a Close is the current one, and nothing follows it.
+                    if (versionWithoutClose != saved.Snapshot.StoreVersion)
                     {
-                        versionWithoutSpot = saved.Snapshot.StoreVersion;
+                        versionWithoutClose = saved.Snapshot.StoreVersion;
                         continue;
                     }
                 }

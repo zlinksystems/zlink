@@ -141,6 +141,181 @@ public sealed partial class SpotCloseConformanceTests
         }
     }
 
+    // Spot messaging §7: the owner decides from its own Close whether a message came before the
+    // release. While it waits for the answer to its Delete it does not know of a release, so the
+    // message runs in the next incarnation, and the end of that Close leaves it open.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Messages_before_the_release_is_known_run_in_the_next_incarnation(bool remote)
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        await using var peer = remote
+            ? await StartPeerAsync(host, registerInstanceFactory: false)
+            : null;
+        var caller = peer ?? host;
+        var spotId = $"unknown-release-{Guid.NewGuid():N}";
+        var first = await caller.RequestInstanceAsync(spotId);
+        var route = await ResolveRouteAsync(caller, spotId);
+        var (reached, release) = HoldStage(host, "deleted", spotId);
+        try
+        {
+            host.State.HandlerMode = "closeAndReturn";
+            await caller.RequestInstanceAsync(spotId);
+            host.State.HandlerMode = null;
+            await reached.WaitAsync(Wait);
+            Assert.Equal("Missing", await host.AuthorityAsync(spotId));
+            host.State.InstanceHandlerMarkers.Clear();
+
+            await SendOnRouteAsync(caller, route, "unknown-0");
+            Assert.True(await HandledAsync(host, "unknown-0"));
+            var next = await RequestOnRouteAsync(caller, route, "unknown-1");
+            Assert.NotEqual(first.Generation, next.Generation);
+
+            release();
+            Assert.True(await host.State.ContextCloseTask!.WaitAsync(Wait));
+            Assert.Equal(
+                next.Generation,
+                (await caller.RequestInstanceAsync(spotId, "unknown-2")).Generation
+            );
+            Assert.Equal(
+                new[] { "unknown-0", "unknown-1", "unknown-2" },
+                host.State.InstanceHandlerMarkers
+            );
+        }
+        finally
+        {
+            release();
+        }
+    }
+
+    // Spot messaging §5 and §9: another owner can hold the authority before this node knows how its
+    // Close ended. The route is stale then: a request follows the current authority and a send is
+    // reported once.
+    [Fact]
+    public async Task Messages_for_a_spot_that_another_owner_holds_end_as_a_stale_route()
+    {
+        using var listener = StartFlowFile("moved-spot");
+        await using var host = await SpotCloseHost.StartAsync();
+        await using var peer = await StartPeerAsync(host);
+        var spotId = $"moved-{Guid.NewGuid():N}";
+        await ActivateAtAsync(host, spotId, "initial");
+        var route = await ResolveRouteAsync(host, spotId);
+        var (reached, release) = HoldStage(host, "deleted", spotId);
+        try
+        {
+            host.State.HandlerMode = "closeAndReturn";
+            await host.RequestInstanceAsync(spotId);
+            host.State.HandlerMode = null;
+            await reached.WaitAsync(Wait);
+            await ActivateAtAsync(peer, spotId, "other-owner");
+            host.State.InstanceHandlerMarkers.Clear();
+
+            await SendOnRouteAsync(host, route, "stale-send");
+            var diagnostic = await ObserveDropAsync(host, listener, spotId);
+            Assert.Equal("instance_spot", diagnostic.Surface);
+            Assert.Equal("stale_target", diagnostic.Reason);
+            AssertOneDroppedSend(listener, spotId);
+
+            await RequestOnRouteAsync(host, route, "stale-request");
+            Assert.Equal(
+                new[] { "other-owner", "stale-request" },
+                peer.State.InstanceHandlerMarkers
+            );
+            Assert.Empty(host.State.InstanceHandlerMarkers);
+        }
+        finally
+        {
+            release();
+        }
+    }
+
+    // An activation that this node has not finished is not another owner: the message ends with the
+    // failure of its own activation, not as a stale route.
+    [Fact]
+    public async Task Message_before_the_release_meets_an_unfinished_activation()
+    {
+        using var listener = StartFlowFile("unfinished-activation");
+        await using var host = await SpotCloseHost.StartAsync();
+        var spotId = $"unfinished-{Guid.NewGuid():N}";
+        await host.RequestInstanceAsync(spotId);
+        var route = await ResolveRouteAsync(host, spotId);
+        var store = host.Runtime.Registration.Locations.ResolveStore()!;
+        var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
+        var ready = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+            .Snapshot;
+        Assert.True(
+            ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(ready.Payload.Span, out var payload)
+        );
+        var (reached, release) = HoldStage(host, "deleted", spotId);
+        try
+        {
+            host.State.HandlerMode = "closeAndReturn";
+            await host.RequestInstanceAsync(spotId);
+            host.State.HandlerMode = null;
+            await reached.WaitAsync(Wait);
+            Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+                await store.ReserveAsync(
+                    new ZLinkObjectReservationRequest(
+                        ZLinkPlacementObjectKind.InstanceSpot,
+                        key,
+                        SpotCloseHost.InstanceType,
+                        ReadOnlyMemory<byte>.Empty,
+                        ready.Allocation.Descriptor,
+                        ready.Allocation.DescriptorLifecycleGeneration,
+                        new ZLinkLocationOwnerToken(ready.OwnerId, ready.OwnerLeaseGeneration),
+                        ZLinkInstanceSpotAuthorityPayloadCodec.Encode(
+                            payload with
+                            {
+                                State = ZLinkInstanceSpotAuthorityState.Creating,
+                                ActivationRecovery = null,
+                            }
+                        ),
+                        ready.Allocation.Capacity
+                    )
+                )
+            );
+
+            await SendOnRouteAsync(host, route, "waiting");
+            var diagnostic = await ObserveDropAsync(host, listener, spotId);
+            Assert.Equal("instance_spot", diagnostic.Surface);
+            Assert.NotEqual("stale_target", diagnostic.Reason);
+            AssertOneDroppedSend(listener, spotId);
+        }
+        finally
+        {
+            release();
+        }
+    }
+
+    // A Spot that refuses messages for a Close which nobody runs has no next incarnation to wait
+    // for: the message ends instead of asking the Spot again.
+    [Fact]
+    public async Task Message_refused_without_a_close_ends()
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var spotId = $"no-close-{Guid.NewGuid():N}";
+        await host.RequestInstanceAsync(spotId);
+        var activation = await host
+            .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+            .Catalog.TryGetInstanceActivationAsync(spotId, SpotCloseHost.InstanceType, null);
+        Assert.True(
+            await activation!
+                ._serial.PostLifecycleOperation(
+                    (_, _) => activation._serial.TryBeginCloseBoundaryAsync(null)
+                )!
+                .WaitAsync(Wait)
+        );
+        Assert.False(await activation.HasPendingCreationIntentOrSealAdmissionAsync());
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            ActivateAtAsync(host, spotId, "refused")
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.DoesNotContain("refused", host.State.InstanceHandlerMarkers);
+    }
+
     // Spot messaging §7: a send that arrives after the release has no result for its caller and
     // starts no incarnation. Only its loss is recorded, once, also when the Close has ended.
     [Theory]
@@ -159,7 +334,7 @@ public sealed partial class SpotCloseConformanceTests
         var spotId = $"released-send-{Guid.NewGuid():N}";
         await caller.RequestInstanceAsync(spotId);
         var route = await ResolveRouteAsync(caller, spotId);
-        var (reached, release) = HoldStage(host, "deleted", spotId);
+        var (reached, release) = HoldStage(host, "release-known", spotId);
         try
         {
             host.State.HandlerMode = "closeAndReturn";
@@ -247,18 +422,6 @@ public sealed partial class SpotCloseConformanceTests
         var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var runtime = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
-        var node = runtime.Node;
-        var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
-            ZLinkClientCallCodec.CreateEnvelope(
-                TimeProvider.System,
-                ZLinkMessageKind.Request,
-                SpotCloseHost.MeshName,
-                nameof(SpotCloseProbeRequest),
-                Wait
-            ),
-            new SpotCloseProbeRequest("stale-read"),
-            host.Runtime.Registration.Codecs
-        );
         try
         {
             host.Store.AfterRead = key =>
@@ -271,27 +434,7 @@ public sealed partial class SpotCloseConformanceTests
                     return Task.CompletedTask;
                 return release.Task;
             };
-            var stale = runtime
-                .ActivateInstanceSpotLocalAsync(
-                    new InstanceSpotActivationTarget(
-                        SpotCloseHost.MeshName,
-                        node.RoutingId,
-                        node.MeshStatus().LifecycleGeneration,
-                        spotId,
-                        SpotCloseHost.InstanceType,
-                        "0"
-                    ),
-                    node.RoutingId,
-                    node.MeshStatus().LifecycleGeneration,
-                    node.AllocateOperationId(),
-                    string.Empty,
-                    parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray(),
-                    request: true,
-                    checked((ulong)DateTimeOffset.UtcNow.Add(Wait).ToUnixTimeMilliseconds()),
-                    metadata: null,
-                    CancellationToken.None
-                )
-                .AsTask();
+            var stale = ActivateAtAsync(host, spotId, "stale-read");
             await reached.Task.WaitAsync(Wait);
 
             var activation = await runtime.Catalog.TryGetInstanceActivationAsync(
@@ -323,11 +466,58 @@ public sealed partial class SpotCloseConformanceTests
         {
             host.State.ReleaseOnClosing.TrySetResult();
             release.TrySetResult();
+        }
+    }
+
+    // A request that chose this node as the owner of the Spot.
+    private static async Task<InstanceSpotActivationTerminal> ActivateAtAsync(
+        SpotCloseHost host,
+        string spotId,
+        string marker
+    )
+    {
+        var runtime = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        var node = runtime.Node;
+        var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+            ZLinkClientCallCodec.CreateEnvelope(
+                TimeProvider.System,
+                ZLinkMessageKind.Request,
+                SpotCloseHost.MeshName,
+                nameof(SpotCloseProbeRequest),
+                Wait
+            ),
+            new SpotCloseProbeRequest(marker),
+            host.Runtime.Registration.Codecs
+        );
+        try
+        {
+            return await runtime.ActivateInstanceSpotLocalAsync(
+                new InstanceSpotActivationTarget(
+                    SpotCloseHost.MeshName,
+                    node.RoutingId,
+                    node.MeshStatus().LifecycleGeneration,
+                    spotId,
+                    SpotCloseHost.InstanceType,
+                    "0"
+                ),
+                node.RoutingId,
+                node.MeshStatus().LifecycleGeneration,
+                node.AllocateOperationId(),
+                string.Empty,
+                parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray(),
+                request: true,
+                checked((ulong)DateTimeOffset.UtcNow.Add(Wait).ToUnixTimeMilliseconds()),
+                metadata: null,
+                CancellationToken.None
+            );
+        }
+        finally
+        {
             ZLinkMessageParts.DisposeAll(parts);
         }
     }
 
-    // Each message is judged by the authority at its own arrival: one that came before the
+    // Each message is judged at its own arrival: one that came before the
     // release still runs when the activation ahead of it failed.
     [Fact]
     public async Task Failed_activation_does_not_drop_the_message_behind_it()
@@ -432,7 +622,7 @@ public sealed partial class SpotCloseConformanceTests
         {
             var catalog = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog;
             throw new Xunit.Sdk.XunitException(
-                $"No send diagnostic. closing={catalog.IsClosing(spotId)}"
+                $"No send diagnostic. closing={catalog.FindUnreleasedClose(spotId) is not null}"
                     + $" authority={await host.AuthorityAsync(spotId)}"
                     + $" markers={string.Join(',', host.State.InstanceHandlerMarkers)}"
                     + $" records:{Environment.NewLine}"
@@ -499,20 +689,15 @@ public sealed partial class SpotCloseConformanceTests
             .Timeout(Wait)
             .Async<SpotCloseInstanceReply>();
 
-    // The owner reads the authority when a message arrives for a Spot it is closing, and a caller
-    // with a resolved route reads nothing: that read is the signal of the arrival.
+    // Ends when the owner has queued the message behind the Close of its Spot.
     private static async Task ArriveAsync(SpotCloseHost host, Func<Task> submit)
     {
         var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        host.Store.BeforeRead = key =>
-        {
-            if (key.Value.StartsWith("authority\0", StringComparison.Ordinal))
-                arrived.TrySetResult();
-            return Task.CompletedTask;
-        };
+        var catalog = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Catalog;
+        catalog.CloseFollowed = () => arrived.TrySetResult();
         await submit();
         await arrived.Task.WaitAsync(Wait);
-        host.Store.BeforeRead = null;
+        catalog.CloseFollowed = null;
     }
 
     private async Task RunClosingStageAsync(
@@ -535,13 +720,19 @@ public sealed partial class SpotCloseConformanceTests
         if (stage == "closed")
             await WaitForAuthorityAsync(host, spotId, "Missing");
         var authority = await host.AuthorityAsync(spotId);
+        var node = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        var closing = await node.Catalog.TryGetInstanceActivationAsync(
+            spotId,
+            SpotCloseHost.InstanceType,
+            first.Generation
+        );
+        var followed = false;
+        node.Catalog.CloseFollowed = () => Volatile.Write(ref followed, true);
 
         var pending = SubmitAsync(caller, spotId, work, "during");
-        // The work meets the held stage: it ends, or it is still waiting when the Close goes on.
-        await Task.WhenAny(pending, Task.Delay(TimeSpan.FromMilliseconds(500)));
-        // A send ends at submission; let it reach the owner before the Close goes on.
-        if (work == "send")
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
+        using (var deadline = new CancellationTokenSource(Wait))
+            while (!MetTheStage())
+                await Task.Delay(10, deadline.Token);
         release();
         var outcome = await pending.WaitAsync(TimeSpan.FromSeconds(20));
         if (outcome == "submitted")
@@ -566,6 +757,16 @@ public sealed partial class SpotCloseConformanceTests
             close == "idle" ? ZLinkSpotCloseReason.IdleEvicted : ZLinkSpotCloseReason.ExplicitClose,
             reason
         );
+
+        // The owner holds the work in the queue of the closing Spot, behind the Close or in an
+        // activation, or the work has ended. A send ends for its caller before it arrives.
+        bool MetTheStage() =>
+            Volatile.Read(ref followed)
+            || closing?._serial.HasPendingAcceptedState(static _ => true) == true
+            || node.GetInstanceSpotMonitoringSnapshots()
+                .Any(static type => type.PendingMessageCount != 0)
+            || host.State.InstanceHandlerMarkers.Contains("during")
+            || work != "send" && pending.IsCompleted;
     }
 
     private static (Task Reached, Action Release) HoldStage(
@@ -584,6 +785,21 @@ public sealed partial class SpotCloseConformanceTests
                 );
             case "closed":
                 return (host.State.OnClosingEntered.Task, static () => { });
+            case "release-known":
+                var known = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                var end = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                host.Runtime.GetSpotNodeRuntime(
+                    SpotCloseHost.MeshName
+                ).Catalog.CloseRegistrationReleasedBeforeTerminal = async () =>
+                {
+                    known.TrySetResult();
+                    await end.Task;
+                };
+                return (known.Task, () => end.TrySetResult());
             default:
                 host.Store.HoldAuthorityDeleteFor = spotId;
                 host.Store.HoldAfterAuthorityDelete = stage == "deleted";
@@ -759,34 +975,42 @@ public sealed partial class SpotCloseConformanceTests
         );
     }
 
+    // SpotIdleCloseBoundaryTests checks the decision itself. Here the inspection passes over a Spot
+    // whose handler runs longer than the idle timeout, and closes it when it rests.
     [Fact]
     public async Task A_busy_instance_spot_is_not_closed()
     {
         await using var host = await SpotCloseHost.StartAsync(instanceSpotIdleTimeout: IdleTimeout);
-        var spotId = $"busy-{Guid.NewGuid():N}";
-        var first = await host.RequestInstanceAsync(spotId);
-
-        // A handler that runs longer than the idle timeout, then work within the idle timeout.
-        host.State.OnInstanceHandler = ct => Task.Delay(IdleTimeout * 3, ct);
-        Assert.Equal(
-            first.Generation,
-            (await host.RequestInstanceAsync(spotId, "long")).Generation
-        );
-        host.State.OnInstanceHandler = null;
-        for (var index = 0; index < 20; index++)
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.State.OnInstanceHandler = ct =>
         {
-            Assert.Equal(
-                first.Generation,
-                (await host.RequestInstanceAsync(spotId, $"busy-{index}")).Generation
-            );
-            await Task.Delay(IdleTimeout / 10);
+            started.TrySetResult();
+            return finish.Task.WaitAsync(ct);
+        };
+        var spotId = $"busy-{Guid.NewGuid():N}";
+        var running = host.RequestInstanceAsync(spotId);
+        try
+        {
+            await started.Task.WaitAsync(Wait);
+            // Another Spot becomes idle and closes: the inspection ran meanwhile.
+            host.State.OnInstanceHandler = null;
+            var resting = $"resting-{Guid.NewGuid():N}";
+            await host.RequestInstanceAsync(resting);
+            await WaitForAuthorityAsync(host, resting, "Missing");
+            Assert.Single(host.State.InstanceCloseReasons);
+            Assert.Equal("Ready", await host.AuthorityAsync(spotId));
         }
-        Assert.Empty(host.State.InstanceCloseReasons);
+        finally
+        {
+            finish.TrySetResult();
+        }
+        await running;
 
         await WaitForAuthorityAsync(host, spotId, "Missing");
         Assert.Equal(
-            ZLinkSpotCloseReason.IdleEvicted,
-            Assert.Single(host.State.InstanceCloseReasons)
+            new[] { ZLinkSpotCloseReason.IdleEvicted, ZLinkSpotCloseReason.IdleEvicted },
+            host.State.InstanceCloseReasons.ToArray()
         );
     }
 
