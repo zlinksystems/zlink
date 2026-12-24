@@ -8,7 +8,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
-#include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
@@ -39,7 +38,21 @@ namespace messaging = fw::runtime::messaging;
 using namespace framework_instance_spot_host_relocation_fixture;
 using namespace std::chrono_literals;
 
-TEST_F (InstanceSpotHostRelocation, ConnectedSourceRemainsReadyToOtherNodes)
+void expect_connected_source_ready (fw::app_t &observer, const zlink::routing_id_t &source_id)
+{
+    EXPECT_EQ (observer.runtime_state (), fw::framework_runtime_state_t::serving);
+    auto services = observer.advanced ().services ().build_provider ();
+    auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
+    const auto status = routes.snapshot (mesh_name);
+    const auto peer = std::ranges::find_if (
+      status->peers, [&] (const auto &entry) { return entry.node_rid == source_id; });
+    EXPECT_NE (peer, status->peers.end ()) << "source peer missing";
+    if (peer != status->peers.end ())
+        EXPECT_EQ (peer->state, fw::peer_state_t::ready);
+    EXPECT_TRUE (status->is_ready);
+}
+
+TEST_F (InstanceSpotHostRelocation, RelocatingSourceRemainsReadyToTarget)
 {
     auto restoring_started = std::make_shared<fw::task_completion_source_t<void>> ();
     auto continue_restore = std::make_shared<fw::task_completion_source_t<void>> ();
@@ -60,40 +73,47 @@ TEST_F (InstanceSpotHostRelocation, ConnectedSourceRemainsReadyToOtherNodes)
     ASSERT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::relocating);
 
     const auto source_id = zlink::routing_id_t::from (source_rid);
-    const auto check_source = [&] (host_t &observer, fw::framework_runtime_state_t phase) {
-        SCOPED_TRACE (static_cast<int> (phase));
-        ASSERT_EQ (observer.app.runtime_state (), fw::framework_runtime_state_t::serving);
-        const auto mesh =
-          fw::detail::mesh_node_runtime_t::from (observer.app.advanced ().zlink (), mesh_name);
-        ASSERT_TRUE (mesh);
-        ASSERT_TRUE (observe ([&] {
-            return mesh->has_admitted_peer (source_id)
-                   && (&observer == &target
-                       || mesh->has_admitted_peer (zlink::routing_id_t::from (target_rid)));
-        }));
-        auto services = observer.app.advanced ().services ().build_provider ();
-        auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
-        const auto status = routes.snapshot (mesh_name);
-        const auto peer = std::ranges::find_if (
-          status->peers, [&] (const auto &entry) { return entry.node_rid == source_id; });
-        EXPECT_NE (peer, status->peers.end ());
-        if (peer != status->peers.end ())
-            EXPECT_EQ (peer->state, fw::peer_state_t::ready);
-        EXPECT_TRUE (status->is_ready);
-    };
-    check_source (target, fw::framework_runtime_state_t::relocating);
+    const auto runtime =
+      fw::detail::spot_node_runtime_t::from (target.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    const auto native = runtime->native_node ();
+    ASSERT_TRUE (native);
+    const auto peer = native->transport ().topology ().peer (source_id.to_bytes ());
+    EXPECT_TRUE (peer && peer->ready);
+    expect_connected_source_ready (target.app, source_id);
 
     release.run ();
     const auto moved = moving.result ();
     ASSERT_TRUE (moved);
     ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
       << "reason=" << static_cast<int> (moved.value ().reason);
-    ASSERT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::relocated);
+}
 
+TEST_F (InstanceSpotHostRelocation, RelocatedSourceRemainsReadyToNewHost)
+{
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    ASSERT_NO_FATAL_FAILURE (relocate ());
+    ASSERT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::relocated);
     host_t observer;
     configure (observer, "instance-observer");
     ASSERT_TRUE (observer.start ());
-    check_source (observer, fw::framework_runtime_state_t::relocated);
+
+    const auto runtime =
+      fw::detail::spot_node_runtime_t::from (observer.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    const auto native = runtime->native_node ();
+    ASSERT_TRUE (native);
+    const auto source_id = zlink::routing_id_t::from (source_rid);
+    const auto source_bytes = source_id.to_bytes ();
+    const auto target_bytes = zlink::routing_id_t::from (target_rid).to_bytes ();
+    const auto &topology = native->transport ().topology ();
+    EXPECT_TRUE (observe ([&] {
+        const auto source_peer = topology.peer (source_bytes);
+        const auto target_peer = topology.peer (target_bytes);
+        return source_peer && source_peer->ready && target_peer && target_peer->ready;
+    }));
+    expect_connected_source_ready (observer.app, source_id);
 }
 
 TEST_F (InstanceSpotHostRelocation, RequestsTheRestoredReadyInstance)
