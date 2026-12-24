@@ -311,9 +311,10 @@ function testIngressJobOwner(): ApplicationIngressRecordOwner {
       throw new Error('This ingress-only fixture has no receive rotation.');
     },
     acquire: async () => permit,
+    takeResident: () => permit,
     acquireOrResume: () => permit
   };
-  return ApplicationIngressRecordOwner.create(queue, permit, { close() {} });
+  return ApplicationIngressRecordOwner.create(queue, permit, { close() {} }, 0);
 }
 
 /**
