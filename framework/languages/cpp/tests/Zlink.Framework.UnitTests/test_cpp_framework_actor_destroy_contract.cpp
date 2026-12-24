@@ -55,7 +55,8 @@ enum class authority_put_hold_t
 {
     none,
     before_write,
-    after_write
+    after_write,
+    fail_after_write
 };
 
 class actor_destroy_store_t final : public fw::location_store_t
@@ -144,6 +145,8 @@ class actor_destroy_store_t final : public fw::location_store_t
         auto written = co_await inner->write (std::move (request));
         if (hold == authority_put_hold_t::after_write)
             co_await authority_put_gate.hold ();
+        if (hold == authority_put_hold_t::fail_after_write)
+            co_return fw::store_write_corrupt_t{};
         co_return written;
     }
 
@@ -603,6 +606,31 @@ TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingReturnsBeforeTheFirstCa
     ASSERT_TRUE (first_result && *first_result && first_result->value ());
     store->authority_delete_gate.release ();
     EXPECT_TRUE (destroy_completed (owner_node (), actor (), wait_budget));
+}
+
+TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingDoesNotStartAnotherDestroy)
+{
+    const auto node = owner_node ();
+    ASSERT_TRUE (node);
+    store->hold_next_authority_put = authority_put_hold_t::fail_after_write;
+    const auto first = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (first && !*first);
+    ASSERT_EQ (authority_state (), fw::runtime::actor_authority_state_t::closing);
+    ASSERT_TRUE (node->lane.run_sync ([&] { return node->destroying_actors.empty (); }));
+
+    // Retain any unexpected new destroy until the second call has returned.
+    release_gate_t release{store->authority_put_gate.released};
+    node->lane.run_sync ([&] {
+        node->close_actor_authority = [store = store] (fw::actor_ref_t,
+                                                       std::string) -> fw::task_t<void> {
+            co_await store->authority_put_gate.hold ();
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "Actor authority is already Closing");
+        };
+    });
+    const auto second = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (second && *second && second->value ());
+    EXPECT_TRUE (node->lane.run_sync ([&] { return node->destroying_actors.empty (); }));
 }
 
 TEST_F (ActorDestroyContract, OwnerDestroyThatReadClosingIsAcceptedWhenTheDestroyEnds)

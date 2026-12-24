@@ -171,9 +171,10 @@ class entry_t final : public fw::entry_spot_t<member_t>
     }
     fw::task_t<void> on_closing (const fw::spot_closing_context_t &, std::stop_token) override
     {
-        co_await _timer.cancel ();
+        co_await stop_timer ();
     }
     fw::task_t<void> handle (const probe_t &) { co_await _shared->handler.run (); }
+    fw::task_t<void> stop_timer () { return _timer.cancel (); }
     fw::task_t<void> tick () { co_await _shared->timer.run (); }
     probe_t probe (member_t &, fw::message_context_t &, const probe_t &request) { return request; }
     fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
@@ -962,6 +963,14 @@ TEST_P (ActorDestroyWithoutSteps, FailedStartIsDiagnosedAndKeepsTheCallResult)
 
 TEST_P (ActorDestroyWithoutSteps, FailedEntryGateSubmissionEndsTheSteps)
 {
+    const auto entry = [&] {
+        std::lock_guard lock (shared->mutex);
+        return shared->entry.lock ();
+    }();
+    ASSERT_TRUE (entry);
+    const auto stopped = entry->stop_timer ().result_for (signal_limit);
+    ASSERT_TRUE (stopped && *stopped);
+
     // Keep the Actor mailbox on its own worker so the Entry Spot can refuse the next submission.
     refusing = std::make_shared<refusing_executor_t> ();
     const auto gate = std::make_shared<rt::serial_execution_queue_t> (refusing);
