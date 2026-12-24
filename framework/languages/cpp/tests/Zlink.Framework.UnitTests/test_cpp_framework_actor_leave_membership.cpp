@@ -1,0 +1,688 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+
+#include "../support/actor_destroy_end.hpp"
+#include "../support/actor_maintenance_join_host_fixture.hpp"
+#include "../support/actor_maintenance_join_location_store_fixtures.hpp"
+#include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/host_lifecycle_wait.hpp"
+#include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/execution/task_result.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include <zlink/framework.hpp>
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+
+// Spec 02-handler-turn-and-execution-gate §2 and 05-spot-actor-membership §1 and §4: an Actor leaves
+// its Spot through one committed membership change, and each callback runs in a turn of its Spot.
+namespace zlink::framework::test::actor_leave_membership
+{
+namespace
+{
+namespace fw = zlink::framework;
+namespace rt = zlink::framework::runtime;
+using namespace std::chrono_literals;
+using actor_maintenance_join::host_t;
+using actor_maintenance_join::move_t;
+using actor_maintenance_join::observed_location_store_t;
+using actor_maintenance_join::probe_t;
+
+// Bounds a wait for a signal that the contract guarantees.
+constexpr auto signal_limit = 10s;
+constexpr auto mesh_name = "leave-membership";
+constexpr auto node_rid = "leave-owner";
+constexpr auto member_type = "member";
+constexpr auto member_id = "member";
+constexpr auto room_type = "room";
+constexpr auto room_id = "room";
+constexpr auto channel = "leave-work";
+constexpr auto topic = "run";
+
+struct signal_t
+{
+    void set () { source.complete (fw::result_t<void>::success ()); }
+    fw::task_t<void> wait () const { return source.task (); }
+    bool is_set () const { return source.task ().await_ready (); }
+    bool reached () const
+    {
+        const auto result = source.task ().result_for (signal_limit);
+        return result && *result;
+    }
+
+    fw::task_completion_source_t<void> source;
+};
+
+using work_t = std::function<fw::task_t<void> ()>;
+
+class member_t;
+
+struct shared_t
+{
+    // The caller's frame keeps the callable until its coroutine ends.
+    fw::task_t<void> run_room_work ()
+    {
+        work_t work;
+        {
+            std::lock_guard lock (mutex);
+            work = std::exchange (room_work, {});
+        }
+        if (work)
+            co_await work ();
+    }
+
+    std::mutex mutex;
+    work_t room_work;
+    std::weak_ptr<member_t> member;
+    std::optional<fw::actor_join_completion_t> completion;
+    std::function<fw::task_t<void> (member_t &)> entry_joined_work;
+    std::function<fw::task_t<void> ()> room_joined_work;
+    std::atomic<bool> fail_room_joined{false};
+    std::atomic<bool> fail_entry_joined{false};
+    std::atomic<int> room_left{0};
+    std::atomic<int> entry_joined{0};
+    std::atomic<int> entry_left{0};
+    signal_t join_completed;
+    signal_t entry_joined_entered;
+    signal_t entry_left_entered;
+    signal_t room_leave_entered;
+    signal_t room_leave_release;
+    signal_t room_leave_finished;
+};
+
+class member_t final : public fw::actor_t
+{
+  public:
+    member_t (fw::actor_context_t context, std::shared_ptr<shared_t> shared) :
+        _context (std::move (context)), _shared (std::move (shared))
+    {
+    }
+    fw::actor_context_t &context () noexcept override { return _context; }
+    const fw::actor_context_t &context () const noexcept override { return _context; }
+    fw::task_t<void> on_join_completed (const fw::actor_join_completion_t &completion) override
+    {
+        {
+            std::lock_guard lock (_shared->mutex);
+            _shared->completion.emplace (completion);
+        }
+        _shared->join_completed.set ();
+        co_return;
+    }
+
+  private:
+    fw::actor_context_t _context;
+    std::shared_ptr<shared_t> _shared;
+};
+
+class member_factory_t final : public fw::actor_factory_t<member_t>
+{
+  public:
+    explicit member_factory_t (std::shared_ptr<shared_t> shared) : _shared (std::move (shared)) {}
+    fw::task_t<std::shared_ptr<member_t>> create (fw::actor_context_t context,
+                                                  std::stop_token) override
+    {
+        auto created = std::make_shared<member_t> (std::move (context), _shared);
+        std::lock_guard lock (_shared->mutex);
+        _shared->member = created;
+        co_return created;
+    }
+
+  private:
+    std::shared_ptr<shared_t> _shared;
+};
+
+class entry_t final : public fw::entry_spot_t<member_t>
+{
+  public:
+    entry_t (fw::entry_spot_context_t context, std::shared_ptr<shared_t> shared) :
+        _context (std::move (context)), _shared (std::move (shared))
+    {
+    }
+    fw::entry_spot_context_t &context () noexcept override { return _context; }
+    const fw::entry_spot_context_t &context () const noexcept override { return _context; }
+    void configure () override
+    {
+        _context.handlers ().add_actor_send<&entry_t::move> ();
+        _context.handlers ().add_actor_request<&entry_t::probe> ();
+    }
+    void move (member_t &actor, fw::message_context_t &, const move_t &request)
+    {
+        actor.context ().join_spot (fw::spot_id_t (request.target)).defer ();
+    }
+    probe_t probe (member_t &, fw::message_context_t &, const probe_t &request) { return request; }
+    fw::task_t<void> on_actor_joined (member_t &actor) override
+    {
+        ++_shared->entry_joined;
+        if (_shared->fail_entry_joined) {
+            _shared->entry_joined_entered.set ();
+            throw std::runtime_error ("Entry Spot joined callback failed");
+        }
+        if (_shared->entry_joined_work)
+            co_await _shared->entry_joined_work (actor);
+        _shared->entry_joined_entered.set ();
+    }
+    fw::task_t<void> on_leave_actor (member_t &) override
+    {
+        ++_shared->entry_left;
+        _shared->entry_left_entered.set ();
+        co_return;
+    }
+
+  private:
+    fw::entry_spot_context_t _context;
+    std::shared_ptr<shared_t> _shared;
+};
+
+class room_t final : public fw::spot_t<member_t>
+{
+  public:
+    room_t (fw::spot_context_t context, std::shared_ptr<shared_t> shared) :
+        _context (std::move (context)), _shared (std::move (shared))
+    {
+    }
+    fw::spot_context_t &context () noexcept override { return _context; }
+    const fw::spot_context_t &context () const noexcept override { return _context; }
+    void configure () override
+    {
+        _context.handlers ().add_subscribe<&room_t::handle> (channel, topic);
+        _context.handlers ().add_actor_request<&room_t::probe> ();
+    }
+    fw::task_t<void> handle (const probe_t &) { co_await _shared->run_room_work (); }
+    probe_t probe (member_t &, fw::message_context_t &, const probe_t &request) { return request; }
+    fw::task_t<fw::spot_actor_join_result_t> on_actor_join (std::string_view,
+                                                            const fw::message_t &) override
+    {
+        co_return fw::spot_actor_join_result_t::accept ();
+    }
+    fw::task_t<void> on_actor_joined (member_t &) override
+    {
+        if (_shared->fail_room_joined)
+            throw std::runtime_error ("User Spot joined callback failed");
+        if (_shared->room_joined_work)
+            co_await _shared->room_joined_work ();
+    }
+    fw::task_t<void> on_leave_actor (member_t &) override
+    {
+        ++_shared->room_left;
+        _shared->room_leave_entered.set ();
+        co_await _shared->room_leave_release.wait ();
+        _shared->room_leave_finished.set ();
+    }
+
+  private:
+    fw::spot_context_t _context;
+    std::shared_ptr<shared_t> _shared;
+};
+
+class ActorLeaveMembership : public testing::Test
+{
+  protected:
+    void SetUp () override
+    {
+        configure ();
+        host.start ();
+        ASSERT_TRUE (actor_maintenance_join::ready (host));
+        services = host.app.advanced ().services ().build_provider ();
+        actors = services->get_required<fw::actor_manager_t> ();
+        const auto created = actors.get_or_create (fw::actor_id_t (member_id), member_type)
+                               .async ()
+                               .result_for (signal_limit);
+        ASSERT_TRUE (created && *created);
+        member = std::get<fw::actor_create_created_t> (created->value ()).actor;
+        const auto opened = services->get_required<fw::spot_manager_t> ()
+                              .get_or_create (fw::spot_id_t (room_id), room_type)
+                              .async ()
+                              .result_for (signal_limit);
+        ASSERT_TRUE (opened && *opened);
+        room = opened->value ().spot;
+
+        node = fw::detail::mesh_node_runtime_t::registrations (host.app.advanced ().zlink ())
+                 .front ()
+                 ->spot_state;
+        spots.emplace (node);
+        entry_id = spots->resolve_entry_spot_id ();
+        ASSERT_TRUE (entry_id.has_value ());
+        room_state = node->lane.run_sync ([&] {
+            const auto found = node->spot_contexts_by_id.find (room_id);
+            return found == node->spot_contexts_by_id.end ()
+                     ? nullptr
+                     : fw::detail::spot_context_access_t::state (found->second);
+        });
+        ASSERT_TRUE (room_state);
+    }
+
+    // Turns that a failed case left waiting end before the state that they use.
+    void TearDown () override
+    {
+        for (auto *signal : {&go, &finish, &commit_release, &shared->room_leave_release})
+            signal->set ();
+        host.app.request_stop ();
+        if (host.thread.joinable ())
+            host.thread.join ();
+    }
+
+    void configure ()
+    {
+        auto &options = host.app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.add_location_store (store);
+        options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
+        auto mesh = options.add_route_mesh (mesh_name);
+        mesh.set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from (node_rid))
+          .listen ("tcp://127.0.0.1:0");
+        mesh.channel (channel).server ();
+        mesh.add_entry_spot<entry_t> ([shared = shared] (fw::entry_spot_context_t context) {
+            return std::make_shared<entry_t> (std::move (context), shared);
+        });
+        mesh
+          .add_spot_factory<room_t> (
+            room_type,
+            [shared = shared] (fw::spot_context_t context) {
+                return std::make_shared<room_t> (std::move (context), shared);
+            },
+            [] (auto &factory) { factory.disable_relocation (); })
+          .add_actor_factory<member_t, member_factory_t> (
+            member_type, std::make_shared<member_factory_t> (shared),
+            [] (auto &factory) { factory.disable_relocation (); });
+    }
+
+    void submit_join ()
+    {
+        const auto sent = services->get_required<fw::actor_client_t> ()
+                            .send (fw::actor_id_t (member_id), move_t{room_id})
+                            .async ()
+                            .result_for (signal_limit);
+        ASSERT_TRUE (sent && *sent);
+        ASSERT_TRUE (shared->join_completed.reached ()) << "The Join did not complete";
+    }
+
+    void join_room ()
+    {
+        ASSERT_NO_FATAL_FAILURE (submit_join ());
+        ASSERT_TRUE (joined_as_accepted ());
+        ASSERT_TRUE (shared->entry_left_entered.reached ());
+        // The reply shows that the Actor's queue is open in the User Spot.
+        ASSERT_NO_FATAL_FAILURE (expect_served (17));
+    }
+
+    bool joined_as_accepted ()
+    {
+        std::lock_guard lock (shared->mutex);
+        return shared->completion
+               && std::holds_alternative<fw::actor_join_accepted_t> (*shared->completion);
+    }
+
+    void expect_served (int value)
+    {
+        const auto reply = services->get_required<fw::actor_client_t> ()
+                             .request (fw::actor_id_t (member_id), probe_t{value})
+                             .async<probe_t> ()
+                             .result_for (signal_limit);
+        ASSERT_TRUE (reply && *reply);
+        ASSERT_EQ (value, reply->value ().value);
+    }
+
+    std::shared_ptr<member_t> instance () const
+    {
+        std::lock_guard lock (shared->mutex);
+        return shared->member.lock ();
+    }
+
+    fw::task_t<void> leave ()
+    {
+        const auto actor = instance ();
+        auto context = fw::detail::spot_context_access_t::create (room_state);
+        co_await context.leave_actor (*actor);
+    }
+
+    std::string stored_spot ()
+    {
+        const auto found = actors.find_spot (fw::actor_id_t (member_id)).result_for (signal_limit);
+        return found && *found && found->value () ? std::string (found->value ()->spot_id ())
+                                                  : std::string{};
+    }
+
+    // Runs work in one handler turn of the User Spot.
+    void run_in_room (work_t work)
+    {
+        {
+            std::lock_guard lock (shared->mutex);
+            shared->room_work = std::move (work);
+        }
+        rt::messaging::envelope_header_t header;
+        header.kind = rt::messaging::message_kind_t::publish;
+        header.channel_name = channel;
+        header.topic = topic;
+        header.message_name = probe_t::packet_name;
+        header.content_type = rt::messaging::envelope_codec_t::default_content_type;
+        const auto parts = rt::messaging::envelope_codec_t{}.encode_raw_body_parts (
+          header, zlink::message_t::from (std::string ("{\"value\":1}")));
+        auto submitted = spots->dispatch_subscription (
+          fw::detail::spot_context_access_t::create (room_state), topic, parts.items (), *services,
+          services->get_required<fw::serializer_registry_t> ());
+        ASSERT_TRUE (submitted && submitted.value ()) << "No Spot handler accepted the message";
+    }
+
+    // Runs work before the next Store write that is conditioned on the Actor's current record.
+    void before_next_commit (std::function<fw::task_t<void> ()> work)
+    {
+        store->before_next_write_when (
+          [repository = repository,
+           key = authority_key] (const fw::store_write_request_t &request) -> fw::task_t<bool> {
+              const auto row = co_await repository->read_authority (key);
+              const auto *current = std::get_if<fw::authority_snapshot_t> (&row);
+              co_return current &&std::ranges::any_of (
+                request.conditions, [&] (const auto &condition) {
+                    const auto *version = std::get_if<fw::store_version_condition_t> (&condition);
+                    return version && version->expected.value == current->store_version;
+                });
+          },
+          std::move (work));
+    }
+
+    std::shared_ptr<shared_t> shared = std::make_shared<shared_t> ();
+    std::shared_ptr<observed_location_store_t> store =
+      std::make_shared<observed_location_store_t> ();
+    std::shared_ptr<rt::provider_location_repository_t> repository =
+      std::make_shared<rt::provider_location_repository_t> (*store);
+    const fw::authority_key_t authority_key = rt::actor_authority_key (member_id);
+    signal_t entered;
+    signal_t go;
+    signal_t returned;
+    signal_t finish;
+    signal_t next_ran;
+    signal_t commit_reached;
+    signal_t commit_release;
+    std::atomic<bool> callback_before_return{false};
+    std::atomic<bool> next_followed_callback{false};
+    std::string spot_at_joined;
+    std::optional<fw::result_t<void>> left;
+    host_t host;
+    std::optional<fw::service_provider_t> services;
+    fw::actor_manager_t actors;
+    std::optional<fw::actor_ref_t> member;
+    std::optional<fw::spot_ref_t> room;
+    std::optional<fw::spot_id_t> entry_id;
+    std::shared_ptr<fw::detail::spot_node_builder_state_t> node;
+    std::optional<fw::detail::spot_node_runtime_t> spots;
+    std::shared_ptr<fw::detail::spot_context_state_t> room_state;
+};
+
+class ActorLeaveCallbackTurn : public ActorLeaveMembership, public testing::WithParamInterface<bool>
+{
+};
+} // namespace
+
+TEST_P (ActorLeaveCallbackTurn, RunsInItsOwnTurnOfTheSpot)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    run_in_room ([this, suspended = GetParam ()] () -> fw::task_t<void> {
+        entered.set ();
+        if (suspended)
+            co_await go.wait ();
+        left = co_await rt::await_result (leave ());
+        callback_before_return = shared->room_leave_entered.is_set ();
+        returned.set ();
+    });
+    ASSERT_TRUE (entered.reached ()) << "The turn did not start";
+    go.set ();
+    ASSERT_TRUE (returned.reached ()) << "The leave call did not return";
+    ASSERT_TRUE (left && *left);
+    EXPECT_FALSE (callback_before_return) << "on_leave_actor started inside the calling turn";
+
+    ASSERT_TRUE (shared->room_leave_entered.reached ()) << "on_leave_actor did not run";
+    run_in_room ([this] () -> fw::task_t<void> {
+        next_followed_callback = shared->room_leave_finished.is_set ();
+        next_ran.set ();
+        co_return;
+    });
+    // The handler either waits in the Spot's queue or has started.
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [this] {
+          return next_ran.is_set ()
+                 || room_state->serial_queue->pending_count (rt::serial_work_lane_t::application)
+                      != 0;
+      },
+      signal_limit));
+    EXPECT_FALSE (next_ran.is_set ()) << "A handler ran while on_leave_actor was waiting";
+    shared->room_leave_release.set ();
+    ASSERT_TRUE (next_ran.reached ());
+    EXPECT_TRUE (next_followed_callback) << "A handler ran while on_leave_actor was waiting";
+}
+
+INSTANTIATE_TEST_SUITE_P (SpecExecutionGate2,
+                          ActorLeaveCallbackTurn,
+                          testing::Bool (),
+                          [] (const auto &info) {
+                              return info.param ? "AfterTheHandlerWaited" : "BeforeAnyWait";
+                          });
+
+TEST_F (ActorLeaveMembership, CommitsTheEntrySpotToTheLocationStore)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    ASSERT_EQ (room_id, stored_spot ());
+    shared->entry_joined_work = [this] (member_t &) -> fw::task_t<void> {
+        const auto found = co_await actors.find_spot (fw::actor_id_t (member_id));
+        spot_at_joined = found ? std::string (found->spot_id ()) : std::string{};
+    };
+    const auto call = leave ().result_for (signal_limit);
+    ASSERT_TRUE (call && *call);
+    ASSERT_TRUE (shared->entry_joined_entered.reached ());
+    EXPECT_EQ (std::string (*entry_id), spot_at_joined)
+      << "The commit follows the callback that observes it";
+    EXPECT_EQ (std::string (*entry_id), stored_spot ());
+    EXPECT_TRUE (shared->room_leave_entered.reached ());
+    ASSERT_NO_FATAL_FAILURE (expect_served (19));
+}
+
+TEST_F (ActorLeaveMembership, LetsTheEmptyUserSpotClose)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    const auto call = leave ().result_for (signal_limit);
+    ASSERT_TRUE (call && *call);
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+    const auto closed =
+      services->get_required<fw::spot_manager_t> ().close (*room).result_for (signal_limit);
+    ASSERT_TRUE (closed && *closed);
+    EXPECT_TRUE (closed->value ()) << "The User Spot still counts the Actor as its member";
+}
+
+TEST_F (ActorLeaveMembership, FailedCommitKeepsTheMembershipAndRunsNoCallback)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    before_next_commit ([repository = repository, key = authority_key] () -> fw::task_t<void> {
+        const auto row = co_await repository->read_authority (key);
+        const auto &current = std::get<fw::authority_snapshot_t> (row);
+        const auto written = co_await repository->compare_exchange_authority (
+          key, current.store_version, fw::authority_put_t{current.payload});
+        EXPECT_TRUE (std::holds_alternative<fw::authority_stored_t> (written));
+    });
+    const auto call = leave ().result_for (signal_limit);
+    ASSERT_TRUE (call.has_value ());
+    ASSERT_FALSE (*call) << "The leave ignored the refused commit";
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, call->error_kind ());
+    EXPECT_TRUE (store->intercepted_write_conflicted ());
+    EXPECT_EQ (room_id, stored_spot ());
+    EXPECT_EQ (room_id, std::string (*spots->actor_spot (*member)));
+    EXPECT_EQ (0, shared->entry_joined.load ());
+    EXPECT_EQ (0, shared->room_left.load ());
+    ASSERT_NO_FATAL_FAILURE (expect_served (23));
+
+    const auto later = leave ().result_for (signal_limit);
+    ASSERT_TRUE (later && *later);
+    EXPECT_EQ (std::string (*entry_id), stored_spot ());
+    EXPECT_TRUE (shared->room_leave_entered.reached ());
+}
+
+TEST_F (ActorLeaveMembership, SecondLeaveChangesNothing)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->room_leave_release.set ();
+    const auto first = leave ().result_for (signal_limit);
+    ASSERT_TRUE (first && *first);
+    ASSERT_TRUE (shared->room_leave_finished.reached ());
+    const auto second = leave ().result_for (signal_limit);
+    ASSERT_TRUE (second.has_value ());
+    ASSERT_FALSE (*second);
+    EXPECT_EQ (fw::framework_error_kind_t::not_found, second->error_kind ());
+    EXPECT_EQ (1, shared->entry_joined.load ());
+    EXPECT_EQ (1, shared->room_left.load ());
+    ASSERT_NO_FATAL_FAILURE (expect_served (29));
+}
+
+TEST_F (ActorLeaveMembership, DestroyBeforeTheCommitIsRefused)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    before_next_commit ([this] () -> fw::task_t<void> {
+        commit_reached.set ();
+        co_await commit_release.wait ();
+    });
+    const auto call = leave ();
+    ASSERT_TRUE (commit_reached.reached ()) << "The leave wrote no membership";
+    const auto destroyed = actors.destroy (*member).result_for (signal_limit);
+    ASSERT_TRUE (destroyed.has_value ());
+    ASSERT_FALSE (*destroyed);
+    EXPECT_EQ (fw::framework_error_kind_t::invalid_operation, destroyed->error_kind ());
+    commit_release.set ();
+    const auto finished = call.result_for (signal_limit);
+    ASSERT_TRUE (finished && *finished);
+    EXPECT_EQ (std::string (*entry_id), stored_spot ());
+    EXPECT_TRUE (shared->room_leave_entered.reached ());
+}
+
+TEST_F (ActorLeaveMembership, DestroyInTheEntryCallbackIsAcceptedAfterTheCommit)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    std::optional<fw::result_t<bool>> destroyed;
+    shared->entry_joined_work = [this, &destroyed] (member_t &) -> fw::task_t<void> {
+        destroyed = co_await rt::await_result (actors.destroy (*member));
+    };
+    const auto call = leave ().result_for (signal_limit);
+    ASSERT_TRUE (call && *call);
+    ASSERT_TRUE (shared->entry_joined_entered.reached ());
+    ASSERT_TRUE (destroyed && *destroyed);
+    EXPECT_TRUE (destroyed->value ());
+    EXPECT_TRUE (shared->room_leave_entered.reached ()) << "on_leave_actor did not run";
+    EXPECT_TRUE (destroy_completed (node, *member, signal_limit));
+    EXPECT_EQ (1, shared->room_left.load ());
+}
+
+TEST_F (ActorLeaveMembership, LeaveInTheJoinedCallbackFollowsTheJoin)
+{
+    shared->room_joined_work = [this] () -> fw::task_t<void> {
+        left = co_await rt::await_result (leave ());
+        callback_before_return = shared->room_leave_entered.is_set ();
+    };
+    ASSERT_NO_FATAL_FAILURE (submit_join ());
+    EXPECT_TRUE (joined_as_accepted ());
+    ASSERT_TRUE (left && *left);
+    EXPECT_FALSE (callback_before_return) << "on_leave_actor started inside the calling turn";
+    ASSERT_TRUE (shared->room_leave_entered.reached ()) << "on_leave_actor did not run";
+    EXPECT_EQ (1, shared->entry_joined.load ());
+    EXPECT_EQ (std::string (*entry_id), stored_spot ());
+}
+
+TEST_F (ActorLeaveMembership, FailedEntryCallbackKeepsTheLeave)
+{
+    ASSERT_NO_FATAL_FAILURE (join_room ());
+    shared->fail_entry_joined = true;
+    const auto call = leave ().result_for (signal_limit);
+    ASSERT_TRUE (call.has_value ());
+    EXPECT_TRUE (*call) << "The callback failure changed the committed leave";
+    EXPECT_TRUE (shared->room_leave_entered.reached ()) << "on_leave_actor did not run";
+    EXPECT_EQ (std::string (*entry_id), stored_spot ());
+}
+
+TEST_F (ActorLeaveMembership, FailedJoinedCallbackKeepsTheSameNodeJoin)
+{
+    shared->fail_room_joined = true;
+    ASSERT_NO_FATAL_FAILURE (submit_join ());
+    EXPECT_TRUE (joined_as_accepted ()) << "The callback failure changed the committed Join";
+    EXPECT_TRUE (shared->entry_left_entered.reached ()) << "on_leave_actor did not run";
+    EXPECT_EQ (1, shared->entry_left.load ());
+    EXPECT_EQ (room_id, stored_spot ());
+    ASSERT_NO_FATAL_FAILURE (expect_served (31));
+}
+
+// The Actor arrives from another node, so its membership was committed by the remote Join.
+TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
+{
+    using namespace actor_maintenance_join;
+    auto evidence = std::make_shared<observations_t> ();
+    auto locations = std::make_shared<rt::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<rt::in_memory_relocation_store_t> ();
+    host_t source, target;
+    release_callbacks_t release_callbacks{*evidence};
+    actor_maintenance_join::configure (source, evidence, first_rid, locations, relocations);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (source_services.get_required<fw::actor_manager_t> ()
+                   .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                   .async ()
+                   .result ());
+    ASSERT_TRUE (set_published_placement_weight (source_services, 0));
+    actor_maintenance_join::configure (target, evidence, second_rid, locations, relocations);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (target_services.get_required<fw::spot_manager_t> ()
+                   .get_or_create (fw::spot_id_t (local_spot), actor_maintenance_join::room_type)
+                   .async ()
+                   .result ());
+    ASSERT_TRUE (source_services.get_required<fw::actor_client_t> ()
+                   .send (fw::actor_id_t (actor_id), move_t{local_spot})
+                   .async ()
+                   .result ());
+    const auto joined = evidence->join_completed.task ().result_for (signal_limit);
+    ASSERT_TRUE (joined && *joined);
+    const auto served = source_services.get_required<fw::actor_client_t> ()
+                          .request (fw::actor_id_t (actor_id), probe_t{37})
+                          .async<probe_t> ()
+                          .result_for (signal_limit);
+    ASSERT_TRUE (served && *served);
+
+    const auto node =
+      fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+        .front ()
+        ->spot_state;
+    const auto entry_id = fw::detail::spot_node_runtime_t (node).resolve_entry_spot_id ();
+    ASSERT_TRUE (entry_id.has_value ());
+    std::shared_ptr<fw::detail::spot_context_state_t> room;
+    std::shared_ptr<void> instance;
+    node->lane.run_sync ([&] {
+        room = fw::detail::spot_context_access_t::state (node->spot_contexts_by_id.at (local_spot));
+        instance = node->actor_instances.at (std::string (actor_type) + ":" + actor_id);
+    });
+    auto context = fw::detail::spot_context_access_t::create (room);
+    const auto left =
+      context.leave_actor (*static_cast<actor_t *> (instance.get ())).result_for (signal_limit);
+    ASSERT_TRUE (left && *left);
+    auto manager = target_services.get_required<fw::actor_manager_t> ();
+    const auto found = manager.find_spot (fw::actor_id_t (actor_id)).result_for (signal_limit);
+    ASSERT_TRUE (found && *found && found->value ());
+    EXPECT_EQ (std::string (*entry_id), std::string (found->value ()->spot_id ()));
+    EXPECT_EQ (second_rid, found->value ()->node_rid ().value ());
+    std::lock_guard lock (evidence->mutex);
+    EXPECT_EQ (1, evidence->entry_joined);
+}
+} // namespace zlink::framework::test::actor_leave_membership

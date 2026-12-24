@@ -314,15 +314,19 @@ task_t<void> spot_node_runtime_t::finish_actor_destroy (
     });
 }
 
+bool turn_holds_any (const std::shared_ptr<serial_turn_t> &turn,
+                     std::initializer_list<std::weak_ptr<runtime::serial_execution_queue_t>> queues)
+{
+    return turn && !turn->released ()
+           && std::any_of (queues.begin (), queues.end (), [&turn] (const auto &reference) {
+                  const auto queue = reference.lock ();
+                  return queue && turn->belongs_to (queue.get ());
+              });
+}
+
 bool spot_node_builder_state_t::actor_destroy_t::join (const std::shared_ptr<serial_turn_t> &turn)
 {
-    if (!turn || turn->released ())
-        return false;
-    const auto runs_in = [&turn] (const queue_ref_t &reference) {
-        const auto queue = reference.lock ();
-        return queue && turn->belongs_to (queue.get ());
-    };
-    if (!runs_in (spot_queue) && !runs_in (actor_queue))
+    if (!turn_holds_any (turn, {spot_queue, actor_queue}))
         return false;
     std::erase_if (accepted_turns, [] (const auto &accepted) {
         const auto joined = accepted.lock ();
@@ -530,12 +534,142 @@ task_t<result_t<bool>> spot_node_runtime_t::destroy_actor (actor_ref_t actor,
     co_return co_await runtime::await_result (operation->accepted.task ());
 }
 
+namespace
+{
+// Lane only. Null while this node has no usable Entry Spot.
+std::shared_ptr<spot_context_state_t>
+entry_spot_state_on_lane (const spot_node_builder_state_t &node)
+{
+    if (!node.snapshot.entry_spot_name)
+        return nullptr;
+    const auto entry_id = node.spot_ids_by_name.find (*node.snapshot.entry_spot_name);
+    if (entry_id == node.spot_ids_by_name.end ())
+        return nullptr;
+    const auto found = node.spot_contexts_by_id.find (std::string (entry_id->second));
+    if (found == node.spot_contexts_by_id.end ())
+        return nullptr;
+    auto state = spot_context_access_t::state (found->second);
+    return state && state->spot_instance ? state : nullptr;
+}
+} // namespace
+
+task_t<void> await_actor_relocation_publication (location_repository_t &repository,
+                                                 service::mesh_node_t &native,
+                                                 actor_ref_t actor,
+                                                 std::chrono::steady_clock::time_point deadline)
+{
+    const auto read = co_await runtime::observe_until (
+      repository.read_authority (runtime::actor_authority_key (actor.actor_id ().value ())),
+      deadline);
+    const auto *current = std::get_if<authority_snapshot_t> (&read.value ());
+    if (current && current->object_generation == actor.object_generation ()
+        && current->allocation.target.node_rid.value () == actor.node_rid ().value ())
+        co_await native.await_relocation_publication (*current, deadline);
+}
+
+task_t<actor_ref_t> spot_node_runtime_t::return_actor_to_entry_spot (
+  actor_ref_t actor,
+  std::type_index actor_type,
+  spot_id_t source_spot_id,
+  std::shared_ptr<void> actor_instance,
+  std::function<void (void *, const actor_ref_t &)> update_actor_ref,
+  std::chrono::steady_clock::time_point deadline)
+{
+    const auto state = _state;
+    spot_node_runtime_t owner (state);
+    const auto key = actor_key (actor);
+    struct plan_t
+    {
+        std::shared_ptr<spot_context_state_t> entry;
+        spot_actor_admission_callbacks_t admission;
+        std::shared_ptr<runtime::host::mesh_node_t> native;
+        std::optional<service_provider_t> services;
+        std::string node_rid;
+    };
+    auto planned = co_await state->lane.run_task ([&] () -> result_t<plan_t> {
+        const auto member = state->actor_spot_ids.find (key);
+        if (member == state->actor_spot_ids.end ())
+            return result_t<plan_t>::success (plan_t{});
+        if (member->second != source_spot_id)
+            return result_t<plan_t>::failure (framework_error_kind_t::not_found,
+                                              "actor is not joined to this SPOT");
+        const auto generation = state->actor_generations.find (key);
+        if (generation != state->actor_generations.end ()
+            && generation->second != actor.object_generation ())
+            return detail::boundary_failure<plan_t> (detail::boundary_error_t::stale_generation,
+                                                     "actor generation is stale");
+        plan_t plan;
+        plan.entry = entry_spot_state_on_lane (*state);
+        if (!plan.entry)
+            return result_t<plan_t>::failure (framework_error_kind_t::not_found,
+                                              "entry spot is not available");
+        const auto admission = plan.entry->actor_admissions.find (actor_type);
+        if (admission != plan.entry->actor_admissions.end ())
+            plan.admission = admission->second;
+        plan.native = state->native_node.lock ();
+        if (state->location_lifecycle)
+            plan.services = state->root_services;
+        plan.node_rid = detail::effective_spot_node_rid (state->snapshot);
+        return result_t<plan_t>::success (std::move (plan));
+    });
+    if (!planned)
+        co_return detail::propagate_failure<actor_ref_t> (planned, "Actor leave was rejected");
+    auto &plan = planned.value ();
+    if (!plan.entry) {
+        report_spot_dispatch_trace (state, message_flow_outcome_t::replied,
+                                    dispatch_error_surface_t::spot_actor,
+                                    dispatch_message_kind_t::actor_request, "actor_leave_noop", {},
+                                    source_spot_id, actor.actor_id ().value ());
+        co_return result_t<actor_ref_t>::success (actor);
+    }
+
+    const auto committed = ::zlink::framework::detail::actor_ref_access_t::make (
+      node_rid_t::from_string (plan.node_rid),
+      std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor)),
+      std::string (actor.actor_id ().value ()), actor.object_generation ());
+    if (plan.services && plan.native)
+        co_await detail::await_actor_relocation_publication (
+          plan.services->get_required<location_repository_t> (), *plan.native, committed, deadline);
+    bool claimed_location = false;
+    const auto location_claim = claim_pending_actor_location_before_activation (
+      state, actor, source_spot_id, committed, *plan.entry, claimed_location);
+    if (!location_claim)
+        co_return detail::propagate_failure<actor_ref_t> (location_claim,
+                                                          "actor location claim failed");
+    auto entry_context = spot_context_access_t::create (plan.entry);
+    const zlink::message_t no_request{};
+    bool authority_committed = false;
+    std::function<void (std::function<void (result_t<void>)>)> leave;
+    try {
+        leave = co_await owner.commit_accepted_actor_join (
+          key, entry_context, committed, actor_type, actor_instance.get (), plan.admission, false,
+          no_request, {}, authority_committed, deadline);
+    }
+    catch (...) {
+        if (claimed_location && !authority_committed)
+            release_actor_location (state, committed);
+        throw;
+    }
+    if (update_actor_ref)
+        update_actor_ref (actor_instance.get (), committed);
+    if (plan.native) {
+        // An Actor that the joined callback destroyed has no record left to change.
+        const auto object =
+          co_await runtime::await_result (plan.native->resolve_actor_async (committed));
+        if (object && object.value ())
+            (void) co_await runtime::await_result (plan.native->objects ().record_membership_async (
+              *object.value (), std::string (plan.entry->spot_id)));
+    }
+    if (leave)
+        leave ({});
+    co_return result_t<actor_ref_t>::success (committed);
+}
+
 } // namespace detail
 
 task_t<actor_ref_t> spot_context_t::leave_actor_erased (
   std::shared_ptr<detail::spot_context_state_t> state,
   actor_ref_t actor_ref,
-  actor_context_t &actor_context,
   std::type_index actor_type,
   void *actor,
   std::function<void (void *, const actor_ref_t &)> update_actor_ref)
@@ -553,363 +687,73 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
         co_return result_t<actor_ref_t>::failure (framework_error_kind_t::not_found,
                                                   "actor ref is empty");
     }
-    if (state->is_current_callback_thread ()) {
-        report_spot_dispatch_trace (state->node, message_flow_outcome_t::dispatched,
-                                    dispatch_error_surface_t::spot_actor,
-                                    dispatch_message_kind_t::actor_request, "actor_leave_deferred",
-                                    {}, state->spot_id, actor_ref.actor_id ().value ());
-        const auto deferred_ref = actor_ref;
-        const auto posted = state->try_post_serial_after_current_turn (
-          "spot-actor-leave-after-handler",
-          [state, deferred_ref, actor_type, actor, &actor_context,
-           update_actor_ref = std::move (update_actor_ref)] () mutable {
-              report_spot_dispatch_trace (state->node, message_flow_outcome_t::dispatched,
-                                          dispatch_error_surface_t::spot_actor,
-                                          dispatch_message_kind_t::actor_request,
-                                          "actor_leave_deferred_execute", {}, state->spot_id,
-                                          deferred_ref.actor_id ().value ());
-              /* Start the leave operation outside the source handler turn.
-               * Observe its terminal without retaining a call-executor worker
-               * while the remote membership commit is pending. */
-              const auto submitted = detail::submit_blocking_call (
-                [state, deferred_ref, actor_type, actor, &actor_context,
-                 update_actor_ref = std::move (update_actor_ref)] () mutable {
-                    try {
-                        auto leaving =
-                          leave_actor_erased (state, deferred_ref, actor_context, actor_type, actor,
-                                              std::move (update_actor_ref));
-                        detail::observe_task_completion (
-                          leaving, [state, deferred_ref] (const result_t<actor_ref_t> &completed) {
-                              report_spot_dispatch_trace (
-                                state->node, message_flow_outcome_t::completed,
-                                dispatch_error_surface_t::spot_actor,
-                                dispatch_message_kind_t::actor_request,
-                                completed ? "actor_leave_deferred_complete"
-                                          : "actor_leave_deferred_failed",
-                                {}, state->spot_id, deferred_ref.actor_id ().value (), {},
-                                completed ? message_flow_result_t::succeeded
-                                          : message_flow_result_t::failed,
-                                std::nullopt, {}, completed.exception ());
-                          });
-                    }
-                    catch (...) {
-                        report_spot_dispatch_trace (
-                          state->node, message_flow_outcome_t::completed,
-                          dispatch_error_surface_t::spot_actor,
-                          dispatch_message_kind_t::actor_request, "actor_leave_deferred_exception",
-                          {}, state->spot_id, deferred_ref.actor_id ().value (), {},
-                          message_flow_result_t::failed, std::nullopt, {},
-                          std::current_exception ());
-                    }
-                });
-              if (!submitted) {
-                  report_spot_dispatch_trace (
-                    state->node, message_flow_outcome_t::backpressured,
-                    dispatch_error_surface_t::spot_actor, dispatch_message_kind_t::actor_request,
-                    "actor_leave_deferred_rejected", {}, state->spot_id,
-                    deferred_ref.actor_id ().value (), {}, message_flow_result_t::backpressured,
-                    message_flow_reason_t::backpressure);
-              }
-          },
-          runtime::serial_work_options_t{runtime::serial_work_lane_t::lifecycle});
-        if (!posted) {
-            co_return result_t<actor_ref_t>::failure (framework_error_kind_t::shutting_down,
-                                                      "Actor leave queue is closed");
-        }
-        co_return result_t<actor_ref_t>::success (actor_ref);
-    }
-    /* Lifecycle callbacks may close the source Spot. Keep both the node and
-     * each selected callback target alive after its state-lane turn ends. */
-    auto node = state->node;
-    const auto stable_actor_type =
-      std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref));
-    const auto key = stable_actor_type + ":" + std::string (actor_ref.actor_id ().value ());
-
-    struct leave_plan_t
+    const auto node = state->node;
+    const auto key =
+      std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref)) + ":"
+      + std::string (actor_ref.actor_id ().value ());
+    const auto turn = detail::capture_current_serial_turn ();
+    struct admission_t
     {
-        enum class destination_t
-        {
-            no_op,
-            remote_entry,
-            local_entry
-        };
-
-        destination_t destination = destination_t::no_op;
-        std::shared_ptr<detail::spot_context_state_t> source_state;
-        std::shared_ptr<detail::spot_context_state_t> entry_state;
-        std::shared_ptr<void> source_spot_instance;
-        std::shared_ptr<void> actor_instance;
-        std::function<task_t<void> (void *, void *)> source_leave;
+        // Keeps the Actor until the leave ends, whatever its Entry Spot does with it.
+        std::shared_ptr<void> instance;
+        bool follows_turn = false;
     };
-
-    auto planned =
+    const auto admission =
       node->lane
-        .run ([&] () -> result_t<leave_plan_t> {
-            const auto found_location = node->actor_spot_ids.find (key);
-            if (found_location == node->actor_spot_ids.end ())
-                return result_t<leave_plan_t>::success (leave_plan_t{});
-            if (found_location->second != state->spot_id) {
-                return result_t<leave_plan_t>::failure (framework_error_kind_t::not_found,
-                                                        "actor is not joined to this SPOT");
+        .run ([&] {
+            using queue_ref_t = std::weak_ptr<runtime::serial_execution_queue_t>;
+            admission_t result;
+            const auto instance = node->actor_instances.find (key);
+            if (instance != node->actor_instances.end ())
+                result.instance = instance->second;
+            queue_ref_t actor_queue;
+            if (state->spot_serial_executor) {
+                if (const auto mailbox = state->spot_serial_executor->find_actor_executor (key))
+                    actor_queue = mailbox->queue ();
             }
-
-            const auto found_generation = node->actor_generations.find (key);
-            if (found_generation != node->actor_generations.end ()
-                && found_generation->second != actor_ref.object_generation ()) {
-                return detail::boundary_failure<leave_plan_t> (
-                  detail::boundary_error_t::stale_generation, "actor generation is stale");
-            }
-
-            leave_plan_t plan;
-            plan.source_state = state;
-            const bool remote_entry = state->node_rid.empty ()
-                                      || actor_ref.node_rid ().value () != state->node_rid.value ();
-            if (remote_entry) {
-                plan.destination = leave_plan_t::destination_t::remote_entry;
-            } else {
-                if (!node->snapshot.entry_spot_name) {
-                    return result_t<leave_plan_t>::failure (framework_error_kind_t::not_found,
-                                                            "entry spot is not registered");
-                }
-                const auto entry_id = node->spot_ids_by_name.find (*node->snapshot.entry_spot_name);
-                if (entry_id == node->spot_ids_by_name.end ()) {
-                    return result_t<leave_plan_t>::failure (framework_error_kind_t::not_found,
-                                                            "entry spot is not created");
-                }
-                const auto entry_context = node->spot_contexts_by_id.find (entry_id->second);
-                if (entry_context == node->spot_contexts_by_id.end ()
-                    || !entry_context->second._state
-                    || !entry_context->second._state->spot_instance) {
-                    return result_t<leave_plan_t>::failure (framework_error_kind_t::not_found,
-                                                            "entry spot context is not registered");
-                }
-                plan.destination = leave_plan_t::destination_t::local_entry;
-                plan.entry_state = entry_context->second._state;
-            }
-
-            auto &source_state = *state;
-            const auto source_admission = source_state.actor_admissions.find (actor_type);
-            if (source_admission != source_state.actor_admissions.end ()
-                && source_admission->second.on_leave_actor && source_state.spot_instance) {
-                plan.source_leave = source_admission->second.on_leave_actor;
-                plan.source_spot_instance = source_state.spot_instance;
-            } else {
-                const auto source_left = source_state.on_leave_actor_callbacks.find (actor_type);
-                if (source_left != source_state.on_leave_actor_callbacks.end ()
-                    && source_state.spot_instance) {
-                    plan.source_leave = source_left->second;
-                    plan.source_spot_instance = source_state.spot_instance;
-                }
-            }
-            if (plan.source_leave) {
-                const auto actor_instance = node->actor_instances.find (key);
-                if (actor_instance != node->actor_instances.end ())
-                    plan.actor_instance = actor_instance->second;
-            }
-            return result_t<leave_plan_t>::success (std::move (plan));
+            const auto entry = detail::entry_spot_state_on_lane (*node);
+            result.follows_turn = detail::turn_holds_any (
+              turn, {queue_ref_t (state->serial_queue), actor_queue,
+                     entry ? queue_ref_t (entry->serial_queue) : queue_ref_t{}});
+            return result;
         })
         .get ();
-    if (!planned) {
-        co_return detail::propagate_failure<actor_ref_t> (planned,
-                                                          "actor leave state admission failed");
-    }
-    auto plan = std::move (planned.value ());
-    if (plan.destination == leave_plan_t::destination_t::no_op) {
-        report_spot_dispatch_trace (node, message_flow_outcome_t::replied,
-                                    dispatch_error_surface_t::spot_actor,
-                                    dispatch_message_kind_t::actor_request, "actor_leave_noop", {},
-                                    state->spot_id, actor_ref.actor_id ().value ());
-        co_return result_t<actor_ref_t>::success (actor_ref);
-    }
-
-    const auto commit_source_departure = [&] {
-        node->lane
-          .run ([&] {
-              decrement_actor_count_unlocked (*plan.source_state);
-              erase_actor_route_unlocked (*node, key);
-          })
-          .get ();
+    const auto start = [node, actor_ref, actor_type, source_spot_id = state->spot_id,
+                        instance = admission.instance
+                                     ? admission.instance
+                                     : std::shared_ptr<void> (std::shared_ptr<void>{}, actor),
+                        update_actor_ref = std::move (update_actor_ref)] {
+        return detail::spot_node_runtime_t (node).return_actor_to_entry_spot (
+          actor_ref, actor_type, source_spot_id, instance, update_actor_ref,
+          std::chrono::steady_clock::now () + actor_join_call_t::default_timeout);
     };
-    const auto submit_source_leave = [&] {
-        if (!plan.source_leave)
-            return;
-        plan.source_state->run_serial_task_async (
-          "spot-lifecycle-leave",
-          [callback = plan.source_leave, spot = plan.source_spot_instance,
-           actor_instance = plan.actor_instance, actor] {
-              return callback (spot.get (), actor_instance ? actor_instance.get () : actor);
-          },
-          [node, spot_id = plan.source_state->spot_id] (result_t<void> left) {
-              if (!left) {
-                  report_spot_dispatch_trace (
-                    node, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
-                    dispatch_message_kind_t::control, "spot_actor_leave", {}, spot_id, {}, {},
-                    message_flow_result_t::failed, std::nullopt, "leave_failed", left.exception ());
-              }
-          });
-    };
+    if (!admission.follows_turn)
+        co_return co_await start ();
 
-    if (plan.destination == leave_plan_t::destination_t::remote_entry) {
-        try {
-            auto context = std::shared_ptr<actor_context_t> (new actor_context_t (
-              actor_context._state, actor_ref, actor_context._source_binding_generation,
-              actor_context._mesh_name));
-            context->_actor_ref = actor_context._actor_ref;
-            auto joined = co_await actor_context_t::join_entry_spot_erased (
-              std::move (context), zlink::message_t{}, actor_join_call_t::default_timeout, false);
-            if (joined.result_code != detail::actor_join_reply_t::accepted) {
-                co_return result_t<actor_ref_t>::failure (framework_error_kind_t::rejected,
-                                                          "remote entry spot join was rejected");
-            }
-            if (update_actor_ref)
-                update_actor_ref (actor, joined.actor);
-            commit_source_departure ();
-            submit_source_leave ();
-            co_return result_t<actor_ref_t>::success (joined.actor);
-        }
-        catch (const framework_exception_t &error) {
-            co_return detail::result_access_t::failure<actor_ref_t> (error);
-        }
-        catch (const std::exception &error) {
-            co_return result_t<actor_ref_t>::failure (framework_error_kind_t::internal_failure,
-                                                      error.what ());
-        }
-    }
-
-    commit_source_departure ();
-    try {
-        struct location_update_plan_t
-        {
-            actor_ref_t committed;
-            runtime::location_lifecycle_t *lifecycle = nullptr;
-            std::shared_ptr<runtime::host::mesh_node_t> native_node;
-            std::shared_ptr<runtime::host::spot_t> native_spot;
-            std::string mesh_name;
-            node_rid_t node_rid;
-            spot_id_t spot_id;
-            std::uint64_t membership_epoch = 0;
-            bool context_attached = false;
-        };
-        auto location_plan =
-          node->lane
-            .run ([&] {
-                location_update_plan_t selected{
-                  .committed = ::zlink::framework::detail::actor_ref_access_t::make (
-                    node_rid_t::from_string (std::string (state->node_rid.value ())),
-                    stable_actor_type, std::string (actor_ref.actor_id ().value ()),
-                    actor_ref.object_generation ())};
-                selected.lifecycle = node->location_lifecycle;
-                selected.context_attached = plan.entry_state->node != nullptr;
-                if (selected.lifecycle && selected.context_attached) {
-                    selected.native_node = node->native_node.lock ();
-                    selected.native_spot = plan.entry_state->native_spot.lock ();
-                    selected.mesh_name = node->snapshot.name;
-                    selected.node_rid = plan.entry_state->node_rid;
-                    selected.spot_id = plan.entry_state->spot_id;
-                    const auto membership = node->core_actor_membership_epochs.find (
-                      std::string (actor_ref.actor_id ().value ()));
-                    if (membership != node->core_actor_membership_epochs.end ())
-                        selected.membership_epoch = membership->second;
-                }
-                return selected;
-            })
-            .get ();
-
-        if (location_plan.lifecycle && location_plan.context_attached) {
-            const auto owner_generation =
-              location_plan.native_node
-                ? location_plan.native_node->status ().lifecycle_generation ()
-                : 0;
-            const auto spot_generation_value =
-              location_plan.native_spot
-                ? location_plan.native_spot->status ().lifecycle_generation ()
-                : 0;
-            auto location = actor_location_t{
-              .mesh_name = location_plan.mesh_name,
-              .actor_id = std::string (location_plan.committed.actor_id ().value ()),
-              .actor_type = stable_actor_type,
-              .actor_ref = location_plan.committed,
-              .owner_node_rid =
-                zlink::routing_id_t::from (std::string (location_plan.node_rid.value ())),
-              .owner_node_generation = owner_generation,
-              .spot_id = location_plan.spot_id,
-              .spot_generation = spot_generation_value,
-              .spot_kind = zlink::spot_kind::entry,
-              .membership_epoch = location_plan.membership_epoch};
-            (void) location_plan.lifecycle->owns_actor (actor_location_key_t{
-              location.mesh_name, std::string (location_plan.committed.actor_id ().value ())});
-            (void) location_plan.lifecycle->update_actor_location (std::move (location));
-        }
-
-        auto update_registry =
-          node->lane
-            .run ([&] {
-                detail::record_actor_context_route_unlocked (
-                  *node, key, std::string (state->node_rid.value ()), *plan.entry_state,
-                  location_plan.committed.object_generation ());
-                return node->update_actor_registry_ref;
-            })
-            .get ();
-        actor_context._state->sync ([&] { *actor_context._actor_ref = location_plan.committed; });
-        if (update_actor_ref)
-            update_actor_ref (actor, location_plan.committed);
-        if (update_registry) {
-            auto updated = update_registry (location_plan.committed);
-            if (!updated) {
-                const auto *error = updated.error ();
-                co_return result_t<actor_ref_t>::failure (
-                  detail::failure_kind (updated),
-                  error != nullptr ? error->what () : "actor registry ref update failed");
-            }
-        }
-
-        struct joined_callback_plan_t
-        {
-            std::function<task_t<void> (void *, void *)> callback;
-            std::shared_ptr<void> spot_instance;
-        };
-        const auto joined_plan =
-          node->lane
-            .run ([&] {
-                joined_callback_plan_t selected;
-                const auto entry_admission = plan.entry_state->actor_admissions.find (actor_type);
-                if (entry_admission != plan.entry_state->actor_admissions.end ()
-                    && entry_admission->second.on_actor_joined && plan.entry_state->spot_instance) {
-                    selected.callback = entry_admission->second.on_actor_joined;
-                    selected.spot_instance = plan.entry_state->spot_instance;
-                } else {
-                    const auto entry_joined =
-                      plan.entry_state->on_actor_joined_callbacks.find (actor_type);
-                    if (entry_joined != plan.entry_state->on_actor_joined_callbacks.end ()
-                        && plan.entry_state->spot_instance) {
-                        selected.callback = entry_joined->second;
-                        selected.spot_instance = plan.entry_state->spot_instance;
-                    }
-                }
-                return selected;
-            })
-            .get ();
-        auto result = result_t<actor_ref_t>::success (location_plan.committed);
-        if (joined_plan.callback) {
-            try {
-                co_await plan.entry_state->run_serial_task ("spot-lifecycle-join", [&] {
-                    return joined_plan.callback (joined_plan.spot_instance.get (), actor);
-                });
-            }
-            catch (...) {
-                result = detail::result_access_t::failure<actor_ref_t> (std::current_exception ());
-            }
-        }
-        submit_source_leave ();
-        co_return std::move (result);
-    }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<actor_ref_t> (error);
-    }
-    catch (const std::exception &error) {
-        co_return result_t<actor_ref_t>::failure (framework_error_kind_t::internal_failure,
-                                                  error.what ());
-    }
+    report_spot_dispatch_trace (node, message_flow_outcome_t::dispatched,
+                                dispatch_error_surface_t::spot_actor,
+                                dispatch_message_kind_t::actor_request, "actor_leave_deferred", {},
+                                state->spot_id, actor_ref.actor_id ().value ());
+    // The node carries the leave after the calling turn and its cancellable waits have ended.
+    auto context = detail::capture_ambient_context ();
+    context.wait_owner = {};
+    runtime::serial_execution_queue_t::run_after_turn (
+      turn, [node, actor_ref, source_spot_id = state->spot_id, context, start] {
+          detail::serial_turn_scope_t no_turn (nullptr);
+          const auto ambient = detail::enter_ambient_context (context, false);
+          auto leaving = start ();
+          detail::observe_task_completion (
+            leaving, [node, actor_ref, source_spot_id] (const result_t<actor_ref_t> &left) {
+                report_spot_dispatch_trace (
+                  node, message_flow_outcome_t::completed, dispatch_error_surface_t::spot_actor,
+                  dispatch_message_kind_t::actor_request,
+                  left ? "actor_leave_deferred_complete" : "actor_leave_deferred_failed", {},
+                  source_spot_id, actor_ref.actor_id ().value (), {},
+                  left ? message_flow_result_t::succeeded : message_flow_result_t::failed,
+                  std::nullopt, {}, left.exception ());
+            });
+      });
+    co_return result_t<actor_ref_t>::success (actor_ref);
 }
 
 task_t<void> entry_spot_context_t::destroy_actor_instance_erased (const void *instance)
