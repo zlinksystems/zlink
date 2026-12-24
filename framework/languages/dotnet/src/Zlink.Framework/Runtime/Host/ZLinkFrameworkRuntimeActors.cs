@@ -768,14 +768,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            actorState.MarkRelocationSessionAuthorityCommitted(
-                request.HandoffId,
-                actorRef,
-                committedAuthority.AuthorityOwnerGeneration,
-                committedAuthority.MeshName,
-                committedAuthority.NodeGeneration,
-                committedAuthority.OwnerLeaseGeneration
-            );
             authorityCommitted = true;
             admission?.Release();
             var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
@@ -1942,6 +1934,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             handoffId,
             sourceObjectGeneration,
             actorRef.Generation
+        );
+        // The local authority admits new binds, so the binding that relocated is committed first.
+        actorState.MarkRelocationSessionAuthorityCommitted(
+            handoffId,
+            actorRef,
+            committedAuthority.AuthorityOwnerGeneration,
+            committedAuthority.MeshName,
+            committedAuthority.NodeGeneration,
+            committedAuthority.OwnerLeaseGeneration
         );
         GetMeshNodeRuntime(meshName)
             .Node.SetLocalActorAuthority(actorRef, committedAuthority.AuthorityOwnerGeneration);
