@@ -547,6 +547,8 @@ export class DefaultZLinkSpotManager {
       releaseExecution: (activation) =>
         this.options.locationLifecycle?.forgetExecution(activation.spot),
       releaseLocation: (activation, meshName, spotId, reason) => {
+        // The relocation target owns the authority of a relocated Spot.
+        if (activation.isRelocated) return Promise.resolve();
         if (activation.domain.kind === 'user') {
           return this.locationClaim.release(
             meshName,
@@ -667,9 +669,35 @@ export class DefaultZLinkSpotManager {
     await activation.nativeSpot?.dispose();
   }
 
-  async completeRelocationSource(activation: ZLinkSpotActivation): Promise<void> {
+  /**
+   * Host relocation §10.2: a source Spot ends once its authority moved, its last member left and
+   * the messages held for them were forwarded. The Spot's own relocation and each member departure
+   * call this; the call that finds the condition met closes the Spot.
+   */
+  completeRelocationSource(meshName: string, spotId: RoutingId): void {
+    const activation = this.activations.resolve(meshName, spotId);
+    if (activation === undefined || !activation.isRelocated || activation.hasMembers) return;
+    this.options.detachedTaskRunner.runDetached('Close relocated Spot source', async () => {
+      await this.options.actorHandoffRuntime?.whenMessageFollowSettled?.(activation.departedActors);
+      if (this.activations.resolve(meshName, spotId) === activation)
+        await this.closeRelocationSource(activation);
+    });
+  }
+
+  private closeRelocationSource(
+    activation: ZLinkSpotActivation,
+    deadline?: SpotClosingDeadline
+  ): Promise<void> {
     this.activations.detachRelocated(activation.meshName, activation.spotId);
-    await activation.nativeSpot?.dispose();
+    const disposal = activation.serial.executeControlLifecycleOperation(async () => {
+      await this.activationLifecycle.cleanupClosedActivation(
+        activation,
+        ZLinkSpotCloseReason.RelocationOut,
+        deadline
+      );
+    });
+    this.trackDiscardDisposal(activation.meshName, disposal);
+    return disposal;
   }
 
   async materializeInstance(
@@ -1265,13 +1293,15 @@ export class DefaultZLinkSpotManager {
           .activeActivations()
           .filter((activation) => activation.meshName === meshName)
           .map((activation) =>
-            this.closeWithReason(
-              meshName,
-              activation.spotId,
-              undefined,
-              ZLinkSpotCloseReason.HostShutdown,
-              deadline
-            )
+            activation.isRelocated
+              ? this.closeRelocationSource(activation, deadline)
+              : this.closeWithReason(
+                  meshName,
+                  activation.spotId,
+                  undefined,
+                  ZLinkSpotCloseReason.HostShutdown,
+                  deadline
+                )
           ),
         // A confirmed discard already left the active list; its disposal still uses the backend.
         // The detached task reports its failure, so the drain only waits for it.
@@ -1775,6 +1805,7 @@ export class DefaultZLinkSpotManager {
     signal?: AbortSignal
   ): Promise<void> {
     await this.actorMembership.notifyActorLeftAfterTransfer(spotId, actor, signal);
+    this.completeRelocationSource(actor.context.meshName, spotId);
   }
 
   async prepareActorLeaveForTransfer(
@@ -1783,6 +1814,7 @@ export class DefaultZLinkSpotManager {
     signal?: AbortSignal
   ): Promise<void> {
     await this.actorMembership.prepareActorLeaveForTransfer(spotId, actor, signal);
+    this.completeRelocationSource(actor.context.meshName, spotId);
   }
 
   async commitActorLeaveAfterTransfer(spotId: RoutingId, actorId: string): Promise<void> {
@@ -2962,6 +2994,19 @@ export class DefaultZLinkSpotManager {
   ): Promise<void> {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const activation = spotId === null ? undefined : this.activations.resolve(meshName, spotId);
+    if (
+      record.kindData?.kind === 'actorControl' &&
+      record.kindData.lifecycleKind === ActorLifecycleKind.Disconnected
+    ) {
+      const actorId = record.kindData.currentActor?.actorId;
+      if (activation !== undefined && actorId !== undefined) {
+        const actor = activation.resolveJoinedActor(actorId);
+        if (actor !== undefined) {
+          await activation.serial.executeForMember(() => activation.spot.onDisconnectActor?.(actor));
+        }
+      }
+      return;
+    }
     if (activation?.domain.kind === 'user') {
       await activation.serial.executeLifecycleOperation(() =>
         this.dispatchMeshSpotControlCore(meshName, owner, record)
@@ -3059,9 +3104,6 @@ export class DefaultZLinkSpotManager {
         }
         activation.commitActorDeparture(actor.context.actorId);
         return;
-      }
-      if (control.lifecycleKind === ActorLifecycleKind.Disconnected) {
-        await activation.spot.onDisconnectActor?.(actor);
       }
     });
   }

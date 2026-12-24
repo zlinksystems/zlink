@@ -1,4 +1,5 @@
 import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
+import { awaitWithAbort } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -962,6 +963,18 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const shells: Array<Pick<ServiceRelocationUnit, 'id' | 'relocate'>> = [];
     const actors: typeof shells = [];
     const aggregates: typeof shells = [];
+    const addActor = (
+      state: ZLinkActorRuntimeState,
+      relocate: (relocationSignal?: AbortSignal) => Promise<void>
+    ): void => {
+      actors.push({
+        id: `actor:${state.actorId}`,
+        relocate: async (relocationSignal) => {
+          // An Actor that left this node by its own Join has nothing to relocate.
+          if (actorManager.getState(state.actorId) === state) await relocate(relocationSignal);
+        }
+      });
+    };
     for (const activation of spotManager.relocationActivations(meshName)) {
       const kind = this.spotKind(meshName, activation);
       if (kind === undefined) continue;
@@ -987,32 +1000,29 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             )
         });
         for (const state of states) {
-          actors.push({
-            id: `actor:${state.actorId}`,
-            relocate: async (relocationSignal) => {
-              const spotAuthority = await requireAuthority(
-                this.requireLocationStore(),
-                encodeAuthorityKey('user_spot', String(activation.spotId)),
-                relocationSignal
-              );
-              await this.relocateStandaloneActor(
-                meshName,
-                state,
-                undefined,
-                targetApplicationVersion,
-                relocationSignal,
-                {
-                  ...committedSpotRoute(
-                    meshName,
-                    activation.spotId,
-                    ZLinkSpotKind.User,
-                    spotAuthority.allocation.descriptor.rid,
-                    spotAuthority
-                  ),
-                  spotObjectGeneration: spotAuthority.objectGeneration
-                }
-              );
-            }
+          addActor(state, async (relocationSignal) => {
+            const spotAuthority = await requireAuthority(
+              this.requireLocationStore(),
+              encodeAuthorityKey('user_spot', String(activation.spotId)),
+              relocationSignal
+            );
+            await this.relocateStandaloneActor(
+              meshName,
+              state,
+              undefined,
+              targetApplicationVersion,
+              relocationSignal,
+              {
+                ...committedSpotRoute(
+                  meshName,
+                  activation.spotId,
+                  ZLinkSpotKind.User,
+                  spotAuthority.allocation.descriptor.rid,
+                  spotAuthority
+                ),
+                spotObjectGeneration: spotAuthority.objectGeneration
+              }
+            );
           });
         }
         continue;
@@ -1035,17 +1045,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     for (const state of actorManager.snapshotStates()) {
       if (state.actor === undefined || groupedActorIds.has(state.actorId)) continue;
       if ((state.meshName ?? meshName) !== meshName) continue;
-      actors.push({
-        id: `actor:${state.actorId}`,
-        relocate: (relocationSignal) =>
-          this.relocateStandaloneActor(
-            meshName,
-            state,
-            undefined,
-            targetApplicationVersion,
-            relocationSignal
-          )
-      });
+      addActor(state, (relocationSignal) =>
+        this.relocateStandaloneActor(
+          meshName,
+          state,
+          undefined,
+          targetApplicationVersion,
+          relocationSignal
+        )
+      );
     }
     const unitCount = shells.length + actors.length + aggregates.length;
     if (unitCount === 0) return;
@@ -2026,13 +2034,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             failures.push(error);
           }
           try {
-            await this.requireActorManager().completeRelocationSource(session.state.actorId);
+            await this.requireActorManager().completeRelocationSource(session.state);
           } catch (error) {
             failures.push(error);
           }
         }
         try {
-          await this.requireSpotManager().completeRelocationSource(activation);
+          this.requireSpotManager().completeRelocationSource(meshName, activation.spotId);
         } catch (error) {
           failures.push(error);
         }
@@ -2222,7 +2230,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           count: 1
         }
       ],
-      signal
+      signal,
+      targetMembership?.targetNodeRid
     );
     const sessions: SourceActorSession[] = [];
     const membershipSpotId =
@@ -2351,20 +2360,35 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       'user_spot',
       spotAuthority.allocation.stableType
     );
-    target ??= await this.selectTarget(
-      meshName,
-      this.requireMeshNode(meshName).status().routingId,
-      targetApplicationVersion,
-      [
-        {
-          objectKind: 'user_spot',
-          stableType: spotAuthority.allocation.stableType,
-          policy: spotRegistration.relocation.kind,
+    if (target === undefined) {
+      const actors = this.requireActorManager();
+      const memberRequirements: RelocationTargetRequirement[] = [];
+      for (const actorId of activation.memberActorIds()) {
+        const stableType = actors.getState(actorId)?.actorType;
+        if (stableType === undefined) continue;
+        memberRequirements.push({
+          objectKind: 'actor',
+          stableType,
+          policy: this.actorRegistration(meshName, stableType).relocation.kind,
           count: 1
-        }
-      ],
-      signal
-    );
+        });
+      }
+      target = await this.selectTarget(
+        meshName,
+        this.requireMeshNode(meshName).status().routingId,
+        targetApplicationVersion,
+        relocationTargetRequirements([
+          {
+            objectKind: 'user_spot',
+            stableType: spotAuthority.allocation.stableType,
+            policy: spotRegistration.relocation.kind,
+            count: 1
+          },
+          ...memberRequirements
+        ]),
+        signal
+      );
+    }
     let spotCapture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined;
     let spotMessageFollowSeal: ServiceSpotMessageFollowSeal | undefined;
     let interruptionStartedAt: number | undefined;
@@ -2402,7 +2426,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           spotMessageFollowSeal,
           followAuthorities.get(spotKey.value)
         );
-        await this.requireSpotManager().completeRelocationSource(activation);
+        this.requireSpotManager().completeRelocationSource(meshName, activation.spotId);
       },
       abortSeal: async (onCleanupError) => {
         if (spotCapture !== undefined && !activation.abortRelocation(spotCapture)) {
@@ -2532,8 +2556,20 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         };
       },
       // The sealed Session identity is part of the canonical participant vector.
-      captureApplicationState: (signal) =>
-        this.captureApplication(registration.relocation, state.actor!, signal),
+      captureApplicationState: async (signal) => {
+        // Host relocation §7: an Actor unit moves after its current turn. A Join already runs
+        // behind that turn, and a Spot aggregate waits at the Spot's own seal.
+        if (prepareOwnSession && !retainSourceForActorJoin) {
+          const turnEnded = this.requireSpotManager().executeActorTurn(
+            state.meshName ?? meshName ?? '',
+            state.spotId,
+            state.actorId,
+            () => Promise.resolve()
+          );
+          await awaitWithAbort(turnEnded, signal);
+        }
+        return await this.captureApplication(registration.relocation, state.actor!, signal);
+      },
       commitSeal: async (followAuthorities) => {
         if (
           !prepareOwnSession ||
@@ -2542,6 +2578,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           meshName === undefined
         )
           return;
+        const sourceSpotId = state.spotId;
         const failures: unknown[] = [];
         try {
           const committedAuthority = followAuthorities.get(
@@ -2572,7 +2609,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           if (retainSourceForActorJoin) {
             this.requireActorManager().detachRelocationSource(state);
           } else {
-            await this.requireActorManager().completeRelocationSource(state.actorId);
+            await this.requireActorManager().completeRelocationSource(state);
+            if (sourceSpotId !== undefined)
+              this.requireSpotManager().completeRelocationSource(meshName, sourceSpotId);
           }
         } catch (error) {
           failures.push(error);
@@ -2585,11 +2624,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       abortSeal: async () => {
         if (prepareOwnSession && ownSession !== undefined) await ownSession.prepared.rollback();
       },
-      discardSeal: (reason) =>
-        (prepareOwnSession
-          ? ownSession
-          : sessions.find((value) => value.state === state)
-        )?.prepared.discard(reason)
+      discardSeal: async (reason) => {
+        if (!prepareOwnSession) {
+          await sessions.find((value) => value.state === state)?.prepared.discard(reason);
+          return;
+        }
+        await ownSession?.prepared.discard(reason, () =>
+          this.requireActorManager().completeRelocationSource(state)
+        );
+      }
     };
   }
 
@@ -3152,8 +3195,14 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           `Relocation '${relayAuthorityId}' source authority ended (source owner lease expired, authority Missing, or owner changed).`,
           true
         );
-        await captured.discardSource(unavailable);
-        throw new ServiceRelocationAuthorityError(unavailable.message, { cause: unavailable });
+        let cause: unknown = unavailable;
+        try {
+          await captured.discardSource(unavailable);
+        } catch (cleanupError) {
+          // The authority is gone whether or not the local cleanup succeeds.
+          cause = new AggregateError([unavailable, cleanupError], unavailable.message);
+        }
+        throw new ServiceRelocationAuthorityError(unavailable.message, { cause });
       }
       for (const session of sessions) session.prepared.setReplayResults([]);
       await captured.commitSource(settlement.followAuthorities);
@@ -4969,7 +5018,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     localRid: string,
     targetApplicationVersion?: bigint,
     requirements: readonly RelocationTargetRequirement[] = [],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** The node that already took the PerActor Spot; its member Actors follow it. */
+    requiredRid?: RoutingId
   ): Promise<ZLinkMeshNodeDescriptor> {
     const descriptors = await this.options.liveDescriptors(meshName, signal);
     const local =
@@ -4981,6 +5032,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       .filter(
         (descriptor) =>
           !routingIdsEqual(descriptor.rid, localRid) &&
+          (requiredRid === undefined || routingIdsEqual(descriptor.rid, requiredRid)) &&
           descriptor.state === ZLinkFrameworkRuntimeState.Serving &&
           descriptor.objectRole === ZLinkObjectRole.Server &&
           descriptor.placementWeight > 0 &&
