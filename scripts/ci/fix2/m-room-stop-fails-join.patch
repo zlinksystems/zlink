@@ -1,0 +1,11 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationActors.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotActivationActors.cs
+@@ -709,7 +709,7 @@
+                 )
+                 .ConfigureAwait(false);
+         }
+-        catch (OperationCanceledException) when (StopToken.IsCancellationRequested)
++        catch (OperationCanceledException) when (actor is null)
+         {
+             // The stop ended the callback. The Join has committed, so it goes on.
+         }

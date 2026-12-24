@@ -1,0 +1,18 @@
+--- a/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
++++ b/framework/languages/dotnet/src/Zlink.Framework/Runtime/Actors/ZLinkActorRuntimeState.cs
+@@ -1870,7 +1870,6 @@
+             var previousActivation = await _lane.RunAsync(() => Activation).ConfigureAwait(false);
+             if (ReferenceEquals(previousActivation, activation))
+                 return previousActivation;
+-            await commitAuthority(cancellationToken).ConfigureAwait(false);
+             await _lane
+                 .RunAsync(() =>
+                 {
+@@ -1883,6 +1882,7 @@
+                     publishTargetMembership?.Invoke();
+                 })
+                 .ConfigureAwait(false);
++            await commitAuthority(cancellationToken).ConfigureAwait(false);
+             return previousActivation;
+         }
+         finally
