@@ -219,8 +219,8 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         );
         await runtime.FinalizeMigratedActorSourceAsync(state, sourceActor);
         Assert.True(state.Handoff.IsSourceRetired);
-        Assert.True(state.TryGetBoundSessionForInbound(out _));
-        Assert.False(state.TryGetBoundSessionForOutbound(out _));
+        Assert.True(state.TryGetBoundSession(out _));
+        Assert.Null(state.ResolveBoundSessionPush(close: false).Route);
 
         await Zlink.Framework.UnitTests.Runtime.EntrySpotActorDispatchTests.AssertBoundPushKindAsync(
             retained,

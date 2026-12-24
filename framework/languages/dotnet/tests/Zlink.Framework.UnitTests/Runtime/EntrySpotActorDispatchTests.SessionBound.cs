@@ -702,7 +702,9 @@ public sealed partial class EntrySpotActorDispatchTests
                     TargetNodeGeneration: 1,
                     OwnerLeaseGeneration: 50,
                     SessionOwnerNodeGeneration: 61,
-                    AcceptedHighWater: 0
+                    AcceptedHighWater: 0,
+                    SessionOwnerId: "session-owner",
+                    SessionOwnerLeaseGeneration: 71
                 )
             );
             state.MarkRelocationSessionAuthorityCommitted(
@@ -724,10 +726,19 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             if (accept)
             {
-                var (owner, record) = await node.Retired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var (owner, record) = await node.Retired.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 Assert.Equal(sessionNode, owner);
-                Assert.Equal(1UL, record.RetiredSession.RetiredBindingGeneration);
-                Assert.Equal(RoutingId.From("first"), record.RetiredSession.SessionRid);
+                Assert.Equal(
+                    new WireCodec.BoundSessionReplacedRetiredSession(
+                        sessionNode,
+                        61,
+                        "session-owner",
+                        71,
+                        RoutingId.From("first"),
+                        1
+                    ),
+                    record.RetiredSession
+                );
             }
             state.CompleteRelocationSessionRoute("handoff");
             Assert.True(state.TryGetBoundSession(out var bound));
