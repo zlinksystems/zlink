@@ -1387,7 +1387,10 @@ int main (int argc, char **argv)
     auto &multicast_body = *saved_multicast.mutable_body ()->mutable_case_7 ();
     multicast_body.set_channel_name ("channel");
     multicast_body.set_topic ("topic");
-    *multicast_body.mutable_payload_descriptor () = frozen_descriptor ();
+    multicast_body.mutable_payload_descriptor ()->set_packet_name (
+      protocol::framework_multipart_packet_name_text ());
+    multicast_body.mutable_payload_descriptor ()->set_content_type (
+      protocol::framework_multipart_content_type_text ());
     namespace messaging = zlink::framework::runtime::messaging;
     messaging::envelope_header_t publish_header;
     publish_header.kind = messaging::message_kind_t::publish;
