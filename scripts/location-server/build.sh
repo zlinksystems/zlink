@@ -6,7 +6,7 @@ root=$(git rev-parse --show-toplevel)
 cd "$root/framework/location-server"
 export GOTOOLCHAIN=local CGO_ENABLED=0
 
-case ${VERSION:-dev} in
+case ${LOCATION_SERVER_VERSION:-dev} in
   *[!a-zA-Z0-9._+-]*) echo 'Version must contain only letters, digits, dots, underscores, plus signs or hyphens' >&2; exit 2 ;;
 esac
 unformatted=$(gofmt -l . "$root/scripts/location-server/"*.go)
@@ -29,7 +29,7 @@ for target in linux-x64:linux/amd64 linux-arm64:linux/arm64 win-x64:windows/amd6
   suffix=
   if [[ $os == windows ]]; then suffix=.exe; fi
   mkdir -p "$dist/$name"
-  GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${VERSION:-dev}" \
+  GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${LOCATION_SERVER_VERSION:-dev}" \
     -o "$dist/$name/zlink-location$suffix" ./cmd/zlink-location
   cp "$root/LICENSE" "$dist/$name/LICENSE"
   cp "$dist/THIRD-PARTY-NOTICES.txt" "$dist/$name/"

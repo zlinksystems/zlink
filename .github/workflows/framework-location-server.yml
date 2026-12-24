@@ -20,7 +20,7 @@ permissions:
 env:
   GOTOOLCHAIN: local
   CGO_ENABLED: '0'
-  VERSION: ${{ inputs.version || 'dev' }}
+  LOCATION_SERVER_VERSION: ${{ inputs.version || 'dev' }}
 
 jobs:
   build:

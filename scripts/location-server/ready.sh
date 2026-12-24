@@ -18,7 +18,7 @@ match = re.fullmatch(r"127\.0\.0\.1:([1-9][0-9]{0,4})", ready.get("listen", ""))
 if not match or int(match[1]) > 65535:
     sys.exit(1)
 print("http://" + ready["listen"])
-' "${VERSION:-dev}" 2>/dev/null); then
+' "${LOCATION_SERVER_VERSION:-dev}" 2>/dev/null); then
       printf '%s\n' "$endpoint"
       return
     fi
