@@ -97,6 +97,7 @@
         <Compile Include="Runtime/InstanceSpotReadyFollowTests.cs"/>
         <Compile Include="Runtime/InstanceSpotCreatingFollowTests.cs"/>
         <Compile Include="Runtime/InstanceIntentAuthorityFollowTests.cs"/>
+        <Compile Include="Runtime/SessionDisconnectDuringStopTests.cs"/>
         <Compile Include="Runtime/SessionFailureClassificationTests.cs"/>
         <Compile Include="Runtime/SpotShutdownExecutionTests.cs"/>
         <Compile Include="Runtime/SpotAdmissionRejectionTests.cs"/>
