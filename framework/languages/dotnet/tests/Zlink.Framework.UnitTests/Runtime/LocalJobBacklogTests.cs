@@ -15,6 +15,7 @@ public sealed class LocalJobBacklogTests
         );
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1),
             logger: logger
         );
         using var held = await queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Remote);
@@ -43,6 +44,7 @@ public sealed class LocalJobBacklogTests
         var logger = new CaptureLogger();
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 3, 1, 3),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(3),
             logger: logger
         );
         var held = new List<ZLinkApplicationJobQueueLease>();
@@ -157,6 +159,7 @@ public sealed class LocalJobBacklogTests
             reported.Add((error, Thread.CurrentThread.Name));
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1),
             logger: logger,
             loggerFailureSink: errorSink
         );
@@ -187,6 +190,7 @@ public sealed class LocalJobBacklogTests
         var logger = new CaptureLogger();
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1),
             logger: logger
         );
         var originals = new List<ZLinkApplicationJobQueueLease>();
@@ -197,21 +201,22 @@ public sealed class LocalJobBacklogTests
             originals.Add(original);
         }
         using var held = await queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Remote);
-        async Task Reacquire(ZLinkApplicationJobQueueLease original)
+        // The record of each permit is in memory already, so counting it again does not wait.
+        void Reacquire(ZLinkApplicationJobQueueLease original)
         {
             using var scope = ZLinkApplicationJobQueueInvocation.Enter(original);
-            await ZLinkApplicationJobQueueInvocation.EnsureQueuedPermitAsync(default);
+            ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit();
             Assert.Equal(
                 ZLinkApplicationJobOrigin.Local,
                 ZLinkApplicationJobQueueInvocation.CurrentOrigin
             );
-            await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+            Assert.Equal(2UL, queue.GetStatus().QueuedApplicationJobs);
+            ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         }
-        var pending = originals.Select(Reacquire).ToArray();
+        originals.ForEach(Reacquire);
         MessageFlowDeliveryTests.WaitForDelivery();
-        Assert.Single(logger.Records);
+        Assert.Empty(logger.Records);
         held.Dispose();
-        await Task.WhenAll(pending);
         Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
     }
 }

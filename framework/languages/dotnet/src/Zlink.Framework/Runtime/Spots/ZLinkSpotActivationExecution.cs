@@ -821,6 +821,14 @@ internal abstract partial class ZLinkSpotActivation
                 );
                 return SubmitResult.Ok;
             };
+        // The permit of the receive ended when the activation began. This host still holds
+        // the message, so the job counts again without waiting (spec 04 §3).
+        var job = _runtime.ApplicationJobQueue.CountHeld(
+            sourceNodeRid == NodeRid
+                ? ZLinkApplicationJobOrigin.Local
+                : ZLinkApplicationJobOrigin.Remote,
+            payload.Sum(static part => (long)part.Length)
+        );
         var parts = ZLinkRawRouterServicePort.CreateMessages(payload);
         var received = new ZLinkBackendRouteReceived(
             parts,
@@ -835,7 +843,8 @@ internal abstract partial class ZLinkSpotActivation
             ownerLeaseGeneration: ownerLeaseGeneration,
             sourceNodeGeneration: requestSource.NodeGeneration,
             requestSource: requestSource,
-            deadlineUnixMs: request ? originalOperation.DeadlineUnixMs : 0
+            deadlineUnixMs: request ? originalOperation.DeadlineUnixMs : 0,
+            payloadOwner: new ZLinkApplicationJobQueueRecordOwner(null, job)
         );
         var state = new DurableActivationDispatch(received, completion, originalOperation);
         int acceptedJournalLength;
@@ -915,7 +924,10 @@ internal abstract partial class ZLinkSpotActivation
         catch
         {
             if (!admissionHandedOff)
+            {
                 operationAdmission.Lease.Dispose();
+                received.Dispose();
+            }
             throw;
         }
         // Once admitted, caller cancellation no longer removes the accepted

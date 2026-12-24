@@ -3,6 +3,7 @@ using Zlink.Framework.AspNetCore;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests;
@@ -518,6 +519,222 @@ public sealed class FanoutAutomaticDiscoveryTests : RegistrationValidationSuppor
         );
         await Task.Delay(50);
         Assert.Equal(count, runtime.SocketCreationCount);
+    }
+
+    // While the count is full the subscriber cannot see what the publisher sent, so the
+    // publisher's 15 s stand still and the connection stays (transport liveness).
+    [Fact]
+    public async Task Publisher_deadline_stands_still_while_its_messages_cannot_be_read()
+    {
+        await using var fanout = await PausedFanout.StartAsync();
+        Assert.True(await fanout.PassAsync(TimeSpan.FromSeconds(10)));
+
+        var held = fanout.Jobs.CountHeld(ZLinkApplicationJobOrigin.RemoteWithoutPause, 0);
+        for (var value = 1; value <= 3; value++)
+            fanout.Publish(value);
+        await fanout.UntilAsync(() => fanout.Jobs.GetStatus().CapacityWaiters == 1);
+        Assert.True(await fanout.PassAsync(TimeSpan.FromSeconds(20)));
+        Assert.Equal([0], fanout.Received);
+
+        held.Dispose();
+        await fanout.UntilAsync(() => fanout.Received.Count == 4);
+        Assert.Equal([0, 1, 2, 3], fanout.Received);
+        // The receive started the 15 s again.
+        Assert.True(await fanout.PassAsync(TimeSpan.FromSeconds(14.75)));
+        Assert.Equal(1, fanout.Runtime.SocketCreationCount);
+        Assert.False(await fanout.PassAsync(TimeSpan.FromSeconds(0.25)));
+    }
+
+    // A full count stops only a socket that has something to read. The silence of an empty
+    // socket still means that the publisher is gone.
+    [Fact]
+    public async Task Full_job_count_does_not_hide_a_silent_publisher()
+    {
+        await using var fanout = await PausedFanout.StartAsync();
+        using var held = fanout.Jobs.CountHeld(ZLinkApplicationJobOrigin.RemoteWithoutPause, 0);
+        Assert.True(await fanout.PassAsync(TimeSpan.FromSeconds(14.75)));
+        Assert.Equal(0UL, fanout.Jobs.GetStatus().CapacityWaiters);
+        Assert.False(await fanout.PassAsync(TimeSpan.FromSeconds(0.25)));
+    }
+
+    /// <summary>One automatic subscriber connection to a publisher that sends when told.</summary>
+    private sealed class PausedFanout : IAsyncDisposable
+    {
+        private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+        private readonly ControllableTimeProvider _time = new();
+        private readonly ZLinkRuntimeErrorSink _errors = new();
+        private readonly FanoutProbe _probe = new();
+        private readonly ServiceProvider _services;
+        private readonly IZLinkBackendRuntimeContext _context;
+        private readonly IPubSocket _publisher;
+        private readonly Task _reconnecting;
+
+        private PausedFanout()
+        {
+            _services = new ServiceCollection().AddSingleton(_probe).BuildServiceProvider();
+            _reconnecting = _time.WaitForNextTimerAsync(TimeSpan.FromSeconds(1));
+            var registration = new ZLinkFrameworkRegistration();
+            registration.Channels.Add(
+                "events",
+                new ZLinkChannelRegistration
+                {
+                    ChannelName = "events",
+                    AutoConnectType = ZLinkLocationAutoConnectType.Fanout,
+                    Subscriber = new ZLinkChannelSubscriberCapabilityRegistration
+                    {
+                        AutomaticDiscoveryEnabled = true,
+                    },
+                }
+            );
+            var lifecycle = new ZLinkFrameworkHostLifecycleState();
+            lifecycle.TransitionTo(ZLinkFrameworkRuntimeState.Serving);
+            var dispatcher = new ZLinkFanoutPacketDispatcher(
+                new ZLinkHandlerRegistry([
+                    new ZLinkHandlerEndpointDescriptor(
+                        ZLinkMessageKind.Publish,
+                        "event",
+                        typeof(FanoutProbeHandler),
+                        static (target, message, _, _, _, _) =>
+                        {
+                            ((FanoutProbeHandler)target).Probe.Values.Enqueue(
+                                ((FanoutProbeEvent)message!).Value
+                            );
+                            return default;
+                        },
+                        [ZLinkHandlerArgumentKind.Message],
+                        typeof(FanoutProbeEvent),
+                        null,
+                        null,
+                        false,
+                        new HashSet<string>(StringComparer.Ordinal),
+                        "events"
+                    ),
+                ]),
+                new ZLinkHandlerDispatcher(
+                    _services.GetRequiredService<IServiceScopeFactory>(),
+                    registration
+                ),
+                registration,
+                null,
+                null
+            );
+            _context = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+            _publisher = _context.CreatePublisherSocket();
+            _publisher.Bind("tcp://127.0.0.1:0");
+            Runtime = new ZLinkAutomaticFanoutSubscriberRuntime(
+                "events",
+                _context,
+                new ZLinkSocketConfig(),
+                new HashSet<string>(["events"], StringComparer.Ordinal),
+                new ZLinkChannelReceiveLoop(dispatcher, null!),
+                new ZLinkFanoutRuntimeService(registration, lifecycle),
+                _errors,
+                new ZLinkRuntimeTaskRunner(_errors, CancellationToken.None),
+                CancellationToken.None,
+                timeProvider: _time,
+                applicationJobQueue: Jobs
+            );
+        }
+
+        internal ZLinkApplicationJobQueue Jobs { get; } =
+            new(new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1));
+
+        internal ZLinkAutomaticFanoutSubscriberRuntime Runtime { get; }
+
+        internal IReadOnlyCollection<int> Received => _probe.Values;
+
+        internal static async Task<PausedFanout> StartAsync()
+        {
+            var fanout = new PausedFanout();
+            await fanout.Runtime.ReplaceAsync(
+                [
+                    new ZLinkFanoutConnectionPlan(
+                        Descriptor("publisher", 1, fanout._publisher.Options.LastEndpoint),
+                        true,
+                        ZLinkFanoutPublisherConnectionState.Connecting
+                    ),
+                ],
+                new ZLinkLocationRuntimeSnapshot("healthy", DateTimeOffset.UtcNow, null)
+            );
+            // A publish before the subscription arrives reaches nobody.
+            await fanout.UntilAsync(() =>
+            {
+                if (fanout.Received.Count == 0)
+                    fanout.Publish(0);
+                return fanout.Received.Count != 0;
+            });
+            // One connection keeps its order, so every 0 has arrived before this value.
+            fanout.Publish(-1);
+            await fanout.UntilAsync(() => fanout.Received.Contains(-1));
+            await fanout.UntilAsync(() => fanout.Jobs.GetStatus().PermitsInUse == 0);
+            fanout._probe.Values.Clear();
+            fanout._probe.Values.Enqueue(0);
+            await fanout.UntilAsync(() => fanout._time.HasTimerDueIn(PollInterval));
+            return fanout;
+        }
+
+        internal void Publish(int value)
+        {
+            using var header = ZLinkEnvelopeCodec.EncodeHeader(
+                new ZLinkEnvelopeHeader(
+                    ZLinkMessageKind.Publish,
+                    "events",
+                    "event",
+                    "application/json",
+                    null,
+                    null,
+                    "events",
+                    null,
+                    null
+                )
+            );
+            using var body = Message.From($"{{\"value\":{value}}}");
+            _publisher.Publish("events").Messages([header, body]).Submit();
+        }
+
+        /// <summary>Lets the time pass. False when the connection was given up.</summary>
+        internal async Task<bool> PassAsync(TimeSpan duration)
+        {
+            for (var passed = TimeSpan.Zero; passed < duration; passed += PollInterval)
+            {
+                var polling = _time.WaitForNextTimerAsync(PollInterval);
+                _time.Advance(PollInterval);
+                var next = await Task.WhenAny(polling, _reconnecting)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                if (ReferenceEquals(next, _reconnecting))
+                    return false;
+            }
+            return true;
+        }
+
+        internal async Task UntilAsync(Func<bool> condition)
+        {
+            using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!condition())
+                await Task.Delay(5, bound.Token);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Runtime.DisposeAsync();
+            await _publisher.DisposeAsync();
+            await _context.DisposeAsync();
+            Jobs.Dispose();
+            _errors.Dispose();
+            await _services.DisposeAsync();
+        }
+    }
+
+    private sealed record FanoutProbeEvent(int Value);
+
+    private sealed class FanoutProbe
+    {
+        internal System.Collections.Concurrent.ConcurrentQueue<int> Values { get; } = new();
+    }
+
+    private sealed class FanoutProbeHandler(FanoutProbe probe)
+    {
+        internal FanoutProbe Probe { get; } = probe;
     }
 
     [Fact]

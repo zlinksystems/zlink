@@ -304,7 +304,8 @@ internal sealed class ZLinkAutomaticFanoutSubscriberRuntime : IAsyncDisposable
         private ZLinkFanoutPublisherDescriptor _descriptor = descriptor;
         private ZLinkFanoutPublisherConnectionState _state =
             ZLinkFanoutPublisherConnectionState.Connecting;
-        private long _lastActivity = owner._time.GetTimestamp();
+        private ZLinkReceiveClock _receiveClock = new(owner._time);
+        private long _lastActivity;
         private string? _lastFailure;
         private bool _ready;
         private Task? _loop;
@@ -398,7 +399,9 @@ internal sealed class ZLinkAutomaticFanoutSubscriberRuntime : IAsyncDisposable
                 await _lane
                     .RunAsync(() =>
                     {
-                        _lastActivity = owner._time.GetTimestamp();
+                        // The last attempt can end while its receive waits for a permit.
+                        _receiveClock = new ZLinkReceiveClock(owner._time);
+                        _lastActivity = _receiveClock.GetTimestamp();
                         _lastFailure = null;
                     })
                     .ConfigureAwait(false);
@@ -452,6 +455,7 @@ internal sealed class ZLinkAutomaticFanoutSubscriberRuntime : IAsyncDisposable
                     ._receiveLoop.RunFanoutConnectionLoop(
                         owner._channelName.Value,
                         socket,
+                        _receiveClock,
                         OnActivity,
                         () => SetFailure("invalid fanout liveness beacon"),
                         owner._applicationJobQueue,
@@ -473,12 +477,12 @@ internal sealed class ZLinkAutomaticFanoutSubscriberRuntime : IAsyncDisposable
             {
                 await Task.Delay(InboundLivenessPollInterval, owner._time, attempt.Token)
                     .ConfigureAwait(false);
-                var lastActivity = await _lane.RunAsync(() => _lastActivity).ConfigureAwait(false);
-                if (
-                    !ZLinkFanoutLivenessProtocol.IsInboundTimedOut(
-                        owner._time.GetElapsedTime(lastActivity)
+                var silence = await _lane
+                    .RunAsync(() =>
+                        owner._time.GetElapsedTime(_lastActivity, _receiveClock.GetTimestamp())
                     )
-                )
+                    .ConfigureAwait(false);
+                if (!ZLinkFanoutLivenessProtocol.IsInboundTimedOut(silence))
                     continue;
                 await _lane
                     .RunAsync(() => _lastFailure = "fanout publisher inbound timeout")
@@ -493,7 +497,7 @@ internal sealed class ZLinkAutomaticFanoutSubscriberRuntime : IAsyncDisposable
             AwaitStateLane(
                 _lane.RunAsync(() =>
                 {
-                    _lastActivity = owner._time.GetTimestamp();
+                    _lastActivity = _receiveClock.GetTimestamp();
                     _ready = true;
                     _state = ZLinkFanoutPublisherConnectionState.Ready;
                     _lastFailure = null;
