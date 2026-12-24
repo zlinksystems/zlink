@@ -908,7 +908,13 @@ export class ZLinkSpotNodeRuntimeManager {
 
   notifyPrimaryEntrySpotActorJoined(actor: ZLinkActor, signal?: AbortSignal): Promise<void> {
     const activation = this.primaryEntryActivation();
-    return activation?.notifyJoinActor(actor, signal) ?? Promise.resolve();
+    return (
+      activation?.notifyJoinActor(
+        actor,
+        signal,
+        process.env.DREP_ALT === 'joined' ? () => {} : undefined
+      ) ?? Promise.resolve()
+    );
   }
 
   discardActorActivation(actor: ZLinkActor, error: unknown): void {

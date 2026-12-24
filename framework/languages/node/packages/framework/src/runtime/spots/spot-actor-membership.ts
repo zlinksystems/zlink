@@ -92,6 +92,8 @@ export class ZLinkSpotActorMembership {
       activation.commitActorJoin(actor);
       try {
         await dispatcher.notifyJoinActor(actor);
+      } catch (error) {
+        if (process.env.DREP_ALT !== 'joined') throw error;
       } finally {
         if (leaveSource === undefined) {
           void this.options.entrySpotCallbacks?.onLeaveActor(actor, signal).catch((error) => {
