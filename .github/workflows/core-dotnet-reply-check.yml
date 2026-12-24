@@ -3,12 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       seconds: { description: Seconds per run, default: '60', type: string }
+      node: { description: Run the Node application, default: false, type: boolean }
       app: { description: Run the application, default: false, type: boolean }
 permissions:
   contents: read
 jobs:
   latency:
-    if: ${{ !inputs.app }}
+    if: ${{ !inputs.app && !inputs.node }}
     strategy:
       fail-fast: false
       matrix:
@@ -66,3 +67,19 @@ jobs:
           cd "$RUNNER_TEMP/app"; dotnet build -c Release -nologo -v q -p:ZlinkVersion=${{ matrix.version }} -o out | tail -3
           for n in 4 16; do for probe in 0 50; do PROBE=$probe timeout 100 dotnet out/app.dll ${{ inputs.seconds }} $n || echo "exit $?"; done; done
           PROBE=50 STACK="$tool" timeout 100 dotnet out/app.dll ${{ inputs.seconds }} 16 || echo "exit $?"
+  node:
+    if: ${{ inputs.node }}
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-24.04, windows-2025] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false, sparse-checkout: "tools-tmp\n.github" }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - shell: bash
+        run: |
+          cp -r tools-tmp/node "$RUNNER_TEMP/node"; cd "$RUNNER_TEMP/node"; npm install --no-audit --no-fund 2>&1 | tail -3; npm ls @zlink-systems/zlink | tail -8
+          for mode in one two; do for n in 4 16; do node run.js ${{ inputs.seconds }} $n $mode || echo "exit $?"; done; done
