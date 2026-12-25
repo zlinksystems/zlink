@@ -1,0 +1,7 @@
+FOLLOW=test/contract/instance-message-follow-reply.test.js; HOSTS=test/contract/instance-isolation-lease.test.js; L=test/contract/location-runtime.test.js
+NEW="$HOSTS $FOLLOW"; N22=$(dirname $(which node)); build
+urep() { local bad=0; for i in $(seq $3); do $2/node --experimental-websocket --test --test-reporter=tap --test-name-pattern='resumes the failed cleanup of a Spot' $L > $OUT/sp.$1.$i 2>&1 || { bad=$((bad+1)); [ $bad -le 2 ] && show $OUT/sp.$1.$i 60; }; done; echo "repeat spot cleanup $1: $3 runs, $bad failed"; count $OUT/sp.$1.1; }
+one n22 $N22; unit n22 $N22
+if [ $JOB = linux ]; then N20=$(node20); one n20 $N20; unit n20 $N20; checks; mutants p; node $D/mutate.js p2_spot_cleanup_not_resumed on; unit spotmutant $N22; node $D/mutate.js p2_spot_cleanup_not_resumed off
+  ( rep n22 $N22 50; urep n22 $N22 50 ) > $OUT/r22 2>&1 & ( rep n20 $N20 50; urep n20 $N20 50 ) > $OUT/r20 2>&1 & wait; cat $OUT/r22 $OUT/r20
+else rep $JOB $N22 20; urep $JOB $N22 20; fi
