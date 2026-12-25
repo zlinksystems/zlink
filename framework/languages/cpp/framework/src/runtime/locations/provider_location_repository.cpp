@@ -565,7 +565,6 @@ provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
             co_return owner_lease_renew_result_t{owner_lease_stale_t{}};
         store_write_request_t request;
         request.conditions.push_back (version_condition (key, found->value.version));
-        request.conditions.push_back (store_id_condition (store_id));
         request.mutations.push_back (store_put_t{key, found->value.bytes, lease_ttl});
         auto scan = co_await acknowledge_isolation (token, request, attempt);
         if (!scan || !attempt.active ())
@@ -575,12 +574,8 @@ provider_location_repository_t::renew_owner_lease (location_owner_token_t token,
           co_await write_async (std::move (request), nullptr, {}, "lease_renew",
                                 std::chrono::steady_clock::time_point::max (), {}, attempt);
         // A revision race requires a fresh scan, not a new owner generation.
-        if (std::holds_alternative<store_write_conflict_t> (result)) {
-            const auto current_store = co_await read_store_id ();
-            if (current_store != store_id)
-                co_return owner_lease_renew_result_t{owner_lease_stale_t{}};
+        if (std::holds_alternative<store_write_conflict_t> (result))
             continue;
-        }
         const auto &applied = std::get<store_write_applied_t> (result);
         schedule_isolation_cleanup (std::move (*scan));
         co_return owner_lease_renew_result_t{
