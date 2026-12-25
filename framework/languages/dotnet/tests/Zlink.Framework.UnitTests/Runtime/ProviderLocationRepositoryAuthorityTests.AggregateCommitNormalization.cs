@@ -201,8 +201,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     sourceFields.Rid,
                     sourceFields.LifecycleGeneration,
                     sourceFields.OwnerId,
-                    sourceFields.OwnerLeaseGeneration,
-                    new ZLinkInstanceSpotActivationRecoveryPointer("inbox", new byte[32], 1, 1, 0)
+                    sourceFields.OwnerLeaseGeneration
                 )
             ),
             _ => throw new InvalidOperationException($"Unexpected participant kind '{kind}'."),
@@ -439,12 +438,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 );
                 Assert.Equal(objectId, instance.SpotId);
                 Assert.Equal(ZLinkInstanceSpotAuthorityState.Ready, instance.State);
-                Assert.NotNull(instance.ActivationRecovery);
-                Assert.Equal("inbox", instance.ActivationRecovery.Reference);
-                Assert.Equal(new byte[32], instance.ActivationRecovery.Sha256);
-                Assert.Equal(1U, instance.ActivationRecovery.EncodedSize);
-                Assert.Equal(1UL, instance.ActivationRecovery.InboxSequence);
-                Assert.Equal(0UL, instance.ActivationRecovery.ReplayCursor);
                 return (
                     instance.OwnerId,
                     instance.OwnerLeaseGeneration,

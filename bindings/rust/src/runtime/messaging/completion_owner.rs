@@ -27,7 +27,7 @@ use crate::internal::{
 use crate::internal::{GENERATION_BITS, GENERATION_MASK, INDEX_BITS, TAG_BITS};
 use crate::native::ffi;
 use crate::runtime::errors::native_errors::{
-    check_recv_rc, request_error_from_result, submit_error_from_rc,
+    ESHUTDOWN, check_recv_rc, request_error_from_result, submit_error_from_rc,
 };
 
 type Wakers = [Option<Waker>; 2];
@@ -209,7 +209,7 @@ impl CompletionEntry {
 
     fn writable_error(&self, phase: u8) -> SubmitError {
         if phase == CLOSED_WRITABLE {
-            return SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN);
+            return SubmitError::new(SubmitResult::Terminated, ESHUTDOWN);
         }
         let bits = self.writable_failure.load(Ordering::Relaxed);
         submit_error_from_rc((bits >> 32) as i32, bits as i32)
@@ -253,10 +253,7 @@ impl CompletionEntry {
     fn reply_result(&self, phase: u8) -> Option<Result<Vec<Message>, RequestError>> {
         match phase {
             REPLY => Some(self.reply.take().expect("one reply consumer")),
-            CLOSED_REPLY => Some(Err(RequestError::new(
-                RequestResult::Terminated,
-                libc::ESHUTDOWN,
-            ))),
+            CLOSED_REPLY => Some(Err(RequestError::new(RequestResult::Terminated, ESHUTDOWN))),
             _ => None,
         }
     }
@@ -506,7 +503,7 @@ fn closed_submit_error(kind: CompletionEntryKind) -> SubmitError {
         } else {
             SubmitResult::Terminated
         },
-        libc::ESHUTDOWN,
+        ESHUTDOWN,
     )
 }
 
@@ -645,8 +642,10 @@ impl CompletionOwner {
             std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut()));
         // Pre-allocate segment 0 so initial steady-state operations incur zero
         // table allocations.
-        if preallocate_seg0 && let Ok(seg0) = try_allocate_segment(0) {
-            segments[0].store(seg0, Ordering::Relaxed);
+        if preallocate_seg0 {
+            if let Ok(seg0) = try_allocate_segment(0) {
+                segments[0].store(seg0, Ordering::Relaxed);
+            }
         }
         Arc::new(Self {
             socket: socket as usize,
@@ -849,7 +848,7 @@ impl CompletionOwner {
 
     pub(crate) fn ensure_open(&self) -> Result<(), SubmitError> {
         if self.closed() {
-            Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN))
+            Err(SubmitError::new(SubmitResult::Terminated, ESHUTDOWN))
         } else {
             Ok(())
         }
@@ -861,7 +860,7 @@ impl CompletionOwner {
 
     fn require_owner(&self, closed: SubmitResult) -> Result<(), SubmitError> {
         if self.closed() {
-            Err(SubmitError::new(closed, libc::ESHUTDOWN))
+            Err(SubmitError::new(closed, ESHUTDOWN))
         } else if self.public_owner.load(Ordering::Acquire) == 0 {
             Err(SubmitError::new(SubmitResult::InvalidState, libc::EBUSY))
         } else {
@@ -1589,13 +1588,13 @@ mod tests {
             entry.poll_request(waker),
             Poll::Ready(Err(ZlinkError::Submit(error)))
                 if error.code() == SubmitResult::Terminated
-                    && error.internal_errno() == libc::ESHUTDOWN
+                    && error.internal_errno() == ESHUTDOWN
         ));
         assert!(matches!(
             entry.poll_writable(waker),
             Poll::Ready(Err(error))
                 if error.code() == SubmitResult::Terminated
-                    && error.internal_errno() == libc::ESHUTDOWN
+                    && error.internal_errno() == ESHUTDOWN
         ));
     }
 
