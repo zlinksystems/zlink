@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
+using Zlink.Framework.Runtime.Configuration;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet.Adapters;
 
@@ -121,7 +122,7 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
     {
         ThrowIfDisposed();
         var socket = _context.CreateStreamSocket();
-        socket.Options.Linger = TimeSpan.Zero;
+        socket.Options.Linger = ZLinkSocketConfig.DefaultStreamLinger;
 
         // Actor-dispatch STREAM nodes reuse the Framework's single MeshNode.
         // Only a stream without a shared node creates and owns its standalone

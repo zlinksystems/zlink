@@ -1294,7 +1294,10 @@ export class ZLinkFrameworkRuntimeHost
                 streams === undefined
                   ? undefined
                   : step('host.unscoped_stream_drain', () =>
-                      streams.notifyUnscopedServerDrain(shutdownSignal)
+                      streams.notifyUnscopedServerDrain(shutdownSignal, {
+                        wallTime: deadline,
+                        signal: shutdownSignal
+                      })
                     );
               drain = await step('host.route_mesh_drain', () =>
                 this.routeMeshCoordinator.shutdownHost(deadline, shutdownSignal)
@@ -1903,6 +1906,20 @@ export class ZLinkFrameworkRuntimeHost
     return snapshots;
   }
 
+  private streamLingerDeadline():
+    { readonly wallTime: Date; readonly signal: AbortSignal } | undefined {
+    return this.shutdownOperation === undefined
+      ? undefined
+      : {
+          wallTime:
+            this.runtimeDeadline ??
+            new Date(
+              Date.now() + Math.max(0, Math.ceil(this.shutdownDeadline!.at - performance.now()))
+            ),
+          signal: this.shutdownDeadline!.controller.signal
+        };
+  }
+
   private async stopCore(): Promise<void> {
     const state = this.executionState;
     if (state === undefined) {
@@ -1926,17 +1943,7 @@ export class ZLinkFrameworkRuntimeHost
         wallTime: this.runtimeDeadline!,
         signal: this.shutdownDeadline!.controller.signal
       },
-      listenerLingerDeadline:
-        this.shutdownOperation === undefined
-          ? undefined
-          : {
-              wallTime:
-                this.runtimeDeadline ??
-                new Date(
-                  Date.now() + Math.max(0, Math.ceil(this.shutdownDeadline!.at - performance.now()))
-                ),
-              signal: this.shutdownDeadline!.controller.signal
-            },
+      listenerLingerDeadline: this.streamLingerDeadline(),
       shutdownSignal: this.shutdownDeadline!.controller.signal,
       streamRuntime,
       spotNodeRuntime,
@@ -2262,6 +2269,7 @@ export class ZLinkFrameworkRuntimeHost
             'The host stopped before the request completed.'
           )
         );
+      this.streamRuntime?.clearMeshLinger(meshName);
       await traceShutdownStep(
         'session_barrier.force_notify',
         () => waitForForcedSessionNotification(this.streamRuntime?.notifyServerDrain(meshName)),
@@ -2285,7 +2293,11 @@ export class ZLinkFrameworkRuntimeHost
     );
     await traceShutdownStep(
       'session_barrier.notify',
-      () => awaitWithDrainSignal(this.streamRuntime?.notifyServerDrain(meshName), signal),
+      () =>
+        awaitWithDrainSignal(
+          this.streamRuntime?.notifyServerDrain(meshName, this.streamLingerDeadline()),
+          signal
+        ),
       meshName
     );
   }

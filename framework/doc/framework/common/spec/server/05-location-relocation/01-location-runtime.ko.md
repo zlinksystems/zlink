@@ -1291,6 +1291,16 @@ object의 ref를 돌려주는 답이며 저장하지 않는다. `Rejected`의 re
 확실하면 답을 잃은 것이 아니므로 위 표의 첫 행처럼 다른 후보를 고른다. `Rejected`를 받은 operation은 다른 target에
 제출하지 않는다.
 
+이 읽기는 [호출의 deadline](../03-spot-actor/04-actor-model.ko.md#62-create와-getorcreate-입력)을 넘기지 않는다. 답을 잃은
+때부터 owner lease의 renew timeout(기본 3초)과 호출의 남은 시간 중 짧은 쪽까지만 기다린다.
+
+| 그동안 일어난 일 | 호출의 결과 |
+|---|---|
+| Renew timeout이 먼저 끝나거나 Store에 닿지 못했다. | 원래의 실패 |
+| Deadline이 됐다. | `DeadlineExceeded`. 읽기를 시작하지 않고, 읽는 중이면 더 기다리지 않는다. |
+| 읽은 record를 decode할 수 없다. | `DataLost` |
+| Application이 호출을 취소했다. | 취소. 읽기를 시작하지 않고, 읽는 중이면 더 기다리지 않는다. |
+
 **한 operation은 object를 둘 만들지 않는다.** 늦게 도착한 요청은 deadline 검사에서 끝난다. Deadline 안에 도착하면
 `Reserve`의 앞 두 조건이 막는다. 앞의 시도가 진행 중이거나 성공했으면 authority가 있고, 거절됐거나 만든 object가 이미
 지워졌으면 최종 결과가 있다. 최종 결과는 최초 deadline 뒤 5분까지 남는다. 생성하는 동안 같은 operation이 같은 target에
@@ -1432,6 +1442,11 @@ source·target `AuthorityOwnerGeneration`과 owner fence를 검증한다. Owner 
 `Unavailable`, generation 불일치는 `InvalidOperation`이다. Message Follow route는 이전 `ObjectGeneration`의 packet과 reply를 거부한다. 이 generation 검사는 일반 message의
 target 제한이 아니라 같은 incarnation의 이동인지 확인한다. 실행 중 변경한
 `MessageFollowDuration`은 새 relocation부터 적용한다.
+
+**이전 owner node의 application이 이동 뒤 스스로 보낸 message도 처음 보내는 것부터 같은 규칙을 따른다.** 목적지는 다른
+node의 application이 보낼 때와 같은 발신 규칙과 위의 cache 규칙으로 정한다. 정한 목적지가 이 node의 이전 위치이면 이 node는 위의
+Message Follow 규칙으로 전달하며, 자기가 이제 owner가 아니라는 이유만으로 `Unavailable`로 끝내지 않는다. 전달 단계에서는
+route를 찾으려고 Store를 다시 읽지 않는다.
 
 **Ready Instance Spot one-way(command 39, operation ID 0)는 command 55 `instanceSpotFollow`로 전달한다.**
 Spot 전달 command 21·22는 0이 아닌 operation ID와 source Spot ID를 요구하므로, 이 message를 그
@@ -2252,7 +2267,12 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 첫 후보에 자리가 없으면 source가 다음 후보에서 만들고, 첫 후보에는 예약과 pending 공간이 남지 않는다.
 - 다른 요청의 authority record 때문에 `Reserve`가 실패하면 후보를 제외하지 않고 다시 읽어, `Create`는 `AlreadyExists`,
   `GetOrCreate`는 `Existing`으로 끝난다.
-- Actor와 User Spot에서 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고, 요청을 다시 보내지 않는다.
+- Actor와 User Spot에서 deadline 전에 연결이 끊겨 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고,
+  요청을 다시 보내지 않는다.
+- Command 20을 잃고 Store가 답하지 않으면, renew timeout이 먼저 끝날 때는 원래의 실패로, 호출의 deadline이 먼저 될 때는 그
+  시점에 `DeadlineExceeded`로 끝난다. 읽은 최종 결과 record를 decode할 수 없으면 `DataLost`로 끝난다.
+- Command 20을 잃은 뒤 application이 읽기 전에 취소하면 Store를 읽지 않는다. 읽는 중에 취소하면 바로 취소로 끝나고 늦게 온
+  답은 결과를 바꾸지 않는다.
 - 거절된 operation의 요청이 deadline 안에 다시 도착하고 그 `Reserve`의 응답까지 잃어도, target은 다시 제출하지 않고
   저장된 `Rejected`로 답한다.
 - User Spot 생성이 거절되면 처음 받은 답, 다시 도착한 요청의 답과 source가 저장된 결과를 읽어 만든 답의 `SpotRef`와
@@ -2305,6 +2325,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   `RouteCacheMaxAge`가 지난 entry를 다시 읽지 않고 쓰지 않으며, 확인한 Store 시각이 그 owner lease의 `ExpiresAt`에 닿은
   entry는 어느 때든 쓰지 않는다. 이전 owner를 통한 전달은 최대 8번이며 보관량에는 상한이 없다
   (§7.3).
+- 이동이 commit된 뒤 이전 owner node의 application이 옮긴 Actor와 Spot에 이전 위치로 처음 보내는 send와 request가, 같은
+  `ObjectGeneration`의 유효한 Message Follow route가 있으면 새 owner에서 한 번씩 실행된다. 발신 단계에서 새 owner를 읽은
+  경우에도 새 owner에서 실행된다. Route가 없거나 만료됐으면 `Unavailable`, generation이 다르면 `InvalidOperation`이다(§7.3).
 - 완료 결과 row는 target commit batch에서 수락 request마다 하나씩 생기고, 결과 CAS는 request마다 한 번만 성공하며,
   전달 확인은 원 requester 응답 또는 source lease 종료로만 바뀐다. 다른 terminal 상태로의 두 번째 전이와 writer lease가
   끝난 CAS는 거절된다(§9.3).

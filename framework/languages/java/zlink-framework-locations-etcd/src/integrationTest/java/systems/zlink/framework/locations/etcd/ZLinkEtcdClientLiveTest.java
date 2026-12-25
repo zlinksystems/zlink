@@ -20,7 +20,13 @@ import java.util.concurrent.*;
 class ZLinkEtcdClientLiveTest {
     static String required(String name) {
         String value = System.getenv(name);
-        assumeTrue(value != null && !value.isEmpty(), "Set " + name + " for secure etcd tests");
+        if ("ZLINK_ETCD_CLIENT_ENDPOINT".equals(name)) {
+            assumeTrue(value != null && !value.isEmpty(), "Set " + name + " for secure etcd tests");
+        } else {
+            assertTrue(
+                    value != null && !value.isEmpty(),
+                    name + " must be set when ZLINK_ETCD_CLIENT_ENDPOINT is set");
+        }
         return value;
     }
 

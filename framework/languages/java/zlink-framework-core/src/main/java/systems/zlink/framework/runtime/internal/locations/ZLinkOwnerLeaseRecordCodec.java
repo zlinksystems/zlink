@@ -15,7 +15,7 @@ import java.io.IOException;
  * owner-lease\0{OwnerId}}, value {@code {recordVersion:1, ownerId, leaseGeneration}}
  * (leaseGeneration a JSON string, since it's a 64-bit value).
  *
- * <p>Three independent readers of this same Redis row must agree byte-for-byte on this encoding:
+ * <p>Three independent readers of this same record must agree byte-for-byte on this encoding:
  * {@link ZLinkProviderOwnerLeaseRepository} (the canonical writer), {@link
  * ZLinkProviderDescriptorRepository} (fences MeshNode/ClientServer/fanout writes against the
  * current lease), and {@link ZLinkProviderAuthorityRepository} (fences authority operations against

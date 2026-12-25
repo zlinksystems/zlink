@@ -15,8 +15,8 @@ import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
 import systems.zlink.framework.locationprovider.*;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.EtcdTestServer;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
@@ -25,7 +25,6 @@ import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
 import systems.zlink.framework.testsupport.ZLinkLocationContentionFixture;
-import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -40,7 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkActorCreationStoreContentionTest {
     @ParameterizedTest
-    @CsvSource({"in-memory, unlimited", "Redis, at-limit"})
+    @CsvSource({"in-memory, unlimited", "etcd, at-limit"})
     void distinctActorCreationsUseTwoWritesWithoutConflicts(String provider, String caseId)
             throws Exception {
         var scenario = ZLinkLocationContentionFixture.scenario("distinctActorCreations");
@@ -55,16 +54,11 @@ final class ZLinkActorCreationStoreContentionTest {
         String capacity = "zlink:v12:capacity\0" + mesh + "\0" + rid.toHex() + "\0actors\0";
         var active = new ZLinkStoreKey(capacity + "active");
         var pending = new ZLinkStoreKey(capacity + "pending");
-        try (var redis =
-                provider.equals("Redis")
-                        ? new ZLinkRedisLocationStore(
-                                new ZLinkRedisLocationOptions()
-                                        .setConnectionString(ZLinkTestRedis.endpoint())
-                                        .setKeyPrefix("creation-contention:" + UUID.randomUUID()))
-                        : null) {
+        try (var server = provider.equals("etcd") ? EtcdTestServer.running() : null;
+                var etcd = server == null ? null : new ZLinkEtcdLocationStore(server.options())) {
             var store =
                     new RecordingStore(
-                            redis == null ? new ZLinkInMemoryProviderLocationStore() : redis,
+                            etcd == null ? new ZLinkInMemoryProviderLocationStore() : etcd,
                             actorLimit,
                             creationCount,
                             "authority\0actor\0" + idPrefix,

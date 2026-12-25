@@ -59,7 +59,7 @@ if grep -R -q '@ZLinkHandlerGroup("customer-route")' Server/CustomerGateway/src/
 fi
 
 pids=()
-redis_container_id=""
+location_container_id=""
 log_dir="build/sample-logs"
 ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="tracking.log customer-gateway.log courier-session.log courier-node-1.log courier-node-2.log dispatch.log"
 flow_log_dir="$(pwd)/logs"
@@ -153,8 +153,8 @@ deliverydispatch_cleanup() {
     fi
   done
 
-  if [[ -n "${redis_container_id}" ]]; then
-    zlink_redis_remove_by_id "${redis_container_id}" || cleanup_failed=1
+  if [[ -n "${location_container_id}" ]]; then
+    zlink_location_remove_by_id "${location_container_id}" || cleanup_failed=1
   fi
   if [[ "${status}" == "0" && "${cleanup_failed}" == "0" ]]; then
     zlink_sample_verify_framework_termination "${log_dir}" || cleanup_failed=1
@@ -175,7 +175,7 @@ build_framework_jars() {
     --no-daemon --no-parallel --max-workers=1 \
     :zlink-framework-core:jar \
     :zlink-framework-spring-boot-starter:jar \
-    :zlink-framework-locations-redis:jar \
+    :zlink-framework-locations-etcd:jar \
     :zlink-stream-connector:jar \
     --quiet
 }
@@ -186,11 +186,7 @@ read -r tracking customer_stream courier_stream dispatch_http dispatch_spot disp
 endpoint_host() { echo "${1%:*}"; }
 endpoint_port() { echo "${1##*:}"; }
 
-deliverydispatch_redis_key_prefix="deliverydispatch:java:${RANDOM}:$$:"
-zlink_redis_start_scoped_assign redis_container_id redis_port \
-  "zlink-redis-java-sample-deliverydispatch" "redis:7.2-alpine"
-redis_endpoint="127.0.0.1:${redis_port}"
-wait_port "${redis_endpoint%:*}" "${redis_endpoint##*:}"
+zlink_sample_start_location "zlink-location-java-sample-deliverydispatch"
 write_config() {
   local path="$1" role="$2" courier_node="${3:-node1}"
   if [[ "${role}" == "client" ]]; then
@@ -203,8 +199,8 @@ EOF
     return
   fi
   cat >"$path" <<EOF
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${deliverydispatch_redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.logDirectory=${flow_log_dir}
 EOF
   case "${role}" in

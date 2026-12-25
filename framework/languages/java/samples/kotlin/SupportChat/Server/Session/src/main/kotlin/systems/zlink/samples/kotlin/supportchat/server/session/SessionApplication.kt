@@ -14,7 +14,7 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.configureDispatch
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -34,7 +34,7 @@ class SessionApplication {
     @Bean
     fun sessionFramework(
         topology: SampleTopology,
-        locations: ZLinkRedisLocationStore,
+        locations: ZLinkEtcdLocationStore,
     ): ZLinkFrameworkConfigurer = ZLinkFrameworkConfigurer { options ->
         options.addLocationStore(locations)
         val session = topology.session()
@@ -66,7 +66,7 @@ class SessionApplication {
         SupportChatReadinessReporter("session", meshes)
 
     @Bean
-    fun locationStore(topology: SampleTopology): ZLinkRedisLocationStore =
+    fun locationStore(topology: SampleTopology): ZLinkEtcdLocationStore =
         SampleLocationStore.create(topology)
 
     companion object {

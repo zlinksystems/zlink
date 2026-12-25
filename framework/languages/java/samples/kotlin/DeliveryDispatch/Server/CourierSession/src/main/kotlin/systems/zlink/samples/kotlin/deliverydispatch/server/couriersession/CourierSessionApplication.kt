@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Bean
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -25,7 +25,7 @@ import systems.zlink.samples.kotlin.deliverydispatch.server.couriersession.sessi
 )
 class CourierSessionApplication {
     @Bean
-    fun courierSessionFramework(locations: ZLinkRedisLocationStore): ZLinkFrameworkConfigurer =
+    fun courierSessionFramework(locations: ZLinkEtcdLocationStore): ZLinkFrameworkConfigurer =
         ZLinkFrameworkConfigurer { options ->
             options.addLocationStore(locations)
             options.useCoroutineHandlers(Dispatchers.Default)
@@ -47,7 +47,7 @@ class CourierSessionApplication {
                 .registerSession<CourierSession>()
         }
 
-    @Bean fun locationStore(): ZLinkRedisLocationStore = SampleLocationStore.create()
+    @Bean fun locationStore(): ZLinkEtcdLocationStore = SampleLocationStore.create()
 
     @Bean(destroyMethod = "close")
     fun readinessReporter(meshes: ZLinkRouteMeshRuntime): DeliveryDispatchReadinessReporter =
