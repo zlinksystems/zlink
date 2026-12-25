@@ -733,29 +733,28 @@ void location_runtime_t::request_execution_update (
             break;
         }
     }
+    const auto drain_execution_updates = [runtime, state] {
+        for (;;) {
+            state->store (execution_update_state_t::running, std::memory_order_release);
+            try {
+                runtime->update_execution_on_lane ();
+            }
+            catch (...) {
+                // Keep the state machine alive so a pending or later change still runs.
+            }
+            auto expected = execution_update_state_t::running;
+            if (state->compare_exchange_strong (expected, execution_update_state_t::idle,
+                                                std::memory_order_acq_rel,
+                                                std::memory_order_acquire))
+                return;
+        }
+    };
     try {
         if (lane->is_on_lane ()) {
-            for (;;) {
-                runtime->update_execution_on_lane ();
-                auto expected = execution_update_state_t::running;
-                if (state->compare_exchange_strong (expected, execution_update_state_t::idle,
-                                                    std::memory_order_acq_rel,
-                                                    std::memory_order_acquire))
-                    return;
-                state->store (execution_update_state_t::running, std::memory_order_release);
-            }
+            drain_execution_updates ();
+            return;
         }
-        if (lane->try_post ([runtime, state] {
-                for (;;) {
-                    state->store (execution_update_state_t::running, std::memory_order_release);
-                    runtime->update_execution_on_lane ();
-                    auto expected = execution_update_state_t::running;
-                    if (state->compare_exchange_strong (expected, execution_update_state_t::idle,
-                                                        std::memory_order_acq_rel,
-                                                        std::memory_order_acquire))
-                        return;
-                }
-            }))
+        if (lane->try_post (drain_execution_updates))
             return;
     }
     catch (const std::exception &) {

@@ -752,5 +752,44 @@ TEST_P (StoreOutage, TermChangeDuringObserverDeliversDiscardWithoutExtraRenewal)
         std::this_thread::yield ();
     EXPECT_GE (discards.load (std::memory_order_acquire), expected_discards);
 }
+
+TEST_P (StoreOutage, QueuedUpdateSurvivesObserverExceptionAndDeliversConcurrentChange)
+{
+    location_runtime_t runtime (store (), options, "observer-throw-owner");
+    claim (runtime);
+    const auto token = runtime.descriptor_publication_owner ();
+    ASSERT_TRUE (token);
+    std::atomic_bool threw{false};
+    std::atomic_int discards{0};
+    std::atomic_int discards_before_change{0};
+    runtime
+      .on_execution_discard (
+        [&] (auto) { discards.fetch_add (1, std::memory_order_acq_rel); }, {},
+        [&] {
+            if (!threw.exchange (true, std::memory_order_acq_rel)) {
+                discards_before_change.store (discards.load (std::memory_order_acquire),
+                                              std::memory_order_release);
+                std::thread changer (
+                  [&runtime, token = *token] { lease_access::right (runtime).lease_lost (token); });
+                changer.join ();
+                throw std::runtime_error ("observer-resume-failed");
+            }
+        })
+      .result ()
+      .value ();
+    execution_right_test_access_t::withdraw_publication (lease_access::right (runtime));
+    flush (runtime);
+    ASSERT_NE (execution_right_t::state_t::open, lease_access::decide (runtime).state);
+    lease_access::right (runtime).descriptor_published (*token);
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    while (!threw.load (std::memory_order_acquire) && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (threw.load (std::memory_order_acquire));
+    const auto expected_discards = discards_before_change.load (std::memory_order_acquire) + 1;
+    while (discards.load (std::memory_order_acquire) < expected_discards
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    EXPECT_GE (discards.load (std::memory_order_acquire), expected_discards);
+}
 } // namespace
 } // namespace zlink::framework::runtime

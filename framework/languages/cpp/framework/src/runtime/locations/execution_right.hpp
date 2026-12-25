@@ -7,7 +7,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <compare>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -16,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace zlink::framework::runtime
@@ -28,7 +28,17 @@ struct peer_connection_t
     std::vector<std::uint8_t> node_routing_id;
     std::vector<std::uint8_t> connection_id;
 
-    auto operator<= > (const peer_connection_t &) const = default;
+    bool operator== (const peer_connection_t &other) const
+    {
+        return std::tie (mesh_name, node_routing_id, connection_id)
+               == std::tie (other.mesh_name, other.node_routing_id, other.connection_id);
+    }
+
+    bool operator< (const peer_connection_t &other) const
+    {
+        return std::tie (mesh_name, node_routing_id, connection_id)
+               < std::tie (other.mesh_name, other.node_routing_id, other.connection_id);
+    }
 };
 
 // Decides whether this host may run its objects (Location runtime §5.1). Nothing else decides it.
