@@ -27,7 +27,6 @@ public interface IZLinkFrameworkOptions
     void DisableImplicitHandlerAutoRegistration();
     IZLinkMetadataPolicyBuilder ConfigureMetadata();
     void AddLocationStore(IZLinkLocationStore store);
-    void AddRelocationStore(IZLinkRelocationStore store);
     ZLinkLocationOptions ConfigureLocations();
     IZLinkNetworkOptions ConfigureNetwork();
     IZLinkDispatchOptions ConfigureDispatch();
@@ -617,9 +616,9 @@ public interface IZLinkMetadataCall<TSelf>
 ## 7. Location store와 startup
 
 자동 discovery, 분산 Spot·Actor 주소 또는 Actor relocation을 사용하는 host는 location store를 명시적으로
-등록해야 한다. 공식 Redis location store package가 production 기본 구현이다. 등록이 없으면 host startup이
+등록해야 한다. 공식 etcd location store package가 production 기본 구현이다. 등록이 없으면 host startup이
 실패한다. process-local in-memory 구현은 단일 process contract test에서만 등록할 수 있다.
-정확한 store capability와 Redis 생성자·option은
-[.NET Location과 maintenance](08-location-maintenance.ko.md)가 소유한다.
+정확한 store capability는 [Location Store provider](08-authority-relocation.ko.md)가, etcd 생성자와 option은
+[공식 etcd Location Store](08-location-provider-etcd.ko.md)가 소유한다.
 
 인증 입장 설정의 기본값과 검증은 [인증 입장 제한](../../../04-session/03-authentication-admission.ko.md)이 정한다.

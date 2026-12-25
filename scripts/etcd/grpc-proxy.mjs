@@ -117,12 +117,16 @@ export async function startProxy({ target }) {
     gates.add(gate);
     return gate;
   }
-  async function hold(gate, record) {
-    records.push({ event: "held", boundary: gate.boundary, rpc: record.id });
-    gate._entered.resolve(record);
-    await gate.disconnected;
-    gates.delete(gate);
-    if (gate.lost)
+  const isBeforeBoundary = (boundary) =>
+    ["apply-before", "cleanup-before", "clock-next"].includes(boundary);
+  async function hold(matched, record) {
+    for (const gate of matched) {
+      records.push({ event: "held", boundary: gate.boundary, rpc: record.id });
+      gate._entered.resolve(record);
+    }
+    await Promise.all(matched.map((gate) => gate.disconnected));
+    for (const gate of matched) gates.delete(gate);
+    if (matched.some((gate) => gate.lost))
       throw Object.assign(new Error("test proxy discarded response"), {
         code: grpc.status.UNAVAILABLE,
         details: "test proxy discarded response",
@@ -144,15 +148,13 @@ export async function startProxy({ target }) {
         const request = descriptor.requestDeserialize(call.request);
         const record = { id: ++serial, method, path: descriptor.path, request };
         records.push({ event: "request", ...record });
-        let gate = rules.find((r) => matches(r, method, request));
-        if (gate) rules.splice(rules.indexOf(gate), 1);
-        const before =
-          gate &&
-          ["apply-before", "cleanup-before", "clock-next"].includes(
-            gate.boundary,
-          );
+        // Match every armed rule hit by this RPC so bundled transactions satisfy all key gates together.
+        const matched = rules.filter((r) => matches(r, method, request));
+        for (const gate of matched) rules.splice(rules.indexOf(gate), 1);
+        const beforeGates = matched.filter((g) => isBeforeBoundary(g.boundary));
+        const afterGates = matched.filter((g) => !isBeforeBoundary(g.boundary));
         try {
-          if (before) await hold(gate, record);
+          if (beforeGates.length) await hold(beforeGates, record);
           if (call.cancelled) return;
           const response = await new Promise((resolve, reject) => {
             const pending = client.makeUnaryRequest(
@@ -185,7 +187,7 @@ export async function startProxy({ target }) {
             )
               rule.clockRead = true;
           }
-          if (gate && !before) await hold(gate, record);
+          if (afterGates.length) await hold(afterGates, record);
           if (!call.cancelled) callback(null, response);
         } catch (error) {
           records.push({

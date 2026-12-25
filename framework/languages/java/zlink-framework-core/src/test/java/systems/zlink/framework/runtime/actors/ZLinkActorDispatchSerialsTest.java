@@ -26,6 +26,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor;
 import systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutorTesting;
@@ -1284,6 +1285,45 @@ final class ZLinkActorDispatchSerialsTest {
 
         CompletableFuture.allOf(active.toCompletableFuture(), teardown.toCompletableFuture())
                 .get(3, TimeUnit.SECONDS);
+    }
+
+    /** The source of a finished relocation ends its Actor in its own steps, in their order. */
+    @Test
+    void aRelocationSourceTakesOverADestroyWithAnUnknownClosingResult() throws Exception {
+        ZLinkActorDispatchSerials dispatches = new ZLinkActorDispatchSerials();
+        dispatches.prepareAsync("actor-1").toCompletableFuture().join();
+        var destroyCleanups = new AtomicInteger();
+        var failure =
+                new ZLinkRelocationClosingRace.UncertainCommitFailure(
+                        new IllegalStateException("write"), new IllegalStateException("read"));
+        assertRefused(
+                failure,
+                destroy(
+                        dispatches,
+                        CompletableFuture.failedFuture(failure),
+                        destroyCleanups,
+                        new AtomicInteger()));
+
+        var steps = new CopyOnWriteArrayList<String>();
+        var terminal =
+                dispatches
+                        .registerTeardown(
+                                "actor-1",
+                                "actor-1",
+                                () -> {
+                                    steps.add("membership");
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                () -> {
+                                    steps.add("context");
+                                    return CompletableFuture.completedFuture(null);
+                                })
+                        .toCompletableFuture()
+                        .get(3, TimeUnit.SECONDS);
+        terminal.toCompletableFuture().get(3, TimeUnit.SECONDS);
+
+        assertEquals(List.of("membership", "context"), steps);
+        assertEquals(0, destroyCleanups.get());
     }
 
     /** Actor model §6.8: only the destroy call returns on the Closing CAS. */

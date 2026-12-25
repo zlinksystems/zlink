@@ -98,8 +98,8 @@ node scripts/etcd/check-conformance-coverage.mjs --language node node.json
 
 Golden은 namespace·Framework key bytes, metadata, clock, version과 손상 record를 고정한다.
 기존 store record fixture의 preimage bytes를 불투명 key 입력으로 재사용하며 의미를 해석하지 않는다.
-적합성 목록은 etcd §12의 25항목과 SPI §10의 provider 공통 10항목을 등록한다. Redis 전용
-4항목은 원문 절과 적용 제외 근거를 기록한다. 적합성 목록 JSON은 사람이 관리하며 생성기는 golden byte만 만든다.
+적합성 목록은 etcd §12의 28항목과 Location Store §9의 provider 공통 10항목을 등록한다. Provider를 실행해
+관측하지 않는 3항목은 원문 절과 적용 제외 근거를 기록한다. 적합성 목록 JSON은 사람이 관리하며 생성기는 golden byte만 만든다.
 Validator는 `{ file, section }`과 bullet 원문을 대조하고 각 bullet의 등록이 정확히 하나인지 확인한다.
 `validate-fixtures.mjs --etcd-spec PATH --spi-spec PATH`로 spec 사본을 검사할 수 있다.
 저장 시각의 정상 범위는 0..9,223,372,036,854 ms이며 상한 초과와 잘못된 clock 길이는 손상 벡터다.
@@ -141,7 +141,7 @@ node --test scripts/etcd/conformance-self-test.mjs
 ```
 
 실행기는 Docker cluster 하나를 생성하고 모든 case와 mutation을 순서대로 실행한 뒤 정리한다.
-`conformance-cases.cjs`가 35개 ID의 판정을 소유한다. 등록 함수의 누락과 알 수 없는 ID를
+`conformance-cases.cjs`가 38개 ID의 판정을 소유한다. 등록 함수의 누락과 알 수 없는 ID를
 실행 전에 검사한다. `--cases ID,ID`는 조사할 항목을 제한하며 전체 coverage 실패를 유지한다.
 `--no-mutations`는 mutation 실행을 끈다. 기본 실행은 등록한 언어마다 mutation 6개의 검출도 요구한다.
 
@@ -251,7 +251,7 @@ C++ target `zlink_location_store_provider_adapter`는 `WITH_ETCD=ON`에서만 �
 기준 build의 생성 protobuf object와 공통 라이브러리를 재사용하며 대조군도 같은 절차로 만든다.
 대상 구문 불일치와 build 실패는 `not-built`이며, provider 생산 코드는 변경하지 않는다.
 
-두 교차언어 ID는 각각 16개 writer×reader pair를 실행한다. Pair namespace와 35개 ID의
+두 교차언어 ID는 각각 16개 writer×reader pair를 실행한다. Pair namespace와 38개 ID의
 판정·coverage 규칙은 기존 실행기가 소유한다. 다음 명령으로 저장된 결과를 다시 검사한다.
 
 ```sh

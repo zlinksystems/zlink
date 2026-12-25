@@ -49,7 +49,6 @@ public interface ZLinkFrameworkOptions {
  void addHandlersFromPackageOf(Class<?> markerType);
  ZLinkMetadataPolicyBuilder configureMetadata();
  void addLocationStore(ZLinkLocationStore store);
- void addRelocationStore(ZLinkRelocationStore store);
  void setApplicationVersion(long version);
  void setMaintenanceWave(String waveId);
  ZLinkLocationOptions configureLocations();
@@ -103,8 +102,8 @@ public interface ZLinkLocationOptions {
  void setOwnerLeaseRenewInterval(Duration value);
  Duration ownerLeaseTtl();
  void setOwnerLeaseTtl(Duration value);
- boolean storeOutageRetention();
- void setStoreOutageRetention(boolean value);
+ Optional<Duration> ownerIsolationTimeout();
+ void setOwnerIsolationTimeout(Duration value);
  Duration pollingInterval();
  void setPollingInterval(Duration value);
  Duration storeFailureGrace();
@@ -261,9 +260,12 @@ public interface FanoutChannelBuilder {
 }
 ```
 
-`ownerLeaseTtl` defaults to 30 seconds. `storeOutageRetention` is a startup-only bool option, default `false`.
-Retention eligibility, the admission bound when `false`, and domain-wide identical settings follow
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage).
+`ownerLeaseTtl` defaults to 30 seconds.
+`ownerIsolationTimeout` is the time until a host that can't reach the
+Location Store and isn't connected to any other host closes new work. It is set only at startup. If
+omitted, it is the owner lease TTL plus 30 seconds.
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+defines the allowed range and the condition that hosts in the same namespace must meet together.
 
 The `coreHwmMemoryLimitBytes`, `coreHwmBudgetBytes`, and `coreHwmProfile` members of the
 `ZLinkInboundDispatchOptions` returned by `configureInboundDispatch()` are forwarded to Core. Core and job-queue profiles are independent enums, both defaulting to `BALANCED`.
@@ -378,10 +380,9 @@ User/Instance Spot ID matches this reserved format, it's rejected with
 The Location provider provides, through `ZLinkLocationStore`, read of
 the framework's opaque record, version-conditional atomic batch, and
 bounded snapshot scan. A separate per-domain Store instance isn't
-registered on the host. No factory needs a `ZLinkRelocationStore` registration
-([Location runtime §2](../../../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
+registered on the host.
 A missing or duplicate Location Store registration is a startup configuration error before socket bind.
-A Redis-specific registration helper isn't provided.
+A registration helper for one provider isn't provided.
 
 `ApplicationVersion` is a deployment sequence number in range
 `0..Long.MAX_VALUE`. A negative value is rejected in startup validation.
@@ -657,7 +658,6 @@ public interface systems.zlink.framework.configuration.ZLinkFrameworkOptions {
  public abstract systems.zlink.framework.configuration.ZLinkCodecRegistryBuilder codecs();
  public abstract void addHandlersFromPackageOf(java.lang.Class<?>);
  public abstract systems.zlink.framework.configuration.ZLinkMetadataPolicyBuilder configureMetadata();
- public abstract void addRelocationStore(systems.zlink.framework.locations.ZLinkRelocationStore);
  public abstract void setApplicationVersion(long);
  public abstract void setMaintenanceWave(java.lang.String);
  public abstract systems.zlink.framework.configuration.ZLinkMeshNodeBuilder addRouteMesh(java.lang.String);
@@ -680,8 +680,8 @@ public interface systems.zlink.framework.locations.ZLinkLocationOptions {
  public abstract void setOwnerLeaseRenewInterval(java.time.Duration);
  public abstract java.time.Duration ownerLeaseTtl();
  public abstract void setOwnerLeaseTtl(java.time.Duration);
- public abstract boolean storeOutageRetention();
- public abstract void setStoreOutageRetention(boolean);
+ public abstract java.util.Optional<java.time.Duration> ownerIsolationTimeout();
+ public abstract void setOwnerIsolationTimeout(java.time.Duration);
  public abstract java.time.Duration pollingInterval();
  public abstract void setPollingInterval(java.time.Duration);
  public abstract java.time.Duration storeFailureGrace();
