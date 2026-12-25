@@ -63,6 +63,7 @@
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
+        <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
         <Compile Include="Runtime/CompressedSessionRelayTests.cs"/>
@@ -316,7 +317,9 @@
         <Compile Include="Runtime/LocationResolverTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeQueryTests.cs"/>
-        <Compile Include="Runtime/InstanceSpotActivationJournalTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotActivationTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotArrivalOrderTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotCreationRecordTests.cs"/>
         <Compile Include="Runtime/InstanceSpotRelocationReplayTests.cs"/>
         <Compile Include="Runtime/InstanceSpotRelocationCallerTests.cs"/>
         <Compile Include="Runtime/SameTargetInstanceActivationTests.cs"/>
@@ -459,6 +462,7 @@
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/CommittedJoinCallbackTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
+        <Compile Include="Runtime/RelocationClosingRaceTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.SourceContext.cs"/>

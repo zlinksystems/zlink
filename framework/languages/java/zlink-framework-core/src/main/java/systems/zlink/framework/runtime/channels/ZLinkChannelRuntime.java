@@ -1354,23 +1354,13 @@ public final class ZLinkChannelRuntime
         }
     }
 
-    /** Lowers ClientServer ROUTER send timeout to the remaining drain deadline. */
-    public void beginDrain(Duration remainingDeadline) {
-        sockets.setClientServerSendTimeout(remainingDeadline);
-    }
-
-    /** Disables blocking reply waits on ClientServer ROUTER sockets once drain ends. */
-    public void disableClientServerReplyWait() {
-        sockets.setClientServerSendTimeout(Duration.ZERO);
-    }
-
     /**
      * Ends every ClientServer wait at the start of the forced stop. An Actor handler that waits for
      * a send or a request holds the teardown stages that would close its socket.
      */
     public void releaseClientServerWaits() {
         sockets.releaseClientServerClientWaits();
-        disableClientServerReplyWait();
+        sockets.abandonClientServerReplies();
     }
 
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
@@ -1395,6 +1385,10 @@ public final class ZLinkChannelRuntime
 
     public void markClientServerDraining() {
         sockets.markClientServerDraining();
+    }
+
+    public void markClientServerDraining(long deadlineNanos) {
+        sockets.markClientServerDraining(deadlineNanos);
     }
 
     public AutoCloseable bindOwnerAdmission(
@@ -1422,8 +1416,14 @@ public final class ZLinkChannelRuntime
         return sockets.clientServerServerState(channelName);
     }
 
-    public CompletionStage<Void> awaitClientServerQuiescence() {
-        return dispatchRegistry.awaitQuiescence();
+    /**
+     * Completes when every accepted handler ended and no reply waits for send space. Replies that
+     * still wait at the deadline are dropped.
+     */
+    public CompletionStage<Void> awaitClientServerQuiescence(long deadlineNanos) {
+        return dispatchRegistry
+                .awaitQuiescence()
+                .thenCompose(handlers -> sockets.finishClientServerReplies(deadlineNanos));
     }
 
     /** Completes when every ClientServer request that left this host has its result. */
@@ -1443,7 +1443,12 @@ public final class ZLinkChannelRuntime
                 } catch (Exception ignored) {
                 }
             }
-            markClientServerDraining();
+            long stopDeadline =
+                    deadline != null
+                            ? deadline
+                            : System.nanoTime()
+                                    + ZLinkChannelSocketRegistry.DEFAULT_STOP_BUDGET.toNanos();
+            markClientServerDraining(stopDeadline);
             beginClose();
             // Location stop removes native connections, so settle their liveness callers first.
             timeoutExecutor.shutdownNow();
@@ -1455,7 +1460,7 @@ public final class ZLinkChannelRuntime
             // before removing Store descriptors.
             Throwable quiescenceFailure = null;
             try {
-                awaitWithinDeadline(dispatchRegistry.awaitQuiescence(), deadline);
+                awaitWithinDeadline(awaitClientServerQuiescence(stopDeadline), deadline);
             } catch (InterruptedException | TimeoutException | ExecutionException failure) {
                 quiescenceFailure = failure;
             }
@@ -1484,6 +1489,8 @@ public final class ZLinkChannelRuntime
         } finally {
             receiveLoops.close();
             receiveLoops.awaitTermination();
+            // No owner is left to submit them. A handler may still hand one over.
+            sockets.abandonClientServerReplies();
             // Close sockets after all submissions inside the binding have returned.
             var submissions =
                     callRuntime
@@ -1547,7 +1554,6 @@ public final class ZLinkChannelRuntime
 
     public void beginClose() {
         running = false;
-        sockets.setClientServerSendTimeout(Duration.ZERO);
         callRuntime.beginClose();
         sockets.rejectPendingAdmission();
         dispatchRegistry.sealClosingAdmission();
@@ -1645,9 +1651,19 @@ public final class ZLinkChannelRuntime
 
     private void startRequestLoop(String channelName, ZLinkBackendRouterSocket router) {
         ZLinkClientServerServerState serverState = sockets.clientServerServerState(channelName);
+        ZLinkClientServerReplyQueue replies =
+                new ZLinkClientServerReplyQueue(
+                        channelName,
+                        router,
+                        applicationJobQueue,
+                        messageDispatcher.replyOutcomes(channelName),
+                        nanoTime,
+                        System::currentTimeMillis);
+        serverState.openReplies(replies);
         receiveLoops.startRequest(
                 router,
-                serverState == null ? null : serverState::onMonitorEvent,
+                replies,
+                serverState::onMonitorEvent,
                 new ZLinkChannelReceiveLoops.RequestHandler() {
                     private final java.util.ArrayList<
                                     ZLinkApplicationExecutionScheduler.ChannelRecord>

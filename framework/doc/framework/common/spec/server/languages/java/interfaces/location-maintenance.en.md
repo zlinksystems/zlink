@@ -1,14 +1,13 @@
-# Java Location/Relocation Public Interface
+# Java Location Public Interface
 
 [Java per-language interface list](README.en.md) · [Common Location Runtime](../../../05-location-relocation/01-location-runtime.en.md) ·
-[Common Redis Provider](../../../05-location-relocation/02-location-store-redis.en.md)
+[Common Location Store SPI](../../../05-location-relocation/02-location-store.en.md)
 
 This document only defines the Java public contract an application and
 provider plugin author need to know. Authority, owner lease,
 reservation, capacity, aggregate, and the relocation state machine are
 composed by the framework as private records. A provider doesn't
-interpret the meaning of a record — it only stores opaque key/value and
-immutable blobs.
+interpret the meaning of a record — it only stores opaque key/value.
 
 The Store primitives and interfaces are owned by the
 `systems.zlink.framework.locationprovider` package in the opt-in
@@ -18,16 +17,14 @@ artifact, without depending on the Actor/Spot application package.
 
 ## Provider Registration And Lifetime
 
-The application registers the two Stores separately with the existing
-`ZLinkFrameworkOptions.addLocationStore(...)` and
-`addRelocationStore(...)`. A separate helper that bundles both Stores or
-registers Redis directly isn't provided.
+The application registers the Store with
+`ZLinkFrameworkOptions.addLocationStore(...)`. A separate helper that
+registers one provider isn't provided.
 
 Once registration succeeds, the Store instance's lifetime transfers to
 the framework. If the Store implements `AutoCloseable`, the framework
-ends the dependent runtime first and then closes it exactly once. When
-two Stores share a connection, the provider manages the connection lease
-each Store releases.
+ends the dependent runtime first and then closes it exactly once. The
+provider manages when the connection the Store uses is closed.
 
 ## Location Store
 
@@ -208,105 +205,18 @@ find a bounded key set.
  `ZLinkStoreScanExpired`. The framework discards the partial result and
  reads from the first page again.
 
-## Relocation Store
-
-```java
-public record ZLinkBlobReference(String value) {}
-
-public sealed interface ZLinkBlobPutResult
- permits ZLinkBlobStored, ZLinkBlobAlreadyStored, ZLinkBlobConflict {}
-
-public record ZLinkBlobStored(
- Instant expiresAt,
- Instant storeNow)
- implements ZLinkBlobPutResult {}
-
-public record ZLinkBlobAlreadyStored(
- Instant expiresAt,
- Instant storeNow)
- implements ZLinkBlobPutResult {}
-
-public record ZLinkBlobConflict(Instant storeNow)
- implements ZLinkBlobPutResult {}
-
-public sealed interface ZLinkBlobReadResult
- permits ZLinkBlobMissing, ZLinkBlobFound {}
-
-public record ZLinkBlobMissing(Instant storeNow)
- implements ZLinkBlobReadResult {}
-
-public record ZLinkBlobFound(
- byte[] bytes,
- Instant expiresAt,
- Instant storeNow)
- implements ZLinkBlobReadResult {}
-
-public sealed interface ZLinkBlobRenewResult
- permits ZLinkBlobRenewMissing, ZLinkBlobRenewed {}
-
-public record ZLinkBlobRenewMissing(Instant storeNow)
- implements ZLinkBlobRenewResult {}
-
-public record ZLinkBlobRenewed(
- Instant expiresAt,
- Instant storeNow)
- implements ZLinkBlobRenewResult {}
-
-public interface ZLinkRelocationStore {
- CompletionStage<ZLinkBlobPutResult> put(
- ZLinkBlobReference reference,
- byte[] payload,
- Duration retention,
- ZLinkStoreCancellation cancellation);
-
- CompletionStage<ZLinkBlobReadResult> read(
- ZLinkBlobReference reference,
- ZLinkStoreCancellation cancellation);
-
- CompletionStage<ZLinkBlobRenewResult> renew(
- ZLinkBlobReference reference,
- Duration retention,
- ZLinkStoreCancellation cancellation);
-
- CompletionStage<Void> delete(
- ZLinkBlobReference reference,
- ZLinkStoreCancellation cancellation);
-}
-```
-
-[Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.en.md) defines references and idempotent put; Java maps the outcomes to `ZLinkBlobAlreadyStored` and `ZLinkBlobConflict`.
-
-The application state/queue/timer handoff payload of an Actor/Spot
-relocation isn't stored in this Store. The source keeps the payload in
-memory and transfers it as chunks directly over the source–target ordered
-mesh connection, and source memory is the restore origin. The
-steady-state responsibilities remaining with this Store are recording the
-first message and creation information of an Instance Spot cold
-activation, and recording the reply payload and terminal result of a
-pending request completed after relocation.
-
-One data chunk is at most 64 MiB of application bytes; the limit of the
-encoded blob the provider receives is owned by
-[Relocation Store Redis §3](../../../05-location-relocation/03-relocation-store-redis.en.md#3-reference-and-storage-size).
-The framework splits a stored logical stream of at most 256 GiB into at
-most 4,096 64-MiB chunks and an immutable root manifest. The framework computes and verifies checksum
-and the root/chunk relationship, and the provider doesn't interpret the
-manifest.
-
-[Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.en.md) defines read reconciliation, renew, and delete.
-
 ## Cancellation And Errors
 
 `ZLinkStoreCancellation` only expresses cancellation of a provider I/O
 operation. If cancellation is requested before the call, the provider
 doesn't start I/O or commit. If cancellation, timeout, or a transport
 error occurs after the call has started, whether the commit was applied
-may be uncertain, and the framework reconciles the result with an
-read and version, or a caller-issued blob reference.
+may be uncertain, and the framework reconciles the result with a direct
+read and version.
 
 An input range violation and a duplicate on the same key are
-`IllegalArgumentException`. Conflict, Missing, Expired, and
-AlreadyStored are closed normal results. Every other Store call
+`IllegalArgumentException`. Conflict, Missing, and Expired are closed
+normal results. Every other Store call
 exception is classified by the framework as a provider failure.
 
 ## Operational Query
@@ -347,43 +257,6 @@ failure is an `UNAVAILABLE` framework error and does not return a partial page. 
 contains the global ID, `ObjectGeneration`, MeshName,
 Node RID, state, and stable type. Raw Spot/Actor authority rows, Store keys, scan cursors, and provider versions
 are not part of the application query contract.
-
-## Redis Extension
-
-```java
-public final class ZLinkRedisLocationStore
- implements ZLinkLocationStore, AutoCloseable {
- public ZLinkRedisLocationStore(ZLinkRedisLocationOptions options);
-}
-
-public final class ZLinkRedisRelocationStore
- implements ZLinkRelocationStore, AutoCloseable {
- public ZLinkRedisRelocationStore(ZLinkRedisRelocationOptions options);
-}
-
-public final class ZLinkRedisLocationOptions {
- public String connectionString();
- public ZLinkRedisLocationOptions setConnectionString(String value);
- public String keyPrefix();
- public ZLinkRedisLocationOptions setKeyPrefix(String value);
- public Duration operationTimeout();
- public ZLinkRedisLocationOptions setOperationTimeout(Duration value);
-}
-
-public final class ZLinkRedisRelocationOptions {
- public String connectionString();
- public ZLinkRedisRelocationOptions setConnectionString(String value);
- public String keyPrefix();
- public ZLinkRedisRelocationOptions setKeyPrefix(String value);
- public Duration operationTimeout();
- public ZLinkRedisRelocationOptions setOperationTimeout(Duration value);
-}
-```
-
-The Redis public surface is limited to the two Store classes' minimal
-constructor, and connection/key namespace/operation timeout options.
-Key layout, Lua script, private record encoding, retry, and shared
-connection reference count are implementation details.
 
 ## etcd Extension
 
@@ -427,45 +300,10 @@ public final class ZLinkEtcdCredentials {
 ```
 
 These classes are in the `systems.zlink.framework.locations.etcd` package. The etcd public surface
-is limited to one Location Store class's minimal constructor and the options above; no Relocation
-Store is provided. The meaning and conditions of each option are defined by the
+is limited to one Location Store class's minimal constructor and the options above. The meaning and conditions of each option are defined by the
 [common options](../../../05-location-relocation/07-location-store-etcd.en.md#11-public-options), and the constructor throws `IllegalArgumentException` before
 connecting to etcd if those conditions are violated. Kotlin uses the same class. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
-
-## PostgreSQL Extension
-
-```java
-public final class ZLinkPostgresqlLocationOptions {
- public String connectionString();                // JDBC URL (jdbc:postgresql:), null when not set
- public ZLinkPostgresqlLocationOptions setConnectionString(String value);
- public String schema();                          // default "zlink"
- public ZLinkPostgresqlLocationOptions setSchema(String value);
- public String namespace();                       // null when not set
- public ZLinkPostgresqlLocationOptions setNamespace(String value);
- public Duration operationTimeout();              // default 5 seconds
- public ZLinkPostgresqlLocationOptions setOperationTimeout(Duration value);
-}
-
-public final class ZLinkPostgresqlLocationStore
- implements ZLinkLocationStore, AutoCloseable {
- public ZLinkPostgresqlLocationStore(ZLinkPostgresqlLocationOptions options);
-}
-
-public final class ZLinkPostgresqlRelocationStore
- implements ZLinkRelocationStore, AutoCloseable {
- public ZLinkPostgresqlRelocationStore(ZLinkPostgresqlLocationOptions options);
-}
-```
-
-These classes are in the `systems.zlink.framework.locations.postgresql` package of the
-`zlink-framework-locations-postgresql` module. The PostgreSQL public surface is limited to the options above and
-the constructors of one Location Store class and one Relocation Store class. Both Stores take the same options and
-are registered separately. The meaning and conditions of each option are defined by the
-[common options](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options); `connectionString` is a `jdbc:postgresql:` URL that the PostgreSQL JDBC
-driver accepts. `null` is the initial value of the options object, not a valid setting. The constructor throws
-`IllegalArgumentException` before it connects to the database when an option violates those conditions. Kotlin
-uses the same classes. The [official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md) owns the remaining behavior.
 
 ## Contract Not Made Public
 
@@ -476,7 +314,7 @@ implements or calls.
  aggregate
 - Runtime publisher, resolver, cache, retry coordinator, and recovery
  state machine
-- Redis script client, key codec, row serializer, and connection lease
+- Client, key codec, row serializer, and connection lease of the store
 - Watch publisher, change-stamp event, and raw peer/Spot/Actor/route
  Store
 - Routing-ID slot, allocation group, and allocated-RID provider

@@ -301,6 +301,15 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     @Override
+    public void setLinger(Duration linger) {
+        inStateLane(
+                () -> {
+                    socket.options().linger(linger);
+                    return null;
+                });
+    }
+
+    @Override
     public void setMaxMessageSize(long value) {
         inStateLane(
                 () -> {

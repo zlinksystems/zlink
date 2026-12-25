@@ -81,17 +81,17 @@ Fixed RID는 application이 MeshNode RID를 직접 정하는 설정이다. 구�
 [automatic discovery](../00-foundation/02-glossary.ko.md#automatic-discovery) 모두에서, Object role과 관계없이 사용할 수
 있다. Fixed RID와 automatic RID prefix를 함께 설정하면 startup configuration error다.
 
-Fixed RID를 쓰는 node가 재시작하면 이전 lifecycle의 lease가 Store exact read에서 무효
-(`Missing`, 다른 token 또는 `ExpiresAt ≤ StoreNow`인 만료 record)임을 처음 관찰한 순간을
-자기 local monotonic의 `t0`로 기록한다. 대기는
-[Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의
-`3·margin`(기본값 예시 15초)을 따른다. Host 시작 호출은 Location runtime §5의 lease 없는 startup과
-같이 끝나며 host는 `Preparing`에 머문다. `t0 + 3·margin` 이후 첫 claim 시점(renew interval 주기)에
-같은 RID를 재claim하며 그 전에는 claim을 제출하지 않는다. 정상 종료 뒤 재시작도 같은 대기를 거친다.
-이전 lifecycle이 없는 최초 시작도 같다. Store는 최초 시작과 Store를 비운 뒤의 재시작을 구별하지 못하므로
-`Missing`을 처음 관찰한 시각을 `t0`로 삼아 같은 대기를 거친다.
-Lease가 아직 유효하면 기존 `Conflict` 규칙을 따른다. 재시작으로 관찰 시각을 잃으면 다시 관찰하고
-전체 대기를 처음부터 잰다. Mesh 질의나 기존 연결을 요구하지 않으며 새 RID를 발급하지 않는다.
+같은 fixed RID의 MeshNode descriptor가 Store에 남아 있으면, 새 host는 그 descriptor가 가리키는 이전 lifecycle의 owner lease를 exact
+read한다. 유효하면 기존 `Conflict` 규칙을 따른다. 무효(`Missing`, 다른 token 또는 `ExpiresAt ≤ StoreNow`인 만료 record)이면
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제 대기(기본값 35초)를 지킨 뒤 첫 claim 시점(renew interval 주기)에 같은 RID를 재claim하며, 그 전에는
+claim을 제출하지 않는다. Descriptor가 이 process의 현재 node 실행 세대를 가리키면 자기 것이므로 기다리지 않는다([Location
+runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)). 기다리는 동안 host 시작 호출은 Location runtime §5의 lease 없는 startup과 같이 끝나고 host는 `Preparing`에 머문다.
+
+**같은 MeshName·RID의 descriptor가 `Missing`이면 기다리지 않는다.** 처음 시작한 host이거나 이전 lifecycle이 정상 종료하며 descriptor를 지운 경우다.
+Authority가 `Missing`인 객체의 생성에 대기를 두지 않는 것과 같다. Store를 비운 뒤에도 descriptor가 없으므로 기다리지 않는다. 운영자는
+Store를 비우기 전에 그 Store를 쓰던 host를 모두 끝낸다.
+
+재시작으로 관찰을 잃으면 다시 관찰하고 전체 대기를 처음부터 잰다. Mesh 질의나 기존 연결을 요구하지 않으며 새 RID를 발급하지 않는다.
 재claim 뒤의 descriptor 게시·bind·admission 순서는 §6을 따른다.
 
 ## 4. Object role과 등록할 수 있는 기능
@@ -263,8 +263,6 @@ Framework는 MeshNode를 다음 순서로 시작한다.
    ID를 발급하고 instance를 초기화한다. Initialization이 끝나기 전에는 descriptor와
    resolver에 Entry Spot을 공개하지 않는다. 이 단계의 Fixed RID 재claim 대기는
    [§3.3](#33-fixed-rid)을 따른다.
-   Location Store 형식 전환이 끝나지 않은 Store면 이 단계의 다른 Store 작업보다 먼저
-   [Location Store §8.1](../05-location-relocation/02-location-store-redis.ko.md#81-v11에서-v12로-전환)을 실행한다.
 3. ROUTER를 bind한 뒤 다른 peer에 알릴 실제 endpoint를 확정한다.
 4. 필요한 정보를 모두 포함한 MeshNode descriptor를 공개하고 어떤 peer와 연결해야
    하는지 계산한다.
@@ -504,7 +502,7 @@ runtime snapshot과 event)만으로 다음을 확인한다.
   `Server`가 아닌 node의 descriptor에는 없다.
 - Entry Spot ID가 MeshNode와 같은 diagnostic prefix, 별도로 생성한 UUID v4를 사용하며 descriptor가
   lifecycle mapping을 공개한다.
-- Replacement lifecycle이 새 Entry Spot ID를 발급하고, in-memory와 Redis provider가 descriptor 쓰기에서 Entry Spot ID 충돌을 같은 방식으로(판정하지 않음) 다룬다.
+- Replacement lifecycle이 새 Entry Spot ID를 발급하고, 어느 provider에서도 descriptor 쓰기에서 Entry Spot ID 충돌을 판정하지 않는다.
 - Stable type 중복과 relocation policy 생략이 startup에서 실패한다.
 - Placement weight는 `0`, 기본값 `100`과 상한 `10000`을 허용하고 `-1`과 `10001`은
   startup 설정과 runtime 변경에서 거부한다.

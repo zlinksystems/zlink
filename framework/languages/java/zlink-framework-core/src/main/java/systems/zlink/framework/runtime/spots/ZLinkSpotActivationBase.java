@@ -121,6 +121,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     private ZLinkBackendActorReceived pendingActorHeader;
     private CompletableFuture<Void> closingCallback;
     private volatile ZLinkSpotCloseCoordinator closeCoordinator;
+    private final CompletableFuture<Void> closingCommitted = new CompletableFuture<>();
 
     final synchronized ZLinkSpotCloseCoordinator closeCoordinator(
             Supplier<ZLinkSpotCloseCoordinator> create) {
@@ -138,6 +139,37 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     final boolean hasCommittedClose() {
         ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
         return coordinator != null && coordinator.committed();
+    }
+
+    /** Completes once the {@code Closing} CAS of this activation commits. */
+    final CompletableFuture<Void> closingCommitted() {
+        return closingCommitted;
+    }
+
+    final void markClosingCommitted() {
+        closingCommitted.complete(null);
+    }
+
+    /** Returns the in-flight or committed {@code Closing} CAS decision, or {@code null}. */
+    final CompletionStage<Boolean> closingDecision() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null ? null : coordinator.closingDecision();
+    }
+
+    /**
+     * Returns the {@code Closing} CAS decision, starting or joining an authority re-read when the
+     * previous {@code Closing} CAS outcome is uncertain and idle.
+     */
+    final CompletionStage<Boolean> resolveClosingDecision() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null ? null : coordinator.resolveClosingDecision();
+    }
+
+    final CompletionStage<Void> reconcileUncertainClose() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null
+                ? CompletableFuture.completedFuture(null)
+                : coordinator.reconcileUncertainIfNeeded();
     }
 
     final synchronized boolean closeStarted() {
@@ -158,6 +190,16 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         if (closeCoordinator == candidate && !candidate.committed()) {
             closeCoordinator = null;
         }
+    }
+
+    final synchronized boolean clearUncommittedCloseIfIdle(ZLinkSpotCloseCoordinator candidate) {
+        if (closeCoordinator == candidate
+                && !candidate.committed()
+                && !candidate.isAttemptActive()) {
+            closeCoordinator = null;
+            return true;
+        }
+        return false;
     }
 
     final CompletionStage<Void> closingCallback(Supplier<CompletionStage<Void>> callback) {

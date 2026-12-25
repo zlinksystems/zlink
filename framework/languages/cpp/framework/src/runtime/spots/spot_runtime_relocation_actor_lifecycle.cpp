@@ -740,7 +740,7 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
             if (!updated) {
                 const auto *error = updated.error ();
                 co_return result_t<actor_ref_t>::failure (
-                  updated.error_kind (),
+                  detail::failure_kind (updated),
                   error != nullptr ? error->what () : "actor registry ref update failed");
             }
         }

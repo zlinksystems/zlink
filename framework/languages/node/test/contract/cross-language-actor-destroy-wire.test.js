@@ -72,73 +72,210 @@ function frame(body, { kind = DATA, sequence = 1n, flags = 0 } = {}) {
   return Buffer.concat([header, body]);
 }
 
-async function until(condition, what) {
-  const limit = Date.now() + 10_000;
+async function until(condition, what, limit = Date.now() + 10_000) {
   while (!condition()) {
     assert.ok(Date.now() < limit, `timed out waiting for ${what}`);
     await delay(5);
   }
 }
 
-async function startObserver(t, scenario) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'actor-destroy-wire-'));
-  const ports = {};
-  const accepted = { owner: [], caller: [] };
-  const closers = [];
-  for (const role of ['owner', 'caller']) {
-    const server = net.createServer((socket) => accepted[role].push(socket.on('error', () => {})));
+async function closeServer(server) {
+  if (!server.listening) return;
+  const closed = once(server, 'close');
+  server.close();
+  await closed;
+}
+
+function isObserverPortInUse(stderr, ports) {
+  return Object.values(ports).some((port) =>
+    new RegExp(`EADDRINUSE: address already in use 127\\.0\\.0\\.1:${port}(?!\\d)`).test(stderr)
+  );
+}
+
+async function bindOnBothLoopbacks(onConnection, deadline) {
+  for (;;) {
+    assert.ok(
+      Date.now() < deadline,
+      'timed out selecting observer port on 127.0.0.1 and 127.0.0.2'
+    );
+    const server = net.createServer(onConnection);
     server.listen(0, '127.0.0.2');
     await once(server, 'listening');
-    ports[role] = server.address().port;
-    closers.push(() => server.close());
-  }
-  const observer = spawn(
-    process.execPath,
-    [observerScript, root, 'run', scenario, String(ports.owner), String(ports.caller), root],
-    { stdio: ['ignore', 'inherit', 'inherit'] }
-  );
-  t.after(async () => {
-    const exited = observer.exitCode === null ? once(observer, 'exit') : undefined;
-    observer.kill();
-    await exited;
-    for (const socket of [...accepted.owner, ...accepted.caller]) socket.destroy();
-    for (const close of closers) close();
-    fs.rmSync(root, { recursive: true });
-  });
-  await until(() => {
-    assert.equal(observer.exitCode, null, 'observer exited');
-    return fs.existsSync(path.join(root, 'run.wire.ready'));
-  }, 'observer');
-
-  return {
-    allowAdmission: () => fs.writeFileSync(path.join(root, 'run.caller.admission'), ''),
-    events(role) {
-      const lines = fs.readFileSync(path.join(root, `run.${role}.wire`), 'utf8').split('\n');
-      return lines.slice(0, -1).map((line) => {
-        assert.ok(line.startsWith('actor-destroy|run=run|event='), line);
-        const fields = line
-          .split('|')
-          .slice(2)
-          .map((field) => field.split('='));
-        return Object.fromEntries(fields.map(([key, value]) => [key, decodeURIComponent(value)]));
-      });
-    },
-    // The caller dials the owner through the observer.
-    async connect() {
-      const count = accepted.owner.length;
-      const caller = net.connect(ports.owner, '127.0.0.1').on('error', () => {});
-      await until(() => accepted.owner.length > count, 'relayed connection');
-      const ends = { caller, owner: accepted.owner[count] };
-      const received = { caller: [], owner: [] };
-      for (const role of ['caller', 'owner']) {
-        ends[role].on('data', (chunk) => received[role].push(chunk));
-      }
-      return { ...ends, received: (role) => Buffer.concat(received[role]) };
+    const { port } = server.address();
+    const probe = net.createServer();
+    try {
+      probe.listen(port, '127.0.0.1');
+      await once(probe, 'listening');
+    } catch (error) {
+      await closeServer(server);
+      if (error?.code === 'EADDRINUSE') continue;
+      throw error;
     }
-  };
+    await closeServer(probe);
+    return { server, port };
+  }
+}
+
+async function startObserver(t, scenario, { beforeSpawn } = {}) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    assert.ok(Date.now() < deadline, 'timed out starting observer');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'actor-destroy-wire-'));
+    const ports = {};
+    const accepted = { owner: [], caller: [] };
+    const servers = [];
+    let observer;
+    let closed;
+    const cleanup = async () => {
+      if (observer !== undefined) {
+        if (observer.exitCode === null && observer.signalCode === null) {
+          observer.kill();
+        }
+        await closed;
+      }
+      for (const socket of [...accepted.owner, ...accepted.caller]) socket.destroy();
+      for (const server of servers) await closeServer(server);
+      fs.rmSync(root, { recursive: true, force: true });
+    };
+    try {
+      for (const role of ['owner', 'caller']) {
+        const bound = await bindOnBothLoopbacks(
+          (socket) => accepted[role].push(socket.on('error', () => {})),
+          deadline
+        );
+        ports[role] = bound.port;
+        servers.push(bound.server);
+      }
+      await beforeSpawn?.(ports);
+      observer = spawn(
+        process.execPath,
+        [observerScript, root, 'run', scenario, String(ports.owner), String(ports.caller), root],
+        { stdio: ['ignore', 'inherit', 'pipe'] }
+      );
+      closed = once(observer, 'close');
+      closed.catch(() => {});
+      let stderr = '';
+      observer.stderr.setEncoding('utf8');
+      observer.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      while (!fs.existsSync(path.join(root, 'run.wire.ready'))) {
+        if (observer.exitCode !== null || observer.signalCode !== null) {
+          const [code, signal] = await closed;
+          if (isObserverPortInUse(stderr, ports)) {
+            await cleanup();
+            observer = undefined;
+            closed = undefined;
+            break;
+          }
+          if (stderr.length > 0) process.stderr.write(stderr);
+          assert.fail(`observer exited (${signal ?? code})`);
+        }
+        assert.ok(Date.now() < deadline, 'timed out waiting for observer');
+        await delay(5);
+      }
+      if (observer === undefined) continue;
+      t.after(cleanup);
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+
+    return {
+      allowAdmission: () => fs.writeFileSync(path.join(root, 'run.caller.admission'), ''),
+      events(role) {
+        const lines = fs.readFileSync(path.join(root, `run.${role}.wire`), 'utf8').split('\n');
+        return lines.slice(0, -1).map((line) => {
+          assert.ok(line.startsWith('actor-destroy|run=run|event='), line);
+          const fields = line
+            .split('|')
+            .slice(2)
+            .map((field) => field.split('='));
+          return Object.fromEntries(fields.map(([key, value]) => [key, decodeURIComponent(value)]));
+        });
+      },
+      // The caller dials the owner through the observer.
+      async connect() {
+        const count = accepted.owner.length;
+        const caller = net.connect(ports.owner, '127.0.0.1').on('error', () => {});
+        await until(() => accepted.owner.length > count, 'relayed connection');
+        const ends = { caller, owner: accepted.owner[count] };
+        const received = { caller: [], owner: [] };
+        for (const role of ['caller', 'owner']) {
+          ends[role].on('data', (chunk) => received[role].push(chunk));
+        }
+        return { ...ends, received: (role) => Buffer.concat(received[role]) };
+      }
+    };
+  }
 }
 
 const named = (events, name) => events.filter(({ event }) => event === name);
+
+test('the wire observer avoids a port taken on 127.0.0.1', relayTest, async (t) => {
+  const listen = net.Server.prototype.listen;
+  const blockers = [];
+  let takenPort;
+  let blockerListening;
+  t.after(async () => {
+    net.Server.prototype.listen = listen;
+    for (const blocker of blockers) await closeServer(blocker);
+  });
+  net.Server.prototype.listen = function (...args) {
+    if (takenPort === undefined && args[0] === 0 && args[1] === '127.0.0.2') {
+      this.once('listening', () => {
+        if (takenPort !== undefined) return;
+        takenPort = this.address().port;
+        const blocker = net.createServer();
+        blockers.push(blocker);
+        blockerListening = once(blocker, 'listening');
+        listen.call(blocker, takenPort, '127.0.0.1');
+      });
+    }
+    return listen.apply(this, args);
+  };
+  const observer = await startObserver(t, 'a', {
+    beforeSpawn: async (ports) => {
+      await blockerListening;
+      assert.notEqual(ports.owner, takenPort);
+      assert.notEqual(ports.caller, takenPort);
+    }
+  });
+  assert.notEqual(takenPort, undefined);
+  const link = await observer.connect();
+  const sent = frame(destroy());
+  link.caller.write(sent);
+  await until(() => link.received('owner').length === sent.length, 'command 27');
+  assert.deepEqual(link.received('owner'), sent);
+});
+
+test('the wire observer starts again on EADDRINUSE from 127.0.0.1', relayTest, async (t) => {
+  const blockers = [];
+  let occupiedPort;
+  t.after(async () => {
+    for (const blocker of blockers) await closeServer(blocker);
+  });
+  const observer = await startObserver(t, 'a', {
+    beforeSpawn: async (ports) => {
+      if (occupiedPort !== undefined) {
+        assert.notEqual(ports.owner, occupiedPort);
+        assert.notEqual(ports.caller, occupiedPort);
+        return;
+      }
+      occupiedPort = ports.owner;
+      const blocker = net.createServer();
+      blockers.push(blocker);
+      blocker.listen(occupiedPort, '127.0.0.1');
+      await once(blocker, 'listening');
+    }
+  });
+  assert.notEqual(occupiedPort, undefined);
+  const link = await observer.connect();
+  const sent = frame(destroy());
+  link.caller.write(sent);
+  await until(() => link.received('owner').length === sent.length, 'command 27');
+  assert.deepEqual(link.received('owner'), sent);
+});
 
 test('the wire observer reads a split command 27 and its reply', relayTest, async (t) => {
   const observer = await startObserver(t, 'a');

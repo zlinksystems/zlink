@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <zlink/json.hpp>
+#include "../support/host_lifecycle_wait.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/scope_exit.hpp"
 #include "../support/telemetry_observation.hpp"
 
 #include <zlink/framework.hpp>
@@ -11,9 +13,12 @@
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/utils/available_processor_count.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/fanout/fanout_location_runtime.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/fanout/raw_fanout_owner.hpp"
+#include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "../support/fanout_location_runtime_test_access.hpp"
 
 #include <gtest/gtest.h>
 
@@ -37,6 +42,7 @@ namespace
 using namespace std::chrono_literals;
 namespace fanout = zlink::framework::runtime::fanout;
 namespace mesh = zlink::framework::runtime::mesh;
+namespace protocol = zlink::framework::runtime::protocol;
 
 struct gate_event_t
 {
@@ -351,6 +357,20 @@ void publish (fanout::raw_fanout_publisher_t &publisher, const std::string &topi
     publisher.publish ("events", topic, {"FanoutEvent", "application/json", bytes (topic)})
       .result ()
       .value ();
+}
+
+// Reads everything the publisher has sent: its marker comes after all its beacons.
+void read_all (fanout::raw_fanout_publisher_t &publisher,
+               fanout::raw_fanout_subscriber_t &subscriber,
+               std::chrono::steady_clock::time_point receive_now)
+{
+    publish (publisher, "order");
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    auto status = fanout::fanout_receive_status_t::no_data;
+    while (status != fanout::fanout_receive_status_t::application
+           && std::chrono::steady_clock::now () < deadline)
+        status = subscriber.try_receive (receive_now).first;
+    ASSERT_EQ (fanout::fanout_receive_status_t::application, status);
 }
 
 } // namespace
@@ -913,4 +933,564 @@ TEST (CppFrameworkFanoutSubscription, ManualSubscriberReportsResumedHandlerFailu
 TEST (CppFrameworkFanoutSubscription, ManualSubscriberDrainsSuspendedHandlerScopes)
 {
     verify_manual_subscriber_suspend (false, true);
+}
+
+TEST (CppFrameworkFanoutSubscription, PumpTicksSilentPublisherAndReconnectsAtDeadline)
+{
+    namespace fw = zlink::framework;
+    namespace rt = fw::runtime;
+    auto builder = fw::test::runtime_failure_builder ();
+    fw::service_collection_t services;
+    auto provider = services.build_provider ();
+    fw::serializer_registry_t serializers;
+    fw::handler_registry_t handlers;
+    rt::in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    rt::location_runtime_t locations (store);
+    fw::channel_snapshot_t channel;
+    channel.name = "silent-pub";
+    channel.subscriber.enabled = true;
+    channel.subscriber.discovery = true;
+    channel.subscriber.subscription_topics = configured_subscription_topics ({"order"});
+    auto executor = std::make_shared<rt::offload_executor_t> ();
+    auto jobs =
+      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
+    fanout::fanout_location_runtime_t runtime (
+      builder.message_bus (), {channel}, locations, store, store, provider, serializers, handlers,
+      [] { return fw::framework_runtime_state_t::serving; }, executor, {}, {}, jobs);
+
+    fanout::raw_fanout_publisher_t publisher ("tcp://127.0.0.1:0", {}, false, std::nullopt,
+                                              std::make_shared<rt::runtime_failure_collector_t> ());
+    publisher.start ();
+    const auto publisher_id = bytes ("silent-publisher");
+
+    fanout::fanout_location_runtime_test_access_t::start_subscriber (runtime, channel);
+    auto subscriber =
+      fanout::fanout_location_runtime_test_access_t::subscriber (runtime, channel.name);
+    subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+      publisher_id, 1, publisher.endpoint (), mesh::service_node_state_t::serving}});
+
+    const auto receive_now = std::chrono::steady_clock::now ();
+    wait_for_beacon (publisher, *subscriber, publisher_id, receive_now);
+    publisher.close ();
+
+    // No POLLIN arrives after the publisher disappears, yet pump() must still
+    // run subscriber->tick(now) so the dead connection is closed and reopened.
+    fanout::fanout_location_runtime_test_access_t::pump_at (
+      runtime, receive_now + fanout::fanout_receive_deadline - 1ms);
+    EXPECT_TRUE (subscriber->ready (publisher_id));
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+
+    fanout::fanout_location_runtime_test_access_t::pump_at (
+      runtime, receive_now + fanout::fanout_receive_deadline);
+    EXPECT_FALSE (subscriber->ready (publisher_id));
+    const auto snapshots = subscriber->connection_snapshots ();
+    ASSERT_EQ (1u, snapshots.size ());
+    EXPECT_EQ (fanout::raw_fanout_connection_state_t::reconnecting, snapshots.front ().state);
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+    executor->drain ();
+}
+
+TEST (CppFrameworkFanoutSubscription, PausedSubscriberFreezesDeadlineAndResumesRemainingTime)
+{
+    namespace fw = zlink::framework;
+    namespace rt = fw::runtime;
+    auto builder = fw::test::runtime_failure_builder ();
+    fw::service_collection_t services;
+    auto provider = services.build_provider ();
+    fw::serializer_registry_t serializers;
+    fw::handler_registry_t handlers;
+    rt::in_memory_location_repository_t store;
+    store.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    rt::location_runtime_t locations (store);
+    fw::channel_snapshot_t channel;
+    channel.name = "paused-pub";
+    channel.subscriber.enabled = true;
+    channel.subscriber.discovery = true;
+    channel.subscriber.subscription_topics = configured_subscription_topics ({"order"});
+    auto executor = std::make_shared<rt::offload_executor_t> ();
+    auto jobs =
+      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{});
+    fanout::fanout_location_runtime_t runtime (
+      builder.message_bus (), {channel}, locations, store, store, provider, serializers, handlers,
+      [] { return fw::framework_runtime_state_t::serving; }, executor, {}, {}, jobs);
+
+    fanout::fanout_location_runtime_test_access_t::start_subscriber (runtime, channel);
+    auto subscriber =
+      fanout::fanout_location_runtime_test_access_t::subscriber (runtime, channel.name);
+
+    // (1) 10s quiet -> 20s pause -> resume with nothing received -> expires at +5s.
+    {
+        fanout::raw_fanout_publisher_t publisher (
+          "tcp://127.0.0.1:0", {}, false, std::nullopt,
+          std::make_shared<rt::runtime_failure_collector_t> ());
+        publisher.start ();
+        const auto publisher_id = bytes ("paused-pub-1");
+        subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+          publisher_id, 1, publisher.endpoint (), mesh::service_node_state_t::serving}});
+        const auto t0 = std::chrono::steady_clock::now ();
+        wait_for_beacon (publisher, *subscriber, publisher_id, t0);
+        read_all (publisher, *subscriber, t0);
+        publisher.close ();
+
+        const auto pause_at = t0 + 10s;
+        subscriber->set_pollin_enabled (false, pause_at);
+        EXPECT_TRUE (subscriber->tick (pause_at + 20s).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+
+        const auto resume_at = pause_at + 20s;
+        subscriber->set_pollin_enabled (true, resume_at);
+        EXPECT_EQ (fanout::fanout_receive_status_t::no_data,
+                   subscriber->try_receive (resume_at).first);
+        EXPECT_FALSE (subscriber->first_read_pending ());
+        EXPECT_TRUE (subscriber->tick (resume_at + 5s - 1ms).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+        EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{publisher_id},
+                   subscriber->tick (resume_at + 5s));
+        EXPECT_FALSE (subscriber->ready (publisher_id));
+    }
+
+    // (2) Cycling pause/resume every 3s still expires after 15s total active time.
+    {
+        fanout::raw_fanout_publisher_t publisher (
+          "tcp://127.0.0.1:0", {}, false, std::nullopt,
+          std::make_shared<rt::runtime_failure_collector_t> ());
+        publisher.start ();
+        const auto publisher_id = bytes ("paused-pub-2");
+        subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+          publisher_id, 2, publisher.endpoint (), mesh::service_node_state_t::serving}});
+        const auto t0 = std::chrono::steady_clock::now ();
+        wait_for_beacon (publisher, *subscriber, publisher_id, t0);
+        read_all (publisher, *subscriber, t0);
+        publisher.close ();
+
+        for (int i = 0; i < 4; ++i) {
+            const auto cycle_start = t0 + i * 6s;
+            EXPECT_TRUE (subscriber->tick (cycle_start + 3s).empty ());
+            subscriber->set_pollin_enabled (false, cycle_start + 3s);
+            EXPECT_TRUE (subscriber->tick (cycle_start + 6s).empty ());
+            subscriber->set_pollin_enabled (true, cycle_start + 6s);
+            (void) subscriber->try_receive (cycle_start + 6s);
+            EXPECT_TRUE (subscriber->ready (publisher_id));
+        }
+        const auto after_cycles = t0 + 24s; // 12s active, 12s paused -> 3s remaining.
+        EXPECT_TRUE (subscriber->tick (after_cycles + 3s - 1ms).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+        EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{publisher_id},
+                   subscriber->tick (after_cycles + 3s));
+        EXPECT_FALSE (subscriber->ready (publisher_id));
+    }
+
+    // (3) Paused 20s at cap -> resume receives buffered message and resets to 15s.
+    {
+        fanout::raw_fanout_publisher_t publisher (
+          "tcp://127.0.0.1:0", {}, false, std::nullopt,
+          std::make_shared<rt::runtime_failure_collector_t> ());
+        publisher.start ();
+        const auto publisher_id = bytes ("paused-pub-3");
+        subscriber->reconcile_automatic ({fanout::fanout_publisher_intent_t{
+          publisher_id, 3, publisher.endpoint (), mesh::service_node_state_t::serving}});
+        const auto t0 = std::chrono::steady_clock::now ();
+        wait_for_beacon (publisher, *subscriber, publisher_id, t0);
+
+        subscriber->set_pollin_enabled (false, t0);
+        publisher
+          .publish (channel.name, "order",
+                    protocol::application_payload_t{"Order", "text/plain", bytes ("ok")})
+          .result ()
+          .value ();
+        EXPECT_TRUE (subscriber->tick (t0 + 20s).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+
+        const auto resume_at = t0 + 20s;
+        subscriber->set_pollin_enabled (true, resume_at);
+        bool received_application = false;
+        const auto wait_deadline = std::chrono::steady_clock::now () + 2s;
+        while (!received_application && std::chrono::steady_clock::now () < wait_deadline) {
+            auto [status, message] = subscriber->try_receive (resume_at);
+            if (status == fanout::fanout_receive_status_t::application && message) {
+                EXPECT_EQ (bytes ("ok"), message->payload.payload_bytes ());
+                received_application = true;
+                break;
+            }
+            std::this_thread::sleep_for (1ms);
+        }
+        EXPECT_TRUE (received_application);
+        publisher.close ();
+        EXPECT_TRUE (subscriber->tick (resume_at + fanout::fanout_receive_deadline - 1ms).empty ());
+        EXPECT_TRUE (subscriber->ready (publisher_id));
+        EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{publisher_id},
+                   subscriber->tick (resume_at + fanout::fanout_receive_deadline));
+        EXPECT_FALSE (subscriber->ready (publisher_id));
+    }
+    executor->drain ();
+}
+
+namespace
+{
+struct paused_pair_t
+{
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now ();
+    fanout::raw_fanout_publisher_t busy{
+      "tcp://127.0.0.1:0",
+      {},
+      false,
+      std::nullopt,
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()};
+    fanout::raw_fanout_publisher_t quiet{
+      "tcp://127.0.0.1:0",
+      {},
+      false,
+      std::nullopt,
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()};
+    // The poller and the connection map both see the busy publisher first.
+    const std::vector<std::uint8_t> busy_id = bytes ("a-busy");
+    const std::vector<std::uint8_t> quiet_id = bytes ("b-quiet");
+    fanout::raw_fanout_subscriber_t subscriber{
+      nullptr,
+      {"order"},
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ()};
+
+    void connect ()
+    {
+        busy.start ();
+        quiet.start ();
+        subscriber.reconcile_automatic (
+          {fanout::fanout_publisher_intent_t{busy_id, 1, busy.endpoint (),
+                                             mesh::service_node_state_t::serving},
+           fanout::fanout_publisher_intent_t{quiet_id, 1, quiet.endpoint (),
+                                             mesh::service_node_state_t::serving}});
+        wait_for_beacon (busy, subscriber, busy_id, start);
+        wait_for_beacon (quiet, subscriber, quiet_id, start);
+        // Both sockets are empty afterwards and the next read starts at the busy one.
+        for (auto *publisher : {&busy, &quiet})
+            read_all (*publisher, subscriber, start);
+    }
+};
+} // namespace
+
+// Transport liveness section 3: a pause ends for one publisher when that
+// publisher's socket is read, not when supply returns or another one is read.
+TEST (CppFrameworkFanoutSubscription, BacklogDoesNotExpirePausedPublisher)
+{
+    paused_pair_t pair;
+    pair.connect ();
+    auto &subscriber = pair.subscriber;
+    // 1ms remains for both when supply ends.
+    subscriber.set_pollin_enabled (false, pair.start + fanout::fanout_receive_deadline - 1ms);
+    for (int count = 0; count < 200; ++count)
+        publish (pair.busy, "order");
+
+    // No clock passes while the backlog is in flight: a publisher read as empty
+    // is paused again with the 1ms it had.
+    const auto resume_at = pair.start + 60s;
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    auto status = fanout::fanout_receive_status_t::no_data;
+    while (status != fanout::fanout_receive_status_t::application
+           && std::chrono::steady_clock::now () < deadline) {
+        subscriber.set_pollin_enabled (false, resume_at);
+        subscriber.set_pollin_enabled (true, resume_at);
+        ASSERT_TRUE (subscriber.first_read_pending ());
+        // Supply is back, nothing was read: neither publisher may expire.
+        ASSERT_TRUE (subscriber.tick (resume_at + 2ms).empty ());
+        status = subscriber.try_receive (resume_at).first;
+    }
+    ASSERT_EQ (fanout::fanout_receive_status_t::application, status);
+    // The busy publisher was read and the quiet one was not.
+    EXPECT_TRUE (subscriber.tick (resume_at + 2ms).empty ());
+    EXPECT_TRUE (subscriber.ready (pair.quiet_id));
+
+    // Its own turn comes next. With nothing to read it has 1ms left again.
+    (void) subscriber.try_receive (resume_at + 2ms);
+    EXPECT_TRUE (subscriber.tick (resume_at + 3ms - 1ns).empty ());
+    EXPECT_EQ (std::vector<std::vector<std::uint8_t>>{pair.quiet_id},
+               subscriber.tick (resume_at + 3ms));
+    EXPECT_TRUE (subscriber.ready (pair.busy_id));
+}
+
+// A publisher that always has a record must not hide the others from the reader.
+TEST (CppFrameworkFanoutSubscription, BusyPublisherDoesNotStarveAnotherPublisher)
+{
+    paused_pair_t pair;
+    pair.connect ();
+    auto &subscriber = pair.subscriber;
+    const auto received_at = pair.start + 10s;
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    bool beacon = false;
+    int round = 0;
+    while (!beacon && std::chrono::steady_clock::now () < deadline) {
+        // More records than reads: the busy socket never empties.
+        for (int count = 0; count < 4; ++count)
+            publish (pair.busy, "order");
+        (void) pair.quiet.tick (pair.start + ++round * 1h);
+        for (int count = 0; count < 2; ++count)
+            beacon = beacon
+                     || subscriber.try_receive (received_at).first
+                          == fanout::fanout_receive_status_t::beacon;
+        std::this_thread::sleep_for (1ms);
+    }
+    EXPECT_TRUE (beacon);
+    EXPECT_TRUE (subscriber.tick (pair.start + fanout::fanout_receive_deadline).empty ());
+    EXPECT_TRUE (subscriber.ready (pair.quiet_id));
+}
+
+// A deadline that already passed when supply ends is an expiry, not a pause.
+TEST (CppFrameworkFanoutSubscription, ExpiredPublisherDoesNotPause)
+{
+    paused_pair_t pair;
+    pair.connect ();
+    auto &subscriber = pair.subscriber;
+    const auto expired_at = pair.start + fanout::fanout_receive_deadline;
+    subscriber.set_pollin_enabled (false, expired_at);
+    EXPECT_EQ ((std::vector<std::vector<std::uint8_t>>{pair.busy_id, pair.quiet_id}),
+               subscriber.tick (expired_at));
+    EXPECT_FALSE (subscriber.ready (pair.busy_id));
+    EXPECT_FALSE (subscriber.ready (pair.quiet_id));
+}
+
+namespace
+{
+struct sized_event_t
+{
+    static constexpr const char *packet_name = "fanout.sized.event";
+    int sequence{};
+    std::string body;
+};
+}
+
+template <> struct zlink::json::dto_traits<sized_event_t>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("sequence", &sized_event_t::sequence),
+                 zlink::json::field ("body", &sized_event_t::body)};
+};
+
+namespace
+{
+std::string sized_body (std::size_t size)
+{
+    std::string body (size, 'm');
+    body.front () = 'a';
+    body.back () = 'z';
+    return body;
+}
+
+// The sequence, the length and both ends of the body, in a form that a failed
+// comparison prints as it is.
+std::string describe (const sized_event_t &event)
+{
+    auto text =
+      std::to_string (event.sequence) + ": " + std::to_string (event.body.size ()) + " bytes";
+    if (!event.body.empty ())
+        text += std::string (" ") + event.body.front () + ".." + event.body.back ();
+    return text;
+}
+
+struct sized_event_log_t
+{
+    std::promise<void> first_entered;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future ().share ();
+
+    void add (const sized_event_t &event)
+    {
+        std::lock_guard lock (_mutex);
+        _handled.push_back (describe (event));
+    }
+
+    std::vector<std::string> handled () const
+    {
+        std::lock_guard lock (_mutex);
+        return _handled;
+    }
+
+  private:
+    mutable std::mutex _mutex;
+    std::vector<std::string> _handled;
+};
+
+// Holds its worker, not a suspended task: a suspended handler lets the next
+// event of the channel enter its handler and return the job permit.
+class sized_event_handler_t
+{
+  public:
+    using event_type = sized_event_t;
+    explicit sized_event_handler_t (sized_event_log_t &log) : _log (log) {}
+
+    void handle (const event_type &event)
+    {
+        if (event.sequence == 0)
+            return; // readiness probe
+        _log.add (event);
+        if (event.sequence == 1) {
+            _log.first_entered.set_value ();
+            _log.released.wait ();
+        }
+    }
+
+  private:
+    sized_event_log_t &_log;
+};
+
+class sized_event_host_t final
+{
+  public:
+    explicit sized_event_host_t (
+      std::function<void (zlink::framework::zlink_framework_options_t &)> configure)
+    {
+        app.add_zlink_framework (std::move (configure));
+        services = app.advanced ().services ().build_provider ();
+        _run = std::async (std::launch::async, [this] { return app.run (0, nullptr); });
+    }
+    ~sized_event_host_t () { (void) stop (); }
+    sized_event_host_t (const sized_event_host_t &) = delete;
+    sized_event_host_t &operator= (const sized_event_host_t &) = delete;
+
+    bool wait_ready ()
+    {
+        return zlink::framework::test::host_lifecycle::wait_until ([&] { return app.is_ready (); },
+                                                                   5s);
+    }
+
+    int stop ()
+    {
+        app.request_stop ();
+        if (_run.valid ())
+            _exit_code = _run.get ();
+        return _exit_code;
+    }
+
+    zlink::framework::app_t app = zlink::framework::app_t::create ();
+    zlink::framework::service_provider_t services;
+
+  private:
+    std::future<int> _run;
+    int _exit_code = -1;
+};
+}
+
+// Core 1.34.0 never delivered an event above the receive HWM, nor anything
+// after it, when an earlier event was still unread as it arrived.
+TEST (CppFrameworkFanoutSubscription, EventAboveReceiveHwmArrivesAfterUnreadEvent)
+{
+    namespace fw = zlink::framework;
+    using fw::test::host_lifecycle::wait_until;
+    constexpr const char *channel = "sized-events";
+    // Longer than a whole beacon topic frame, so the provisional bytes below
+    // can only belong to an event of this test.
+    const std::string topic (128, 't');
+    const auto small_body = sized_body (1024);
+    // The smallest receive HWM the public options give is 32 KiB: the Compact
+    // minimum, which a budget too small for every queue leaves in force.
+    const auto large_body = sized_body (256 * 1024);
+
+    const auto log = std::make_shared<sized_event_log_t> ();
+    const auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    // A host of its own gives the publisher a send HWM that holds every event.
+    sized_event_host_t publisher ([&] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.configure_core_hwm ()
+          .set_core_hwm_profile (zlink::auto_hwm_profile::throughput)
+          .set_core_hwm_budget_bytes (64 * 1024 * 1024);
+        options.add_fanout_channel (channel)
+          .set_routing_id (zlink::routing_id_t::from ("sized-events-publisher"))
+          .enable_publisher ("tcp://127.0.0.1:0")
+          .set_no_drop ();
+    });
+    ASSERT_TRUE (publisher.wait_ready ());
+    sized_event_host_t subscriber ([&] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.configure_core_hwm ()
+          .set_core_hwm_profile (zlink::auto_hwm_profile::compact)
+          .set_core_hwm_budget_bytes (1);
+        options.configure_inbound_dispatch ().set_max_queued_application_jobs (1);
+        options.services ().add_factory<sized_event_log_t> (
+          [log] (fw::service_provider_t &) { return log; }, fw::service_lifetime_t::singleton);
+        options.handlers ().group ("sized").add_publish<sized_event_handler_t> ();
+        options.add_fanout_channel (channel).enable_subscriber ().use_handler_group ("sized");
+    });
+    // Runs before the hosts stop, so a failed check cannot leave the handler held.
+    fw::test::scope_exit_t release ([log] { log->release.set_value (); });
+    ASSERT_TRUE (subscriber.wait_ready ());
+
+    const auto publish = [&] (int sequence, const std::string &body) {
+        publisher.app.advanced ()
+          .zlink ()
+          .publisher ()
+          .publish (channel, topic, sized_event_t{sequence, body})
+          .async ()
+          .result ()
+          .value ();
+    };
+    {
+        auto ready = std::make_shared<fw::task_completion_source_t<void>> ();
+        auto observation = subscriber.services.get_required<fw::fanout_runtime_t> ().observe (
+          channel, 1, [ready] (const auto &event) {
+              if (event.status.is_ready)
+                  ready->complete (fw::result_t<void>::success ());
+          });
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!ready->task ().result_for (10ms) && std::chrono::steady_clock::now () < deadline)
+            publish (0, {});
+        const bool subscribed = ready->task ().result_for (0ms).has_value ();
+        observation->close ();
+        ASSERT_TRUE (subscribed);
+    }
+
+    auto &runtime = subscriber.services.get_required<fw::framework_runtime_t> ();
+    const auto capacity = [&] { return runtime.status ().capacity; };
+    const auto progress = [&] {
+        const auto current = capacity ();
+        std::string text = "handled events:";
+        for (const auto &event : log->handled ())
+            text += " [" + event + "]";
+        return text + "; queued jobs "
+               + std::to_string (current.application_job_queue.queued_application_jobs)
+               + ", Core queue bytes "
+               + std::to_string (current.core_hwm.core_queue_accounted_bytes) + " (provisional "
+               + std::to_string (current.core_hwm.provisional_accounted_bytes) + "), applied HWM "
+               + std::to_string (current.core_hwm.total_applied_hwm_bytes);
+    };
+    // The total covers both directions of the only socket of this host, so it
+    // bounds its receive HWM from above.
+    ASSERT_GT (capacity ().core_hwm.total_applied_hwm_bytes, 0u);
+    ASSERT_LT (capacity ().core_hwm.total_applied_hwm_bytes, large_body.size ());
+
+    auto first_entered = log->first_entered.get_future ();
+    publish (1, small_body);
+    // Readiness events still in flight take the only job permit first.
+    ASSERT_EQ (first_entered.wait_for (20s), std::future_status::ready) << progress ();
+    // The second event waits for the held handler with the only job permit. The
+    // Framework takes a permit before it receives, so it reads no further event.
+    publish (2, small_body);
+    ASSERT_TRUE (wait_until (
+      [&] { return capacity ().application_job_queue.queued_application_jobs == 1; }, 5s))
+      << progress ();
+    publish (3, small_body);
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto core = capacity ().core_hwm;
+          return core.core_queue_accounted_bytes - core.provisional_accounted_bytes
+                 >= small_body.size ();
+      },
+      5s))
+      << "the third event is not unread in the socket; " << progress ();
+    // The head of the large event is in the queue and its body is refused. Only
+    // from here on has Core judged it against the unread third event.
+    publish (4, large_body);
+    ASSERT_TRUE (wait_until (
+      [&] { return capacity ().core_hwm.provisional_accounted_bytes >= topic.size (); }, 5s))
+      << "the large event did not reach the socket; " << progress ();
+    publish (5, small_body);
+    ASSERT_EQ (log->handled ().size (), 1u) << progress ();
+    ASSERT_EQ (capacity ().application_job_queue.queued_application_jobs, 1u) << progress ();
+
+    release.run ();
+    const std::vector<std::string> expected{describe ({1, small_body}), describe ({2, small_body}),
+                                            describe ({3, small_body}), describe ({4, large_body}),
+                                            describe ({5, small_body})};
+    EXPECT_TRUE (wait_until ([&] { return log->handled ().size () >= expected.size (); }, 8s))
+      << progress ();
+    EXPECT_EQ (subscriber.stop (), 0);
+    EXPECT_EQ (log->handled (), expected);
 }

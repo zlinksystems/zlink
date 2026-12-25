@@ -27,7 +27,6 @@ relocation manifest, Core peer table과 private counter는 판정에 사용하�
 | 역할 | 수 | 하는 일과 분리 이유 |
 |---|---:|---|
 | Location Store | 1 | Global object 위치와 automatic topology를 제공한다. |
-| Relocation Store | 1 | Instance Spot cold activation 기록과 relocation 뒤 pending request terminal 기록을 보존한다. State handoff payload는 source에서 target으로 직접 전송된다. |
 | Session gateway | 1 | Stream Session, Actor binding과 Session relay를 제공한다. |
 | Play node | 2~4 | Actor, `SpotWide` User Spot과 Instance Spot factory·adapter를 제공한다. Version·capacity와 maintenance state가 다른 target variant를 구성한다. |
 | Order workflow | 2 | Fanout projection과 timer-origin flow를 만든다. Play relocation target에는 참여하지 않는다. |
@@ -179,7 +178,7 @@ Spec은 Logical Multicast와 classic fanout의 target별 publish metric을 제�
 기록되는가.
 
 - 시작 조건: Metric reader baseline과 ready subscribers를 준비한다.
-- 절차: Fanout과 Logical Multicast marker를 각각 publish한다. Runner가 Redis 응답을 외부에서 지연시켜
+- 절차: Fanout과 Logical Multicast marker를 각각 publish한다. Runner가 Location Store 응답을 외부에서 지연시켜
   owner lease renew lateness를 만든다.
 - 검증: Subscribers는 marker를 받지만 publish target·receive·drop 전용 metric은 생기지 않는다. Lease
   lateness sample은 증가하고 어떤 metric label에도 flow ID, Actor ID와 Spot ID가 없다.
