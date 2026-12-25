@@ -776,8 +776,7 @@ public sealed class StreamFlowEndToEndTests
     private sealed class SecondFlowSession(IZLinkSessionContext context, FlowHandlerGate gate)
         : FlowSession(context, gate);
 
-    private class FlowSession(IZLinkSessionContext context, FlowHandlerGate gate)
-        : IZLinkSession
+    private class FlowSession(IZLinkSessionContext context, FlowHandlerGate gate) : IZLinkSession
     {
         public IZLinkSessionContext Context { get; } = context;
 
