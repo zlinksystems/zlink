@@ -272,7 +272,7 @@ internal sealed class ZLinkSpotSubscriptionRegistry
             message.ChannelName,
             header.MessageName!,
             header.ContentType,
-            metadata: null,
+            metadata: message.Metadata,
             header.CorrelationId,
             message.Topic,
             header.Source,
