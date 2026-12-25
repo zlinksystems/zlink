@@ -8,8 +8,8 @@ import io.lettuce.core.api.StatefulRedisConnection
 import io.lettuce.core.api.sync.RedisCommands
 import java.time.Duration
 import org.springframework.boot.context.properties.ConfigurationProperties
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.samples.kotlin.gamequest.shared.contracts.GameplayMsg
 import systems.zlink.samples.kotlin.gamequest.shared.contracts.GetGameplaySnapshotRes
 import systems.zlink.samples.kotlin.gamequest.shared.contracts.ItemCountSnapshot
@@ -40,6 +40,8 @@ data class SampleTopology(
     val streamEndpoint: String? = null,
     val channelEndpoint: String? = null,
     val httpEndpoint: String? = null,
+    val locationEndpoint: String? = null,
+    val locationNamespace: String? = null,
     val redisEndpoint: String? = null,
     val redisKeyPrefix: String? = null,
 ) {
@@ -61,6 +63,12 @@ data class SampleTopology(
 
     fun location(): Location =
         Location(
+            required(locationEndpoint, "locationEndpoint"),
+            required(locationNamespace, "locationNamespace"),
+        )
+
+    fun redis(): Redis =
+        Redis(
             required(redisEndpoint, "redisEndpoint"),
             required(redisKeyPrefix, "redisKeyPrefix"),
         )
@@ -79,7 +87,9 @@ data class SampleTopology(
         val httpEndpoint: String,
     )
 
-    data class Location(val redisEndpoint: String, val redisKeyPrefix: String)
+    data class Location(val endpoint: String, val namespace: String)
+
+    data class Redis(val endpoint: String, val keyPrefix: String)
 
     companion object {
         fun configPath(args: Array<String>): String {
@@ -97,21 +107,20 @@ data class SampleTopology(
 }
 
 object SampleLocationStore {
-    fun create(topology: SampleTopology): ZLinkRedisLocationStore {
+    fun create(topology: SampleTopology): ZLinkEtcdLocationStore {
         val location = topology.location()
-        return ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(location.redisEndpoint)
-                .setKeyPrefix("${location.redisKeyPrefix}locations:")
-                .setCommandTimeout(Duration.ofMillis(500))
+        return ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(location.endpoint))
+                .setNamespace(location.namespace)
         )
     }
 }
 
 class RedisSampleStore(topology: SampleTopology) : AutoCloseable {
-    private val location = topology.location()
+    private val settings = topology.redis()
     private val json = jacksonObjectMapper()
-    private val client: RedisClient = RedisClient.create(redisUri(location.redisEndpoint))
+    private val client: RedisClient = RedisClient.create(redisUri(settings.endpoint))
     private val connection: StatefulRedisConnection<String, String> = client.connect()
     private val redis: RedisCommands<String, String> = connection.sync()
 
@@ -158,15 +167,15 @@ class RedisSampleStore(topology: SampleTopology) : AutoCloseable {
         client.shutdown()
     }
 
-    private fun key(name: String): String = "${location.redisKeyPrefix}gamequest:$name"
+    private fun key(name: String): String = "${settings.keyPrefix}gamequest:$name"
 
     private fun redisUri(endpoint: String): String =
         if (endpoint.startsWith("redis://")) endpoint else "redis://$endpoint"
 }
 
 class GameplayStateStore(topology: SampleTopology) : AutoCloseable {
-    private val location = topology.location()
-    private val client = RedisClient.create(redisUri(location.redisEndpoint))
+    private val settings = topology.redis()
+    private val client = RedisClient.create(redisUri(settings.endpoint))
     private val connection = client.connect()
     private val redis = connection.sync()
 
@@ -221,7 +230,7 @@ class GameplayStateStore(topology: SampleTopology) : AutoCloseable {
         redis.hincrby(key, field, count.toLong())
     }
 
-    private fun key(name: String) = "${location.redisKeyPrefix}gamequest:gameplay:$name"
+    private fun key(name: String) = "${settings.keyPrefix}gamequest:gameplay:$name"
 
     private fun redisUri(endpoint: String) =
         if (endpoint.startsWith("redis://")) endpoint else "redis://$endpoint"

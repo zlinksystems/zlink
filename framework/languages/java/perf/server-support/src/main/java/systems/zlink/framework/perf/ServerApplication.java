@@ -16,8 +16,8 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.monitoring.ZLinkClientServerStatus;
 import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
@@ -146,13 +146,12 @@ public final class ServerApplication {
                                 ? ZLinkMessageFlowLogMode.OFF
                                 : ZLinkMessageFlowLogMode.NORMAL);
         if (config.store() != null) {
-            // Perf spec §20: the run-owned Docker Redis, one namespace per cell; only Store
-            // scenarios carry it.
+            // Perf spec §20: the Location server of this cell; only Store scenarios carry it.
             options.addLocationStore(
-                    new ZLinkRedisLocationStore(
-                            new ZLinkRedisLocationOptions()
-                                    .setConnectionString(config.store().endpoint())
-                                    .setKeyPrefix(config.store().namespace() + ":")));
+                    new ZLinkEtcdLocationStore(
+                            new ZLinkEtcdLocationOptions()
+                                    .setEndpoints(List.of(config.store().endpoint()))
+                                    .setNamespace(config.store().namespace())));
         }
     }
 

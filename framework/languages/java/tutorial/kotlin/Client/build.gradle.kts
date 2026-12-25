@@ -12,7 +12,7 @@ dependencies {
     implementation(project(":kotlin:Shared"))
     implementation(libs.zlink.framework.core)
     // Spot 단계가 쓰는 Location Store·Relocation Store 구현이다.
-    implementation(libs.zlink.framework.locations.redis)
+    implementation(libs.zlink.framework.locations.etcd)
     implementation(libs.zlink.framework.spring.boot.starter)
     // The Kotlin call surface: ZLinkRouteClient.kotlin() and the suspending await().
     implementation(libs.zlink.framework.kotlin)

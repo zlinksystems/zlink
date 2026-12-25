@@ -9,6 +9,8 @@ public record SampleTopology(
         String streamEndpoint,
         String spotRouterEndpoint,
         String httpEndpoint,
+        String locationEndpoint,
+        String locationNamespace,
         String redisEndpoint,
         String redisKeyPrefix) {
 
@@ -31,6 +33,12 @@ public record SampleTopology(
 
     public Location location() {
         return new Location(
+                required(locationEndpoint, "locationEndpoint"),
+                required(locationNamespace, "locationNamespace"));
+    }
+
+    public Redis redis() {
+        return new Redis(
                 required(redisEndpoint, "redisEndpoint"),
                 required(redisKeyPrefix, "redisKeyPrefix"));
     }
@@ -62,5 +70,7 @@ public record SampleTopology(
             String httpEndpoint,
             String spotRouterEndpoint) {}
 
-    public record Location(String redisEndpoint, String redisKeyPrefix) {}
+    public record Location(String endpoint, String namespace) {}
+
+    public record Redis(String endpoint, String keyPrefix) {}
 }
