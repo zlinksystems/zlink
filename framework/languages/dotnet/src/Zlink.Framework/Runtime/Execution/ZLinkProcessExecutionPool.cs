@@ -43,26 +43,55 @@ internal sealed class ZLinkProcessExecutionPool
     private long _applicationWakes;
     private long _receiverWakes;
     private long _wakeRequests;
+    private long _pollerWakeRequests;
 
     internal readonly record struct ParkingSnapshot(
         int Parked,
         long WakeRequests,
         long ApplicationWakes,
-        long ReceiverWakes
+        long ReceiverWakes,
+        long PollerWakeRequests = 0
     );
 
     private ParkingSnapshot GetParkingSnapshot()
     {
         lock (_gate)
-            return new(_parkedWorkers, _wakeRequests, _applicationWakes, _receiverWakes);
+            return new(
+                _parkedWorkers,
+                _wakeRequests,
+                _applicationWakes,
+                _receiverWakes,
+                _pollerWakeRequests
+            );
     }
 #endif
 
     private static readonly TimeSpan ReceiveWakeInterval = TimeSpan.FromTicks(1);
     private const int WakeFireCount = 1;
+    internal const int DefaultCoreIoThreads = 1;
     private const int MinimumApplicationWorkers = 2;
+
+    internal static int DefaultWorkerBudget(
+        int availableCpus,
+        int coreIoThreads = DefaultCoreIoThreads
+    ) => Math.Max(MinimumApplicationWorkers, availableCpus - Math.Max(0, coreIoThreads));
+
+    internal static int DefaultProcessPoolWorkerCount(
+        int availableCpus,
+        int coreIoThreads = DefaultCoreIoThreads
+    ) => Math.Max(MinimumApplicationWorkers, DefaultWorkerBudget(availableCpus, coreIoThreads) / 2);
+
+    internal static int DefaultWorkerPoolMaxThreads(
+        int availableCpus,
+        int coreIoThreads = DefaultCoreIoThreads
+    )
+    {
+        var budget = DefaultWorkerBudget(availableCpus, coreIoThreads);
+        return Math.Max(MinimumApplicationWorkers, budget - (budget / 2));
+    }
+
     internal static int ApplicationWorkerCount =>
-        Math.Max(MinimumApplicationWorkers, Environment.ProcessorCount);
+        DefaultProcessPoolWorkerCount(Environment.ProcessorCount);
     internal static int WorkerCount => 1 + ApplicationWorkerCount;
 
     private ZLinkProcessExecutionPool(Func<IPoller>? factory, Task previousGeneration)
@@ -308,7 +337,13 @@ internal sealed class ZLinkProcessExecutionPool
         return _joined.Task;
     }
 
-    private void WakeUnderLock() => _wake?.Start(ReceiveWakeInterval, WakeFireCount);
+    private void WakeUnderLock()
+    {
+#if DEBUG
+        _pollerWakeRequests++;
+#endif
+        _wake?.Start(ReceiveWakeInterval, WakeFireCount);
+    }
 
     private void NotifyWorkerUnderLock(Worker worker)
     {
@@ -1292,8 +1327,6 @@ internal sealed class ZLinkProcessExecutionPool
             }
             CompleteDrainedUnderLock();
             pool.DispatchApplicationsUnderLock();
-            if (ReadyEntry.List is not null)
-                pool.WakeUnderLock();
         }
 
         public ValueTask DisposeAsync()
