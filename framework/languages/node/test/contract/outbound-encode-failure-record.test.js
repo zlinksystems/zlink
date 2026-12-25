@@ -26,6 +26,7 @@ const {
 const {
   ZLinkSpotRouteDispatchStrategy
 } = require('../../packages/framework/dist/runtime/channels/spot-route-dispatch-strategy');
+const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { RequestRuntime } = require('../../packages/framework/dist/runtime/foundation/request-runtime');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const { waitForClientServerStatus } = require('./helpers/client-server-readiness');
@@ -422,7 +423,7 @@ test('each send path of a host records a payload it cannot encode once', async (
     },
     'Actor join request': {
       call: host.insideActor((player, message) => player.context.joinSpot('room-1', message).defer()),
-      expected: { ...actor, messageKind: 'request' }
+      expected: { ...actor, messageKind: 'request', spotId: 'room-1' }
     },
     'Actor entry join request': {
       call: host.insideActor((player, message) => player.context.joinEntrySpot(message).defer()),
@@ -706,6 +707,170 @@ test('a codec error that the Spot path wraps for its caller is recorded once', a
       [['encode_error', 'spot', thrown.message]]
     );
     assert.deepEqual(outboundPhases, []);
+  }
+});
+
+/** Requests over peers that never answer, by the path that records their `sent`. */
+function heldPaths(t, codecs) {
+  const requests = new RequestRuntime();
+  t.after(() => requests.close());
+  const dispatchErrors = reporter('normal');
+  const registration = framework.createFrameworkRegistration({
+    dispatch: { diagnostics: NORMAL }
+  });
+  const sockets = {
+    clientDealerForOutbound: () => ({
+      submitRequest: () => ({ result: SubmitResult.Ok, reply: new Promise(() => {}) })
+    }),
+    routeRouter: () => ({ send() {}, request() {} }),
+    routeMemberStatus: () => 'connected'
+  };
+  const outbound = new ZLinkChannelOutboundOperations(
+    sockets,
+    codecs,
+    new ZLinkChannelDispatchServices(registration)
+  );
+  const spotRoutes = new ZLinkSpotRouteDispatchStrategy({
+    requests,
+    registration,
+    sockets,
+    codecs,
+    spotRouteBridges: new Map(),
+    dispatchErrors: () => dispatchErrors
+  });
+  const node = { requestToNode: () => 1n, requestInstanceSpot: () => 1n };
+  const completions = { submit: (start) => void start({}) };
+  const route = (meshNode) =>
+    new framework.ZLinkRuntimeRouteTransport(
+      () => spotRoutes,
+      undefined,
+      () => ({ meshNode, meshCompletionTable: () => completions }),
+      codecs,
+      undefined,
+      undefined,
+      undefined,
+      () => true,
+      () => dispatchErrors,
+      requests
+    );
+  const target = {
+    routerChannelId: 'mesh',
+    targetNodeRid: 'peer',
+    targetNodeGeneration: 1n,
+    targetSpotGeneration: 1n,
+    targetOwnerId: 'owner',
+    authorityOwnerGeneration: 1n,
+    ownerLeaseGeneration: 1n,
+    authorityStoreVersion: '1'
+  };
+  const addressed = (routed, spot) =>
+    new framework.ZLinkHostSpotAddressTransport({
+      requests,
+      resolver: () => ({ resolve: async () => ({ ...target, ...spot }) }),
+      routed,
+      meshNames: () => ['mesh'],
+      meshNode: () => node,
+      completions: () => completions,
+      defaultRequestTimeoutMs: 5000,
+      dispatchErrors
+    });
+  const nodes = route(() => node);
+  const instances = addressed(nodes, {
+    spotId: 'instance',
+    spotKind: framework.ZLinkSpotKind.Instance,
+    stableType: 'instance-room'
+  });
+  const instanceCall = { instanceSpot: true, instanceSpotType: 'instance-room' };
+  const routedSpots = addressed(
+    route(() => undefined),
+    { spotId: 'room', spotKind: framework.ZLinkSpotKind.User }
+  );
+  return {
+    clientServer: (message, signal) =>
+      outbound.requestResult('work', 'Held', message, 5000, signal).pending,
+    routeMember: (message, signal) =>
+      outbound.routeRequest('mesh', 'peer', 'Held', message, 5000, signal),
+    node: (message, signal) => nodes.request('mesh', 'peer', 'Held', message, 5000, signal).pending,
+    instance: (message, signal) =>
+      instances.requestToSpotAddress('instance', message, { ...instanceCall, signal }),
+    instanceSend: (message) => instances.sendToSpotAddress('instance', message, instanceCall),
+    routedSpot: (message, signal) => routedSpots.requestToSpotAddress('room', message, { signal }),
+    routedSpotSend: (message) => routedSpots.sendToSpotAddress('room', message, {})
+  };
+}
+
+class Held {}
+
+test('an encode error reused as an abort reason hides no other record', async (t) => {
+  const paths = heldPaths(t, { serializers: new Map() });
+  async function recordsOf(path, reason, beforeStart) {
+    await telemetry.observed();
+    telemetry.reset();
+    const controller = new AbortController();
+    if (beforeStart) controller.abort(reason);
+    const failure = failureOf(() => paths[path](new Held(), controller.signal));
+    if (!beforeStart) {
+      await until(async () => {
+        await telemetry.observed();
+        return telemetry.records.some((record) => record.phase === 'sent');
+      }, `${path} sent nothing`);
+      controller.abort(reason);
+    }
+    await failure;
+    await wait(5);
+    await telemetry.observed();
+    return telemetry.records.map((record) =>
+      [record.eventId, record.phase, record.outcome, record.reason, record.action].join(' ')
+    );
+  }
+  for (const [path, afterSent, beforeStart] of [
+    ['clientServer', 2, 1],
+    ['routeMember', 2, 1],
+    ['node', 2, 0],
+    ['instance', 2, undefined]
+  ]) {
+    await t.test(path, async () => {
+      const encodeError = await failureOf(() => paths[path](refused('Earlier')));
+      assert.match(encodeError.message, refusal);
+      for (const [started, count] of [
+        [false, afterSent],
+        [true, beforeStart]
+      ]) {
+        const expected = await recordsOf(path, new TypeError('no longer needed'), started);
+        if (count !== undefined) assert.equal(expected.length, count, JSON.stringify(expected));
+        assert.deepEqual(await recordsOf(path, encodeError, started), expected);
+      }
+    });
+  }
+});
+
+test('a codec that throws a value other than an object is recorded once', async (t) => {
+  const thrown = 'codec refused the value';
+  const paths = heldPaths(t, {
+    serializers: new Map([
+      [
+        'application/x-refusing',
+        {
+          serialize() {
+            throw thrown;
+          },
+          deserialize() {}
+        }
+      ]
+    ])
+  });
+  for (const [path, call] of Object.entries(paths)) {
+    await t.test(path, async () => {
+      await telemetry.observed();
+      telemetry.reset();
+      const error = await failureOf(() => call(new Held()));
+      assert.ok(error === thrown || error.cause === thrown, String(error));
+      await telemetry.observed();
+      assert.deepEqual(
+        telemetry.records.map((record) => [record.eventId, record.reason, record.packetName]),
+        [['zlink.dispatch_error', 'encode_error', 'Held']]
+      );
+    });
   }
 });
 

@@ -32,7 +32,6 @@ import {
 } from '../channels/channel-envelope';
 import { flowIfEnabled } from '../diagnostics';
 import { dispatchErrorDetails } from '../diagnostics/dispatch-error-details';
-import { isPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { runWithOutboundFlow } from '../diagnostics/flow-context';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -50,6 +49,7 @@ import {
 import type {
   ZLinkSpotAddressCallOptions,
   ZLinkSpotAddressTransport,
+  ZLinkSpotRoutedSendOptions,
   ZLinkSpotRoutedTransport
 } from '../spots/spot-outbound';
 import type {
@@ -133,11 +133,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       call = this.reactivationCall(resolution, call);
     if (existing !== undefined) {
       this.validateExisting(existing, call);
+      const routedCall: ZLinkSpotRoutedSendOptions = {
+        instanceSpot: call.instanceSpot,
+        metadata: call.metadata
+      };
       try {
-        const result = await this.options.routed.sendToSpot(existing, message, {
-          instanceSpot: call.instanceSpot,
-          metadata: call.metadata
-        });
+        const result = await this.options.routed.sendToSpot(existing, message, routedCall);
         if (result.status === ZLinkSubmitStatus.Submitted) {
           this.traceInstanceAddress(
             ZLinkMessageFlowOutcome.Sent,
@@ -168,7 +169,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         }
         return result;
       } catch (error) {
-        if (isPayloadEncodeFailure(error)) throw error;
+        if (routedCall.payloadEncodeFailed === true) throw error;
         if (isSpotRouteRefreshError(error)) {
           this.options.resolver()?.invalidate?.(spotId);
         }
@@ -339,7 +340,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
             }
             // §9 keeps admission-before-stale-route handling in this logical request.
             if (call.instanceSpot && isPreAdmissionStaleRoute(error)) continue;
-            if (existing !== undefined && !isPayloadEncodeFailure(error)) {
+            if (existing !== undefined && requestOperation.payloadEncodeFailed !== true) {
               this.reportInstanceRequestError(
                 spotId,
                 request,
@@ -379,7 +380,6 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     existing: ZLinkSpotRouteTarget,
     deadline: ZLinkSpotAddressDeadline
   ): Promise<TReply> {
-    let encodeFailed = false as boolean;
     // The address request owns the terminal entry. Observe the wire stage so
     // a pre-admission refusal can reach the authority decision in §9.
     const stage = new Promise<TReply>((resolve, reject) => {
@@ -398,17 +398,14 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         },
         {
           operationCompleted: (_id, value) => resolve(value as TReply),
-          operationFailed: (_id, error) => {
-            encodeFailed = isPayloadEncodeFailure(error);
-            reject(error);
-          }
+          operationFailed: (_id, error) => reject(error)
         }
       );
       if (result.operation === undefined) void mapZLinkRequestReply(result).then(resolve, reject);
     });
     // The payload is encoded before requestToSpot returns. One that could not
     // be encoded never reached the `sent` boundary.
-    if (!encodeFailed) {
+    if (deadline.operation.payloadEncodeFailed !== true) {
       this.traceInstanceAddress(
         ZLinkMessageFlowOutcome.Sent,
         ZLinkDispatchMessageKind.Request,

@@ -13,7 +13,7 @@ import {
 } from '../diagnostics/message-flow';
 
 import { dispatchErrorDetails } from '../diagnostics/dispatch-error-details';
-import { isEncoderPayloadFailure } from '../diagnostics/encode-failure';
+import { isEncoderPayloadFailure, type ZLinkOutboundCall } from '../diagnostics/encode-failure';
 import { runWithOutboundFlow } from '../diagnostics/flow-context';
 import { METRIC_NAMES, type ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
 import { tryResolveFrameworkPacketName } from '../messaging/packet-name';
@@ -104,15 +104,19 @@ export class ZLinkDispatchErrorReporter {
   /**
    * Records an outbound message whose payload could not be encoded (spec
    * 03-message-flow-tracing §3.1). Call it where the encoder's error is caught;
-   * any other error is left to its own record.
+   * any other error is left to its own record. `call` keeps the layers around the
+   * encoder from recording the same failure again.
    */
   reportEncodeFailure(
     error: unknown,
     message: unknown,
     packetName: string | undefined,
-    target: ZLinkEncodeFailureTarget
+    target: ZLinkEncodeFailureTarget,
+    call?: ZLinkOutboundCall
   ): void {
-    if (!isEncoderPayloadFailure(error) || !this.captureEnabled()) return;
+    if (!isEncoderPayloadFailure(error)) return;
+    if (call !== undefined) call.payloadEncodeFailed = true;
+    if (!this.captureEnabled()) return;
     runWithOutboundFlow(this.flow.flowCreationEnabled(), () =>
       this.report({
         ...target,

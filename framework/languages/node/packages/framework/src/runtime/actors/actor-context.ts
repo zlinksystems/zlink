@@ -238,7 +238,8 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
       this.state,
       this.coordinator,
       this.request,
-      this.messageSerializers
+      this.messageSerializers,
+      this.spotId
     );
     try {
       claimDeferredJoin(this.state);
@@ -572,7 +573,8 @@ function encodeJoinRequest(
   state: ZLinkActorRuntimeState,
   coordinator: ZLinkActorJoinCoordinator | undefined,
   request: unknown,
-  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined
+  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  spotId?: SpotId
 ): Message {
   if (request === undefined) return RuntimeMessage.from(Buffer.alloc(0));
   try {
@@ -582,7 +584,8 @@ function encodeJoinRequest(
       surface: ZLinkDispatchErrorSurface.SpotActor,
       messageKind: ZLinkDispatchMessageKind.ActorRequest,
       actorId: state.actorId,
-      meshName: state.meshName
+      meshName: state.meshName,
+      spotId: spotId === undefined ? undefined : String(spotId)
     });
     throw error;
   }

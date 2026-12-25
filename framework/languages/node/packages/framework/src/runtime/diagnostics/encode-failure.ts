@@ -1,25 +1,27 @@
-const payloadEncodeFailures = new WeakSet<object>();
+const encoderErrors = new WeakSet<object>();
 
 /**
- * Marks an error a payload encoder threw and returns the same error, so the
- * caller still receives it unchanged. Send paths read the mark to tell this
- * failure from the others an outbound call can end with.
+ * The object that one outbound call already owns. Whether its payload could be
+ * encoded is noted here: the application may hand the same error to other calls.
  */
+export interface ZLinkOutboundCall {
+  /** Set when this call's failure has its own `encode_error` record. */
+  payloadEncodeFailed?: boolean;
+}
+
+/** Marks an error a payload encoder threw and returns it unchanged. */
 export function markPayloadEncodeFailure(error: unknown): unknown {
-  if (isObject(error)) payloadEncodeFailures.add(error);
+  if (isObject(error)) encoderErrors.add(error);
   return error;
 }
 
-export function isPayloadEncodeFailure(error: unknown): boolean {
-  return isObject(error) && payloadEncodeFailures.has(error);
-}
-
 /**
- * The verdict for an error caught directly around an encoder. The Framework
- * throws only objects there, so any other value came from an application codec.
+ * Tells a payload that could not be encoded from the other errors of an envelope
+ * encoder. Only the code that called the encoder may ask. The Framework throws only
+ * objects there, so any other value came from an application codec.
  */
 export function isEncoderPayloadFailure(error: unknown): boolean {
-  return !isObject(error) || payloadEncodeFailures.has(error);
+  return !isObject(error) || encoderErrors.has(error);
 }
 
 function isObject(error: unknown): error is object {

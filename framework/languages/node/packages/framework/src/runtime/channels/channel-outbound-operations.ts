@@ -48,7 +48,7 @@ import { ZLinkChannelDispatchServices } from './channel-dispatch-services';
 import { ZLinkChannelSocketRegistry } from './channel-socket-registry';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import { ZLinkRouteDisconnectedError } from './route-disconnected-error';
-import { isPayloadEncodeFailure } from '../diagnostics/encode-failure';
+import { isEncoderPayloadFailure, type ZLinkOutboundCall } from '../diagnostics/encode-failure';
 import { currentFlowContext, runWithFlow, runWithOutboundFlow } from '../diagnostics/flow-context';
 
 const EMPTY_OUTBOUND_METADATA: ReadonlyMap<string, string> = new Map();
@@ -204,6 +204,7 @@ export class ZLinkChannelOutboundOperations {
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     let correlationId: string | undefined;
+    let encoding = false;
     const flowEnabled = this.dispatchServices.flowCreationEnabled();
     const ambientFlow = flowEnabled ? currentFlowContext() : undefined;
     const traceTerminal = (result: ZLinkRuntimeMessageFlowResult): void => {
@@ -235,6 +236,7 @@ export class ZLinkChannelOutboundOperations {
             : performance.now() + timeoutMs;
       const deadlineUnixMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
       correlationId = newChannelCorrelationId();
+      encoding = true;
       const payload = this.encodeClientServerRecord(
         ZLinkDispatchMessageKind.Request,
         channelName,
@@ -244,6 +246,7 @@ export class ZLinkChannelOutboundOperations {
         deadlineUnixMs,
         correlationId
       );
+      encoding = false;
       this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
         surface: ZLinkDispatchErrorSurface.Channel,
         messageKind: ZLinkDispatchMessageKind.Request,
@@ -391,7 +394,9 @@ export class ZLinkChannelOutboundOperations {
         throw error;
       }
     } catch (error) {
-      if (!hasOwnFailureRecord(error)) traceTerminal(requestTerminalResult(error, signal));
+      // A payload that could not be encoded has its `encode_error` record only.
+      if (!(encoding && isEncoderPayloadFailure(error)) && !isRemoteChannelErrorReply(error))
+        traceTerminal(requestTerminalResult(error, signal));
       if (existing !== undefined && existing.isPending()) {
         const pending = this.requests.run<TReply>(
           existing,
@@ -625,7 +630,8 @@ export class ZLinkChannelOutboundOperations {
               return value;
             },
             (error) => {
-              if (!hasOwnFailureRecord(error)) traceTerminal(requestTerminalResult(error, signal));
+              if (operation.payloadEncodeFailed !== true && !isRemoteChannelErrorReply(error))
+                traceTerminal(requestTerminalResult(error, signal));
               throw error;
             }
           );
@@ -648,7 +654,8 @@ export class ZLinkChannelOutboundOperations {
             undefined,
             targetNodeRid,
             timeoutMs,
-            correlationId
+            correlationId,
+            operation
           );
           this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
             surface: ZLinkDispatchErrorSurface.RouteMeshChannel,
@@ -741,7 +748,8 @@ export class ZLinkChannelOutboundOperations {
     topic?: string,
     targetRid?: string,
     timeoutMs?: number,
-    correlationId?: string
+    correlationId?: string,
+    call?: ZLinkOutboundCall
   ): readonly Message[] {
     try {
       return encodeChannelEnvelopeParts(
@@ -762,14 +770,20 @@ export class ZLinkChannelOutboundOperations {
       // The reporter gives a publish the Classic fanout surface.
       this.dispatchServices
         .outboundDispatchErrors()
-        .reportEncodeFailure(error, message, packetName, {
-          surface: ZLinkDispatchErrorSurface.RouteMeshChannel,
-          messageKind,
-          channelName,
-          topic,
-          targetRid,
-          correlationId
-        });
+        .reportEncodeFailure(
+          error,
+          message,
+          packetName,
+          {
+            surface: ZLinkDispatchErrorSurface.RouteMeshChannel,
+            messageKind,
+            channelName,
+            topic,
+            targetRid,
+            correlationId
+          },
+          call
+        );
       throw error;
     }
   }
@@ -824,11 +838,6 @@ export function isRemoteChannelErrorReply(error: unknown): boolean {
     'origin' in error &&
     (error as { readonly origin?: unknown }).origin !== undefined
   );
-}
-
-/** The peer recorded an error reply, and `encode_error` records a payload never sent. */
-export function hasOwnFailureRecord(error: unknown): boolean {
-  return isRemoteChannelErrorReply(error) || isPayloadEncodeFailure(error);
 }
 
 function classifyClientServerSubmitFailure(

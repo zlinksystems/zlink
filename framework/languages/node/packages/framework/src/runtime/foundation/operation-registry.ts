@@ -1,6 +1,7 @@
 import type { Type } from '../../contracts/Common/CoreTypes';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createAbortError, NORMAL_COMPLETION } from '../abort';
+import type { ZLinkOutboundCall } from '../diagnostics/encode-failure';
 export interface OperationClock {
   now(): number;
 }
@@ -34,7 +35,7 @@ export interface NodeRequestProgress {
   localDispatchMs?: number;
 }
 
-export interface OperationHandle<T> extends NodeRequestProgress {
+export interface OperationHandle<T> extends NodeRequestProgress, ZLinkOutboundCall {
   readonly id: bigint;
   readonly deadlineMs: number | undefined;
   readonly signal: AbortSignal;
@@ -82,6 +83,7 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   declare bindingAdmittedMs?: number;
   declare replyReceivedMs?: number;
   declare localDispatchMs?: number;
+  declare payloadEncodeFailed?: boolean;
   promise?: Promise<T>;
   resolve?: (value: T | PromiseLike<T>) => void;
   reject?: (reason: unknown) => void;

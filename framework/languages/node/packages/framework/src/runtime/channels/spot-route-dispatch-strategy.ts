@@ -18,6 +18,7 @@ import {
 import { codecsForFrameworkPacket } from './channel-framework-packets';
 import { throwIfAborted } from '../abort';
 import type { ZLinkChannelSocketRegistry } from './channel-socket-registry';
+import type { ZLinkOutboundCall } from '../diagnostics/encode-failure';
 import type { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import { ZLinkSourceSpotRouter } from './source-spot-router';
 import { reportSpotEncodeFailure } from './spot-encode-failure';
@@ -121,12 +122,13 @@ export class ZLinkSpotRouteDispatchStrategy {
     spotRouteTarget: ZLinkSpotRouteTarget,
     packetName: string | undefined,
     message: unknown,
-    metadata?: ReadonlyMap<string, string>
+    metadata?: ReadonlyMap<string, string>,
+    call?: ZLinkOutboundCall
   ): Promise<void> {
     // Call-scoped flow (spec 27 §4): the envelope flow pair lives only for
     // the duration of this outbound call, never in the caller's context.
     return runWithOutboundFlow(this.options.flowCreationEnabled?.() ?? true, () =>
-      this.routeSendToSpotScoped(spotRouteTarget, packetName, message, metadata)
+      this.routeSendToSpotScoped(spotRouteTarget, packetName, message, metadata, call)
     );
   }
 
@@ -134,7 +136,8 @@ export class ZLinkSpotRouteDispatchStrategy {
     spotRouteTarget: ZLinkSpotRouteTarget,
     packetName: string | undefined,
     message: unknown,
-    metadata?: ReadonlyMap<string, string>
+    metadata?: ReadonlyMap<string, string>,
+    call?: ZLinkOutboundCall
   ): Promise<void> {
     const localSpotRouteNode = this.targets.localRouteNode(spotRouteTarget);
     if (localSpotRouteNode !== undefined) {
@@ -153,7 +156,8 @@ export class ZLinkSpotRouteDispatchStrategy {
       packetName,
       message,
       undefined,
-      metadata
+      metadata,
+      call
     );
     if (
       this.targets.hasNamedSpotNode(spotRouteTarget.routerChannelId) &&
@@ -259,7 +263,8 @@ export class ZLinkSpotRouteDispatchStrategy {
       packetName,
       request,
       timeoutMs,
-      metadata
+      metadata,
+      requestOperation
     );
     if (this.targets.hasNamedSpotNode(spotRouteTarget.routerChannelId)) {
       const namedSpotNodeRequest = this.spotNodeTransport.request<TReply>(
@@ -331,7 +336,8 @@ export class ZLinkSpotRouteDispatchStrategy {
     packetName: string | undefined,
     message: unknown,
     timeoutMs: number | undefined,
-    metadata: ReadonlyMap<string, string> | undefined
+    metadata: ReadonlyMap<string, string> | undefined,
+    call: ZLinkOutboundCall | undefined
   ): readonly Message[] {
     try {
       return encodeChannelEnvelopeParts(
@@ -353,7 +359,8 @@ export class ZLinkSpotRouteDispatchStrategy {
         kind,
         target,
         packetName,
-        message
+        message,
+        call
       );
       throw error;
     }

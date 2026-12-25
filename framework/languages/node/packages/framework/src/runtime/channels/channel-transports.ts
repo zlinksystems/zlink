@@ -26,14 +26,14 @@ import { ZLinkConfigurationException } from '../configuration';
 import type { ZLinkRuntimeMetrics } from '../diagnostics';
 import { runWithOutboundFlow } from '../diagnostics/flow-context';
 import { flowIfEnabled, isRelocationDebugEnabled, traceNodeRequestDeadline } from '../diagnostics';
-import { isPayloadEncodeFailure, markPayloadEncodeFailure } from '../diagnostics/encode-failure';
+import type { ZLinkOutboundCall } from '../diagnostics/encode-failure';
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind,
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome,
   type ZLinkRuntimeMessageFlowResult
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
-import { hasOwnFailureRecord, requestTerminalResult } from './channel-outbound-operations';
+import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-outbound-operations';
 import type { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import { reportSpotEncodeFailure } from './spot-encode-failure';
 import { OperationKind } from '../foundation/service-runtime-contracts';
@@ -245,7 +245,8 @@ interface ZLinkChannelTransportRuntime {
     spotRouteTarget: ZLinkSpotRouteTarget,
     packetName: string | undefined,
     message: unknown,
-    metadata?: ReadonlyMap<string, string>
+    metadata?: ReadonlyMap<string, string>,
+    call?: ZLinkOutboundCall
   ): Promise<void>;
   routeSendFromSpotToSpot(
     sourceSpot: ZLinkBackendSpot,
@@ -406,6 +407,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
       ZLinkChannelMessageKind.Command,
       meshName,
       targetNodeRid,
+      undefined,
       packetName,
       message,
       undefined,
@@ -556,7 +558,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
                 diagnosticLease
               );
             }
-            if (!hasOwnFailureRecord(error))
+            if (requestOperation.payloadEncodeFailed !== true && !isRemoteChannelErrorReply(error))
               this.traceNodeRequest(
                 ZLinkMessageFlowOutcome.ReplyReceived,
                 requestTerminalResult(error, signal),
@@ -582,6 +584,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
             ZLinkChannelMessageKind.Request,
             meshName,
             targetNodeRid,
+            requestOperation,
             packetName,
             request,
             timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
@@ -681,6 +684,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     const parts = this.encodeMessage(
       ZLinkChannelMessageKind.Command,
       meshName,
+      undefined,
       undefined,
       packetName,
       message,
@@ -801,6 +805,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
             ZLinkChannelMessageKind.Request,
             meshName,
             undefined,
+            undefined,
             packetName,
             request,
             timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
@@ -872,7 +877,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         spotRouteTarget,
         options.packetName,
         message,
-        options.metadata
+        options.metadata,
+        options
       );
       return { status: ZLinkSubmitStatus.Submitted };
     }
@@ -882,6 +888,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         ZLinkChannelMessageKind.Command,
         spotRouteTarget.routerChannelId,
         spotRouteTarget,
+        options,
         options.packetName,
         message,
         undefined,
@@ -996,6 +1003,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
             ZLinkChannelMessageKind.Request,
             meshName,
             spotRouteTarget,
+            requestOperation,
             requestName,
             request,
             options.timeoutMs,
@@ -1158,6 +1166,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
           ZLinkChannelMessageKind.Request,
           meshName,
           spotRouteTarget,
+          undefined,
           packetName,
           payload,
           options.timeoutMs
@@ -1258,6 +1267,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     kind: ZLinkChannelMessageKind,
     meshName: string,
     target: string | ZLinkSpotRouteTarget | undefined,
+    call: ZLinkOutboundCall | undefined,
     packetName: string | undefined,
     message: unknown,
     timeoutMs?: number,
@@ -1282,22 +1292,36 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
       );
     } catch (error) {
       if (typeof target === 'object') {
-        reportSpotEncodeFailure(this.dispatchErrors(), error, kind, target, packetName, message);
+        reportSpotEncodeFailure(
+          this.dispatchErrors(),
+          error,
+          kind,
+          target,
+          packetName,
+          message,
+          call
+        );
       } else {
-        this.dispatchErrors()?.reportEncodeFailure(error, message, packetName, {
-          surface:
-            channelName === undefined
-              ? ZLinkDispatchErrorSurface.Node
-              : ZLinkDispatchErrorSurface.RouteMeshChannel,
-          messageKind:
-            kind === ZLinkChannelMessageKind.Request
-              ? ZLinkDispatchMessageKind.Request
-              : ZLinkDispatchMessageKind.Send,
-          meshName,
-          channelName,
-          targetRid: target,
-          correlationId
-        });
+        this.dispatchErrors()?.reportEncodeFailure(
+          error,
+          message,
+          packetName,
+          {
+            surface:
+              channelName === undefined
+                ? ZLinkDispatchErrorSurface.Node
+                : ZLinkDispatchErrorSurface.RouteMeshChannel,
+            messageKind:
+              kind === ZLinkChannelMessageKind.Request
+                ? ZLinkDispatchMessageKind.Request
+                : ZLinkDispatchMessageKind.Send,
+            meshName,
+            channelName,
+            targetRid: target,
+            correlationId
+          },
+          call
+        );
       }
       throw error;
     }
@@ -1446,12 +1470,11 @@ function mapMeshSubmissionError(error: unknown, operation: string): unknown {
   ) {
     return error;
   }
-  const failure = new ZLinkFrameworkException(
+  return new ZLinkFrameworkException(
     ZLinkFrameworkErrorKind.InternalFailure,
     `${operation} failed.`,
     error
   );
-  return isPayloadEncodeFailure(error) ? markPayloadEncodeFailure(failure) : failure;
 }
 
 export function meshRequestFailure(
