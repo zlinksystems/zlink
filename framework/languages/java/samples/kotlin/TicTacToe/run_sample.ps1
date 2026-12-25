@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
-$RedisContainer = $null
+$LocationContainer = $null
 
 function Print-Logs {
     param([int]$Status)
@@ -29,8 +29,8 @@ function Cleanup {
         $process = $Processes[$i]
         Stop-ZlinkSampleProcessTree -Process $process
     }
-    if ($RedisContainer) {
-        Remove-ZlinkSampleRedis $RedisContainer
+    if ($LocationContainer) {
+        Remove-ZlinkSampleLocation $LocationContainer
     }
     if ($env:TICTACTOE_KOTLIN_KEEP_RUN_DIR -eq "1") {
         Write-Host "runDir=$RunDir"
@@ -114,12 +114,8 @@ try {
     $UnusedRouteAPort = $ports[12]
     $UnusedRouteBPort = $ports[13]
 
-    $redis = Start-ZlinkSampleRedis "zlink-redis-kotlin-sample-tictactoe" `
-        "redis:7-alpine" -Language Kotlin
-    $RedisContainer = $redis.ContainerId
-    $redisEndpoint = $redis.Endpoint
-    Wait-Endpoint "redis" $redisEndpoint
-    $redisKeyPrefix = "zlink:tictactoe-kotlin:${PID}:$([Guid]::NewGuid().ToString('N')):room:"
+    $location = Start-ZlinkSampleLocation "zlink-location-kotlin-sample-tictactoe" -Language Kotlin
+    $LocationContainer = $location.ContainerId
 
     $commonPlayChannels = "tcp://127.0.0.1:${PlayAChannelPort},tcp://127.0.0.1:${PlayBChannelPort}"
     $commonApiChannels = "tcp://127.0.0.1:${ApiAChannelPort},tcp://127.0.0.1:${ApiBChannelPort}"
@@ -147,8 +143,8 @@ try {
         "sample.spotEndpoints=$commonSpots",
         "sample.spotPubSubEndpoint=tcp://127.0.0.1:$PlayAPubPort",
         "sample.spotPubSubEndpoints=$commonPubs",
-        "sample.redisEndpoint=$redisEndpoint",
-        "sample.redisKeyPrefix=$redisKeyPrefix",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.peerSpotEndpoint=tcp://127.0.0.1:$PlayBSpotPort",
         "sample.peerSpotPubSubEndpoint=tcp://127.0.0.1:$PlayBPubPort",
         "sample.logDirectory=$LogDir"

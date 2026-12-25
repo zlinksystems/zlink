@@ -7,7 +7,7 @@ dependencies {
     implementation(project("${path.substringBefore(":Server")}:Server:Configuration"))
     implementation(zlinkLibs.zlink.framework.core)
     implementation(zlinkLibs.zlink.framework.spring.boot.starter)
-    implementation(zlinkLibs.zlink.framework.locations.redis)
+    implementation(zlinkLibs.zlink.framework.locations.etcd)
     implementation(zlinkLibs.zlink.bindings)
     implementation("com.fasterxml.jackson.core:jackson-databind:2.17.2")
     implementation("org.springframework.boot:spring-boot-starter:3.5.14")

@@ -18,8 +18,8 @@ import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.channels.ZLinkFanoutClient;
 import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.spots.SpotRef;
 import systems.zlink.framework.spots.ZLinkSpotManager;
@@ -28,6 +28,7 @@ import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
 import systems.zlink.tutorial.shared.Contracts;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
@@ -47,13 +48,13 @@ public class ClientApplication {
         return options -> {
             // --8<-- [start:location-store-client]
             // Rooms are looked up by whoever calls them, so a node that hosts none
-            // still needs the store, pointed at the same prefix. Every other peer
+            // still needs the store, with the same namespace. Every other peer
             // this node needs is named by hand below.
             options.addLocationStore(
-                    new ZLinkRedisLocationStore(
-                            new ZLinkRedisLocationOptions()
-                                    .setConnectionString("127.0.0.1:6379")
-                                    .setKeyPrefix("zlink-tutorial-java:location:")));
+                    new ZLinkEtcdLocationStore(
+                            new ZLinkEtcdLocationOptions()
+                                    .setEndpoints(List.of("http://127.0.0.1:2379"))
+                                    .setNamespace("zlink")));
             // --8<-- [end:location-store-client]
 
             // --8<-- [start:channel-client-register]
