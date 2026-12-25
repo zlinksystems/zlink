@@ -17,6 +17,9 @@ CENTRAL = f"https://repo1.maven.org/maven2/systems/zlink/zlink/{VERSION}/"
 MIRROR = f"https://maven-central.storage-download.googleapis.com/maven2/systems/zlink/zlink/{VERSION}/"
 RELEASE = f"https://github.com/zlinksystems/zlink/releases/download/java/v{VERSION}/"
 
+POM = f"zlink-{VERSION}.pom"
+API = f"repos/zlinksystems/zlink/releases/tags/java/v{VERSION}"
+
 JARS = {f"zlink-{VERSION}.jar": b"classes", f"zlink-{VERSION}-sources.jar": b"sources"}
 MODULE = {"variants": [{"files": [{"url": name, "sha256": hashlib.sha256(data).hexdigest()}]}
                        for name, data in JARS.items()]}
@@ -35,6 +38,7 @@ open(out, "wb").write(data) if out else sys.stdout.buffer.write(data)
 """
 GH = """#!/usr/bin/env python3
 import json, os, re, sys
+open(os.environ["LOG"], "a").write(sys.argv[2] + "\\n")
 digests = json.load(open(os.environ["DIGESTS"]))
 print(digests.get(re.search(r'name == "([^"]+)"', sys.argv[-1])[1], ""))
 """
@@ -86,10 +90,19 @@ class JavaPublishedBindingTest(unittest.TestCase):
         self.assertEqual(FILES, files)
         self.assertTrue(all(url.startswith(CENTRAL) for url in log), log)
 
+    def test_a_file_without_a_plain_sha1_is_refused(self):
+        site = maven(CENTRAL)
+        site[CENTRAL + POM + ".sha1"] = hashlib.sha1(b"").hexdigest().encode() + b"  /dev/null\nother"
+        result, files, _ = self.run_script(site)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn(f"{POM} does not match its published SHA-1", result.stderr)
+        self.assertEqual({}, files)
+
     def test_the_mirror_follows_central(self):
         result, files, log = self.run_script(maven(MIRROR))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(FILES, files)
+        self.assertEqual([CENTRAL + POM, MIRROR + POM], log[:2])
         self.assertNotIn("sleep", log)
 
     def test_the_release_follows_the_mirror_without_waiting(self):
@@ -97,6 +110,7 @@ class JavaPublishedBindingTest(unittest.TestCase):
         result, files, log = self.run_script(site, digests)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(FILES, files)
+        self.assertEqual([CENTRAL + POM, MIRROR + POM, API, RELEASE + asset(POM)], log[:4])
         self.assertNotIn("sleep", log)
 
     def test_a_release_file_with_another_digest_is_refused(self):

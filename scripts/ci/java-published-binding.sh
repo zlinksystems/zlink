@@ -32,7 +32,8 @@ fetch_from_maven() {
   local name="$1" source sha1
   for source in "${maven_sources[@]}"; do
     if get -o "${download}/${name}" "${source}/${name}" && sha1="$(get "${source}/${name}.sha1")"; then
-      echo "${sha1}  ${download}/${name}" | sha1sum --check --status \
+      [[ "${sha1}" =~ ^[0-9a-f]{40}$ ]] \
+        && echo "${sha1}  ${download}/${name}" | sha1sum --check --status \
         || fail "${name} does not match its published SHA-1"
       return 0
     fi
@@ -45,7 +46,7 @@ fetch_from_release() {
   local name="$1" asset="zlink-java-${1#zlink-}" digest
   digest="$(gh api "repos/${github_repository}/releases/tags/${release_tag}" \
     --jq ".assets[] | select(.name == \"${asset}\") | .digest")" || return 1
-  [[ "${digest}" == sha256:* ]] || return 1
+  [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
   get -o "${download}/${name}" \
     "https://github.com/${github_repository}/releases/download/${release_tag}/${asset}" || return 1
   echo "${digest#sha256:}  ${download}/${name}" | sha256sum --check --status \
