@@ -13,6 +13,7 @@ per-language version ownership was adopted on 2026-09-10.
 | Core (`core/`) | `MAJOR.MINOR` | `VERSION` (`LIBZLINK_VERSION`) | `MAJOR.MINOR.0` |
 | Each binding | `CORE_MAJOR.CORE_MINOR.N` | `bindings/<language>/VERSION` (`ZLINK_BINDING_VERSION`) | as is |
 | Each framework | `MAJOR.MINOR.HOTFIX` | `framework/languages/<language>/VERSION` (`ZLINK_FRAMEWORK_VERSION`) | as is |
+| Location server | `MAJOR.MINOR.HOTFIX` | `framework/location-server/VERSION` (`ZLINK_LOCATION_SERVER_VERSION`) | as is |
 
 - **Core has two components.** Any Core change, including a bug fix, increments `MINOR`. Registries that
   require three-component semver publish it with `.0` appended.
@@ -44,7 +45,8 @@ per-language version ownership was adopted on 2026-09-10.
 | --- | --- | --- | --- |
 | 1 | `core/vX.Y.0` | `build.yml` dispatched at the tag | updated `VERSION` and a `core/CHANGELOG.md` section |
 | 2 | `<language>/vX.Y.N` | `bindings-release.yml`; .NET uses `release-dotnet.yml` | selected VERSION matches the tag and checked-out Core sources exactly match the Core tag |
-| 3 | `framework-<language>/vA.B.C` | `framework-release.yml`; .NET uses `release-dotnet.yml` | selected VERSION matches the tag and that language's binding package is available from its registry |
+| 3 | none | `location-server-release.yml` (dispatch) | the image version in the samples and templates equals `framework/location-server/VERSION`; only when the server changed |
+| 4 | `framework-<language>/vA.B.C` | `framework-release.yml`; .NET uses `release-dotnet.yml` | selected VERSION matches the tag and that language's binding package is available from its registry |
 
 GitHub may omit workflow events when four or more tags are pushed together (observed during binding 0.17.6
 on 2026-09-09). Push tags separately or dispatch the workflow for one language. The complete procedure is in

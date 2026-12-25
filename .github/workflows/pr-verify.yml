@@ -121,6 +121,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/dev/tests/upload-central-bundle-test.sh
 
+      - name: Location server image scripts
+        if: ${{ !cancelled() }}
+        run: |
+          bash scripts/dev/tests/location-server-image-test.sh
+          python3 scripts/local-package/tests/location_server_version_test.py
+
       - name: Actions cache prune script
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/test_actions_cache_prune.py
