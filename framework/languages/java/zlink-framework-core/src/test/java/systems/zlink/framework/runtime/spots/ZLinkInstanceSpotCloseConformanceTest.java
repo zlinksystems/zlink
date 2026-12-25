@@ -725,7 +725,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                                                 payload,
                                                 null,
                                                 Map.of(),
-                                                null),
+                                                null,
+                                                WAIT),
                                 terminalCount);
                 long deadline = System.nanoTime() + WAIT.toNanos();
                 while (!terminal.isDone()

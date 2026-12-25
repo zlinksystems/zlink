@@ -1389,6 +1389,7 @@ export class RawServiceMeshRuntime {
         const peerAdmitted =
           this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) !==
           undefined;
+        if (!peerAdmitted && isConnectProbe(received)) return 'dropped';
         const wire = error instanceof ServiceWireParseError ? undefined : error.record;
         return this.reportProtocolError(received, wire, peerAdmitted);
       }
@@ -2514,4 +2515,16 @@ function logicalReply(reply: NonNullable<ZLinkRawReceivedRecord['reply']>): type
 function replyFields(parts: readonly Buffer[]): readonly Buffer[] {
   const { head, payload } = decodeServiceWireEnvelope(parts);
   return [head, payload];
+}
+
+/**
+ * The empty raw message that a peer ROUTER with the probe option sends when it connects
+ * (Core ROUTER, `ZLINK_ROUTER_OPT_PROBE`). It carries no service record.
+ */
+function isConnectProbe(received: ZLinkRawReceivedRecord): boolean {
+  return (
+    received.requestSeq === undefined &&
+    received.parts.length === 1 &&
+    received.parts[0]!.byteLength === 0
+  );
 }

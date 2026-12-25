@@ -75,6 +75,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -86,6 +87,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.spots.SpotHandle;
@@ -4093,7 +4095,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         BINARY_CONTENT_TYPE,
                         null,
                         Map.of(),
-                        null);
+                        null,
+                        request ? ZLinkServiceOperationIds.next() : null,
+                        request ? ZLinkRequestDeadline.after(defaultRequestTimeout) : null);
         List<Message> parts =
                 ZLinkActorSpotRoutePackets.createActorPacketParts(
                         actorRef, header, payload, null, null, acceptedJournalRecord);

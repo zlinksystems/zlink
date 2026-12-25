@@ -1,4 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Zlink.Framework.AspNetCore;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
 
@@ -355,6 +357,95 @@ public sealed partial class LocationRuntimeTests
                     StringComparison.Ordinal
                 )
         );
+    }
+
+    [Fact]
+    public async Task CurrentRenewalKeepsInstanceSpotRegisteredAfterRenewalStarted()
+    {
+        var timeout = TimeSpan.FromSeconds(30);
+        var time = new ControllableTimeProvider();
+        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var gate = new IsolationScanGateStore(backing);
+        var repository = new ZLinkProviderLocationRepository(gate, time);
+        var services = new ServiceCollection();
+        ZLinkLocationOptions options = null!;
+        services.AddZLinkFramework(builder =>
+        {
+            builder.DisableImplicitHandlerAutoRegistration();
+            builder.UseTestLocationStore();
+            builder.AddRelocationStore(new InMemoryRelocationStore());
+            builder.UseTestTimeProvider(time);
+            options = builder.ConfigureLocations();
+            options.StoreOutageRetention = true;
+            builder
+                .AddRouteMesh("isolation-instance")
+                .Listen("tcp://127.0.0.1:0")
+                .Objects()
+                .Server()
+                .AddInstanceSpotFactory<RecoveryInstanceSpot>(
+                    "isolation-instance",
+                    factory => factory.DisableRelocation()
+                );
+        });
+        var handlerGate = new RecoveryInstanceHandlerGate();
+        handlerGate.Release.SetResult();
+        services.AddSingleton(handlerGate);
+        services.AddSingleton<IZLinkLocationRepository>(repository);
+        services.AddSingleton(_ => new ZLinkLocationRuntime(options, repository, time));
+        await using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations._repository =
+            repository;
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var locations = provider.GetRequiredService<ZLinkLocationRuntime>();
+        var hosted = provider
+            .GetServices<IHostedService>()
+            .Single(service => service is ZLinkFrameworkHostedService);
+        await hosted.StartAsync(CancellationToken.None);
+        try
+        {
+            var spotKey = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(
+                "newer-cleared-instance-spot"
+            );
+            await IsolateUnreadableSpotAsync(backing, spotKey);
+
+            gate.HoldNextIsolationScan();
+            var renewal = locations.RenewOwnerLeaseOnceAsync().AsTask();
+            await gate.ScanHeld.Task.WaitAsync(timeout);
+
+            await ClearIsolationSpotAsync(backing, spotKey);
+            var reply = await provider
+                .GetRequiredService<IZLinkSpotClient>()
+                .RequestToSpot("newer-cleared-instance-spot", "next")
+                .InstanceSpot("isolation-instance")
+                .InMesh("isolation-instance")
+                .Async<string>()
+                .AsTask()
+                .WaitAsync(timeout);
+            Assert.Equal("1", reply);
+            var spot = Assert.Single(runtime.GetSpotNodeRuntime("isolation-instance").Spots);
+            Assert.False(spot.IsDisposed);
+
+            gate.ReleaseScan();
+            Assert.True(await renewal.WaitAsync(timeout));
+
+            Assert.False(spot.IsDisposed);
+            Assert.Equal(ZLinkObjectExecutionStatus.Allowed, spot.ExecutionStatus);
+            locations.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Spot, spot.SpotId);
+            var acks = await ScanIsolationAcksAsync(backing);
+            Assert.DoesNotContain(
+                acks,
+                key =>
+                    key.StartsWith(
+                        "authority-isolation-ack\0spot\0newer-cleared-instance-spot\0",
+                        StringComparison.Ordinal
+                    )
+            );
+        }
+        finally
+        {
+            await runtime.ForceStopAsync(CancellationToken.None);
+            await locations.StopAsync();
+        }
     }
 
     [Fact]

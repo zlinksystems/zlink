@@ -552,6 +552,7 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
                         contentType,
                         metadata,
                         operationId,
+                        null,
                         channelNames,
                         names);
         ZLinkMessageFlowTracer.TracePoint sent = runtime.flow().begin(ZLinkMessageFlowOutcome.SENT);
@@ -1157,6 +1158,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                         contentType,
                         metadata.values(),
                         operationId,
+                        null,
                         channelNames,
                         names);
         var result =

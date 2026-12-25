@@ -21,7 +21,8 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
         ZLinkMessageMetadata? metadata = null,
         RoutingId? sourceNodeRid = null,
         DateTimeOffset? receivedAt = null,
-        string? serverRid = null
+        string? serverRid = null,
+        Func<TState, ZLinkWaitingReply?>? waitingReply = null
     )
     {
         var scope = new ZLinkDispatchFlowScope(
@@ -58,7 +59,7 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
                     ZLinkChannelReplyWriter.CreateErrorHeader(channelName, header, error)
                 )
                 .ConfigureAwait(false);
-            scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Replied);
+            TraceReplied(scope, replyState, waitingReply);
             return;
         }
 
@@ -83,7 +84,7 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
                     ZLinkChannelReplyWriter.CreateErrorHeader(channelName, header, decodeError!)
                 )
                 .ConfigureAwait(false);
-            scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Replied);
+            TraceReplied(scope, replyState, waitingReply);
             return;
         }
 
@@ -144,7 +145,7 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
                         endpoint.ReplyType
                     )
                     .ConfigureAwait(false);
-                scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Replied);
+                TraceReplied(scope, replyState, waitingReply);
             }
             catch (Exception ex)
             {
@@ -154,13 +155,27 @@ internal sealed class ZLinkChannelRequestDispatchPipeline(
                     )
                     .ConfigureAwait(false);
                 scope.DispatchFailure(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);
-                scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Replied);
+                TraceReplied(scope, replyState, waitingReply);
             }
         }
         finally
         {
             rawMessage?.Dispose();
         }
+    }
+
+    // A reply that waits for room is Replied when Core takes it, and not at all when it is
+    // dropped or replaced (client-server channel section 5.4).
+    private void TraceReplied<TState>(
+        ZLinkDispatchFlowScope scope,
+        TState replyState,
+        Func<TState, ZLinkWaitingReply?>? waitingReply
+    )
+    {
+        if (waitingReply?.Invoke(replyState) is { } waiting)
+            waiting.RecordWhenSent(scope, dispatchErrors);
+        else
+            scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Replied);
     }
 
     // Generic reply state lets callers pass cached static lambdas instead of

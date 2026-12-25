@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolv
 import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRuntime;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
 import systems.zlink.framework.spots.ZLinkSpotRequestCall;
 import systems.zlink.framework.spots.ZLinkSpotSendCall;
 
@@ -654,6 +655,8 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                         contentType,
                         metadata.values(),
                         operationId,
+                        ZLinkRequestDeadline.after(
+                                runtime.operations.remainingTimeout(operationId)),
                         channelNames,
                         names);
         var request =
