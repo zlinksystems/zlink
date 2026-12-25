@@ -129,6 +129,9 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -152,13 +155,46 @@ env:
   BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
 
 jobs:
+  select-runner:
+    name: Select Linux runner
+    if: ${{ !inputs.windows_only || inputs.queue_checks_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      reason: ${{ steps.select.outputs.reason }}
+    steps:
+      - name: Checkout runner selector script
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Choose Linux runner
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
+          ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_LINUX_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_LINUX_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SINGLE_WORKER: ${{ inputs.single_worker && 'true' || 'false' }}
+        run: python3 scripts/ci/select_linux_runner.py
+
   framework-cpp:
     name: Framework C++ unit and contract tests
     if: ${{ !inputs.windows_only || inputs.queue_checks_only }}
-    # The runner with this label takes one job at a time and keeps compiler outputs on its disk. The nightly run
-    # (single_worker) and other repositories use the GitHub-hosted image, and skip_tests has its own variable. The measurement runner has the same label
-    # and is kept stopped by a hold file. Manual runs and main cache warming never run untrusted fork code.
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || github.repository == 'zlinksystems/zlink' && fromJSON('["self-hosted","linux","x64","zlink-ws"]') || 'ubuntu-24.04' }}
+    needs: select-runner
+    # Defaults to GitHub-hosted ubuntu-24.04; routes to a self-hosted overflow runner only when
+    # queued runs meet the threshold and an eligible runner is online and idle. Pull requests and
+    # forks always stay on ubuntu-24.04.
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner) }}
     steps:
       # GitHub-hosted runners have 4 cores and 16 GB. Four compiles at a time were no
       # faster there than two, and the self-hosted value once ran a hosted runner out

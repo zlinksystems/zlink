@@ -367,7 +367,12 @@ jobs:
   test-dotnet:
     if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Test the .NET framework
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-dotnet.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       full: true
       concurrency_key: release-dotnet-${{ github.run_id }}
