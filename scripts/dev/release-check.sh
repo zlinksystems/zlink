@@ -401,6 +401,12 @@ def validate_maven():
             "maven-publish",
             "description",
         )
+        contains(
+            ".github/workflows/bindings-release.yml",
+            "tag_name: java/v${{ needs.resolve.outputs.java_version }}",
+            "dist/java-release/zlink-java-${{ needs.resolve.outputs.java_version }}.pom",
+            "dist/java-release/zlink-java-${{ needs.resolve.outputs.java_version }}.module",
+        )
     else:
         build = "framework/languages/java/build.gradle.kts"
         contains(
