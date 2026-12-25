@@ -18,6 +18,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ### Fixed
 
+- Improved DEALER waiting send and request handling when endpoints change (#1033).
 - Fixed inproc socket lifecycle handling (#1142).
 - One thread owns each end of an inproc connection until it ends, also while sockets and the context close (#1028).
 - Library state that other threads can use stays valid until the process ends (#1060).

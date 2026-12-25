@@ -1265,6 +1265,24 @@ if(TARGET test_pubsub_churn_dist)
       TIMEOUT 180)
 endif()
 
+add_executable(
+  test_dealer_disconnect_rid_registration
+  ${INTEGRATION_TEST_ROOT}/test_dealer_disconnect_rid_registration.cpp)
+if(TARGET test-core)
+  target_compile_definitions(test_dealer_disconnect_rid_registration PRIVATE ZLINK_INTERNAL_BUILD=1 ZLINK_BUILD_TESTS=1)
+  if(MSVC)
+    target_compile_options(test_dealer_disconnect_rid_registration PRIVATE "/FI${CMAKE_BINARY_DIR}/platform.hpp")
+  else()
+    target_compile_options(test_dealer_disconnect_rid_registration PRIVATE -include "${CMAKE_BINARY_DIR}/platform.hpp")
+  endif()
+  target_include_directories(test_dealer_disconnect_rid_registration PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
+  target_link_libraries(test_dealer_disconnect_rid_registration PRIVATE testutil-common test-core)
+else()
+  target_link_libraries(test_dealer_disconnect_rid_registration PRIVATE ${TESTUTIL_LIB})
+endif()
+add_test(NAME test_dealer_disconnect_rid_registration COMMAND test_dealer_disconnect_rid_registration)
+set_tests_properties(test_dealer_disconnect_rid_registration PROPERTIES LABELS "integration;parallel-safe" TIMEOUT 30)
+
 add_test(NAME test_wake_invariants COMMAND test_wake_invariants)
 add_test(NAME test_two_poller_wake COMMAND test_two_poller_wake)
 add_test(

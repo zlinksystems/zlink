@@ -1206,6 +1206,57 @@ void zlink::socket_base_t::finish_inproc_endpoint_termination (
     errno = disconnect_errno;
 }
 
+bool zlink::socket_base_t::has_dealer_candidate (
+  const std::string &excluded_endpoint_, endpoint_type_t excluded_type_) const
+{
+    {
+        std::lock_guard<std::recursive_mutex> attempt_lock (
+          endpoint_runtime ().attempts_sync);
+        for (endpoints_t::const_iterator it =
+               endpoint_runtime ().endpoints.begin (),
+                                         end =
+               endpoint_runtime ().endpoints.end ();
+             it != end; ++it) {
+            if (it->first == excluded_endpoint_
+                && it->second.local_type == excluded_type_)
+                continue;
+            if (it->second.local_type == endpoint_type_connect)
+                return true;
+        }
+        if (endpoint_runtime ().inprocs.has_other_endpoint (
+              excluded_type_ == endpoint_type_connect ? excluded_endpoint_
+                                                      : std::string ()))
+            return true;
+    }
+    {
+        const socket_inproc_reconnect_runtime_t &runtime =
+          const_cast<socket_base_t *> (this)->inproc_reconnect_runtime ();
+        scoped_lock_t lock (const_cast<mutex_t &> (runtime.sync));
+        for (socket_inproc_reconnect_runtime_t::pending_t::const_iterator it =
+               runtime.pending.begin (),
+                                                                          end =
+               runtime.pending.end ();
+             it != end; ++it) {
+            if (excluded_type_ == endpoint_type_connect
+                && it->second.first == excluded_endpoint_)
+                continue;
+            return true;
+        }
+    }
+    for (size_t i = 0, size = endpoint_runtime ().attached_pipe_count ();
+         i != size; ++i) {
+        const pipe_t *const pipe = endpoint_runtime ().attached_pipe (i);
+        if (!pipe || !pipe->is_lifecycle_active ())
+            continue;
+        const endpoint_uri_pair_t &pair = pipe->get_endpoint_pair ();
+        if (pair.identifier () == excluded_endpoint_
+            && pair.local_type == excluded_type_)
+            continue;
+        return true;
+    }
+    return false;
+}
+
 int zlink::socket_base_t::term_endpoint_internal (
   const char *endpoint_uri_, std::vector<pipe_t *> *terminating_pipes_,
   std::vector<socket_base_t *> *progress_peers_,
@@ -1230,11 +1281,17 @@ int zlink::socket_base_t::term_endpoint_internal (
 
     const std::string endpoint_uri_str = std::string (endpoint_uri_);
     const auto fail_public_pending_for_endpoint =
-      [this] (const std::string &identifier_) {
+      [this, endpoint_filter_] (const std::string &identifier_) {
           socket_reqrep_internal::fail_pending_requests_for_logical_endpoint (
             request_reply_state (), identifier_);
-          fail_blocking_send_waits_for_logical_endpoint (identifier_, ENOENT);
           xforget_request_route_endpoint (identifier_);
+          if (options.type == ZLINK_CORE_SOCKET_DEALER) {
+              if (!has_dealer_candidate (identifier_, endpoint_filter_))
+                  fail_blocking_send_waits_for_logical_target (
+                    NULL, ZLINK_SEND_NOT_FOUND);
+              return;
+          }
+          fail_blocking_send_waits_for_logical_endpoint (identifier_, ENOENT);
           if (options.type == ZLINK_CORE_SOCKET_PAIR) {
               fail_blocking_send_waits_for_logical_target (
                 NULL, ZLINK_SEND_NOT_FOUND);
@@ -1270,10 +1327,12 @@ int zlink::socket_base_t::term_endpoint_internal (
                 retained_connect =
                   endpoint_runtime ().inprocs.has_endpoint (endpoint_uri_str);
             }
-            if (!retained_connect)
+            if (!retained_connect && options.type != ZLINK_CORE_SOCKET_DEALER)
                 fail_public_pending_for_endpoint (endpoint_uri_str);
             if (unregister_endpoint (endpoint_uri_str, this) != 0)
                 return -1;
+            if (!retained_connect && options.type == ZLINK_CORE_SOCKET_DEALER)
+                fail_public_pending_for_endpoint (endpoint_uri_str);
             std::vector<pipe_t *> attached;
             snapshot_attached_pipes (&attached);
             for (size_t i = 0; i != attached.size (); ++i) {
@@ -1294,7 +1353,16 @@ int zlink::socket_base_t::term_endpoint_internal (
         }
         const bool cancelled_retry =
           cancel_scheduled_inproc_reconnects (endpoint_uri_str);
-        fail_public_pending_for_endpoint (endpoint_uri_str);
+        bool had_inproc = false;
+        {
+            std::lock_guard<std::recursive_mutex> attempt_lock (
+              endpoint_runtime ().attempts_sync);
+            had_inproc =
+              endpoint_runtime ().inprocs.has_endpoint (endpoint_uri_str);
+        }
+        if (options.type != ZLINK_CORE_SOCKET_DEALER || had_inproc
+            || cancelled_retry)
+            fail_public_pending_for_endpoint (endpoint_uri_str);
         std::lock_guard<std::recursive_mutex> attempt_lock (endpoint_runtime ().attempts_sync);
         const auto removed_attempt = endpoint_runtime ().inprocs.has_endpoint (endpoint_uri_str);
         const int rc = endpoint_runtime ().inprocs.erase_pipes (
