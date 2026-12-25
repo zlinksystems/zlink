@@ -406,7 +406,13 @@ function retainRecord(record: ServiceMailboxRecord): ServiceMailboxRecord {
 }
 
 function retainedBytes(record: ServiceMailboxRecord): number {
-  return record.parts.reduce((sum, part) => sum + part.byteLength, 0);
+  return partsByteLength(record.parts);
+}
+
+export function partsByteLength(parts: readonly Uint8Array[]): number {
+  let bytes = 0;
+  for (let index = 0; index < parts.length; index += 1) bytes += parts[index]!.byteLength;
+  return bytes;
 }
 
 function requirePositive(value: number, field: string): void {

@@ -223,7 +223,7 @@ class ZLinkStreamReaderLiveness {
           },
           rejectAcquire,
           signal,
-          'remote'
+          'unpausable'
         );
         if (permit !== undefined) {
           this.permitResumedAt = previousResume;
@@ -1915,7 +1915,7 @@ export class ZLinkStreamSessionNodeRuntime {
           decodedHeader.kind === ZLinkStreamMessageKind.Unreliable ||
           decodedHeader.kind === ZLinkStreamMessageKind.Request
         ) {
-          permit.markApplicationQueued();
+          permit.markApplicationQueued(bytes);
         }
       }
       const owner: ZLinkRetainedStreamOwner = {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "monitoring_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
 
 #include <opentelemetry/metrics/provider.h>

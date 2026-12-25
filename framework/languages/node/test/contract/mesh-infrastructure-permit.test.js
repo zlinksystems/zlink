@@ -67,7 +67,7 @@ test('canonical Actor Join returns the ingress permit before waiting for the Loc
     replyFailure: () => SubmitResult.Ok
   };
   const first = await queue.acquire(undefined, 'remote');
-  first.markApplicationQueued();
+  first.markApplicationQueued(0);
   const dispatch = runWithApplicationJobPermit(first, () =>
     DefaultZLinkSpotManager.prototype.dispatchMeshActorJoin.call(
       manager,
@@ -130,7 +130,7 @@ test('ActorBinding tombstone returns the ingress permit before remote binding re
     reply: () => SubmitResult.Ok
   };
   const first = await queue.acquire(undefined, 'remote');
-  first.markApplicationQueued();
+  first.markApplicationQueued(0);
   const dispatch = runWithApplicationJobPermit(first, () =>
     ZLinkFrameworkRuntimeHost.prototype.dispatchMeshRecord.call(host, () => 'remote', 'mesh-a', {}, record)
   );

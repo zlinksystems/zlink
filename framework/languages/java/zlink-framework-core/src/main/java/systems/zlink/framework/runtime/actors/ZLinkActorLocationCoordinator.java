@@ -5,6 +5,8 @@ import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
@@ -24,8 +26,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 final class ZLinkActorLocationCoordinator {
+    private static final Logger LOGGER =
+            Logger.getLogger(ZLinkActorLocationCoordinator.class.getName());
     private final Function<String, String> actorTypeResolver;
     private Function<String, String> spotMeshResolver = ignored -> null;
     private ZLinkLocationLifecycle lifecycle;
@@ -283,10 +289,26 @@ final class ZLinkActorLocationCoordinator {
                     if (accepted) return CompletableFuture.completedFuture(true);
                     if (snapshot.actorClosing()) {
                         // Already accepted. The release (Location runtime §6.1) removes the record
-                        // of an ended owner and leaves the record of a live one.
-                        return lifecycle
-                                .releaseEndedActorClosing(actorId, snapshot, cancellation)
-                                .thenApply(released -> true);
+                        // of an ended owner and leaves the record of a live one. Its failure, the
+                        // deadline of this call included, does not change the result (§6.8).
+                        return ZLinkHandlerStages.fromStageSupplier(
+                                        () ->
+                                                lifecycle.releaseEndedActorClosing(
+                                                        actorId, snapshot, cancellation))
+                                .handle(
+                                        (released, failure) -> {
+                                            if (failure != null) {
+                                                ZLinkTelemetryOwner.log(
+                                                        null,
+                                                        LOGGER,
+                                                        Level.WARNING,
+                                                        () ->
+                                                                "Actor Closing record release failed: "
+                                                                        + actorId,
+                                                        failure);
+                                            }
+                                            return true;
+                                        });
                     }
                     return lifecycle
                             .hasLiveOwner(snapshot)
