@@ -26,9 +26,31 @@ for (const expire of [true, false]) {
         sourceNodeRid: 'source',
         sourceNodeGeneration: 1n
       }),
+      targetHost: () => ({
+        meshName: 'play',
+        nodeRid: 'target',
+        nodeGeneration: 1n,
+        entrySpotId: 'entry',
+        owner: () => ({ ownerId: 'owner', leaseGeneration: 1n }),
+        state: () => 1,
+        canHostActor: () => true
+      }),
+      remoteCreate: async (_mesh, _rid, request, payload) =>
+        await coordinator.handleRemoteCreate(
+          { kind: 'actorCreate', correlation: 1n, ...request },
+          payload.payload,
+          async () => {
+            throw new Error('callback must not run');
+          },
+          caller.signal,
+          'play'
+        ),
       store: {
-        // No current Actor authority: creation proceeds to the reservation.
+        // No current Actor authority: creation proceeds to the target reservation.
         async readAuthority() {
+          return { kind: 'missing', storeNow: new Date() };
+        },
+        async readCreationTerminal() {
           return { kind: 'missing', storeNow: new Date() };
         },
         async reserve(_request, signal) {

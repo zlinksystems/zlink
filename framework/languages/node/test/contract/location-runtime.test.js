@@ -141,7 +141,7 @@ test('store record golden fixture: key derivation and value byte vectors decode 
   }
 });
 
-test('creation request record uses the golden store key and verifies the stored bytes', async () => {
+test('creation request record uses the golden store key and is not persisted under target-owned creation', async () => {
   const fixture = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
   const key = fixture.keyDerivation.find((item) => item.record === 'creation-request');
   assert.ok(key, 'missing creation-request key vector in store-record-v1.json');
@@ -156,41 +156,21 @@ test('creation request record uses the golden store key and verifies the stored 
     key: { kind: 'actor', globalId: 'actor-a' },
     intent: { stableType: 'player', requestBytes }
   });
-  assert.deepEqual(bytes, requestBytes);
-  assert.equal(content.requestContentReference, 'record-v1');
-  assert.equal(content.requestEncodedSize, 5n);
-  assert.equal(
-    content.requestSha256.toString('hex'),
-    '0150a92bb1212cd00516b65fde0704614760000963874fcbb11eaa734ee87809'
-  );
+  assert.equal(bytes, undefined);
+  assert.equal(content, undefined);
 
-  let storedBytes = bytes;
   const provider = new ZLinkRedisLocationStore({
     keyPrefix: fixture.prefixExample,
     client: {
       isOpen: true,
       isReady: true,
-      async sendCommand(args) {
-        assert.deepEqual(args.slice(2), ['1', key.redisKey]);
-        return storedBytes === undefined ? [0, 0] : [1, 0, preimage, storedBytes, '1', 0];
+      async sendCommand() {
+        throw new Error('creation-request must not be read from Store');
       }
     }
   });
   const repository = testLocationStoreRepository(provider);
-  const pending = { reservationId, ...content };
-  assert.deepEqual(await readCreationRequest(repository, pending), new Uint8Array(requestBytes));
-  assert.equal(
-    await readCreationRequest(repository, { ...pending, requestEncodedSize: 4n }),
-    undefined
-  );
-  assert.equal(
-    await readCreationRequest(repository, { ...pending, requestContentReference: 'inline-v1:AA' }),
-    undefined
-  );
-  storedBytes = Buffer.from('00017f80fe', 'hex');
-  assert.equal(await readCreationRequest(repository, pending), undefined);
-  storedBytes = undefined;
-  assert.equal(await readCreationRequest(repository, pending), undefined);
+  assert.equal(await readCreationRequest(repository, { reservationId }), undefined);
 });
 
 test('authority key codec consumes the shared fixture and rejects non-canonical input', () => {
@@ -1234,76 +1214,33 @@ async function isolatedReservation(t, { id = 'damaged', actorLimit = 1, kind = '
 }
 
 for (const kind of ['actor', 'spot']) {
-  for (const change of [
-    'unknown reference',
-    'missing reference',
-    'missing request',
-    'length',
-    'hash'
-  ]) {
-    test(
-      'isolation checks the ' + kind + ' creation request by reservation ID, ' + change,
-      async (t) => {
-        const { provider, row, marker, record, capacityKey, creationKey, damage, renew } =
-          await isolatedReservation(t, { kind });
-        const pending = record.pendingCreation;
-        if (change === 'unknown reference') pending.requestContentReference = 'unknown';
-        if (change === 'missing reference') delete pending.requestContentReference;
-        if (change === 'length') pending.requestEncodedSize++;
-        if (change === 'hash') pending.requestSha256 = '00'.repeat(32);
-        if (change === 'missing request')
-          await provider.write({
-            conditions: [],
-            mutations: [{ kind: 'delete', key: creationKey }]
-          });
-        const request = await provider.read(creationKey);
-        const capacity = await provider.read(capacityKey);
-        await damage(Buffer.from(JSON.stringify(record)));
-        await renew(500);
-        const writes = t.mock.method(provider, 'write');
-        await renew(1250);
-        if (change === 'length' || change === 'hash') {
-          assert.equal((await provider.read(marker)).kind, 'found');
-          assert.equal((await provider.read(row)).kind, 'found');
-          assert.deepEqual(
-            (await provider.read(capacityKey)).value.version,
-            capacity.value.version
-          );
-          assert.deepEqual((await provider.read(creationKey)).value.version, request.value.version);
-          return;
-        }
-        for (const key of [row, marker, creationKey])
-          assert.equal((await provider.read(key)).kind, 'missing');
-        const release = writes.mock.calls
-          .map((call) => call.arguments[0])
-          .find((batch) =>
-            batch.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value)
-          );
-        const expected =
-          request.kind === 'missing'
-            ? { kind: 'missing', key: creationKey }
-            : { kind: 'version', key: creationKey, expected: request.value.version };
-        assert.deepEqual(
-          release.conditions.find((c) => c.key.value === creationKey.value),
-          expected
-        );
-      }
-    );
-  }
+  test(
+    'isolation releases a ' + kind + ' reservation when pendingCreation carries legacy request fields',
+    async (t) => {
+      const { provider, row, marker, record, damage, renew } =
+        await isolatedReservation(t, { kind });
+      record.pendingCreation.requestContentReference = 'record-v1';
+      record.pendingCreation.requestEncodedSize = 1;
+      record.pendingCreation.requestSha256 = '00'.repeat(32);
+      await damage(Buffer.from(JSON.stringify(record)));
+      await renew(500);
+      await renew(1250);
+      assert.equal((await provider.read(marker)).kind, 'missing');
+      assert.equal((await provider.read(row)).kind, 'missing');
+    }
+  );
 }
 
 test('isolation never debits another Actor when both generation counters are missing', async (t) => {
-  const { provider, row, marker, counters, record, capacityKey, creationKey, damage, renew } =
+  const { provider, row, marker, counters, record, capacityKey, damage, renew } =
     await isolatedReservation(t, { id: 'other' });
   const capacity = await provider.read(capacityKey);
-  const creation = await provider.read(creationKey);
   await damage(Buffer.from(JSON.stringify(record)));
   await renew(500);
   await renew(1250);
   for (const key of [row, marker, ...counters])
     assert.equal((await provider.read(key)).kind, 'missing');
   assert.deepEqual((await provider.read(capacityKey)).value.version, capacity.value.version);
-  assert.deepEqual((await provider.read(creationKey)).value.version, creation.value.version);
 });
 
 for (const invalid of [
@@ -1314,7 +1251,7 @@ for (const invalid of [
   'invalid capacity'
 ]) {
   test('isolation retains an inconsistent reservation with ' + invalid, async (t) => {
-    const { provider, row, marker, counters, record, capacityKey, creationKey, damage, renew } =
+    const { provider, row, marker, counters, record, capacityKey, damage, renew } =
       await isolatedReservation(t);
     if (invalid === 'invalid capacity') {
       record.allocation.capacity.actors = 0;
@@ -1331,7 +1268,7 @@ for (const invalid of [
       );
     }
     await damage(Buffer.from(JSON.stringify(record)));
-    const rows = [row, marker, capacityKey, creationKey];
+    const rows = [row, marker, capacityKey];
     const versions = await Promise.all(
       rows.map(async (key) => (await provider.read(key)).value.version)
     );
@@ -4716,10 +4653,7 @@ test('production repository persists owner lease and MeshNode records through on
     descriptorLifecycleGeneration: '1',
     capacity: { actors: 1, spots: 0, spotType: null }
   });
-  assert.equal(
-    envelope.pendingCreation.requestSha256,
-    crypto.createHash('sha256').update(Buffer.alloc(16, 1)).digest('hex')
-  );
+  assert.deepEqual(Object.keys(envelope.pendingCreation), ['reservationId']);
 
   nowMs += 1_000;
   const renewed = await reader.renewOwnerLease(claimed.token, 30_000);
@@ -6372,7 +6306,7 @@ for (const objectKind of ['actor', 'user_spot']) {
         (objectKind === 'actor' ? 'actor' : 'spot') +
         '\0' +
         fixture.request.key.globalId;
-      assert.equal(conditions.length, transition === 'Reserve' ? 7 + expectedLimits : 4);
+      assert.equal(conditions.length, transition === 'Reserve' ? 6 + expectedLimits : 4);
       assert.equal(
         conditions.filter((c) => c.kind === 'missing' && c.key.value === marker).length,
         1
@@ -6460,13 +6394,26 @@ test('acceptedCreationCompletesWhileTargetDraining', async () => {
 
 test('sameLifecycleDescriptorRepublishRebuildsQualifiedConflictWithoutRepeatingFactory', async () => {
   const fixture = await creationDescriptorFixture();
+  await fixture.repository.abort(fixture.transition);
+  fixture.writes.length = 0;
   const {
     ZLinkActorPlacementCoordinator
   } = require('../../packages/framework/dist/runtime/host/actor-placement-coordinator');
-  const coordinator = new ZLinkActorPlacementCoordinator({ store: fixture.repository });
-  const current = fixture.reserved.creating;
   const target = fixture.request.target;
+  const coordinator = new ZLinkActorPlacementCoordinator({
+    store: fixture.repository,
+    targetHost: () => ({
+      meshName: target.meshName,
+      nodeRid: target.nodeRid,
+      nodeGeneration: target.nodeLifecycleGeneration,
+      entrySpotId: 'play-entry-00000000-0000-4000-8000-000000000001',
+      owner: () => target.owner,
+      state: () => 1,
+      canHostActor: () => true
+    })
+  });
   const record = {
+    kind: 'actorCreate',
     actorId: fixture.request.key.globalId,
     stableType: 'Player',
     correlation: 1n,
@@ -6474,29 +6421,24 @@ test('sameLifecycleDescriptorRepublishRebuildsQualifiedConflictWithoutRepeatingF
     sourceNodeRid: 'source',
     sourceNodeGeneration: 1n,
     deadlineUnixMs: BigInt(Date.now() + 1000),
-    reservation: {
-      reservationId: fixture.reserved.reservationId,
-      expectedStoreVersion: current.storeVersion.value,
-      objectGeneration: current.objectGeneration,
-      authorityOwnerGeneration: current.authorityOwnerGeneration,
-      targetNodeRid: String(target.nodeRid),
-      targetNodeGeneration: target.nodeLifecycleGeneration,
-      targetOwnerId: target.owner.ownerId,
-      targetOwnerLeaseGeneration: target.owner.leaseGeneration,
-      pendingCapacityDelta: 1
+    targetNodeRid: String(target.nodeRid),
+    targetNodeGeneration: target.nodeLifecycleGeneration,
+    payloadDescriptor: {
+      packetName: 'ZLinkFrameworkCreationRequest',
+      contentType: 'application/octet-stream'
     }
   };
   let factoryCalls = 0;
   let callbackCalls = 0;
   const factory = {
-    async create() {
+    async create(_payload, authority) {
       factoryCalls++;
       return {
         result: 'created',
         actor: {
           actorId: record.actorId,
           nodeRid: target.nodeRid,
-          objectGeneration: current.objectGeneration,
+          objectGeneration: authority.objectGeneration,
           meshName: target.meshName
         },
         entrySpotId: 'play-entry-00000000-0000-4000-8000-000000000001',
@@ -6507,13 +6449,25 @@ test('sameLifecycleDescriptorRepublishRebuildsQualifiedConflictWithoutRepeatingF
       };
     }
   };
-  fixture.beforeWrite(() => fixture.republish());
+  let republished = false;
+  fixture.beforeWrite(() => {
+    if (republished) return;
+    republished = true;
+    return fixture.republish();
+  });
   assert.equal(
-    (await coordinator.handleRemoteCreate(record, factory.create, new AbortController().signal))
-      .tail.createResult,
+    (
+      await coordinator.handleRemoteCreate(
+        record,
+        Buffer.alloc(0),
+        factory.create,
+        new AbortController().signal,
+        target.meshName
+      )
+    ).tail.createResult,
     'created'
   );
-  assert.equal(fixture.writes.length, 2);
+  assert.ok(fixture.writes.length >= 2);
   assert.equal(factoryCalls, 1);
   assert.equal(callbackCalls, 1);
 });

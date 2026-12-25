@@ -204,7 +204,10 @@ export interface ZLinkBackendMeshNode {
   registerUserSpotOperationHandler(handler: ServiceUserSpotOperationHandler): void;
   requestUserSpotCreate(
     targetNodeRid: string,
-    request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'>,
+    request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'> & {
+      readonly operation?: { readonly high: bigint; readonly low: bigint };
+    },
+    payload: ServiceApplicationPayload,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult>;
   requestUserSpotClose(
@@ -216,6 +219,7 @@ export interface ZLinkBackendMeshNode {
   requestActorCreate(
     targetNodeRid: string,
     request: Omit<ServiceActorCreateRecord, 'kind' | 'correlation'>,
+    payload: ServiceApplicationPayload,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult>;
   connectPeer(options: {

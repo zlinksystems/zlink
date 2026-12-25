@@ -80,7 +80,7 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
   }, 'target', 7n);
   try {
     runtime.registerUserSpotOperationHandler({
-      async create(_record, signal) {
+      async create(_record, _payload, signal) {
         return await new Promise((_resolve, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true });
           handlerStarted();
@@ -92,15 +92,13 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
         operation: { high: 1n, low: 2n }, correlation: 3n,
         sourceNodeRid: 'source', sourceNodeGeneration: 5n,
         spotId: 'gap-loc-spot', stableType: 'Room',
-        reservation: {
-          reservationId: 'reservation', expectedStoreVersion: 'version',
-          objectGeneration: 1n, authorityOwnerGeneration: 1n,
-          targetNodeRid: 'target', targetNodeGeneration: 7n,
-          targetOwnerId: 'owner', targetOwnerLeaseGeneration: 1n,
-          pendingCapacityDelta: 1
+        targetNodeRid: 'target', targetNodeGeneration: 7n,
+        payloadDescriptor: {
+          packetName: 'ZLinkFrameworkCreationRequest',
+          contentType: 'application/octet-stream'
         },
         deadlineUnixMs: BigInt(Date.now() + 1000)
-    })];
+    }), Buffer.alloc(0)];
     await ingress({
       ...decodeRouteMeshIngress(parts, true),
       sourceRoutingId: 'source', sourceNodeGeneration: 5n, requestSequence: 1n,

@@ -93,17 +93,10 @@ export function canonicalAuthorityCapacity(capacity: ZLinkCapacityVector): Recor
   };
 }
 
-/** Location runtime §3.4: only an Actor and a User Spot reservation names its stored request. */
+/** Location runtime §3.4: pendingCreation carries only reservationId. */
 function encodePendingCreation(
   pending: ZLinkPendingObjectCreation | undefined
 ): Record<string, unknown> | null {
   if (pending === undefined) return null;
-  const { reservationId, requestContentReference, requestSha256, requestEncodedSize } = pending;
-  if (requestSha256 === undefined) return { reservationId };
-  return {
-    reservationId,
-    requestContentReference,
-    requestSha256: Buffer.from(requestSha256).toString('hex'),
-    requestEncodedSize: Number(requestEncodedSize)
-  };
+  return { reservationId: pending.reservationId };
 }

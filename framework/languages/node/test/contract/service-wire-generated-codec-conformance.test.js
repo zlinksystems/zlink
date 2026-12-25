@@ -111,10 +111,19 @@ const validatorFields = {
   spotSendMissingMessageFollowHopCount: 'spotSend.messageFollowHopCount',
   actorRequestMessageFollowHopCountOverLimit: 'actorRequest.messageFollowHopCount',
   zeroTargetNodeGeneration: 'userSpotClose.target.targetNodeGeneration',
-  zeroCorrelation: 'userSpotCreate.correlation'
+  zeroCorrelation: 'userSpotCreate.correlation',
+  'actor-create-v2.json:missingTargetNodeRid': 'actorCreate.targetNodeRid',
+  'actor-create-v2.json:zeroTargetNodeGeneration': 'actorCreate.targetNodeGeneration',
+  'actor-create-v2.json:missingPayloadDescriptor': 'actorCreate.payloadDescriptor',
+  'user-spot-create-v2.json:missingTargetNodeRid': 'userSpotCreate.targetNodeRid',
+  'user-spot-create-v2.json:zeroTargetNodeGeneration': 'userSpotCreate.targetNodeGeneration',
+  'user-spot-create-v2.json:missingPayloadDescriptor': 'userSpotCreate.payloadDescriptor',
+  'creation-operation-terminal-v2.json:rejectedWithoutObject': 'creation.case_3.actorId',
+  'creation-operation-terminal-v2.json:rejectedWithoutGeneration':
+    'creation.case_3.actorObjectGeneration'
 };
 
-function checkV2Protobuf(entry) {
+function checkV2Protobuf(entry, fixtureName) {
   const frames = entry.framesHex.map((hex) => Buffer.from(hex, 'hex'));
   const [head, payload] = frames;
   const validation = { ...entry.validation };
@@ -163,8 +172,10 @@ function checkV2Protobuf(entry) {
     assert.throws(decode, (error) => {
       assert.ok(error instanceof ServiceWireValidationError);
       assert.equal(error.rule, entry.rule);
-      assert.ok(Object.hasOwn(validatorFields, entry.name), entry.name);
-      const expected = validatorFields[entry.name];
+      const key = `${fixtureName}:${entry.name}`;
+      const lookup = Object.hasOwn(validatorFields, key) ? key : entry.name;
+      assert.ok(Object.hasOwn(validatorFields, lookup), key);
+      const expected = validatorFields[lookup];
       if (entry.field !== undefined) {
         const leaf = entry.field.split('.').at(-1).replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
         assert.equal(expected.split('.').at(-1), leaf, entry.name);
@@ -333,14 +344,14 @@ async function checkAggregateInventory({ input, expected }) {
 }
 
 const generatedFixtures = {
-  'actor-create-v2.json': [1, 3],
+  'actor-create-v2.json': [2, 6],
   'actor-join-reply-v2.json': [4, 6],
   'actor-join-request-v2.json': [4, 2],
   'bound-session-close-v2.json': [1, 4],
   'bound-session-replaced-v2.json': [1, 4],
   'bound-session-send-v2.json': [3, 3],
   'canonical-wire-regressions-v2.json': [5, 2],
-  'creation-operation-terminal-v2.json': [2, 1],
+  'creation-operation-terminal-v2.json': [4, 3],
   'instance-activation-recovery-v2.json': [1, 6],
   'protobuf-operation-boundaries-v2.json': [14, 22],
   'relocation-control-v2.json': [11, 5],
@@ -352,7 +363,7 @@ const generatedFixtures = {
   'session-relocation-barrier-v2.json': [5, 3],
   'stateful-message-v2.json': [7, 2],
   'user-spot-close-v2.json': [1, 2],
-  'user-spot-create-v2.json': [1, 3],
+  'user-spot-create-v2.json': [2, 6],
   'zljr-v2.json': [2, 0]
 };
 
@@ -368,7 +379,7 @@ for (const [name, [canonicalCount, rejectCount]] of Object.entries(generatedFixt
   assert.equal((fixture.reject ?? []).length, rejectCount, name);
   for (const entry of [...fixture.canonical, ...(fixture.reject ?? [])]) {
     test(`${name}: ${entry.name}`, async () => {
-      if (entry.framesHex !== undefined) checkV2Protobuf(entry);
+      if (entry.framesHex !== undefined) checkV2Protobuf(entry, name);
       else if (entry.hex !== undefined) checkV2Durable(entry);
       else if (entry.streamHex !== undefined) checkV2RelocationStream(entry);
       else if (entry.inputHex !== undefined) checkV2Checksum(entry);

@@ -1,6 +1,5 @@
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { creationPreparationError } from '../../packages/framework/src/runtime/creation-preparation-error';
-import { createHash } from 'node:crypto';
 import {
   createActive,
   reserveRequest,
@@ -442,6 +441,7 @@ for (const backend of ['provider', 'memory'] as const) {
           const coordinator = new ZLinkUserSpotCreationCoordinator({
             leaseTracker: creationLeaseTracker(store),
             store,
+            targetHost: localTargetHost('node-b', 1n, next.target.owner),
             target: async () => {
               selections++;
               return {
@@ -2342,10 +2342,7 @@ test('generic reservation is the only Missing to Pending to Active path', async 
   assert.equal(reserved.creating.allocation.stableType, 'room');
   assert.equal(reserved.creating.ownerId, 'owner-a');
   assert.deepEqual(reserved.creating.pendingCreation, {
-    reservationId: reserved.reservationId,
-    requestContentReference: 'record-v1',
-    requestSha256: createHash('sha256').update(Buffer.alloc(10, 1)).digest(),
-    requestEncodedSize: 10n
+    reservationId: reserved.reservationId
   });
 
   const committed = await store.commit({
@@ -2548,7 +2545,10 @@ test('creation terminal uses the cross-language key and retains only terminal en
   const envelope = encodeCreationOperationTerminal({
     terminalResult: RequestResult.Ok,
     failureCode: ServiceWireFrameworkErrorCode.none,
-    creation: { createResult: 'rejected' }
+    creation: {
+      createResult: 'rejected',
+      actor: { actorId: 'actor-rejected', objectGeneration: 1n }
+    }
   });
   await provider.write({
     conditions: [],
@@ -2616,10 +2616,7 @@ test('initial Actor authority publication stores a schema creation terminal', as
   let terminalEnvelope: Uint8Array | undefined;
   let terminalOperation: ZLinkCreationOperationIdentity | undefined;
   store.completeCreation = async (request, signal) => {
-    assert.deepEqual(
-      Buffer.from((await store.readCreationRequest(request.reservationId))!),
-      requestBytes
-    );
+    assert.equal(await store.readCreationRequest(request.reservationId), undefined);
     terminalEnvelope = request.completion.terminal.terminalEnvelope;
     terminalOperation = request.completion.terminal.operation;
     return await completeCreation(request, signal);
@@ -2708,6 +2705,15 @@ test('Actor creation replays a retained terminal after uncertain remote completi
     const targetCoordinator = new ZLinkActorPlacementCoordinator({
       leaseTracker: creationLeaseTracker(store),
       store,
+      targetHost: () => ({
+        meshName: target.meshName,
+        nodeRid: target.nodeRid,
+        nodeGeneration: target.nodeGeneration,
+        entrySpotId: target.entrySpotId,
+        owner: () => target.owner,
+        state: () => 1,
+        canHostActor: () => true
+      }),
       target: async () => undefined,
       remoteCreate: async () => {
         throw new Error('target coordinator does not issue remote creates');
@@ -2717,12 +2723,13 @@ test('Actor creation replays a retained terminal after uncertain remote completi
       leaseTracker: creationLeaseTracker(store),
       store,
       target: async () => target,
-      remoteCreate: async (_mesh, _node, request) => {
+      remoteCreate: async (_mesh, _node, request, payload) => {
         assert.equal(request.sourceNodeRid, 'source-node');
         assert.equal(request.sourceNodeGeneration, 7n);
         assert.equal(request.operation.high === 0n && request.operation.low === 0n, false);
         await targetCoordinator.handleRemoteCreate(
           { kind: 'actorCreate', correlation: 1n, ...request },
+          payload.payload,
           async (requestPayload) => {
             assert.deepEqual(requestPayload, Buffer.from('create'));
             return {
@@ -2738,7 +2745,8 @@ test('Actor creation replays a retained terminal after uncertain remote completi
               entrySpotGeneration: target.nodeGeneration
             };
           },
-          AbortSignal.timeout(1_000)
+          AbortSignal.timeout(1_000),
+          target.meshName
         );
         if (outcome === 'exception') throw new Error('remote response lost');
         return { terminalResult: RequestResult.TimedOut, failureCode: 0 };
@@ -2796,6 +2804,15 @@ test('Actor factory failure records and replays a typed failed terminal', async 
   const targetCoordinator = new ZLinkActorPlacementCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () => ({
+      meshName: target.meshName,
+      nodeRid: target.nodeRid,
+      nodeGeneration: target.nodeGeneration,
+      entrySpotId: target.entrySpotId,
+      owner: () => target.owner,
+      state: () => 1,
+      canHostActor: () => true
+    }),
     target: async () => undefined,
     remoteCreate: async () => {
       throw new Error('target coordinator does not issue remote creates');
@@ -2805,7 +2822,7 @@ test('Actor factory failure records and replays a typed failed terminal', async 
     leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => target,
-    remoteCreate: async (_mesh, _node, request) => {
+    remoteCreate: async (_mesh, _node, request, payload) => {
       operation = {
         sourceNodeRid: request.sourceNodeRid,
         sourceNodeGeneration: request.sourceNodeGeneration,
@@ -2813,6 +2830,7 @@ test('Actor factory failure records and replays a typed failed terminal', async 
       };
       return await targetCoordinator.handleRemoteCreate(
         { kind: 'actorCreate', correlation: 1n, ...request },
+        payload.payload,
         async () => {
           const local = await actors.createReservedActorResult(
             request.actorId,
@@ -2824,7 +2842,8 @@ test('Actor factory failure records and replays a typed failed terminal', async 
           }
           return { result: 'failed' as const, error: local.error };
         },
-        AbortSignal.timeout(1_000)
+        AbortSignal.timeout(1_000),
+        target.meshName
       );
     }
   });
@@ -2894,6 +2913,15 @@ test('Actor onCreateActor failure records and replays a typed failed terminal', 
   const targetCoordinator = new ZLinkActorPlacementCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () => ({
+      meshName: target.meshName,
+      nodeRid: target.nodeRid,
+      nodeGeneration: target.nodeGeneration,
+      entrySpotId: target.entrySpotId,
+      owner: () => target.owner,
+      state: () => 1,
+      canHostActor: () => true
+    }),
     target: async () => undefined,
     remoteCreate: async () => {
       throw new Error('target coordinator does not issue remote creates');
@@ -2903,7 +2931,7 @@ test('Actor onCreateActor failure records and replays a typed failed terminal', 
     leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => target,
-    remoteCreate: async (_mesh, _node, request) => {
+    remoteCreate: async (_mesh, _node, request, payload) => {
       operation = {
         sourceNodeRid: request.sourceNodeRid,
         sourceNodeGeneration: request.sourceNodeGeneration,
@@ -2911,6 +2939,7 @@ test('Actor onCreateActor failure records and replays a typed failed terminal', 
       };
       return await targetCoordinator.handleRemoteCreate(
         { kind: 'actorCreate', correlation: 1n, ...request },
+        payload.payload,
         async () => {
           const local = await actors.createReservedActorResult(
             request.actorId,
@@ -2922,7 +2951,8 @@ test('Actor onCreateActor failure records and replays a typed failed terminal', 
           }
           return { result: 'failed' as const, error: local.error };
         },
-        AbortSignal.timeout(1_000)
+        AbortSignal.timeout(1_000),
+        target.meshName
       );
     }
   });
@@ -2971,6 +3001,15 @@ test('Actor payload decode failure aborts without recording a terminal', async (
   const targetCoordinator = new ZLinkActorPlacementCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () => ({
+      meshName: target.meshName,
+      nodeRid: target.nodeRid,
+      nodeGeneration: target.nodeGeneration,
+      entrySpotId: target.entrySpotId,
+      owner: () => target.owner,
+      state: () => 1,
+      canHostActor: () => true
+    }),
     target: async () => undefined,
     remoteCreate: async () => {
       throw new Error('target coordinator does not issue remote creates');
@@ -2980,7 +3019,7 @@ test('Actor payload decode failure aborts without recording a terminal', async (
     leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => target,
-    remoteCreate: async (_mesh, _node, request) => {
+    remoteCreate: async (_mesh, _node, request, payload) => {
       operation = {
         sourceNodeRid: request.sourceNodeRid,
         sourceNodeGeneration: request.sourceNodeGeneration,
@@ -2988,11 +3027,13 @@ test('Actor payload decode failure aborts without recording a terminal', async (
       };
       return await targetCoordinator.handleRemoteCreate(
         { kind: 'actorCreate', correlation: 1n, ...request },
+        payload.payload,
         async (requestPayload) => {
           readFrameworkCreationPayload(requestPayload);
           throw new Error('invalid payload must not reach the application callback');
         },
-        AbortSignal.timeout(1_000)
+        AbortSignal.timeout(1_000),
+        target.meshName
       );
     }
   });
@@ -3060,6 +3101,15 @@ test('Actor admission failure aborts without recording a terminal', async () => 
   const targetCoordinator = new ZLinkActorPlacementCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () => ({
+      meshName: target.meshName,
+      nodeRid: target.nodeRid,
+      nodeGeneration: target.nodeGeneration,
+      entrySpotId: target.entrySpotId,
+      owner: () => target.owner,
+      state: () => 1,
+      canHostActor: () => true
+    }),
     target: async () => undefined,
     remoteCreate: async () => {
       throw new Error('target coordinator does not issue remote creates');
@@ -3069,7 +3119,7 @@ test('Actor admission failure aborts without recording a terminal', async () => 
     leaseTracker: creationLeaseTracker(store),
     store,
     target: async () => target,
-    remoteCreate: async (_mesh, _node, request) => {
+    remoteCreate: async (_mesh, _node, request, payload) => {
       operation = {
         sourceNodeRid: request.sourceNodeRid,
         sourceNodeGeneration: request.sourceNodeGeneration,
@@ -3077,6 +3127,7 @@ test('Actor admission failure aborts without recording a terminal', async () => 
       };
       return await targetCoordinator.handleRemoteCreate(
         { kind: 'actorCreate', correlation: 1n, ...request },
+        payload.payload,
         async () => {
           const local = await actors.createReservedActorResult(
             request.actorId,
@@ -3088,7 +3139,8 @@ test('Actor admission failure aborts without recording a terminal', async () => 
           }
           throw new Error('Admission failure unexpectedly materialized an Actor.');
         },
-        AbortSignal.timeout(1_000)
+        AbortSignal.timeout(1_000),
+        target.meshName
       );
     }
   });
@@ -3124,6 +3176,7 @@ test('public User Spot coordinator hides Pending, runs one factory, then publish
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     publishReadyRoute: (meshName, route) => {
       publicationOrder.push('route');
       publishedMesh = meshName;
@@ -3217,6 +3270,7 @@ test('User Spot rejection is terminal and aborts the Location reservation withou
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     encodeRemoteReply: (reply) => Buffer.from(JSON.stringify(reply)),
     target: async () => ({
       meshName: 'mesh',
@@ -3251,6 +3305,7 @@ test('User Spot creation applies one deadline signal through factory and abort c
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -3283,13 +3338,35 @@ test('User Spot creation applies one deadline signal through factory and abort c
   assert.equal((await store.readAuthority(authorityKey('deadline-room'))).kind, 'missing');
 });
 
-test('User Spot reconciliation and abort cleanup stop at their bounded cleanup deadline', async (t) => {
-  const timeoutSpy = t.mock.method(globalThis, 'setTimeout');
+test('User Spot abort settlement ends when the target owner lease ends', async () => {
   const store = authority(new Set(['mesh:node-a:1:owner-a:1']));
-  store.abort = async () => await new Promise(() => undefined);
+  const leaseListeners = new Set<() => void>();
+  let abortStarted!: () => void;
+  const startedAbort = new Promise<void>((resolve) => {
+    abortStarted = resolve;
+  });
+  store.abort = async () => {
+    abortStarted();
+    return await new Promise(() => undefined);
+  };
+  let ownerLive = true;
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () => ({
+      meshName: 'mesh',
+      nodeRid: 'node-a',
+      nodeGeneration: 1n,
+      owner: () => (ownerLive ? owner('owner-a', 1n) : undefined),
+      state: () => 1,
+      canHostSpot: () => true,
+      subscribeLeaseEnded: (listener) => {
+        leaseListeners.add(listener);
+        return () => {
+          leaseListeners.delete(listener);
+        };
+      }
+    }),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -3300,25 +3377,26 @@ test('User Spot reconciliation and abort cleanup stop at their bounded cleanup d
     }),
     cleanupTimeoutMs: 5
   });
-  const started = Date.now();
-  await assert.rejects(
-    () =>
-      coordinator.getOrCreate(
-        {
-          meshName: 'mesh',
-          spotId: 'cleanup-deadline-room',
-          stableType: 'room',
-          requestPayload: Buffer.from('create'),
-          timeoutMs: 1_000
-        },
-        async () => {
-          throw creationPreparationError(new Error('target retired before the factory'));
-        }
-      ),
-    AggregateError
+  const pending = coordinator.getOrCreate(
+    {
+      meshName: 'mesh',
+      spotId: 'cleanup-deadline-room',
+      stableType: 'room',
+      requestPayload: Buffer.from('create'),
+      timeoutMs: 1_000
+    },
+    async () => {
+      throw creationPreparationError(new Error('target retired before the factory'));
+    }
   );
-  assert.ok(Date.now() - started < 100);
-  assert.ok(timeoutSpy.mock.calls.some((call) => call.arguments[1] === 5));
+  await startedAbort;
+  ownerLive = false;
+  for (const listener of [...leaseListeners]) listener();
+  await assert.rejects(
+    () => pending,
+    (error: unknown) =>
+      error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.Unavailable
+  );
 });
 
 test('User Spot reservation maps capacity exhaustion and Pending expiry to exact typed errors', async () => {
@@ -3340,6 +3418,7 @@ test('User Spot reservation maps capacity exhaustion and Pending expiry to exact
   const exhaustedCoordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(exhausted),
     store: exhausted,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     target: async () => (capacityExhausted ? undefined : targetOptions)
   });
   await assert.rejects(
@@ -3359,8 +3438,7 @@ test('User Spot reservation maps capacity exhaustion and Pending expiry to exact
     (error: unknown) =>
       error instanceof ZLinkFrameworkException &&
       error.kind === ZLinkFrameworkErrorKind.Unavailable &&
-      internalFrameworkErrorKind(error) ===
-        ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted
+      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.RouteNotConnected
   );
 
   const pendingStore = authority(new Set(['mesh:node-a:1:owner-a:1']));
@@ -3401,17 +3479,31 @@ test('User Spot placement refreshes capacity after a race and reserves the next 
     reserveCalls++;
     return reserveCalls === 1 ? { kind: 'placementCapacityExhausted' } : reserve(request, signal);
   };
+  let selectedNode: { nodeRid: string; ownerId: string } = {
+    nodeRid: 'node-a',
+    ownerId: 'owner-a'
+  };
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () => ({
+      meshName: 'mesh',
+      nodeRid: selectedNode.nodeRid,
+      nodeGeneration: 1n,
+      owner: () => owner(selectedNode.ownerId, 1n),
+      state: () => 1,
+      canHostSpot: () => true
+    }),
     target: async () => {
       const node = reserveCalls === 0 ? 'node-a' : 'node-b';
+      const ownerId = node === 'node-a' ? 'owner-a' : 'owner-b';
+      selectedNode = { nodeRid: node, ownerId };
       return {
         meshName: 'mesh',
         nodeRid: node,
         nodeGeneration: 1n,
         descriptorRevision: 1n,
-        owner: owner(node === 'node-a' ? 'owner-a' : 'owner-b', 1n),
+        owner: owner(ownerId, 1n),
         isLocal: true
       };
     }
@@ -3490,6 +3582,7 @@ test('User Spot production placement maps no target to retriable capacity exhaus
   const failedReservation = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(failedStore),
     store: failedStore,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -3523,6 +3616,14 @@ test('User Spot creation reserves at the source and materializes exact Pending c
   const targetCoordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () => ({
+      meshName: 'mesh',
+      nodeRid: 'node-b',
+      nodeGeneration: 2n,
+      owner: () => owner('owner-b', 2n),
+      state: () => 1,
+      canHostSpot: () => true
+    }),
     target: async () => undefined
   });
   const coordinator = new ZLinkUserSpotCreationCoordinator({
@@ -3536,15 +3637,17 @@ test('User Spot creation reserves at the source and materializes exact Pending c
       owner: owner('owner-b', 2n),
       isLocal: false
     }),
-    remoteCreate: async (_meshName, _targetNodeRid, record) => {
+    remoteCreate: async (_meshName, _targetNodeRid, record, payload) => {
       const coordinated = await targetCoordinator.handleRemoteCreate(
         {
           kind: 'userSpotCreate',
           meshName: _meshName,
           correlation: 1n,
           operation: { high: 1n, low: 1n },
-          ...record
+          ...record,
+          sourceNodeRid: record.sourceNodeRid || 'source-node'
         },
+        payload.payload,
         async (requestPayload) => {
           materializations++;
           assert.deepEqual(requestPayload, Buffer.from('create'));
@@ -3608,6 +3711,14 @@ test('remote User Spot target records Failed and releases the exact reservation 
   const targetCoordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () => ({
+      meshName: 'mesh',
+      nodeRid: 'node-b',
+      nodeGeneration: 2n,
+      owner: () => owner('owner-b', 2n),
+      state: () => 1,
+      canHostSpot: () => true
+    }),
     target: async () => undefined
   });
   const coordinator = new ZLinkUserSpotCreationCoordinator({
@@ -3621,7 +3732,7 @@ test('remote User Spot target records Failed and releases the exact reservation 
       owner: owner('owner-b', 2n),
       isLocal: false
     }),
-    remoteCreate: async (_meshName, _targetNodeRid, record) => {
+    remoteCreate: async (_meshName, _targetNodeRid, record, payload) => {
       const operation = {
         sourceNodeRid: 'source-node',
         sourceNodeGeneration: 1n,
@@ -3639,6 +3750,7 @@ test('remote User Spot target records Failed and releases the exact reservation 
               sourceNodeRid: operation.sourceNodeRid,
               sourceNodeGeneration: operation.sourceNodeGeneration
             },
+            payload.payload,
             async () => {
               throw new Error('factory failed');
             }
@@ -3650,7 +3762,6 @@ test('remote User Spot target records Failed and releases the exact reservation 
       );
       assert.equal((await store.readAuthority(authorityKey(record.spotId))).kind, 'missing');
       assert.equal((await store.readCreationTerminal(operation)).kind, 'found');
-      assert.equal(await store.readCreationRequest(record.reservation.reservationId), undefined);
       throw new Error('remote target rejected creation');
     }
   });
@@ -3672,15 +3783,20 @@ test('remote User Spot target records Failed and releases the exact reservation 
   );
 });
 
-test('User Spot Ready commit Store rejection is exposed as RequestFailed with the original cause', async () => {
+test('User Spot Ready completion retries after transient Store rejection without re-running factory', async () => {
   const store = authority(new Set(['mesh:node-a:1:owner-a:1']));
-  const commitFault = new Error('commit unavailable');
-  store.commit = async () => {
-    throw commitFault;
+  const complete = store.completeCreation.bind(store);
+  let attempts = 0;
+  let factories = 0;
+  store.completeCreation = async (request, signal) => {
+    attempts++;
+    if (attempts === 1) throw new Error('commit unavailable');
+    return await complete(request, signal);
   };
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -3690,28 +3806,26 @@ test('User Spot Ready commit Store rejection is exposed as RequestFailed with th
       isLocal: true
     })
   });
-  await assert.rejects(
-    () =>
-      coordinator.getOrCreate(
-        {
-          meshName: 'mesh',
-          spotId: 'commit-failed-room',
-          stableType: 'room',
-          requestPayload: Buffer.from('create'),
-          timeoutMs: 100
-        },
-        async () => ({
-          spotId: 'commit-failed-room',
-          state: ZLinkSpotCreateState.Created
-        })
-      ),
-    (error: unknown) =>
-      error instanceof ZLinkFrameworkException &&
-      error.kind === ZLinkFrameworkErrorKind.InternalFailure &&
-      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.RequestFailed &&
-      error.cause === commitFault
+  const created = await coordinator.getOrCreate(
+    {
+      meshName: 'mesh',
+      spotId: 'commit-failed-room',
+      stableType: 'room',
+      requestPayload: Buffer.from('create'),
+      timeoutMs: 1_000
+    },
+    async () => {
+      factories++;
+      return {
+        spotId: 'commit-failed-room',
+        state: ZLinkSpotCreateState.Created
+      };
+    }
   );
-  assert.equal((await store.readAuthority(authorityKey('commit-failed-room'))).kind, 'missing');
+  assert.equal(created.result.state, ZLinkSpotCreateState.Created);
+  assert.equal(attempts, 2);
+  assert.equal(factories, 1);
+  assert.equal((await store.readAuthority(authorityKey('commit-failed-room'))).kind, 'snapshot');
 });
 
 test('User Spot get-or-create returns an existing Ready remote incarnation without local factory work', async () => {
@@ -3757,6 +3871,7 @@ test('User Spot close fences the exact generation and deletes authority only aft
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -3886,6 +4001,7 @@ test('exact User Spot manager call is single-use and returns the committed SpotR
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -4015,6 +4131,7 @@ test('User Spot create reports its first generated SpotId collision without anot
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -4068,6 +4185,7 @@ test('User Spot create rejects its first remote SpotId collision while getOrCrea
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: localTargetHost('node-a', 1n, owner('owner-a', 1n)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -4621,25 +4739,41 @@ async function createThroughLiveDescriptor(
 ) {
   const tracker = new ZLinkOwnerLeaseTracker({ store: ownerLeaseStore });
   const liveRows = new ZLinkLiveRowFilter();
+  let selected:
+    | { meshName: string; nodeRid: string; nodeGeneration: bigint; owner: ZLinkLocationOwnerToken }
+    | undefined;
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    targetHost: () =>
+      selected === undefined
+        ? undefined
+        : {
+            meshName: selected.meshName,
+            nodeRid: selected.nodeRid,
+            nodeGeneration: selected.nodeGeneration,
+            owner: () => selected!.owner,
+            state: () => 1,
+            canHostSpot: () => true
+          },
     target: async () => {
       const descriptors = await liveRows.filter(
         (await store.listMeshNodes('mesh')).items,
         (descriptor, signal) => tracker.isOwnerTokenLive(descriptor, signal)
       );
       const descriptor = descriptors[0];
-      return descriptor === undefined
-        ? undefined
-        : {
-            meshName: descriptor.meshName,
-            nodeRid: descriptor.rid,
-            nodeGeneration: descriptor.lifecycleGeneration,
-            descriptorRevision: descriptor.descriptorRevision,
-            owner: owner(descriptor.ownerId, descriptor.leaseGeneration),
-            isLocal: true
-          };
+      if (descriptor === undefined) return undefined;
+      selected = {
+        meshName: descriptor.meshName,
+        nodeRid: descriptor.rid,
+        nodeGeneration: descriptor.lifecycleGeneration,
+        owner: owner(descriptor.ownerId, descriptor.leaseGeneration)
+      };
+      return {
+        ...selected,
+        descriptorRevision: descriptor.descriptorRevision,
+        isLocal: true
+      };
     }
   });
   return await coordinator.getOrCreate(
@@ -4656,6 +4790,21 @@ async function createThroughLiveDescriptor(
       target: selected
     })
   );
+}
+
+function localTargetHost(
+  nodeRid: string,
+  nodeGeneration: bigint,
+  ownerToken: ZLinkLocationOwnerToken
+) {
+  return () => ({
+    meshName: 'mesh',
+    nodeRid,
+    nodeGeneration,
+    owner: () => ownerToken,
+    state: () => 1,
+    canHostSpot: () => true
+  });
 }
 
 function target(rid: string, ownerId: string): ZLinkObjectCreationTarget {

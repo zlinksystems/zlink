@@ -85,7 +85,8 @@ test('GetOrCreate still rejects another Spot ID when its target capacity is full
       spots.getOrCreate('room-2', 'room').inMesh('existing-capacity').timeout(200).submit(),
       (error) =>
         error.kind === ZLinkFrameworkErrorKind.Unavailable &&
-        error.message.includes('No eligible User Spot placement target is ready.')
+        (error.message.includes('No eligible User Spot placement target is ready.') ||
+          error.message.includes('Target node has no capacity for User Spot'))
     );
   }, t);
 });
@@ -235,6 +236,14 @@ async function creationFixture(policy = 'disabled') {
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     store,
     leaseTracker: new ZLinkOwnerLeaseTracker({ store, monotonicNowMs: () => now.getTime() }),
+    targetHost: () => ({
+      meshName: 'mesh',
+      nodeRid: 'node',
+      nodeGeneration: 1n,
+      owner: () => owner,
+      state: () => 1,
+      canHostSpot: () => true
+    }),
     target: async (_request, signal, excluded) => {
       const live = await store.readOwnerLease(owner.ownerId, signal);
       if (

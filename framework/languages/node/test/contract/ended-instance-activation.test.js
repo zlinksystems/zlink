@@ -377,21 +377,41 @@ for (const provider of [false, true]) {
         sourceNodeRid,
         sourceNodeGeneration: 1n
       });
-      const server = new ZLinkActorPlacementCoordinator({ store: f.store });
+      let currentTarget;
+      const server = new ZLinkActorPlacementCoordinator({
+        store: f.store,
+        targetHost: () =>
+          currentTarget === undefined
+            ? undefined
+            : {
+                meshName: 'mesh',
+                nodeRid: currentTarget.nodeRid,
+                nodeGeneration: currentTarget.nodeGeneration,
+                entrySpotId: currentTarget.entrySpotId,
+                owner: () => currentTarget.owner,
+                state: () => 1,
+                canHostActor: () => true
+              }
+      });
       const calls = [];
-      const remoteCreate = (_mesh, rid, request) => server.handleRemoteCreate(
-        { ...request, correlation: 1n },
-        async (_payload, authority) => {
-          calls.push(rid);
-          return {
-            result: 'created',
-            actor: { actorId: 'player-1', nodeRid: rid, objectGeneration: authority.objectGeneration },
-            entrySpotId: rid + '-entry',
-            entrySpotGeneration: 1n
-          };
-        },
-        new AbortController().signal
-      );
+      const remoteCreate = (meshName, rid, request, payload) => {
+        currentTarget = target(rid, request.sourceNodeRid);
+        return server.handleRemoteCreate(
+          { ...request, correlation: 1n },
+          payload.payload,
+          async (_payload, authority) => {
+            calls.push(rid);
+            return {
+              result: 'created',
+              actor: { actorId: 'player-1', nodeRid: rid, objectGeneration: authority.objectGeneration },
+              entrySpotId: rid + '-entry',
+              entrySpotGeneration: 1n
+            };
+          },
+          new AbortController().signal,
+          meshName
+        );
+      };
       const leaseTracker = {
         async isOwnerTokenLive(owner) {
           const lease = await f.store.readOwnerLease(owner.ownerId);

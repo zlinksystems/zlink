@@ -805,6 +805,10 @@ test('Actor Message Follow reaches the owner cache invalidator only from the adm
 });
 
 test('remote User Spot create and close records preserve every generation fence exactly', async () => {
+  const payloadDescriptor = {
+    packetName: 'ZLinkFrameworkCreationRequest',
+    contentType: 'application/octet-stream'
+  };
   const create = encodeUserSpotCreateHeader({
     correlation: 71n,
     operation: { high: 5n, low: 9n },
@@ -812,17 +816,9 @@ test('remote User Spot create and close records preserve every generation fence 
     sourceNodeGeneration: 11n,
     spotId: 'spot-1',
     stableType: 'Room',
-    reservation: {
-      reservationId: 'reservation-1',
-      expectedStoreVersion: 'version-1',
-      objectGeneration: 13n,
-      authorityOwnerGeneration: 17n,
-      targetNodeRid: 'target',
-      targetNodeGeneration: 19n,
-      targetOwnerId: 'owner-1',
-      targetOwnerLeaseGeneration: 23n,
-      pendingCapacityDelta: 1
-    },
+    targetNodeRid: 'target',
+    targetNodeGeneration: 19n,
+    payloadDescriptor,
     deadlineUnixMs: 29n
   });
   assert.deepEqual(decodeStatefulHeader(create), {
@@ -833,17 +829,9 @@ test('remote User Spot create and close records preserve every generation fence 
     sourceNodeGeneration: 11n,
     spotId: 'spot-1',
     stableType: 'Room',
-    reservation: {
-      reservationId: 'reservation-1',
-      expectedStoreVersion: 'version-1',
-      objectGeneration: 13n,
-      authorityOwnerGeneration: 17n,
-      targetNodeRid: 'target',
-      targetNodeGeneration: 19n,
-      targetOwnerId: 'owner-1',
-      targetOwnerLeaseGeneration: 23n,
-      pendingCapacityDelta: 1
-    },
+    targetNodeRid: 'target',
+    targetNodeGeneration: 19n,
+    payloadDescriptor,
     deadlineUnixMs: 29n
   });
 
@@ -914,7 +902,7 @@ test('remote User Spot command 20 success tails use operation discriminators 13 
   );
 });
 
-test('remote Actor command 49 preserves reservation fences and replays one terminal', async () => {
+test('remote Actor command 49 preserves target fences and replays one terminal', async () => {
   let ingress!: (record: {
     readonly command: number;
 
@@ -967,38 +955,34 @@ test('remote Actor command 49 preserves reservation fences and replays one termi
           actor: {
             nodeRid: 'target',
             actorId: record.actorId,
-            generation: record.reservation.objectGeneration
+            generation: 17n
           }
         }
       };
     }
   });
+  const payloadDescriptor = {
+    packetName: 'ZLinkFrameworkCreationRequest',
+    contentType: 'application/octet-stream'
+  };
   const request = {
     operation: { high: 11n, low: 13n },
     sourceNodeRid: 'source',
     sourceNodeGeneration: 5n,
     actorId: 'actor-command-49',
     stableType: 'Player',
-    reservation: {
-      reservationId: 'actor-reservation',
-      expectedStoreVersion: 'actor-version',
-      objectGeneration: 17n,
-      authorityOwnerGeneration: 19n,
-      targetNodeRid: 'target',
-      targetNodeGeneration: 7n,
-      targetOwnerId: 'owner',
-      targetOwnerLeaseGeneration: 23n,
-      pendingCapacityDelta: 1
-    },
+    targetNodeRid: 'target',
+    targetNodeGeneration: 7n,
+    payloadDescriptor,
     deadlineUnixMs: BigInt(Date.now() + 5_000)
   };
   for (const [index, correlation] of [29n, 31n].entries()) {
     const header = encodeActorCreateHeader({ ...request, correlation });
     const decoded = decodeStatefulHeader(header);
     assert.equal(decoded.kind, 'actorCreate');
-    assert.deepEqual(
-      decoded.kind === 'actorCreate' ? decoded.reservation : undefined,
-      request.reservation
+    assert.equal(
+      decoded.kind === 'actorCreate' ? decoded.targetNodeGeneration : undefined,
+      request.targetNodeGeneration
     );
     assert.equal(
       await ingress({
@@ -1006,27 +990,12 @@ test('remote Actor command 49 preserves reservation fences and replays one termi
 
         sourceRoutingId: 'source',
         requestSequence: BigInt(index + 1),
-        parts: [header]
+        parts: [header, Buffer.from('req')]
       }),
       'infrastructure'
     );
     await new Promise((resolve) => setImmediate(resolve));
   }
-  const invalidReservation = encodeActorCreateHeader({
-    ...request,
-    correlation: 37n,
-    reservation: { ...request.reservation, pendingCapacityDelta: 9 }
-  });
-  assert.equal(
-    await ingress({
-      command: M6bServiceWireCommand.actorCreate,
-
-      sourceRoutingId: 'source',
-      requestSequence: 3n,
-      parts: [invalidReservation]
-    }),
-    'protocolError'
-  );
   assert.equal(executions, 1);
   assert.equal(replies.length, 2);
   for (const [index, correlation] of [29n, 31n].entries()) {
@@ -1088,7 +1057,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
           kind: 'userSpotCreate',
           createResult: 'created',
           spotId: record.spotId,
-          objectGeneration: record.reservation.objectGeneration
+          objectGeneration: 17n
         }
       };
     },
@@ -1102,16 +1071,11 @@ test('remote User Spot target executes once and rewrites correlation on terminal
     sourceNodeGeneration: 5n,
     spotId: 'spot-replay',
     stableType: 'Room',
-    reservation: {
-      reservationId: 'reservation',
-      expectedStoreVersion: 'version',
-      objectGeneration: 17n,
-      authorityOwnerGeneration: 19n,
-      targetNodeRid: 'target',
-      targetNodeGeneration: 7n,
-      targetOwnerId: 'owner',
-      targetOwnerLeaseGeneration: 23n,
-      pendingCapacityDelta: 1
+    targetNodeRid: 'target',
+    targetNodeGeneration: 7n,
+    payloadDescriptor: {
+      packetName: 'ZLinkFrameworkCreationRequest',
+      contentType: 'application/octet-stream'
     },
     deadlineUnixMs: BigInt(Date.now() + 250)
   };
@@ -1123,7 +1087,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
 
         sourceRoutingId: 'source',
         requestSequence: BigInt(index + 1),
-        parts: [header]
+        parts: [header, Buffer.from('req')]
       }),
       'infrastructure'
     );
@@ -1150,7 +1114,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
 
       sourceRoutingId: 'source',
       requestSequence: 3n,
-      parts: [expiredReplay]
+      parts: [expiredReplay, Buffer.from('req')]
     }),
     'infrastructure'
   );
@@ -1172,7 +1136,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
 
       sourceRoutingId: 'source',
       requestSequence: 4n,
-      parts: [expiredNew]
+      parts: [expiredNew, Buffer.from('req')]
     }),
     'infrastructure'
   );
@@ -1185,10 +1149,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
     ...request,
     correlation: 36n,
     operation: { high: 11n, low: 40n },
-    reservation: {
-      ...request.reservation,
-      targetNodeGeneration: 8n
-    },
+    targetNodeGeneration: 8n,
     deadlineUnixMs: BigInt(Date.now() + 10_000)
   });
   assert.equal(
@@ -1197,14 +1158,14 @@ test('remote User Spot target executes once and rewrites correlation on terminal
 
       sourceRoutingId: 'source',
       requestSequence: 5n,
-      parts: [wrongTargetLifecycle]
+      parts: [wrongTargetLifecycle, Buffer.from('req')]
     }),
     'infrastructure'
   );
   assert.equal(executions, 1);
   assert.equal(
     decodeStatefulReply(replies[4]![0]!, 36n, 'userSpotCreate').failureCode,
-    code.spotMoving
+    code.routeNotConnected
   );
   const terminalTable = (
     runtime as unknown as {
@@ -1239,7 +1200,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
 
       sourceRoutingId: 'source',
       requestSequence: 6n,
-      parts: [overflow]
+      parts: [overflow, Buffer.from('req')]
     }),
     'infrastructure'
   );
@@ -1258,7 +1219,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
 
           sourceRoutingId: 'source',
           requestSequence: 7n,
-          parts: [encodeUserSpotCreateHeader({ ...request, correlation: 42n })]
+          parts: [encodeUserSpotCreateHeader({ ...request, correlation: 42n }), Buffer.from('req')]
         }),
         'infrastructure'
       );
@@ -1288,7 +1249,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
 
         sourceRoutingId: 'source',
         requestSequence: 7n,
-        parts: [retiredReplay]
+        parts: [retiredReplay, Buffer.from('req')]
       }),
       'infrastructure'
     );

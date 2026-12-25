@@ -48,8 +48,8 @@ export interface ZLinkCreationRequestContent {
   readonly requestEncodedSize: bigint;
 }
 
-/** An Instance Spot reservation has no request content: its first message stays in memory. */
-export interface ZLinkPendingObjectCreation extends Partial<ZLinkCreationRequestContent> {
+/** An authority reservation carries only its reservation identifier (§3.4). */
+export interface ZLinkPendingObjectCreation {
   readonly reservationId: string;
 }
 
@@ -194,6 +194,8 @@ export interface ZLinkObjectReserveRequest {
   readonly capacity: ZLinkCapacityVector;
   /** The caller's own identity for a reservation whose reply it may lose. */
   readonly reservationId?: string;
+  /** Operation identity checked for terminal absence in the Reserve batch (§7). */
+  readonly operation?: ZLinkCreationOperationIdentity;
   /** Called just before a reservation write; a failure before it leaves no reservation. */
   readonly onReserving?: () => void;
 }
@@ -208,6 +210,7 @@ export type ZLinkObjectReserveResult =
   | { readonly kind: 'typeMismatch'; readonly current: ZLinkAuthoritySnapshot }
   | { readonly kind: 'placementCapacityExhausted' }
   | { readonly kind: 'conflict'; readonly current: ZLinkAuthorityReadResult }
+  | { readonly kind: 'alreadyCompleted'; readonly terminalEnvelope: Uint8Array }
   | { readonly kind: 'generationExhausted' };
 
 export interface ZLinkObjectCommitRequest {

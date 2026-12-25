@@ -16,7 +16,7 @@ const {
 function descriptor(kind, state = 0) {
   return {
     meshName: 'play',
-    rid: 'node-a',
+    rid: 'remote-a',
     lifecycleGeneration: 1n,
     descriptorRevision: 1n,
     state,
@@ -63,8 +63,20 @@ async function fixture(t, kind, initial, timeoutMs = 1000) {
   meshRuntime.meshNode = () => ({
     registerUserSpotOperationHandler() {},
     registerActorOperationHandler() {},
-    isPeerRouteReady: () => routeReady,
-    status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n })
+    isPeerRouteReady: (rid) => routeReady || String(rid) === 'remote-a',
+    async requestActorCreate(_rid, request) {
+      reservations.push(request);
+      return framework.internalFrameworkWireReply(
+        framework.ZLinkFrameworkInternalErrorKind.ActorTypeMismatch
+      );
+    },
+    async requestUserSpotCreate(_rid, request) {
+      reservations.push(request);
+      return framework.internalFrameworkWireReply(
+        framework.ZLinkFrameworkInternalErrorKind.SpotTypeMismatch
+      );
+    },
+    status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n, state: 2 })
   });
   const store = ZLinkLocationStoreRepository.prototype;
   t.mock.method(store, 'listMeshNodes', async () => {
@@ -164,7 +176,7 @@ for (let iteration = 1; iteration <= repeatCount(40); iteration++) {
         const { error } = await result;
         assert.ok(error);
         if (change === 'serving') {
-          assert.match(error.message, /another stable type/);
+          assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.TypeMismatch);
           assert.equal(f.reservations.length, 1);
         } else {
           assert.equal(
@@ -188,7 +200,7 @@ for (let iteration = 1; iteration <= repeatCount(40); iteration++) {
         const reads = f.lists();
         await assert.rejects(f.create(), (error) =>
           input === 'serving'
-            ? /another stable type/.test(error.message)
+            ? error.kind === framework.ZLinkFrameworkErrorKind.TypeMismatch
             : error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
         );
         assert.equal(f.reservations.length, input === 'serving' ? 1 : 0);
@@ -229,7 +241,7 @@ for (let iteration = 1; iteration <= repeatCount(40); iteration++) {
       );
       await refresh;
       for (const { error } of await Promise.all(operations))
-        assert.match(error.message, /another stable type/);
+        assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.TypeMismatch);
       assert.equal(f.reservations.length, 13);
       assert.equal(f.lists(), reads);
     });
@@ -259,7 +271,7 @@ for (let iteration = 1; iteration <= repeatCount(40); iteration++) {
         await f.refresh(removed ? [] : [row]);
         const { error } = await result;
         if (removed) assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
-        else assert.match(error.message, /another stable type/);
+        else assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.TypeMismatch);
         assert.equal(f.reservations.length, removed ? 0 : 1);
       });
     }
