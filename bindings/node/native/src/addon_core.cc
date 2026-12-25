@@ -3,6 +3,11 @@
 #include "addon_core_api.h"
 
 #include <uv.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 #include "addon_core_options.h"
 #include "addon_monitor_status_values.h"
 #include "addon_message_values.h"
@@ -10,6 +15,7 @@
 #include <errno.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -27,39 +33,205 @@ namespace
 // The test hook observes completions consumed by the calling Node thread.
 static thread_local uint64_t completion_close_count = 0;
 
+// Core handles a Node environment created and has not destroyed yet, listed in
+// teardown order: a poller holds registrations of sockets and timers, and a
+// monitor observes a socket.
+enum owned_kind_t
+{
+    owned_poller,
+    owned_poll_events,
+    owned_timer,
+    owned_stopwatch,
+    owned_atomic_counter,
+    owned_monitor,
+    owned_socket,
+    owned_kind_count
+};
+
 // The addon has one instance per Node environment. Only environments that
 // request the shared context hold a reference to the process-wide Core handle.
-struct shared_context_env_t
+struct env_state_t
 {
-    bool attached = false;
-    std::unordered_set<void *> sockets;
+    bool main_thread = false;
+    bool shared_context_attached = false;
+    std::unordered_set<void *> owned[owned_kind_count];
+    std::unordered_set<void *> contexts;
+    // Readable watches whose uv handles are not all closed yet. The
+    // environment must outlive their close callbacks.
+    size_t open_watches = 0;
+    napi_async_cleanup_hook_handle cleanup = NULL;
 };
 
 static std::mutex g_shared_context_mutex;
 static void *g_shared_context = NULL;
 static size_t g_shared_context_refs = 0;
 
-void release_shared_context_env (napi_env, void *data, void *)
+env_state_t *get_env_state (napi_env env)
 {
-    shared_context_env_t *instance = static_cast<shared_context_env_t *> (data);
-    if (instance->attached) {
-        for (void *socket : instance->sockets)
-            zlink_close (socket);
-        void *retiring_context = NULL;
-        {
-            std::lock_guard<std::mutex> lock (g_shared_context_mutex);
-            if (--g_shared_context_refs == 0) {
-                retiring_context = g_shared_context;
-                g_shared_context = NULL;
-            }
-        }
-        if (retiring_context) {
-            zlink_ctx_shutdown (retiring_context);
-            zlink_ctx_term (retiring_context);
+    void *state = NULL;
+    napi_get_instance_data (env, &state);
+    return static_cast<env_state_t *> (state);
+}
+
+napi_value create_owned_handle (napi_env env, owned_kind_t kind, void *handle)
+{
+    get_env_state (env)->owned[kind].insert (handle);
+    napi_value out;
+    napi_create_external (env, handle, NULL, NULL, &out);
+    return out;
+}
+
+void forget_owned_handle (napi_env env, owned_kind_t kind, void *handle)
+{
+    get_env_state (env)->owned[kind].erase (handle);
+}
+
+void destroy_owned_handle (owned_kind_t kind, void *handle)
+{
+    switch (kind) {
+        case owned_poller:
+            zlink_poller_destroy (&handle);
+            break;
+        case owned_poll_events:
+            delete[] static_cast<zlink_poller_event_t *> (handle);
+            break;
+        case owned_timer:
+            zlink_timer_destroy (&handle);
+            break;
+        case owned_stopwatch:
+            zlink_stopwatch_stop (handle);
+            break;
+        case owned_atomic_counter:
+            zlink_atomic_counter_destroy (&handle);
+            break;
+        case owned_monitor:
+            zlink_monitor_close (&handle);
+            break;
+        case owned_socket:
+            zlink_close (handle);
+            break;
+        case owned_kind_count:
+            break;
+    }
+}
+
+void terminate_context (void *context)
+{
+    zlink_ctx_shutdown (context);
+    zlink_ctx_term (context);
+}
+
+// Context terminations that a Worker left to their own threads. Never freed:
+// such a thread can outlive every static object.
+struct background_terminations_t
+{
+    std::mutex sync;
+    std::condition_variable idle;
+    size_t running = 0;
+};
+
+background_terminations_t &background_terminations ()
+{
+    static background_terminations_t *const terminations =
+      new background_terminations_t ();
+    return *terminations;
+}
+
+#ifndef _WIN32
+// The end of a termination uses static objects of Core, which exit() destroys
+// after this handler. A termination still waiting for an unread peer does not
+// reach that point and must not keep the process, so the wait is bounded.
+void wait_for_background_terminations ()
+{
+    background_terminations_t &terminations = background_terminations ();
+    std::unique_lock<std::mutex> lock (terminations.sync);
+    terminations.idle.wait_for (lock, std::chrono::seconds (1), [&terminations] {
+        return terminations.running == 0;
+    });
+}
+#endif
+
+void terminate_context_in_background (void *context)
+{
+    background_terminations_t &terminations = background_terminations ();
+    {
+        std::lock_guard<std::mutex> lock (terminations.sync);
+        ++terminations.running;
+    }
+#ifndef _WIN32
+    // Windows ends the other threads before it destroys static objects.
+    static std::once_flag once;
+    std::call_once (once, [] { atexit (wait_for_background_terminations); });
+#endif
+    std::thread ([context, &terminations] {
+        terminate_context (context);
+        std::lock_guard<std::mutex> lock (terminations.sync);
+        --terminations.running;
+        terminations.idle.notify_all ();
+    }).detach ();
+}
+
+// Runs after JavaScript has ended and after every readable watch has closed.
+void release_env_state (napi_env, void *data, void *)
+{
+    std::unique_ptr<env_state_t> state (static_cast<env_state_t *> (data));
+    // The process end reclaims what the main thread left open, as it does for
+    // process.exit(). Only the shared context is released there.
+    if (state->main_thread && !state->shared_context_attached)
+        return;
+    for (int kind = 0; kind < owned_kind_count; ++kind) {
+        for (void *handle : state->owned[kind])
+            destroy_owned_handle (static_cast<owned_kind_t> (kind), handle);
+    }
+    if (state->main_thread)
+        state->contexts.clear ();
+    if (state->shared_context_attached) {
+        std::lock_guard<std::mutex> lock (g_shared_context_mutex);
+        if (--g_shared_context_refs == 0) {
+            state->contexts.insert (g_shared_context);
+            g_shared_context = NULL;
         }
     }
-    delete instance;
+    for (void *context : state->contexts) {
+        // Termination waits for each socket's linger, which has no limit by
+        // default. An unread peer must not keep a Worker from ending.
+        if (state->main_thread)
+            terminate_context (context);
+        else
+            terminate_context_in_background (context);
+    }
 }
+
+void finish_env_cleanup_when_closed (env_state_t *state)
+{
+    if (!state->cleanup || state->open_watches != 0)
+        return;
+    napi_async_cleanup_hook_handle cleanup = state->cleanup;
+    state->cleanup = NULL;
+    napi_remove_async_cleanup_hook (cleanup);
+}
+
+// A Worker drops its library reference when it ends, but Core threads that
+// serve the whole process or finish a context's linger still run its code.
+void keep_addon_loaded ()
+{
+    static std::once_flag once;
+    std::call_once (once, [] {
+#ifdef _WIN32
+        HMODULE module = NULL;
+        GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_PIN
+                              | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR> (&g_shared_context),
+                            &module);
+#else
+        Dl_info info;
+        if (dladdr (&g_shared_context, &info) != 0)
+            dlopen (info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
+#endif
+    });
+}
+
+void close_readable_watches (napi_async_cleanup_hook_handle handle, void *data);
 
 // Inline slots cover common records. Each receive owns its staging because
 // the JavaScript buffer allocator can reenter a receive before copying finishes.
@@ -1493,22 +1665,36 @@ napi_value ctx_new (napi_env env, napi_callback_info info)
     void *ctx = zlink_ctx_new ();
     if (!ctx)
         return throw_last_error (env, "ctx_new failed");
+    get_env_state (env)->contexts.insert (ctx);
     napi_value ext;
     napi_create_external (env, ctx, NULL, NULL, &ext);
     return ext;
 }
 
-bool init_shared_context_env (napi_env env)
+bool init_env_state (napi_env env)
 {
-    shared_context_env_t *instance = new (std::nothrow) shared_context_env_t ();
-    if (!instance) {
-        napi_throw_error (env, NULL, "shared context instance allocation failed");
+    keep_addon_loaded ();
+    uv_loop_t *loop = NULL;
+    if (napi_get_uv_event_loop (env, &loop) != napi_ok) {
+        napi_throw_error (env, NULL, "Node event loop is unavailable");
         return false;
     }
-    if (napi_set_instance_data (env, instance, release_shared_context_env, NULL)
+    env_state_t *state = new (std::nothrow) env_state_t ();
+    if (!state) {
+        napi_throw_error (env, NULL, "environment state allocation failed");
+        return false;
+    }
+    state->main_thread = loop == uv_default_loop ();
+    if (napi_set_instance_data (env, state, release_env_state, NULL) != napi_ok) {
+        delete state;
+        napi_throw_error (env, NULL, "environment state registration failed");
+        return false;
+    }
+    // The hook holds the environment until the watches' uv close callbacks,
+    // which release Node-API resources, have run.
+    if (napi_add_async_cleanup_hook (env, close_readable_watches, state, NULL)
         != napi_ok) {
-        delete instance;
-        napi_throw_error (env, NULL, "shared context instance registration failed");
+        napi_throw_error (env, NULL, "environment cleanup registration failed");
         return false;
     }
     return true;
@@ -1516,20 +1702,15 @@ bool init_shared_context_env (napi_env env)
 
 napi_value ctx_shared (napi_env env, napi_callback_info)
 {
-    shared_context_env_t *instance = NULL;
-    if (napi_get_instance_data (env, reinterpret_cast<void **> (&instance)) != napi_ok
-        || !instance) {
-        napi_throw_error (env, NULL, "shared context instance unavailable");
-        return NULL;
-    }
+    env_state_t *state = get_env_state (env);
     std::lock_guard<std::mutex> lock (g_shared_context_mutex);
     if (!g_shared_context) {
         g_shared_context = zlink_ctx_new ();
         if (!g_shared_context)
             return throw_last_error (env, "shared context creation failed");
     }
-    if (!instance->attached) {
-        instance->attached = true;
+    if (!state->shared_context_attached) {
+        state->shared_context_attached = true;
         ++g_shared_context_refs;
     }
     napi_value ext;
@@ -1563,6 +1744,7 @@ napi_value ctx_term (napi_env env, napi_callback_info info)
     const int rc = zlink_ctx_term (ctx);
     if (rc != 0)
         return throw_result_error (env, "ctx_term failed", rc);
+    get_env_state (env)->contexts.erase (ctx);
     napi_value ok;
     napi_get_undefined (env, &ok);
     return ok;
@@ -1791,16 +1973,7 @@ napi_value socket_new (napi_env env, napi_callback_info info)
     void *sock = zlink_socket (ctx, translate_socket_type (type));
     if (!sock)
         return throw_last_error (env, "socket failed");
-    shared_context_env_t *instance = NULL;
-    napi_get_instance_data (env, reinterpret_cast<void **> (&instance));
-    {
-        std::lock_guard<std::mutex> lock (g_shared_context_mutex);
-        if (instance && instance->attached && ctx == g_shared_context)
-            instance->sockets.insert (sock);
-    }
-    napi_value ext;
-    napi_create_external (env, sock, NULL, NULL, &ext);
-    return ext;
+    return create_owned_handle (env, owned_socket, sock);
 }
 
 napi_value socket_close (napi_env env, napi_callback_info info)
@@ -1811,14 +1984,11 @@ napi_value socket_close (napi_env env, napi_callback_info info)
     void *sock = NULL;
     napi_get_value_external (env, argv[0], &sock);
     int rc = zlink_close (sock);
+    // SHUTDOWN means Core already accepted a close of this handle.
+    if (rc == ZLINK_CLOSE_OK || rc == ZLINK_CLOSE_SHUTDOWN)
+        forget_owned_handle (env, owned_socket, sock);
     if (rc != 0)
         return throw_result_error (env, "close failed", rc);
-    shared_context_env_t *instance = NULL;
-    napi_get_instance_data (env, reinterpret_cast<void **> (&instance));
-    if (instance && instance->attached) {
-        std::lock_guard<std::mutex> lock (g_shared_context_mutex);
-        instance->sockets.erase (sock);
-    }
     napi_value ok;
     napi_get_undefined (env, &ok);
     return ok;
@@ -2319,6 +2489,7 @@ struct socket_readable_watch_t
     uv_poll_t poll;
     uv_idle_t dispatch;
     napi_env env;
+    env_state_t *state;
     void *socket;
     napi_ref callback;
     napi_async_context async_context;
@@ -2354,7 +2525,10 @@ static void socket_readable_watch_closed (uv_handle_t *handle)
         napi_delete_reference (watch->env, watch->callback);
         watch->callback = NULL;
     }
+    env_state_t *const state = watch->state;
     delete_socket_readable_watch_if_finalized (watch);
+    --state->open_watches;
+    finish_env_cleanup_when_closed (state);
 }
 
 static void close_socket_readable_watch (socket_readable_watch_t *watch)
@@ -2454,6 +2628,15 @@ static void socket_readable_watch_ready (uv_poll_t *poll, int status, int)
     schedule_socket_readable_watch (watch);
 }
 
+void close_readable_watches (napi_async_cleanup_hook_handle handle, void *data)
+{
+    env_state_t *const state = static_cast<env_state_t *> (data);
+    state->cleanup = handle;
+    while (!readable_watches.empty ())
+        close_socket_readable_watch (readable_watches.begin ()->second);
+    finish_env_cleanup_when_closed (state);
+}
+
 } // namespace
 
 void socket_readable_watch_progress (napi_env env, napi_callback_info info)
@@ -2514,6 +2697,7 @@ napi_value socket_readable_watch_start (napi_env env, napi_callback_info info)
     }
     memset (&watch->poll, 0, sizeof (watch->poll));
     watch->env = env;
+    watch->state = get_env_state (env);
     watch->socket = socket;
     watch->callback = NULL;
     watch->async_context = NULL;
@@ -2530,6 +2714,7 @@ napi_value socket_readable_watch_start (napi_env env, napi_callback_info info)
     }
     watch->poll.data = watch;
     watch->open_handles = 1;
+    ++watch->state->open_watches;
     const int dispatch_result = uv_idle_init (loop, &watch->dispatch);
     if (dispatch_result != 0) {
         watch->closing = true;
@@ -3616,9 +3801,7 @@ napi_value monitor_open (napi_env env, napi_callback_info info)
     void *mon = zlink_socket_monitor_open (sock, &options);
     if (!mon)
         return throw_last_error (env, "monitor_open failed");
-    napi_value ext;
-    napi_create_external (env, mon, NULL, NULL, &ext);
-    return ext;
+    return create_owned_handle (env, owned_monitor, mon);
 }
 
 napi_value monitor_recv (napi_env env, napi_callback_info info)
@@ -3691,6 +3874,7 @@ napi_value monitor_close (napi_env env, napi_callback_info info)
     int rc = zlink_monitor_close (&tmp);
     if (rc != 0)
         return throw_result_error (env, "monitor_close failed", rc);
+    forget_owned_handle (env, owned_monitor, monitor);
     napi_value ok;
     napi_get_undefined (env, &ok);
     return ok;
@@ -3791,9 +3975,7 @@ napi_value poller_new (napi_env env, napi_callback_info info)
     void *poller = zlink_poller_new ();
     if (!poller)
         return throw_last_error (env, "poller_new failed");
-    napi_value out;
-    napi_create_external (env, poller, NULL, NULL, &out);
-    return out;
+    return create_owned_handle (env, owned_poller, poller);
 }
 
 napi_value poller_destroy (napi_env env, napi_callback_info info)
@@ -3807,6 +3989,7 @@ napi_value poller_destroy (napi_env env, napi_callback_info info)
     int rc = zlink_poller_destroy (&tmp);
     if (rc != 0)
         return throw_result_error (env, "poller_destroy failed", rc);
+    forget_owned_handle (env, owned_poller, poller);
     napi_value ok;
     napi_get_undefined (env, &ok);
     return ok;
@@ -4003,9 +4186,7 @@ napi_value poll_events_new (napi_env env, napi_callback_info info)
         return NULL;
     }
     zlink_poller_event_t *events = new zlink_poller_event_t[static_cast<size_t> (capacity)]();
-    napi_value out;
-    napi_create_external (env, events, NULL, NULL, &out);
-    return out;
+    return create_owned_handle (env, owned_poll_events, events);
 }
 
 napi_value poll_events_destroy (napi_env env, napi_callback_info info)
@@ -4015,6 +4196,7 @@ napi_value poll_events_destroy (napi_env env, napi_callback_info info)
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
     void *ptr = NULL;
     napi_get_value_external (env, argv[0], &ptr);
+    forget_owned_handle (env, owned_poll_events, ptr);
     delete[] static_cast<zlink_poller_event_t *> (ptr);
     napi_value ok;
     napi_get_undefined (env, &ok);
@@ -4114,9 +4296,7 @@ napi_value timer_new (napi_env env, napi_callback_info info)
     void *timer = zlink_timer_new ();
     if (!timer)
         return throw_last_error (env, "timer_new failed");
-    napi_value out;
-    napi_create_external (env, timer, NULL, NULL, &out);
-    return out;
+    return create_owned_handle (env, owned_timer, timer);
 }
 
 napi_value timer_destroy (napi_env env, napi_callback_info info)
@@ -4130,6 +4310,7 @@ napi_value timer_destroy (napi_env env, napi_callback_info info)
     int rc = zlink_timer_destroy (&tmp);
     if (rc != 0)
         return throw_result_error (env, "timer_destroy failed", rc);
+    forget_owned_handle (env, owned_timer, timer);
     napi_value ok;
     napi_get_undefined (env, &ok);
     return ok;
@@ -4195,9 +4376,7 @@ napi_value stopwatch_start (napi_env env, napi_callback_info info)
     void *watch = zlink_stopwatch_start ();
     if (!watch)
         return throw_last_error (env, "stopwatch_start failed");
-    napi_value out;
-    napi_create_external (env, watch, NULL, NULL, &out);
-    return out;
+    return create_owned_handle (env, owned_stopwatch, watch);
 }
 
 napi_value stopwatch_intermediate (napi_env env, napi_callback_info info)
@@ -4218,6 +4397,7 @@ napi_value stopwatch_stop (napi_env env, napi_callback_info info)
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
     void *watch = NULL;
     napi_get_value_external (env, argv[0], &watch);
+    forget_owned_handle (env, owned_stopwatch, watch);
     unsigned long value = zlink_stopwatch_stop (watch);
     return create_stopwatch_value (env, value);
 }
@@ -4228,9 +4408,7 @@ napi_value atomic_counter_new (napi_env env, napi_callback_info info)
     void *counter = zlink_atomic_counter_new ();
     if (!counter)
         return throw_last_error (env, "atomic_counter_new failed");
-    napi_value out;
-    napi_create_external (env, counter, NULL, NULL, &out);
-    return out;
+    return create_owned_handle (env, owned_atomic_counter, counter);
 }
 
 napi_value atomic_counter_set (napi_env env, napi_callback_info info)
@@ -4291,6 +4469,7 @@ napi_value atomic_counter_destroy (napi_env env, napi_callback_info info)
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
     void *counter = NULL;
     napi_get_value_external (env, argv[0], &counter);
+    forget_owned_handle (env, owned_atomic_counter, counter);
     zlink_atomic_counter_destroy (&counter);
     napi_value ok;
     napi_get_undefined (env, &ok);
