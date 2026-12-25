@@ -14,7 +14,7 @@ param(
     [string]$OnlyTests = "",
     # In a build with tests, sources of up to this many KB compile together. 0 compiles each one alone.
     [ValidateRange(0, 4096)]
-    [int]$BatchKB = 0,
+    [int]$BatchKB = 256,
     [switch]$Install
 )
 
