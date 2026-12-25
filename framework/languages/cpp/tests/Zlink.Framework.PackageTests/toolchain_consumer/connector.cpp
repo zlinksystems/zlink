@@ -4,23 +4,26 @@
 #include <string>
 #include <tuple>
 
-struct ping_t
+struct toolchain_consumer_ping_t
 {
     static constexpr const char *packet_name = "a-name-too-long-for-the-small-string-buffer";
     std::string text;
 };
-template <> struct zlink::json::dto_traits<ping_t>
+template <> struct zlink::json::dto_traits<toolchain_consumer_ping_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("text", &ping_t::text)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("text", &toolchain_consumer_ping_t::text)};
 };
 
 int main ()
 {
     namespace connector = zlink::stream_connector;
     // Strings and vectors cross the library boundary in both directions.
-    const auto packet = connector::codecs::encode_packet (ping_t{std::string (200, 'x')});
+    const auto packet =
+      connector::codecs::encode_packet (toolchain_consumer_ping_t{std::string (200, 'x')});
     auto client = connector::connector_factory_t::create (connector::connector_options_t{});
-    const auto subscription = client.on<ping_t> ([] (const connector::message_t<ping_t> &) {});
+    const auto subscription = client.on<toolchain_consumer_ping_t> (
+      [] (const connector::message_t<toolchain_consumer_ping_t> &) {});
     (void) subscription;
-    return packet.name == ping_t::packet_name ? 0 : 1;
+    return packet.name == toolchain_consumer_ping_t::packet_name ? 0 : 1;
 }
