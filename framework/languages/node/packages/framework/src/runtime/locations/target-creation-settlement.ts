@@ -305,6 +305,9 @@ export async function reserveTargetCreation(
     const attemptRequest: ZLinkObjectReserveRequest = {
       ...reserveRequest,
       onReserving: () => {
+        const previousWrite = attemptState.write;
+        attemptState.write = undefined;
+        previousWrite?.answered();
         ctx.request.onReserving?.();
         attemptState.write = tracked.writeSubmitted();
         if (attemptState.write === undefined) {
@@ -348,7 +351,8 @@ export async function reserveTargetCreation(
             ctx.request.target,
             result.creating,
             reservationId,
-            creationDeadlineExceeded()
+            creationDeadlineExceeded(),
+            ctx.ownsLive
           );
         }
         if (!ctx.ownsLive()) {
@@ -362,7 +366,8 @@ export async function reserveTargetCreation(
             new ZLinkFrameworkException(
               ZLinkFrameworkErrorKind.Unavailable,
               'Target owner lease or lifecycle ended after reservation.'
-            )
+            ),
+            ctx.ownsLive
           );
         }
         if (!tracked.tryContinue()) {
@@ -376,7 +381,8 @@ export async function reserveTargetCreation(
             new ZLinkFrameworkException(
               ZLinkFrameworkErrorKind.Unavailable,
               'Reservation cleanup began before creation continued.'
-            )
+            ),
+            ctx.ownsLive
           );
         }
         return result;
@@ -448,7 +454,8 @@ export async function reserveTargetCreation(
           : new ZLinkFrameworkException(
               ZLinkFrameworkErrorKind.Unavailable,
               'Target owner lease or lifecycle changed after reservation.'
-            )
+            ),
+        ctx.ownsLive
       );
     }
 
@@ -619,8 +626,10 @@ async function abortAndFail(
   target: ZLinkObjectCreationTarget,
   authority: ZLinkAuthoritySnapshot,
   reservationId: string,
-  failure: unknown
+  failure: unknown,
+  ownsLive: () => boolean
 ): Promise<never> {
+  let confirmed = false;
   try {
     const aborted = await store.abort({
       key,
@@ -630,11 +639,15 @@ async function abortAndFail(
     });
     if (aborted.kind !== 'stale') {
       tracked.markCreationFinished();
+      confirmed = true;
     } else {
       tracked.finishUnconfirmedCleanup();
     }
   } catch {
     tracked.finishUnconfirmedCleanup();
+  }
+  if (!confirmed && !ownsLive()) {
+    throw new TargetOutcomeUnconfirmedError();
   }
   throw failure;
 }

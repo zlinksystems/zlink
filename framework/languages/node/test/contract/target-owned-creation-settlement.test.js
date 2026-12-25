@@ -1905,3 +1905,89 @@ test('terminalFound settlement reuses authority read from recoverSettlement with
   // Only the single read inside recoverSettlement's readAuthorityThenTerminal.
   assert.equal(authorityReadsAfterSubmit, 1);
 });
+
+test('reserveTargetCreation clears prior in-flight write when store retries onReserving internally', async () => {
+  const { repo, owner } = await createRepoFixture();
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  const reservationId = 'res-internal-retry';
+  const descriptor = (await repo.listLiveMeshNodes(MESH)).find((n) => n.rid === TARGET_RID);
+  const store = Object.assign(Object.create(repo), repo, {
+    async reserve(request) {
+      request.onReserving?.();
+      request.onReserving?.();
+      throw new Error('store response lost on second write');
+    },
+    async readAuthority() {
+      throw new Error('store read lost');
+    }
+  });
+  await assert.rejects(() =>
+    reserveTargetCreation({
+      store,
+      tracker,
+      request: {
+        key: { kind: 'actor', globalId: 'actor-retry-cleanup' },
+        intent: { stableType: 'Player', meshName: MESH },
+        target: {
+          descriptor,
+          lifecycleGeneration: TARGET_GEN,
+          owner
+        },
+        reservationId,
+        operation: {
+          sourceNodeRid: SOURCE_RID,
+          sourceNodeGeneration: SOURCE_GEN,
+          operationId: makeOp(203n)
+        }
+      },
+      deadlineUnixMs: BigInt(Date.now() + 5_000),
+      expired: () => false,
+      ownsLive: () => true
+    })
+  );
+  assert.equal(tracker.tryBeginCleanup(reservationId), true);
+});
+
+test('reserveTargetCreation throws TargetOutcomeUnconfirmedError when abort is unconfirmed after ownership loss', async () => {
+  const { repo, owner } = await createRepoFixture();
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  const descriptor = (await repo.listLiveMeshNodes(MESH)).find((n) => n.rid === TARGET_RID);
+  let live = true;
+  const origReserve = repo.reserve.bind(repo);
+  const store = Object.assign(Object.create(repo), repo, {
+    async reserve(request, signal, deadlineUnixMs) {
+      const res = await origReserve(request, signal, deadlineUnixMs);
+      live = false;
+      return res;
+    },
+    async abort() {
+      throw new Error('abort transport failed');
+    }
+  });
+  await assert.rejects(
+    () =>
+      reserveTargetCreation({
+        store,
+        tracker,
+        request: {
+          key: { kind: 'actor', globalId: 'actor-abort-unconfirmed' },
+          intent: { stableType: 'Player', meshName: MESH },
+          target: {
+            descriptor,
+            lifecycleGeneration: TARGET_GEN,
+            owner
+          },
+          reservationId: 'res-abort-unconfirmed',
+          operation: {
+            sourceNodeRid: SOURCE_RID,
+            sourceNodeGeneration: SOURCE_GEN,
+            operationId: makeOp(204n)
+          }
+        },
+        deadlineUnixMs: BigInt(Date.now() + 5_000),
+        expired: () => false,
+        ownsLive: () => live
+      }),
+    (err) => isTargetOutcomeUnconfirmedError(err)
+  );
+});
