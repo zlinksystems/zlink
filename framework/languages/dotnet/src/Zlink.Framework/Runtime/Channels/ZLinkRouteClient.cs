@@ -605,11 +605,12 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
     }
 }
 
+// A null instanceSpotType is no Instance Spot intent; an empty one is an intent without a type.
 internal sealed class ZLinkRouteSpotSendCall<TMessage>(
     ZLinkFrameworkRuntime runtime,
     ZLinkResolvedSpotHandle target,
     TMessage message,
-    bool instanceIntent = false
+    string? instanceSpotType = null
 ) : IZLinkSendCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -641,13 +642,14 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
         var parts = ZLinkClientCallCodec.EncodeOutboundParts(
             runtime.Flow,
             new ZLinkOutboundMessage(
-                instanceIntent
+                instanceSpotType is not null
                     ? ZLinkDispatchErrorSurface.InstanceSpot
                     : ZLinkDispatchErrorSurface.SpotRoute,
                 ZLinkDispatchMessageKind.Send,
                 header.MessageName,
                 MeshName: snapshot.RouterChannelId,
                 SpotId: snapshot.SpotId,
+                InstanceSpotType: instanceSpotType,
                 TargetRid: snapshot.NodeRid
             ),
             header,
@@ -668,7 +670,10 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
                     parts,
                     cancellationToken,
                     ZLinkCallMetadata.Encode(_metadata),
-                    ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, instanceIntent)
+                    ZLinkServiceWireCodec.CreateInstanceReadyRoute(
+                        snapshot,
+                        instanceSpotType is not null
+                    )
                 )
                 .ConfigureAwait(false);
             ZLinkOneWaySubmitOutcome.EnsureAccepted(
@@ -679,7 +684,7 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
         }
         catch (Exception error)
         {
-            if (instanceIntent)
+            if (instanceSpotType is not null)
                 runtime.ReportInstanceSpotFailure(
                     snapshot.RouterChannelId,
                     snapshot.NodeRid,
@@ -699,11 +704,12 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
     }
 }
 
+// A null instanceSpotType is no Instance Spot intent; an empty one is an intent without a type.
 internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
     ZLinkFrameworkRuntime runtime,
     ZLinkResolvedSpotHandle target,
     TRequest request,
-    bool instanceIntent = false
+    string? instanceSpotType = null
 ) : IZLinkRequestCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -801,13 +807,14 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                 var parts = ZLinkClientCallCodec.EncodeOutboundParts(
                     runtime.Flow,
                     new ZLinkOutboundMessage(
-                        instanceIntent
+                        instanceSpotType is not null
                             ? ZLinkDispatchErrorSurface.InstanceSpot
                             : ZLinkDispatchErrorSurface.SpotRoute,
                         ZLinkDispatchMessageKind.Request,
                         packetName,
                         MeshName: snapshot.RouterChannelId,
                         SpotId: snapshot.SpotId,
+                        InstanceSpotType: instanceSpotType,
                         TargetRid: snapshot.NodeRid,
                         CorrelationId: header.CorrelationId
                     ),
@@ -832,7 +839,7 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                             ZLinkCallMetadata.Encode(_metadata),
                             ZLinkServiceWireCodec.CreateInstanceReadyRoute(
                                 snapshot,
-                                instanceIntent
+                                instanceSpotType is not null
                             ),
                             requestAdmission: requestAdmission
                         )
@@ -848,7 +855,7 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                 }
                 catch (Exception failure)
                 {
-                    if (instanceIntent)
+                    if (instanceSpotType is not null)
                         runtime.ReportInstanceSpotFailure(
                             snapshot.RouterChannelId,
                             snapshot.NodeRid,
