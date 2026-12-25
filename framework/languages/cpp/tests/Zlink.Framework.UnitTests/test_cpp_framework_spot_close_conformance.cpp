@@ -554,7 +554,7 @@ TEST (ZLinkFrameworkSpotCloseConformance, TimerWaitsForReadyStorePublication)
     for (const bool instance : {false, true}) {
         run_and_check (nlohmann::json{
           {"name", instance ? "instance-timer-ready-publication" : "user-timer-ready-publication"},
-          {"given", {{"authority", "Missing"}, {"instance", instance}, {"heldStage", "ready"}}},
+          {"given", {{"authority", "Missing"}, {"instance", instance}}},
           {"act", "timerDuringPreparedAuthorityWrite"},
           {"expect",
            {{"timerCallsWhileHeld", 0},
@@ -564,62 +564,21 @@ TEST (ZLinkFrameworkSpotCloseConformance, TimerWaitsForReadyStorePublication)
     }
 }
 
-TEST (ZLinkFrameworkSpotCloseConformance, InstanceReadyTimerRunsWhileDurableTerminalDefersClose)
-{
-    for (const auto *stage : {"cursor", "pointer"}) {
-        run_and_check (
-          nlohmann::json{{"name", std::string ("instance-timer-first-terminal-") + stage},
-                         {"given",
-                          {{"authority", "Missing"},
-                           {"instance", true},
-                           {"heldStage", stage},
-                           {"timerCloses", true}}},
-                         {"act", "timerDuringPreparedAuthorityWrite"},
-                         {"expect",
-                          {{"timerCallsWhileHeld", 1},
-                           {"handlerCallsWhileHeld", 1},
-                           {"timerCloseRequestedWhileHeld", true},
-                           {"timerCloseCompletedWhileHeld", false},
-                           {"timerCloseResult", true},
-                           {"timerCallsAfterPublication", 1},
-                           {"created", true}}}});
-    }
-}
-
-TEST (ZLinkFrameworkSpotCloseConformance,
-      InstanceDurableTerminalFailureDiscardsPreparationAndCloseIsFalse)
-{
-    for (const auto *stage : {"cursor", "pointer"}) {
-        run_and_check (
-          nlohmann::json{{"name", std::string ("instance-timer-terminal-failure-") + stage},
-                         {"given",
-                          {{"authority", "Missing"},
-                           {"instance", true},
-                           {"heldStage", stage},
-                           {"timerCloses", true},
-                           {"terminalConflict", true}}},
-                         {"act", "timerDuringPreparedAuthorityWrite"},
-                         {"expect",
-                          {{"timerCallsWhileHeld", 1},
-                           {"handlerCallsWhileHeld", 1},
-                           {"timerCloseRequestedWhileHeld", true},
-                           {"timerCloseCompletedWhileHeld", false},
-                           {"timerCloseResult", false},
-                           {"created", false},
-                           {"onClosingCalls", 0}}}});
-    }
-}
-
+// The first message of an Instance Spot is queued before the close of the timer, so it is answered.
 TEST (ZLinkFrameworkSpotCloseConformance, TimerCloseSucceedsAfterReadyPublication)
 {
-    run_and_check (nlohmann::json{
-      {"name", "timer-close-after-ready-publication"},
-      {"given", {{"authority", "Missing"}, {"heldStage", "ready"}, {"timerCloses", true}}},
-      {"act", "timerDuringPreparedAuthorityWrite"},
-      {"expect",
-       {{"timerCallsWhileHeld", 0},
-        {"timerCallsAfterPublication", 1},
-        {"timerCloseResult", true},
-        {"created", true}}}});
+    for (const bool instance : {false, true}) {
+        run_and_check (nlohmann::json{
+          {"name", instance ? "instance-timer-close-after-ready-publication"
+                            : "timer-close-after-ready-publication"},
+          {"given", {{"authority", "Missing"}, {"instance", instance}, {"timerCloses", true}}},
+          {"act", "timerDuringPreparedAuthorityWrite"},
+          {"expect",
+           {{"timerCallsWhileHeld", 0},
+            {"handlerCallsWhileHeld", 0},
+            {"timerCallsAfterPublication", 1},
+            {"timerCloseResult", true},
+            {"created", true}}}});
+    }
 }
 } // namespace

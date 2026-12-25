@@ -1637,7 +1637,12 @@ export class ServiceStatefulRuntime {
     requested: ServiceDirectSpotRouteFence | undefined,
     payload: ServiceApplicationPayloadInput
   ): Promise<number> {
-    const target = requested === undefined ? undefined : this.acceptSpotAuthority(requested);
+    const target =
+      requested?.targetNodeRid === this.nodeRid
+        ? requested
+        : requested === undefined
+          ? undefined
+          : this.acceptSpotAuthority(requested);
     if (target === undefined) {
       return SubmitResult.NotFound;
     }

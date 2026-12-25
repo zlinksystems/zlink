@@ -13,18 +13,20 @@ import org.springframework.context.annotation.Configuration
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.redis.*
+import systems.zlink.framework.locations.etcd.*
 import systems.zlink.framework.monitoring.*
 import systems.zlink.framework.runtime.host.*
 
 data class NodeConfig(
     val id: String = "",
-    val redisEndpoint: String = "",
-    val keyPrefix: String = "",
+    val locationEndpoint: String = "",
+    val locationNamespace: String = "",
     val meshEndpoint: String = "tcp://127.0.0.1:0",
     val streamEndpoint: String? = null,
     val tableCapacity: Int = 0,
     val apiEndpoint: String? = null,
+    val redisEndpoint: String? = null,
+    val keyPrefix: String? = null,
 ) {
     init {
         require(tableCapacity >= 0) { "Table capacity must be nonnegative" }
@@ -43,31 +45,18 @@ class Stores {
 
     @Bean(destroyMethod = "close")
     fun locations(config: NodeConfig) =
-        ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(config.redisEndpoint)
-                .setKeyPrefix(config.keyPrefix + "locations:")
-        )
-
-    @Bean(destroyMethod = "close")
-    fun relocations(config: NodeConfig) =
-        ZLinkRedisRelocationStore(
-            ZLinkRedisRelocationOptions()
-                .setConnectionString(config.redisEndpoint)
-                .setKeyPrefix(config.keyPrefix + "relocation:")
+        ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(config.locationEndpoint))
+                .setNamespace(config.locationNamespace)
         )
 }
 
-fun configure(
-    options: ZLinkFrameworkOptions,
-    locations: ZLinkRedisLocationStore,
-    relocations: ZLinkRedisRelocationStore,
-) {
+fun configure(options: ZLinkFrameworkOptions, locations: ZLinkEtcdLocationStore) {
     options.useCoroutineHandlers(Dispatchers.Default)
     options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)
     options.configureLocations().setMessageFollowDuration(Control.MESSAGE_FOLLOW)
     options.addLocationStore(locations)
-    options.addRelocationStore(relocations)
 }
 
 fun <T> observe(

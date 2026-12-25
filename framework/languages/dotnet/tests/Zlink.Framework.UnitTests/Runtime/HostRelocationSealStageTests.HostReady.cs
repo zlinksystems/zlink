@@ -164,7 +164,7 @@ public sealed partial class HostRelocationSealStageTests
                 .InMesh(RelocationBehaviorHost.MeshName)
                 .Async()
         );
-        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, spotError.Kind);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, spotError.Kind);
         Assert.False(host.Runtime.TryReopenRetireAdmissionsAfterRollback());
 
         var disconnected = new TaskCompletionSource<ZlinkStreamCloseReason>(

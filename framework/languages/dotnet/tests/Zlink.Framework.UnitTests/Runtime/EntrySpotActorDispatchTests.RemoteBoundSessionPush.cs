@@ -680,7 +680,7 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             var bound = CreateNativeBoundSession(runtime, actor);
-            Assert.True(runtime.DrainAdmission.TryBeginRelocationFence(static _ => true));
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
             var rollback = runtime.DrainAdmission.TryAcquireRelocationRollbackLease(static () =>
                 true
             );
@@ -748,7 +748,7 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             var bound = CreateNativeBoundSession(runtime, actor);
-            Assert.True(runtime.DrainAdmission.TryBeginRelocationFence(static _ => true));
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
             var rollback = runtime.DrainAdmission.TryAcquireRelocationRollbackLease(static () =>
                 true
             );

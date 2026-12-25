@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException, type RoutingId } from '../../contracts';
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
 import { awaitWithAbort } from '../abort';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import {
   ZLinkFrameworkInternalErrorKind,
-  createInternalFrameworkException
+  createInternalFrameworkException,
+  internalFrameworkErrorKind
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from './authority-key-codec';
 import type {
@@ -28,6 +30,42 @@ const MAX_RETRY_DELAY_MS = 1_000;
 export function nextCreationRetryDelayMs(currentDelayMs: number): number {
   const clamped = Math.max(RETRY_DELAY_MS, currentDelayMs);
   return Math.min(MAX_RETRY_DELAY_MS, clamped * 2);
+}
+
+/**
+ * Checks and enters membership admission before target creation reserves authority.
+ * When relocation has already closed admission, translates the pre-entry rejection
+ * into RouteNotConnected so callers know no reservation was created on this target.
+ */
+export async function runTargetCreationAdmission<T>(
+  admission: ZLinkRuntimeAdmissionGate | undefined,
+  operation: string,
+  work: () => Promise<T>
+): Promise<T> {
+  if (admission === undefined) {
+    return await work();
+  }
+  const phase = { entered: false };
+  try {
+    return await admission.runMembershipOperation(operation, () => {
+      phase.entered = true;
+      return work();
+    });
+  } catch (error) {
+    if (
+      !phase.entered &&
+      error instanceof ZLinkFrameworkException &&
+      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotMoving
+    ) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `${operation} was rejected because target admission is closed.`,
+        true,
+        error
+      );
+    }
+    throw error;
+  }
 }
 
 /**

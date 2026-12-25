@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Zlink.Framework.Internal.Locations;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
@@ -11,88 +10,6 @@ internal readonly record struct ZLinkOwnerLeaseRenewal(
     DateTimeOffset LeaseExpiresAt,
     DateTimeOffset StoreNow
 );
-
-internal enum ZLinkOwnerLeaseRecovery
-{
-    Reclaimable,
-    NotYet,
-    Impossible,
-}
-
-internal sealed record ZLinkOwnerAdmissionDeadline(long LeaseOperationStartedAt, TimeSpan Lifetime);
-
-internal sealed record ZLinkSuccessfulOwnerLease(
-    ZLinkLocationOwnerToken Token,
-    ZLinkOwnerAdmissionDeadline Deadline
-);
-
-internal sealed record ZLinkStoreOutageEpisode(
-    long ObservedAt,
-    long LeaseOperationStartedAt,
-    TimeSpan Lifetime,
-    ZLinkLocationOwnerToken Owner,
-    bool Discarded = false
-)
-{
-    private sealed record ExecutionState(
-        ImmutableHashSet<object> Pending,
-        ZLinkLocationOwnerToken? RecoveryOwner,
-        ImmutableHashSet<object> Recovered
-    );
-
-    private ExecutionState _executions = new(
-        ImmutableHashSet<object>.Empty,
-        null,
-        ImmutableHashSet<object>.Empty
-    );
-
-    internal IReadOnlySet<object> Executions
-    {
-        get => Volatile.Read(ref _executions).Pending;
-        init => _executions = _executions with { Pending = value.ToImmutableHashSet() };
-    }
-
-    internal bool IsRecovering => Volatile.Read(ref _executions).RecoveryOwner is not null;
-
-    internal TimeSpan RemainingTime(TimeProvider time) =>
-        Lifetime - time.GetElapsedTime(LeaseOperationStartedAt);
-
-    internal bool IsRecovered(object execution, ZLinkLocationOwnerToken owner)
-    {
-        var state = Volatile.Read(ref _executions);
-        return state.RecoveryOwner == owner && state.Recovered.Contains(execution);
-    }
-
-    internal void BeginRecovery(ZLinkLocationOwnerToken owner)
-    {
-        var state = _executions;
-        if (state.RecoveryOwner != owner)
-            Volatile.Write(
-                ref _executions,
-                state with
-                {
-                    RecoveryOwner = owner,
-                    Recovered = ImmutableHashSet<object>.Empty,
-                }
-            );
-    }
-
-    internal void CompleteExecution(object execution, bool recovered = false)
-    {
-        var state = _executions;
-        Volatile.Write(
-            ref _executions,
-            state with
-            {
-                Pending = state.Pending.Remove(execution),
-                Recovered = recovered ? state.Recovered.Add(execution) : state.Recovered,
-            }
-        );
-    }
-
-    internal TaskCompletionSource CaptureCompleted { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-}
 
 internal sealed class ZLinkOwnerLeaseClaimRejectedException(ZLinkOwnerLeaseClaimResult result)
     : InvalidOperationException($"Owner lease claim failed with '{result.GetType().Name}'.");
@@ -108,12 +25,9 @@ internal sealed class ZLinkOwnerLeaseCancellationCleanupException(
     );
 
 /// <summary>
-/// Owns this runtime instance's location identity and lifecycle writes.
-/// One owner lease heartbeat per interval keeps every row of this owner
-/// alive; location rows themselves are written only on lifecycle changes.
-/// A write that comes back IgnoredStale means another owner replaced the
-/// row: subscribers must stop advertising and deactivate the local
-/// instance (ownership-loss rule).
+/// Owns this runtime instance's location identity, owner lease loop, and execution right
+/// wiring (Location runtime §5 and §5.1). All execution-right decisions come from
+/// <see cref="ZLinkExecutionRight"/>.
 /// </summary>
 internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 {
@@ -124,18 +38,36 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private readonly IReadOnlyList<KeyValuePair<string, string>> _metricScopes;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly ZLinkStateLane _lane = new();
+    private readonly object _notificationGate = new();
+    private readonly ZLinkExecutionRight _executionRight;
     private CancellationTokenSource _directStartupStop = new();
     private ZLinkLocationRuntimeHealth _health = new(false, null, null, null);
     private CancellationTokenSource? _heartbeatCts;
+    private CancellationTokenSource? _heartbeatWakeCts;
     private Task? _heartbeatLoop;
+    private CancellationTokenSource? _objectHostScanCts;
+    private Task? _objectHostScanTask;
+    private int _objectHostScanInFlight;
+    private long _nodeRidSet;
     private RoutingId _nodeRid;
     private string _ownerId = Guid.NewGuid().ToString("n");
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _ownOwnerIds =
+        new(StringComparer.Ordinal);
+    private readonly object _objectHostListingGate = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string,
+        bool
+    > _listedObjectHosts = new(StringComparer.Ordinal);
     private ZLinkLocationOwnerToken? _ownerToken;
-    private ZLinkOwnerAdmissionDeadline? _ownerAdmissionDeadline;
-    private volatile ZLinkSuccessfulOwnerLease? _lastSuccessfulLease;
     private ITimer? _ownerDeadlineTimer;
+    private long _lastObservedTerm;
+    private long _lastResumedOpenEpoch;
+    private bool _lastNotifiedOpen;
+    private volatile bool _otherObjectHostsInSameMesh = true;
     private bool _started;
+    private bool _timerStopped;
     private bool _ownerCleanedForDrain;
+    private volatile bool _suppressLeaseClaim;
     private int _disposeState;
     private Task? _disposeTask;
 
@@ -143,21 +75,46 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         ZLinkLocationOptions options,
         IZLinkLocationRepository store,
         TimeProvider? timeProvider = null,
-        IReadOnlyList<KeyValuePair<string, string>>? metricScopes = null
+        IReadOnlyList<KeyValuePair<string, string>>? metricScopes = null,
+        bool hostsObjects = true
     )
     {
         _options = options;
         _store = store;
         _time = timeProvider ?? TimeProvider.System;
         _metricScopes = metricScopes ?? [];
+        _executionRight = new ZLinkExecutionRight(
+            _time,
+            options.OwnerLeaseRenewInterval,
+            options.OwnerLeaseRenewTimeout,
+            ZLinkLocationTimeRules.IsolationTimeout(options),
+            hostsObjects,
+            OnExecutionRightChanged
+        );
+        _lastObservedTerm = _executionRight.Current.Term;
+        _ownOwnerIds.TryAdd(_ownerId, 0);
+        _store.BindStoreObserver(
+            (storeId, storeNow) => _executionRight.StoreAnswered(new(storeId, storeNow)),
+            OnStoreReplaced
+        );
         if (store is ZLinkProviderLocationRepository provider)
             provider.CloseIsolatedExecutionsAsync = CloseIsolatedExecutionsAsync;
     }
 
-    /// <summary>Stable owner id for the current runtime generation. Each
-    /// successful restart attempt uses a fresh id so rows left by an older
-    /// generation cannot become live again.</summary>
+    internal ZLinkExecutionRight ExecutionRight => _executionRight;
+
+    internal long CurrentTerm => _executionRight.Current.Term;
+
+    internal long CurrentAttemptNumber => _executionRight.CurrentAttemptNumber;
+
+    internal bool DeferInitialPublication { get; set; }
+
+    internal Action? SignalProbeConfirmation { get; set; }
+
+    /// <summary>Stable owner id for the current runtime generation.</summary>
     internal string OwnerId => AwaitStateLane(_lane.RunAsync(() => _ownerId));
+
+    internal RoutingId NodeRid => Volatile.Read(ref _nodeRidSet) != 0 ? _nodeRid : default;
 
     internal ZLinkLocationOwnerToken OwnerToken => AwaitStateLane(GetOwnerTokenAsync());
 
@@ -174,18 +131,54 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             return AwaitStateLane(
                 _lane.RunAsync(() =>
                 {
-                    EnsureOwnerAdmissionOpenOnLane();
+                    EnsureOwnerAdmissionOpen();
                     return RequireOwnerTokenOnLane();
                 })
             );
         }
     }
 
-    internal bool IsOwnerAdmissionOpen => IsOwnerAdmissionOpenOnLane();
+    // Decision ①: execution right.
+    internal bool IsExecutionOpen => _executionRight.Current.IsOpen;
+
+    internal bool IsOwnerAdmissionOpen => _executionRight.Current.IsOpen;
 
     internal void EnsureOwnerAdmissionOpen()
     {
-        EnsureOwnerAdmissionOpenOnLane();
+        if (!_executionRight.Current.IsOpen)
+            throw OwnerAdmissionClosed();
+    }
+
+    // Decision ②: live own owner token (may be true before first descriptor publication).
+    internal bool HasOwnerLease => _executionRight.HasLiveLease;
+
+    internal bool IsOwnerLeaseValid(ZLinkLocationOwnerToken owner) =>
+        _executionRight.HoldsOwnerLease(owner);
+
+    internal bool TryGetLiveOwnerToken(out ZLinkLocationOwnerToken token) =>
+        _executionRight.TryGetLiveLeaseToken(out token);
+
+    internal ZLinkElapsedPoint? GetOwnerLeaseEndedAt(ZLinkLocationOwnerToken owner) =>
+        _executionRight.GetLeaseEndedAt(owner);
+
+    internal TimeSpan? GetOwnerLeaseEndedElapsed(
+        ZLinkLocationOwnerToken owner,
+        TimeProvider clock
+    ) =>
+        _executionRight.GetLeaseEndedAt(owner) is { } endedAt
+            ? _executionRight.ElapsedSinceZero(endedAt, clock)
+            : null;
+
+    // Decision ③: Store reachability from the most recent completed Store call.
+    internal bool IsStoreReachable => _store.IsStoreReachable;
+
+    internal void EnsureRelocationAdmissionOpen()
+    {
+        EnsureOwnerAdmissionOpen();
+        if (!IsStoreReachable)
+            throw new InvalidOperationException(
+                "The location Store is unavailable for relocation."
+            );
     }
 
     internal IZLinkLocationRepository Store => _store;
@@ -202,106 +195,95 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     internal event Action<IReadOnlySet<object>>? ExecutionsDiscarded;
 
-    /// <summary>Raised when recovery reopens a preserved execution's gate; held work resumes.</summary>
+    /// <summary>Raised when a closed execution gate opens again; held work resumes.</summary>
     internal event Action<object>? ExecutionResumed;
 
+    /// <summary>Raised when execution right transitions from closed to open.</summary>
+    internal event Action? ExecutionOpened;
+
+    /// <summary>Raised when the joined Store is replaced or goes back.</summary>
+    internal event Action? StoreReplaced;
+
     /// <summary>
-    /// Raised when owner admission transitions between open and fenced, independent
-    /// of any in-flight Store call or lifecycle gate.
+    /// Raised from the single execution-right notification path when open/closed changes.
     /// </summary>
     internal event Action<bool>? OwnerAdmissionChanged;
 
-    private IReadOnlySet<object> CaptureSteadyExecutionsOnLane()
+    internal void NotifyDescriptorPublished(ZLinkLocationOwnerToken owner) =>
+        _executionRight.DescriptorPublished(owner);
+
+    internal bool NamesOtherObjectHost(IEnumerable<ZLinkMeshNodeDescriptor> descriptors) =>
+        descriptors.Any(descriptor =>
+            descriptor.ObjectRole == ZLinkMeshNodeObjectRole.Server
+            && !_ownOwnerIds.ContainsKey(descriptor.OwnerId)
+        );
+
+    internal void ReportMeshNodesListed(
+        string meshName,
+        IReadOnlyList<ZLinkMeshNodeDescriptor> descriptors,
+        long expectedStoreEpoch,
+        ZLinkStoreId? expectedStoreId
+    )
     {
-        var candidates = CaptureExecutions?.Invoke() ?? new HashSet<object>();
-        var executions = new HashSet<object>();
-        foreach (var spot in candidates.OfType<ZLinkSpotActivation>())
+        var hasOther = NamesOtherObjectHost(descriptors);
+        lock (_objectHostListingGate)
+        {
             if (
-                !spot.IsDisposed
-                && !spot.HasCommittedClose
-                && !spot._serial.IsPreparing
-                && !spot.HasRelocationBarrier
+                _executionRight.CurrentStoreEpoch != expectedStoreEpoch
+                || _executionRight.CurrentStoreId != expectedStoreId
             )
-                executions.Add(spot);
-        foreach (var actor in candidates.OfType<ZLinkActorRuntimeState>())
-            if (
-                IsSteadyActor(actor)
-                && (actor.Activation is null || executions.Contains(actor.Activation))
-            )
-                executions.Add(actor);
-        return executions;
+                return;
+            _listedObjectHosts[meshName] = hasOther;
+            _otherObjectHostsInSameMesh = _listedObjectHosts.Values.Any(static present => present);
+        }
+        if (hasOther)
+            _executionRight.OtherObjectHostsListed(true, expectedStoreEpoch, expectedStoreId);
     }
 
-    private static bool IsSteadyActor(ZLinkActorRuntimeState actor) =>
-        actor.Actor is not null
-        && Volatile.Read(ref actor._deferredJoinPending) == 0
-        && !actor.ContextInvalidated
-        && !actor.IsDispatchBlocked
-        && !actor.Handoff.BlocksLocalDispatch;
+    internal void ReportSameMeshObjectHosts(bool hasOtherObjectHost)
+    {
+        lock (_objectHostListingGate)
+            _otherObjectHostsInSameMesh = hasOtherObjectHost;
+        if (hasOtherObjectHost)
+            _executionRight.OtherObjectHostsListed(true);
+    }
 
     internal static bool IsRelocationLifecycleOwned(ZLinkActorRuntimeState actor) =>
         actor.Handoff.IsSourceMigrationInProgress
         || (actor.Actor is null && actor.Handoff.RetainsSourceTombstone);
 
-    internal bool IsBoundExecutionOpen => IsExecutionAllowed(null);
+    internal bool IsBoundExecutionOpen => _executionRight.Current.IsOpen;
 
     internal bool IsExecutionAllowed(object? execution) =>
         GetExecutionStatus(execution) == ZLinkObjectExecutionStatus.Allowed;
+
+    internal ZLinkObjectExecutionStatus CheckExecutionTerm(long term) =>
+        _executionRight.Check(term);
 
     internal ZLinkObjectExecutionStatus GetExecutionStatus(object? execution)
     {
         if (execution is not null && IsIsolated(execution))
             return ZLinkObjectExecutionStatus.OwnershipLost;
-        if (execution is ZLinkEntrySpotActivation)
-        {
-            var remaining = OwnerAdmissionRemaining();
-            return remaining is null ? ZLinkObjectExecutionStatus.OwnershipLost
-                : remaining > TimeSpan.Zero ? ZLinkObjectExecutionStatus.Allowed
+        if (execution is null or ZLinkEntrySpotActivation)
+            return _executionRight.Current.IsOpen
+                ? ZLinkObjectExecutionStatus.Allowed
                 : ZLinkObjectExecutionStatus.Paused;
+        if (execution is ZLinkActorRuntimeState actor)
+        {
+            var term = actor.ExecutionTerm;
+            return term == ZLinkActorRuntimeState.NoExecutionTerm
+                ? (
+                    _executionRight.Current.IsOpen
+                        ? ZLinkObjectExecutionStatus.Allowed
+                        : ZLinkObjectExecutionStatus.Paused
+                )
+                : _executionRight.Check(term);
         }
-
-        var health = GetHealthSnapshot();
-        var episode = health.StoreOutage;
-        if (episode is null)
-            return Status(
-                execution is null
-                    ? IsOwnerAdmissionOpenOnLane()
-                    : Volatile.Read(ref _ownerAdmissionDeadline) is not null && health.AdmissionOpen
-            );
-        var retained = !episode.Discarded && episode.Executions.Count > 0;
-        var preserved = episode.Executions.Contains(execution!);
-        var member =
-            execution is ZLinkActorRuntimeState { Activation: { } parent }
-            && episode.Executions.Contains(parent);
-        if (retained && (execution is null || preserved || member) && episode.IsRecovering)
-            return ZLinkObjectExecutionStatus.Paused;
-        if (
-            !health.AdmissionOpen
-            && execution is not null
-            && _lastSuccessfulLease is { } lease
-            && episode.IsRecovered(execution, lease.Token)
-            && Remaining(lease.Deadline) > TimeSpan.Zero
-        )
-            return ZLinkObjectExecutionStatus.Allowed;
-        if (execution is null)
-            return Status(retained || IsOwnerAdmissionOpenOnLane());
-        if (execution is ZLinkActorRuntimeState { Activation: not null } && !member)
-            return Status(IsOwnerAdmissionOpenOnLane() && (!preserved || retained));
-        if (member && !retained)
-            return ZLinkObjectExecutionStatus.OwnershipLost;
-        return Status(preserved ? retained : IsOwnerAdmissionOpenOnLane());
-
-        static ZLinkObjectExecutionStatus Status(bool allowed) =>
-            allowed ? ZLinkObjectExecutionStatus.Allowed : ZLinkObjectExecutionStatus.OwnershipLost;
-    }
-
-    internal void EnsureRelocationAdmissionOpen()
-    {
-        EnsureOwnerAdmissionOpen();
-        if (GetHealthSnapshot().StoreOutage is not null)
-            throw new InvalidOperationException(
-                "The location Store is unavailable for relocation."
-            );
+        if (execution is ZLinkSpotActivation spot)
+            return _executionRight.Check(spot.ExecutionTerm);
+        return _executionRight.Current.IsOpen
+            ? ZLinkObjectExecutionStatus.Allowed
+            : ZLinkObjectExecutionStatus.Paused;
     }
 
     internal async ValueTask StartAsync(
@@ -326,27 +308,22 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                         return false;
 
                     _nodeRid = nodeRid;
+                    Volatile.Write(ref _nodeRidSet, 1);
                     _ownerId = Guid.NewGuid().ToString("n");
+                    _ownOwnerIds.TryAdd(_ownerId, 0);
+                    _store.ForgetStore();
                     _ownerToken = null;
-                    _ownerAdmissionDeadline = null;
-                    _lastSuccessfulLease = null;
-                    ScheduleOwnerDeadlinesOnLane(episode: null, admissionRemaining: null);
                     _ownerCleanedForDrain = false;
+                    _suppressLeaseClaim = false;
+                    _timerStopped = false;
                     return true;
                 })
                 .ConfigureAwait(false);
             if (!start)
                 return;
 
-            // Register liveness before any row write so readers joining rows
-            // against the lease never see this owner's rows as stale on start.
-            // An unavailable store leaves this generation without an admission
-            // deadline; the shared heartbeat path will claim it after recovery.
-            // The claim attempt observes caller cancellation and cleans up
-            // the claim it started (spec 01-location-runtime §5, startup).
             var leaseOperationStartedAt = _time.GetTimestamp();
             _ = await RenewOwnerLeaseOnceAsync(
-                    leaseOperationStartedAt,
                     cancellationToken,
                     ownerLeaseDeadline.Token,
                     cancellationCleanupToken ?? _directStartupStop.Token
@@ -367,8 +344,10 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             await _lane
                 .RunAsync(() =>
                 {
+                    _timerStopped = true;
                     _ownerToken = null;
-                    _ownerAdmissionDeadline = null;
+                    _ownerDeadlineTimer?.Dispose();
+                    _ownerDeadlineTimer = null;
                 })
                 .ConfigureAwait(false);
             throw;
@@ -385,8 +364,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             ? null
             : new CancellationTokenSource(ZLinkFrameworkMaintenanceRuntime.DefaultDeadline, _time);
         var stopDeadline = defaultDeadline?.Token ?? cancellationToken;
-        // Startup holds the lifecycle gate while confirming a pending claim.
-        // Give it the Stop deadline before waiting for the gate.
         await using (
             stopDeadline.UnsafeRegister(
                 static (state, _) =>
@@ -406,28 +383,21 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             var stop = await _lane
                 .RunAsync(() =>
                 {
+                    _timerStopped = true;
+                    _ownerDeadlineTimer?.Dispose();
+                    _ownerDeadlineTimer = null;
                     if (!_started)
                         return (StopState?)null;
 
                     _started = false;
-                    _ownerDeadlineTimer?.Dispose();
-                    _ownerDeadlineTimer = null;
-                    _lastSuccessfulLease = null;
-                    var heartbeat = _heartbeatCts;
-                    var heartbeatLoop = _heartbeatLoop;
-                    _heartbeatCts = null;
-                    _heartbeatLoop = null;
+                    _suppressLeaseClaim = true;
                     return new StopState(
-                        heartbeat,
-                        heartbeatLoop,
+                        _heartbeatCts,
+                        _heartbeatLoop,
                         _ownerToken,
                         _ownerCleanedForDrain
                     );
                 })
-                .ConfigureAwait(false);
-            var heartbeat = stop?.Heartbeat;
-            var heartbeatLoop = stop?.HeartbeatLoop;
-            await StopHeartbeatAndIsolationCleanupAsync(heartbeat, heartbeatLoop)
                 .ConfigureAwait(false);
             try
             {
@@ -438,41 +408,32 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 await _lane.RunAsync(_discardedExecutions.Clear).ConfigureAwait(false);
             }
             if (stop is null)
+            {
+                await StopHeartbeatAndIsolationCleanupAsync(null, null).ConfigureAwait(false);
                 return;
+            }
 
             UpdateHealth(static health => health with { Healthy = false });
-
-            // Keep the lease valid while owned rows are removed. Allocated routing-id slots are
-            // released by their lifecycle before this method removes the shared owner lease.
-            // That order prevents another runtime from taking the same id while an old socket or
-            // location row can still be observed.
+            // Keep the heartbeat running until the owner lease is released (Location runtime §11).
+            CancellationTokenSource? heartbeat = null;
+            Task? heartbeatLoop = null;
             try
             {
-                if (!stop.Value.OwnerCleanedForDrain)
+                if (!stop.Value.OwnerCleanedForDrain && stop.Value.OwnerToken is { } token)
                 {
-                    if (stop.Value.OwnerToken is { } token)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        await ObserveStoreAsync(
-                                () => _store.RemoveAllByOwnerAsync(token, cancellationToken),
-                                "release"
-                            )
-                            .ConfigureAwait(false);
-                        cancellationToken.ThrowIfCancellationRequested();
-                        _ = await ObserveStoreAsync(
-                                () => _store.ReleaseOwnerLeaseAsync(token, cancellationToken),
-                                "release"
-                            )
-                            .ConfigureAwait(false);
-                        cancellationToken.ThrowIfCancellationRequested();
-                    }
-                    await _lane
-                        .RunAsync(() =>
-                        {
-                            _ownerToken = null;
-                            _ownerAdmissionDeadline = null;
-                        })
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await ObserveStoreAsync(
+                            () => _store.RemoveAllByOwnerAsync(token, cancellationToken),
+                            "release"
+                        )
                         .ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    _ = await ObserveStoreAsync(
+                            () => _store.ReleaseOwnerLeaseAsync(token, cancellationToken),
+                            "release"
+                        )
+                        .ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -481,11 +442,26 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             }
             catch (Exception exception)
             {
-                // A store outage during shutdown is not fatal: the expired
-                // lease makes the leftover rows stale and background cleanup
-                // removes them later.
                 RecordStoreFailure(exception.Message);
             }
+            finally
+            {
+                (heartbeat, heartbeatLoop) = await _lane
+                    .RunAsync(() =>
+                    {
+                        var cts = _heartbeatCts;
+                        var loop = _heartbeatLoop;
+                        _heartbeatCts = null;
+                        _heartbeatLoop = null;
+                        if (!stop.Value.OwnerCleanedForDrain)
+                            _ownerToken = null;
+                        return (cts, loop);
+                    })
+                    .ConfigureAwait(false);
+                await StopHeartbeatAndIsolationCleanupAsync(heartbeat, heartbeatLoop)
+                    .ConfigureAwait(false);
+            }
+            UpdateHealth(static health => health with { Healthy = false });
         }
         finally
         {
@@ -509,56 +485,51 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             if (cleanup is null)
                 return;
 
-            // Keep the owner lease valid while rows are removed. If row
-            // cleanup fails, the heartbeat continues and the next retry sees
-            // the same live owner rather than stale state.
+            await _lane.RunAsync(() => _suppressLeaseClaim = true).ConfigureAwait(false);
             await ObserveStoreAsync(
                     () => _store.RemoveAllByOwnerAsync(cleanup.Value, cancellationToken),
                     "release"
                 )
                 .ConfigureAwait(false);
 
-            var heartbeatState = await _lane
-                .RunAsync(() =>
-                {
-                    var heartbeat = _heartbeatCts;
-                    var heartbeatLoop = _heartbeatLoop;
-                    _heartbeatCts = null;
-                    _heartbeatLoop = null;
-                    return (heartbeat, heartbeatLoop);
-                })
-                .ConfigureAwait(false);
-            var heartbeat = heartbeatState.heartbeat;
-            var heartbeatLoop = heartbeatState.heartbeatLoop;
-            await StopHeartbeatAndIsolationCleanupAsync(heartbeat, heartbeatLoop)
-                .ConfigureAwait(false);
-
+            // Keep renewing until ReleaseOwnerLeaseAsync finishes so drain does not stall-close.
+            // _suppressLeaseClaim prevents the heartbeat from claiming a new lease once released.
+            (CancellationTokenSource? heartbeat, Task? heartbeatLoop) heartbeatState;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (cleanup.Value is { } token)
-                    _ = await ObserveStoreAsync(
-                            () => _store.ReleaseOwnerLeaseAsync(token, cancellationToken),
-                            "release"
-                        )
-                        .ConfigureAwait(false);
+                _ = await ObserveStoreAsync(
+                        () => _store.ReleaseOwnerLeaseAsync(cleanup.Value, cancellationToken),
+                        "release"
+                    )
+                    .ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                await _lane
+                // Clear _ownerToken atomically with capturing the heartbeat loop and marking
+                // drain cleanup complete so no claim can race past shutdown release.
+                heartbeatState = await _lane
                     .RunAsync(() =>
                     {
+                        var heartbeat = _heartbeatCts;
+                        var heartbeatLoop = _heartbeatLoop;
+                        _heartbeatCts = null;
+                        _heartbeatLoop = null;
                         _ownerToken = null;
-                        _ownerAdmissionDeadline = null;
+                        _ownerCleanedForDrain = true;
+                        return (heartbeat, heartbeatLoop);
                     })
                     .ConfigureAwait(false);
             }
             catch (Exception exception)
             {
                 RecordStoreFailure(exception.Message);
-                if (!cancellationToken.IsCancellationRequested)
-                    StartHeartbeatAfterCleanupFailure();
                 throw;
             }
-            await _lane.RunAsync(() => _ownerCleanedForDrain = true).ConfigureAwait(false);
+
+            await StopHeartbeatAndIsolationCleanupAsync(
+                    heartbeatState.heartbeat,
+                    heartbeatState.heartbeatLoop
+                )
+                .ConfigureAwait(false);
             UpdateHealth(static health => health with { Healthy = false });
         }
         finally
@@ -602,21 +573,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             "The location runtime has not claimed its owner lease."
         );
 
-    private void StartHeartbeatAfterCleanupFailure()
-    {
-        var heartbeatStarted = AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                if (!_started || _heartbeatCts is not null)
-                    return (TaskCompletionSource?)null;
-                return StartHeartbeatOnLane(
-                    _ownerAdmissionDeadline?.LeaseOperationStartedAt ?? _time.GetTimestamp()
-                );
-            })
-        );
-        heartbeatStarted?.TrySetResult();
-    }
-
     private async ValueTask StopHeartbeatAndIsolationCleanupAsync(
         CancellationTokenSource? heartbeat,
         Task? heartbeatLoop
@@ -633,6 +589,17 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             }
             catch (OperationCanceledException) { }
         }
+
+        if (Volatile.Read(ref _objectHostScanCts) is { } scanCts)
+        {
+            try
+            {
+                await scanCts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException) { }
+        }
+        if (Interlocked.Exchange(ref _objectHostScanTask, null) is { } scanTask)
+            await scanTask.ConfigureAwait(false);
 
         heartbeat?.Dispose();
         if (
@@ -678,6 +645,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             await _lane
                 .RunAsync(() =>
                 {
+                    _timerStopped = true;
                     _ownerDeadlineTimer?.Dispose();
                     _ownerDeadlineTimer = null;
                 })
@@ -697,25 +665,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         CancellationToken cancellationToken = default
     )
     {
-        var ownerToken = await _lane
-            .RunAsync(() =>
-            {
-                var owner = RequireOwnerTokenOnLane();
-                TimeSpan? remaining =
-                    _lastSuccessfulLease is { } lease && lease.Token == owner
-                        ? Remaining(lease.Deadline)
-                        : null;
-                if (!(remaining > TimeSpan.Zero))
-                    throw OwnerAdmissionClosed(remaining);
-                return owner;
-            })
-            .ConfigureAwait(false);
+        var ownerToken = await _lane.RunAsync(RequireOwnerTokenOnLane).ConfigureAwait(false);
         var stamped = descriptor with
         {
             OwnerId = ownerToken.OwnerId,
             LeaseGeneration = ownerToken.LeaseGeneration,
-            // Stamp the canonical descriptor before the provider persists it
-            // so Redis receives the write timestamp.
             UpdatedAt = _time.GetUtcNow(),
         };
         return await GuardStoreWriteAsync(() =>
@@ -732,13 +686,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     internal async ValueTask<ZLinkLocationWriteResult> RemoveDescriptorAsync(
         ZLinkMeshNodeDescriptorKey key,
         CancellationToken cancellationToken = default
-    )
-    {
-        return await ExecuteRemoveAsync(() =>
+    ) =>
+        await ExecuteRemoveAsync(() =>
                 _store.RemoveMeshNodeAsync(key, OwnerToken, cancellationToken)
             )
             .ConfigureAwait(false);
-    }
 
     internal async ValueTask RemoveDescriptorForShutdownAsync(
         ZLinkMeshNodeDescriptorKey key,
@@ -748,16 +700,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            // Owner cleanup releases the lifecycle lease and preserves publisher
-            // descriptors. Teardown after that release only closes local resources;
-            // it cannot delete the descriptor using another lifecycle's lease.
             var token = await _lane
-                .RunAsync(() =>
-                {
-                    if (_ownerCleanedForDrain)
-                        return (ZLinkLocationOwnerToken?)null;
-                    return RequireOwnerTokenOnLane();
-                })
+                .RunAsync(() => _ownerCleanedForDrain ? null : _ownerToken)
                 .ConfigureAwait(false);
             if (token is null)
                 return;
@@ -778,24 +722,18 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     )
     {
         using var deadline = new CancellationTokenSource(_options.OwnerLeaseRenewTimeout, _time);
-        return await RenewOwnerLeaseOnceAsync(
-                _time.GetTimestamp(),
-                cancellationToken,
-                deadline.Token
-            )
+        return await RenewOwnerLeaseOnceAsync(cancellationToken, deadline.Token)
             .ConfigureAwait(false);
     }
 
     private async ValueTask<bool> RenewOwnerLeaseOnceAsync(
-        long leaseOperationStartedAt,
         CancellationToken cancellationToken,
         CancellationToken deadlineToken,
         CancellationToken? startupStopToken = null
     )
     {
-        _options.FreezeStoreOutageRetention();
+        var attempt = _executionRight.StartAttempt();
         OwnerLeaseState owner = default;
-        var readingOrRenewing = false;
         Exception? claimFailure = null;
         ZLinkOwnerLeaseClaimResult? rejectedClaim = null;
         Task<ZLinkOwnerLeaseClaimResult>? pendingClaim = null;
@@ -808,6 +746,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             {
                 var next = new ActiveIsolationRenewal(
                     checked(_isolationRenewalSequence + 1),
+                    attempt.Number,
                     deadlineToken
                 );
                 Volatile.Write(ref _isolationRenewalSequence, next.Sequence);
@@ -820,8 +759,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         try
         {
             var renewed = await RenewOrClaimAsync().ConfigureAwait(false);
-            // A claim this attempt started ends as cancelled once the caller
-            // cancelled, whichever result the claim reached first.
             if (ClaimPending())
                 cancellationToken.ThrowIfCancellationRequested();
             return renewed;
@@ -829,6 +766,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         catch (OperationCanceledException cancellation)
             when (cancellationToken.IsCancellationRequested && ClaimPending())
         {
+            _executionRight.AttemptUnresolved(attempt);
             try
             {
                 await ReleaseClaimIfConfirmedAfterCancellationAsync(
@@ -840,7 +778,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             }
             catch (Exception cleanupFailure)
             {
-                // #5996: when startupStopToken is cancelled, emit location.startup_claim_cleanup_abandoned here
                 RecordLeaseFailure(
                     $"Owner lease cancellation cleanup failed: {cleanupFailure.Message}"
                 );
@@ -863,13 +800,14 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
         async ValueTask<bool> RenewOrClaimAsync()
         {
-            ZLinkOwnerLeaseRenewResult.Renewed result;
             while (true)
             {
                 try
                 {
                     owner = await _lane
-                        .RunAsync(() => new OwnerLeaseState(_ownerId, _ownerToken))
+                        .RunAsync(() =>
+                            new OwnerLeaseState(_ownerId, _ownerToken, _suppressLeaseClaim)
+                        )
                         .ConfigureAwait(false);
                     if (owner.Token is null)
                     {
@@ -877,17 +815,22 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                         {
                             if (startupStopToken.HasValue)
                                 cancellationToken.ThrowIfCancellationRequested();
-                            readingOrRenewing = true;
-                            var confirmed = await ConfirmClaimAsync(owner.Id, deadlineToken)
+                            var confirmed = await ConfirmClaimAsync(
+                                    owner.Id,
+                                    attempt,
+                                    deadlineToken
+                                )
                                 .ConfigureAwait(false);
-                            readingOrRenewing = false;
                             if (confirmed is not null)
                                 return await CompleteOwnerLeaseRenewalAsync(
                                         confirmed,
-                                        leaseOperationStartedAt,
+                                        isNewClaim: true,
                                         cancellationToken: deadlineToken
                                     )
                                     .ConfigureAwait(false);
+                            if (owner.SuppressClaim)
+                                return false;
+                            _executionRight.AttemptUnresolved(attempt);
                             if (rejectedClaim is not null)
                                 throw new ZLinkOwnerLeaseClaimRejectedException(rejectedClaim);
 
@@ -895,162 +838,189 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                             OwnerLeaseRenewalFailed?.Invoke();
                             return false;
                         }
+                        if (owner.SuppressClaim)
+                            return false;
 
-                        // Store §8.1 applies before the first lease claim, including
-                        // when the initial attempt was deferred by a Store outage.
-                        await _store
-                            .EnsureStoreFormatAsync(operation.Token)
+                        // Location runtime §5.1: format check, Store ID and format preparation all
+                        // share this single renew timeout; on StoreChanged or timeout, fail and
+                        // start over at the next renew interval.
+                        var preparation = await _store
+                            .PrepareStoreAsync(operation.Token)
                             .AsTask()
                             .WaitAsync(operation.Token)
                             .ConfigureAwait(false);
+                        if (preparation is ZLinkStorePreparationResult.StoreChanged)
+                        {
+                            await HandleStoreReplacedAsync().ConfigureAwait(false);
+                            _executionRight.AttemptUnresolved(attempt);
+                            RecordLeaseFailure("The Location Store was replaced.");
+                            OwnerLeaseRenewalFailed?.Invoke();
+                            return false;
+                        }
+                        if (preparation is ZLinkStorePreparationResult.Ready ready)
+                            _executionRight.StoreIdentified(ready.StoreId);
 
                         pendingClaim = _store
                             .ClaimOwnerLeaseAsync(owner.Id, _options.OwnerLeaseTtl, operation.Token)
                             .AsTask();
+                        var claimTask = ObserveStoreAsync(
+                                () => new ValueTask<ZLinkOwnerLeaseClaimResult>(pendingClaim),
+                                "compare_exchange"
+                            )
+                            .AsTask();
+                        AttachLateClaimContinuation(claimTask, attempt);
                         ZLinkOwnerLeaseClaimResult claim;
                         try
                         {
-                            claim = await ObserveStoreAsync(
-                                    () => new ValueTask<ZLinkOwnerLeaseClaimResult>(pendingClaim),
-                                    "compare_exchange"
-                                )
-                                .AsTask()
+                            claim = await claimTask
                                 .WaitAsync(operation.Token)
                                 .ConfigureAwait(false);
                         }
                         finally
                         {
-                            // WaitAsync can return a completed provider task after caller cancellation.
                             if (startupStopToken.HasValue)
                                 cancellationToken.ThrowIfCancellationRequested();
                         }
                         if (claim is ZLinkOwnerLeaseClaimResult.Claimed claimed)
                         {
-                            result = await InstallConfirmedClaimAsync(
+                            // Claim is definitively confirmed; a later descriptor publication
+                            // failure must not re-enter the uncertain-claim confirmation loop.
+                            pendingClaim = null;
+                            var installed = await InstallConfirmedClaimAsync(
+                                    attempt,
                                     claimed.Token,
                                     claimed.LeaseExpiresAt,
                                     claimed.StoreNow
                                 )
                                 .ConfigureAwait(false);
+                            if (installed is null)
+                                return false;
                             return await CompleteOwnerLeaseRenewalAsync(
-                                    result,
-                                    leaseOperationStartedAt,
+                                    installed,
+                                    isNewClaim: true,
                                     cancellationToken: deadlineToken
                                 )
                                 .ConfigureAwait(false);
                         }
+                        if (claim is ZLinkOwnerLeaseClaimResult.StoreChanged)
+                        {
+                            await HandleStoreReplacedAsync().ConfigureAwait(false);
+                            _executionRight.AttemptUnresolved(attempt);
+                            RecordLeaseFailure("The Location Store was replaced.");
+                            OwnerLeaseRenewalFailed?.Invoke();
+                            return false;
+                        }
                         if (claim is ZLinkOwnerLeaseClaimResult.GenerationExhausted)
+                        {
+                            _executionRight.AttemptUnresolved(attempt);
                             throw new ZLinkOwnerLeaseClaimRejectedException(claim);
+                        }
 
                         rejectedClaim = claim;
                         continue;
                     }
                     else
                     {
-                        var episodeAtRenewal = GetHealthSnapshot().StoreOutage;
-                        if (episodeAtRenewal is { Discarded: false } episode)
-                        {
-                            readingOrRenewing = true;
-                            var exact = await _store
-                                .ReadOwnerLeaseAsync(owner.Id, operation.Token)
-                                .ConfigureAwait(false);
-                            readingOrRenewing = false;
-                            if (
-                                await EvaluateOwnerRecoveryAsync(
-                                        owner.Token.Value,
-                                        episodeAtRenewal,
-                                        operation.Token,
-                                        exact
-                                    )
-                                    .ConfigureAwait(false) == ZLinkOwnerLeaseRecovery.Impossible
-                            )
-                            {
-                                await DiscardRecoveryAsync(episode, owner.Token.Value)
-                                    .ConfigureAwait(false);
-                                return false;
-                            }
-                        }
-                        readingOrRenewing = true;
-                        var renewal = await ObserveStoreAsync(
+                        var token = owner.Token.Value;
+                        var renewTask = ObserveStoreAsync(
                                 () =>
                                     _store.RenewOwnerLeaseAsync(
-                                        owner.Token.Value,
+                                        token,
                                         _options.OwnerLeaseTtl,
                                         operation.Token
                                     ),
                                 "lease_renew"
                             )
-                            .AsTask()
+                            .AsTask();
+                        AttachLateRenewContinuation(renewTask, token, attempt);
+                        var renewal = await renewTask
                             .WaitAsync(deadlineToken)
                             .ConfigureAwait(false);
-                        readingOrRenewing = false;
                         if (renewal is not ZLinkOwnerLeaseRenewResult.Renewed renewed)
                         {
-                            await _lane
-                                .RunAsync(() =>
-                                {
-                                    if (_ownerToken != owner.Token)
-                                        return;
-                                    _ownerAdmissionDeadline = null;
-                                    ScheduleOwnerDeadlinesOnLane();
-                                    if (episodeAtRenewal is null)
-                                        DiscardExecutionsOnLane(
-                                            CaptureExecutions?.Invoke() ?? new HashSet<object>()
-                                        );
-                                })
-                                .ConfigureAwait(false);
-
-                            var decision = await EvaluateOwnerRecoveryAsync(
-                                    owner.Token.Value,
-                                    episodeAtRenewal,
-                                    operation.Token
-                                )
-                                .ConfigureAwait(false);
-                            if (decision == ZLinkOwnerLeaseRecovery.Reclaimable)
+                            // Verify Stale with an exact read before discarding: a concurrent
+                            // renewal of our own token also causes CAS Conflict.
+                            ZLinkOwnerLeaseReadResult? exact;
+                            try
                             {
-                                var invalidated = await _lane
-                                    .RunAsync(() =>
-                                    {
-                                        if (
-                                            _ownerToken != owner.Token
-                                            || GetHealthSnapshot().StoreOutage?.ObservedAt
-                                                != episodeAtRenewal?.ObservedAt
-                                        )
-                                            return false;
-                                        _ownerToken = null;
-                                        return true;
-                                    })
+                                exact = await _store
+                                    .ReadOwnerLeaseAsync(owner.Id, operation.Token)
+                                    .AsTask()
+                                    .WaitAsync(deadlineToken)
                                     .ConfigureAwait(false);
-                                if (invalidated)
-                                    continue;
+                            }
+                            catch (Exception exception)
+                            {
+                                if (
+                                    (
+                                        deadlineToken.IsCancellationRequested
+                                        && !cancellationToken.IsCancellationRequested
+                                        && exception is OperationCanceledException
+                                    )
+                                    || exception is TimeoutException
+                                    || (
+                                        exception is ZLinkFrameworkException frameworkError
+                                        && frameworkError.Kind
+                                            == ZLinkFrameworkErrorKind.Unavailable
+                                    )
+                                )
+                                    _store.RecordStoreUnreachable();
+                                _executionRight.AttemptUnresolved(attempt);
+                                RecordLeaseFailure(
+                                    "Could not confirm owner lease after renewal conflict."
+                                );
+                                OwnerLeaseRenewalFailed?.Invoke();
                                 return false;
                             }
                             if (
-                                decision == ZLinkOwnerLeaseRecovery.Impossible
-                                && episodeAtRenewal is { } lostEpisode
+                                exact is ZLinkOwnerLeaseReadResult.Found stillOwned
+                                && stillOwned.Token == token
                             )
                             {
-                                await DiscardRecoveryAsync(lostEpisode, owner.Token.Value)
-                                    .ConfigureAwait(false);
+                                _executionRight.AttemptUnresolved(attempt);
+                                RecordLeaseFailure(
+                                    "The owner lease renewal conflicted with itself."
+                                );
+                                OwnerLeaseRenewalFailed?.Invoke();
                                 return false;
                             }
-
+                            _executionRight.RenewalRefused(attempt, token);
+                            var cleared = await _lane
+                                .RunAsync(() =>
+                                {
+                                    if (_ownerToken != token)
+                                        return false;
+                                    _ownerToken = null;
+                                    return true;
+                                })
+                                .ConfigureAwait(false);
+                            if (cleared)
+                            {
+                                attempt = _executionRight.StartAttempt();
+                                Volatile.Write(ref activeRenewal.AttemptNumber, attempt.Number);
+                                continue;
+                            }
                             RecordLeaseFailure("The owner lease token became stale.");
                             OwnerLeaseRenewalFailed?.Invoke();
                             return false;
                         }
-                        result = renewed;
+                        _executionRight.LeaseRenewed(
+                            attempt,
+                            token,
+                            renewed.LeaseExpiresAt,
+                            renewed.StoreNow
+                        );
                         return await CompleteOwnerLeaseRenewalAsync(
-                                result,
-                                leaseOperationStartedAt,
-                                owner.Token,
-                                deadlineToken
+                                renewed,
+                                isNewClaim: false,
+                                cancellationToken: deadlineToken
                             )
                             .ConfigureAwait(false);
                     }
                 }
                 catch (ZLinkConfigurationException)
                 {
+                    _executionRight.AttemptUnresolved(attempt);
                     throw;
                 }
                 catch (ZLinkOwnerLeaseClaimRejectedException)
@@ -1059,18 +1029,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    // Caller cancellation is not a claim failure or a timeout.
+                    _executionRight.AttemptUnresolved(attempt);
                     throw;
                 }
                 catch (Exception exception)
                 {
-                    if (readingOrRenewing)
-                    {
-                        var episode = await _lane
-                            .RunAsync(ObserveStoreOutageOnLane)
-                            .ConfigureAwait(false);
-                        episode?.CaptureCompleted.TrySetResult();
-                    }
                     if (
                         (
                             exception is not OperationCanceledException
@@ -1084,11 +1047,15 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                         claimFailure = exception;
                         continue;
                     }
+                    _executionRight.AttemptUnresolved(attempt);
+                    if (
+                        deadlineToken.IsCancellationRequested
+                        && exception is OperationCanceledException
+                    )
+                        _store.RecordStoreUnreachable();
                     if (rejectedClaim is not null)
                         throw new ZLinkOwnerLeaseClaimRejectedException(rejectedClaim);
 
-                    // Fail-static: record the failure and retry on the next tick.
-                    // Existing rows stay valid until the lease actually expires.
                     RecordLeaseFailure(
                         exception is OperationCanceledException
                             ? $"Owner lease renewal timeout after {_options.OwnerLeaseRenewTimeout}."
@@ -1101,84 +1068,107 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         }
     }
 
+    private void AttachLateClaimContinuation(
+        Task<ZLinkOwnerLeaseClaimResult> claimTask,
+        ZLinkExecutionRight.Attempt attempt
+    ) =>
+        _ = claimTask.ContinueWith(
+            task =>
+            {
+                if (task.IsCompletedSuccessfully)
+                {
+                    switch (task.Result)
+                    {
+                        case ZLinkOwnerLeaseClaimResult.Claimed claimed:
+                            if (_suppressLeaseClaim)
+                            {
+                                _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                                    Task.Run(() =>
+                                        ReleaseSuppressedClaimAsync(claimed.Token).AsTask()
+                                    )
+                                );
+                                return;
+                            }
+                            _executionRight.LeaseClaimed(
+                                attempt,
+                                claimed.Token,
+                                claimed.LeaseExpiresAt,
+                                claimed.StoreNow
+                            );
+                            return;
+                        case ZLinkOwnerLeaseClaimResult.StoreChanged:
+                            OnStoreReplaced();
+                            break;
+                    }
+                }
+                _executionRight.AttemptUnresolved(attempt);
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+
+    private void AttachLateRenewContinuation(
+        Task<ZLinkOwnerLeaseRenewResult> renewTask,
+        ZLinkLocationOwnerToken token,
+        ZLinkExecutionRight.Attempt attempt
+    ) =>
+        _ = renewTask.ContinueWith(
+            task =>
+            {
+                if (
+                    task.IsCompletedSuccessfully
+                    && task.Result is ZLinkOwnerLeaseRenewResult.Renewed renewed
+                )
+                {
+                    _executionRight.LeaseRenewed(
+                        attempt,
+                        token,
+                        renewed.LeaseExpiresAt,
+                        renewed.StoreNow
+                    );
+                    return;
+                }
+                _executionRight.AttemptUnresolved(attempt);
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
+
     private async ValueTask<bool> CompleteOwnerLeaseRenewalAsync(
         ZLinkOwnerLeaseRenewResult.Renewed result,
-        long leaseOperationStartedAt,
-        ZLinkLocationOwnerToken? renewingOwner = null,
+        bool isNewClaim,
         CancellationToken cancellationToken = default
     )
     {
-        var admissionLifetime =
-            result.LeaseExpiresAt - result.StoreNow - _options.OwnerLeaseFencingMargin;
-        if (admissionLifetime <= TimeSpan.Zero)
-            throw new InvalidOperationException(
-                "The owner lease does not leave a positive admission lifetime."
-            );
-        var deadline = new ZLinkOwnerAdmissionDeadline(leaseOperationStartedAt, admissionLifetime);
         var submit = SubmitRecoveryDescriptorsAsync;
-        var (owner, publish) = await _lane
-            .RunAsync(() =>
-            {
-                var owner = RequireOwnerTokenOnLane();
-                var previous = _lastSuccessfulLease;
-                var awaitingPublication =
-                    submit is not null
-                    && previous is not null
-                    && (previous.Token != owner || _ownerAdmissionDeadline is null);
-                if (!awaitingPublication)
-                    _ownerAdmissionDeadline = deadline;
-                var publish =
-                    awaitingPublication
-                    || (
-                        submit is not null
-                        && GetHealthSnapshot().StoreOutage is { Discarded: false } episode
-                        && episode.Owner != owner
-                    );
-                if (
-                    previous is null
-                    || leaseOperationStartedAt >= previous.Deadline.LeaseOperationStartedAt
-                )
-                    _lastSuccessfulLease = new ZLinkSuccessfulOwnerLease(owner, deadline);
-                ScheduleOwnerDeadlinesOnLane();
-                return (owner, publish);
-            })
-            .ConfigureAwait(false);
-        IReadOnlyDictionary<ZLinkMeshNodeDescriptorKey, Task<bool>>? publications = publish
-            ? await submit!(cancellationToken).ConfigureAwait(false)
-            : null;
-        var admission = publications is null
-            ? Task.CompletedTask
-            : ConfirmPublicationAsync(publications);
-        if (GetHealthSnapshot().StoreOutage is { Discarded: false } recovery)
-            await RecoverPreservedExecutionsAsync(recovery, owner, renewingOwner, publications)
-                .ConfigureAwait(false);
-        await admission.ConfigureAwait(false);
-
-        async Task ConfirmPublicationAsync(
-            IReadOnlyDictionary<ZLinkMeshNodeDescriptorKey, Task<bool>> confirmations
-        )
+        var owner = await _lane.RunAsync(RequireOwnerTokenOnLane).ConfigureAwait(false);
+        if (isNewClaim)
         {
-            var confirmed = await Task.WhenAll(confirmations.Values).ConfigureAwait(false);
-            if (confirmed.Any(result => !result))
-                throw new InvalidOperationException(
-                    "The Store rejected owner descriptor publication."
-                );
-            await _lane
-                .RunAsync(() =>
-                {
-                    if (
-                        _ownerToken == owner
-                        && _ownerAdmissionDeadline is null
-                        && _lastSuccessfulLease is { } lease
-                        && lease.Token == owner
-                    )
-                    {
-                        _ownerAdmissionDeadline = lease.Deadline;
-                        FinishRecoveryOnLane();
-                    }
-                })
-                .ConfigureAwait(false);
+            if (submit is not null)
+            {
+                var confirmations = await submit(cancellationToken).ConfigureAwait(false);
+                var confirmed = await Task.WhenAll(confirmations.Values).ConfigureAwait(false);
+                if (confirmed.Any(ok => !ok))
+                    throw new InvalidOperationException(
+                        "The Store rejected owner descriptor publication."
+                    );
+                _executionRight.DescriptorPublished(owner);
+            }
+            else if (!DeferInitialPublication)
+            {
+                _executionRight.DescriptorPublished(owner);
+            }
         }
+        else if (!_executionRight.Current.IsOpen && submit is not null)
+        {
+            var confirmations = await submit(cancellationToken).ConfigureAwait(false);
+            var confirmed = await Task.WhenAll(confirmations.Values).ConfigureAwait(false);
+            if (confirmed.All(ok => ok))
+                _executionRight.DescriptorPublished(owner);
+        }
+
         UpdateHealth(health =>
             health with
             {
@@ -1195,121 +1185,236 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         )
             provider.ScheduleIsolatedAuthorityRelease(
                 isolated.Scan,
-                _options.OwnerLeaseRenewInterval + _options.OwnerLeaseTtl,
                 _heartbeatCts?.Token ?? CancellationToken.None
             );
+        if (!_otherObjectHostsInSameMesh)
+            StartObjectHostScanOutsideHeartbeat(_heartbeatCts?.Token ?? CancellationToken.None);
+
         OwnerLeaseRenewed?.Invoke(
             new ZLinkOwnerLeaseRenewal(result.LeaseExpiresAt, result.StoreNow)
         );
-
         return true;
     }
 
-    private ZLinkStoreOutageEpisode? ObserveStoreOutageOnLane()
+    internal Task WaitForObjectHostScanAsync() =>
+        Volatile.Read(ref _objectHostScanTask) ?? Task.CompletedTask;
+
+    private void StartObjectHostScanOutsideHeartbeat(CancellationToken heartbeatToken)
     {
-        if (
-            _lastSuccessfulLease is not { } lease
-            || GetHealthSnapshot().StoreOutage is { } previous
-                && (
-                    !previous.Discarded
-                    || lease.Deadline.LeaseOperationStartedAt <= previous.LeaseOperationStartedAt
-                )
-            || Volatile.Read(ref _disposeState) != 0
-        )
-            return null;
-        var lifetime = _options.StoreOutageRetention
-            ? _options.OwnerLeaseTtl
-                + _options.OwnerLeaseFencingMargin
-                + _options.OwnerLeaseFencingMargin
-            : lease.Deadline.Lifetime;
-        var episode = new ZLinkStoreOutageEpisode(
-            _time.GetTimestamp(),
-            lease.Deadline.LeaseOperationStartedAt,
-            lifetime,
-            lease.Token
-        )
-        {
-            Executions = CaptureSteadyExecutionsOnLane(),
-        };
-        ScheduleOwnerDeadlinesOnLane(episode, OwnerAdmissionRemaining());
-        return episode;
+        if (heartbeatToken.IsCancellationRequested)
+            return;
+        if (Interlocked.CompareExchange(ref _objectHostScanInFlight, 1, 0) != 0)
+            return;
+        var scannedStoreEpoch = _executionRight.CurrentStoreEpoch;
+        var scannedStoreId = _executionRight.CurrentStoreId;
+        var scanCts = CancellationTokenSource.CreateLinkedTokenSource(heartbeatToken);
+        Volatile.Write(ref _objectHostScanCts, scanCts);
+        _objectHostScanTask = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+            Task.Run(() =>
+                ScanAllObjectHostsOutsideTimeoutAsync(scanCts, scannedStoreEpoch, scannedStoreId)
+                    .AsTask()
+            )
+        );
     }
 
-    private void ScheduleOwnerDeadlinesOnLane() =>
-        ScheduleOwnerDeadlinesOnLane(GetHealthSnapshot().StoreOutage, OwnerAdmissionRemaining());
-
-    private void ScheduleOwnerDeadlinesOnLane(
-        ZLinkStoreOutageEpisode? episode,
-        TimeSpan? admissionRemaining
+    private async ValueTask ScanAllObjectHostsOutsideTimeoutAsync(
+        CancellationTokenSource scanCts,
+        long scannedStoreEpoch,
+        ZLinkStoreId? scannedStoreId
     )
     {
-        var admissionOpen = admissionRemaining > TimeSpan.Zero;
-        TimeSpan? next = admissionOpen ? admissionRemaining : null;
-        IReadOnlySet<object>? expiredExecutions = null;
-        if (episode is { Discarded: false })
+        try
         {
-            var remaining = episode.RemainingTime(_time);
-            if (remaining > TimeSpan.Zero)
-                next = next is { } admission && admission < remaining ? admission : remaining;
-            else
-            {
-                expiredExecutions = episode.Executions;
-                episode = episode with { Discarded = true };
-            }
+            using var timeout = new CancellationTokenSource(_options.OwnerLeaseRenewTimeout, _time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                scanCts.Token,
+                timeout.Token
+            );
+            var descriptors = await _store
+                .ListAllMeshNodeDescriptorsAsync(linked.Token)
+                .AsTask()
+                .WaitAsync(linked.Token)
+                .ConfigureAwait(false);
+            if (Volatile.Read(ref _disposeState) != 0 || scanCts.IsCancellationRequested)
+                return;
+            var hasOther = NamesOtherObjectHost(descriptors);
+            _executionRight.OtherObjectHostsListed(hasOther, scannedStoreEpoch, scannedStoreId);
         }
-        UpdateHealth(health =>
-            health with
-            {
-                StoreOutage = episode,
-                AdmissionOpen = admissionOpen,
-            }
-        );
-        if (expiredExecutions is not null)
-            DiscardExecutionsOnLane(expiredExecutions);
+        catch (NotSupportedException) { }
+        catch (Exception)
+        {
+            // Keep the previous listing when the namespace-wide scan fails or times out.
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _objectHostScanCts, null, scanCts);
+            scanCts.Dispose();
+            Volatile.Write(ref _objectHostScanInFlight, 0);
+        }
+    }
 
-        if (next is null)
+    private void OnExecutionRightChanged()
+    {
+        _ = _executionRight.Current;
+        ZLinkExecutionRight.Judgment judgment;
+        ZLinkExecutionRight.Confirmation? confirmation;
+        long openEpoch;
+        var opened = false;
+        var notifyAdmission = false;
+        var discard = false;
+        lock (_notificationGate)
         {
-            _ownerDeadlineTimer?.Dispose();
-            _ownerDeadlineTimer = null;
-            return;
-        }
-        // Admission deadline and T share this one-shot timer and are recorded on the state lane.
-        using (ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow())
-        {
-            if (_ownerDeadlineTimer is null)
+            (judgment, confirmation, openEpoch) = _executionRight.Snapshot();
+            if (judgment.Term != _lastObservedTerm)
             {
-                ITimer? timer = null;
-                timer = _time.CreateTimer(
-                    state =>
-                        _lane
-                            .RunAsync(() =>
-                            {
-                                if (ReferenceEquals(_ownerDeadlineTimer, timer))
-                                    ScheduleOwnerDeadlinesOnLane();
-                            })
-                            .AsTask()
-                            .ContinueWith(
-                                static task => _ = task.Exception,
-                                CancellationToken.None,
-                                TaskContinuationOptions.OnlyOnFaulted
-                                    | TaskContinuationOptions.ExecuteSynchronously,
-                                TaskScheduler.Default
-                            ),
-                    null,
-                    Timeout.InfiniteTimeSpan,
-                    Timeout.InfiniteTimeSpan
-                );
-                _ownerDeadlineTimer = timer;
+                _lastObservedTerm = judgment.Term;
+                discard = true;
+            }
+            if (judgment.IsOpen && openEpoch != _lastResumedOpenEpoch)
+            {
+                _lastResumedOpenEpoch = openEpoch;
+                opened = true;
+            }
+            if (judgment.IsOpen != _lastNotifiedOpen)
+            {
+                _lastNotifiedOpen = judgment.IsOpen;
+                notifyAdmission = true;
             }
         }
-        _ownerDeadlineTimer.Change(
-            next.Value > TimeSpan.Zero ? next.Value : TimeSpan.Zero,
-            Timeout.InfiniteTimeSpan
+        if (discard)
+            ScheduleDiscardOnTermChange(judgment.Term);
+        if (confirmation is { RenewalNeeded: true })
+            WakeHeartbeat();
+        if (confirmation is not null)
+            SignalProbeConfirmation?.Invoke();
+        ScheduleDeadlineTimer();
+        if (notifyAdmission)
+            OwnerAdmissionChanged?.Invoke(judgment.IsOpen);
+        if (opened)
+        {
+            ExecutionOpened?.Invoke();
+            ScheduleResumeExecutions();
+        }
+    }
+
+    private void OnStoreReplaced()
+    {
+        _executionRight.StoreReplaced();
+        lock (_objectHostListingGate)
+        {
+            _listedObjectHosts.Clear();
+            _otherObjectHostsInSameMesh = true;
+        }
+        StoreReplaced?.Invoke();
+        _ = _lane.RunAsync(() =>
+        {
+            _store.ForgetStore();
+            _ownerToken = null;
+            _ownerId = Guid.NewGuid().ToString("n");
+            _ownOwnerIds.TryAdd(_ownerId, 0);
+        });
+    }
+
+    private async ValueTask HandleStoreReplacedAsync()
+    {
+        _executionRight.StoreReplaced();
+        lock (_objectHostListingGate)
+        {
+            _listedObjectHosts.Clear();
+            _otherObjectHostsInSameMesh = true;
+        }
+        StoreReplaced?.Invoke();
+        await _lane
+            .RunAsync(() =>
+            {
+                _store.ForgetStore();
+                _ownerToken = null;
+                _ownerId = Guid.NewGuid().ToString("n");
+                _ownOwnerIds.TryAdd(_ownerId, 0);
+            })
+            .ConfigureAwait(false);
+    }
+
+    private void ScheduleDiscardOnTermChange(long term) =>
+        _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+            _lane
+                .RunAsync(() =>
+                {
+                    if (CaptureExecutions is { } capture)
+                        DiscardExecutionsOnLane(capture(), onlyBeforeTerm: term);
+                })
+                .AsTask()
         );
+
+    private void ScheduleResumeExecutions() =>
+        _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+            _lane
+                .RunAsync(() =>
+                {
+                    if (CaptureExecutions is not { } capture || ExecutionResumed is not { } resume)
+                        return;
+                    foreach (var execution in capture())
+                        resume(execution);
+                })
+                .AsTask()
+        );
+
+    private void WakeHeartbeat()
+    {
+        try
+        {
+            Volatile.Read(ref _heartbeatWakeCts)?.Cancel();
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void ScheduleDeadlineTimer()
+    {
+        _ = _lane.RunAsync(() =>
+        {
+            if (
+                Volatile.Read(ref _disposeState) != 0
+                || _timerStopped
+                || _executionRight.Snapshot().Judgment.ValidUntil is not { } due
+            )
+            {
+                _ownerDeadlineTimer?.Dispose();
+                _ownerDeadlineTimer = null;
+                return;
+            }
+            var remaining = _executionRight.RemainingUntil(due);
+            using (ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow())
+            {
+                if (_ownerDeadlineTimer is null)
+                {
+                    ITimer? timer = null;
+                    timer = _time.CreateTimer(
+                        _ =>
+                        {
+                            if (Volatile.Read(ref _disposeState) != 0)
+                                return;
+                            _ = _executionRight.Current;
+                            if (_executionRight.PendingConfirmation is { RenewalNeeded: true })
+                                WakeHeartbeat();
+                            ScheduleDeadlineTimer();
+                        },
+                        null,
+                        Timeout.InfiniteTimeSpan,
+                        Timeout.InfiniteTimeSpan
+                    );
+                    _ownerDeadlineTimer = timer;
+                }
+            }
+            _ownerDeadlineTimer.Change(
+                remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
+                Timeout.InfiniteTimeSpan
+            );
+        });
     }
 
     private async ValueTask<ZLinkOwnerLeaseRenewResult.Renewed?> ConfirmClaimAsync(
         string ownerId,
+        ZLinkExecutionRight.Attempt attempt,
         CancellationToken cancellationToken
     )
     {
@@ -1331,6 +1436,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             )
         )
             return await InstallConfirmedClaimAsync(
+                    attempt,
                     found.Token,
                     found.LeaseExpiresAt,
                     found.StoreNow
@@ -1340,14 +1446,52 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         return null;
     }
 
-    private async ValueTask<ZLinkOwnerLeaseRenewResult.Renewed> InstallConfirmedClaimAsync(
+    private async ValueTask<ZLinkOwnerLeaseRenewResult.Renewed?> InstallConfirmedClaimAsync(
+        ZLinkExecutionRight.Attempt attempt,
         ZLinkLocationOwnerToken token,
         DateTimeOffset leaseExpiresAt,
         DateTimeOffset storeNow
     )
     {
-        await _lane.RunAsync(() => _ownerToken = token).ConfigureAwait(false);
+        var installed = await _lane
+            .RunAsync(() =>
+            {
+                if (_suppressLeaseClaim)
+                    return false;
+                _ownerToken = token;
+                return true;
+            })
+            .ConfigureAwait(false);
+        if (!installed)
+        {
+            // Shutdown started while this claim was in flight; release it before returning.
+            await ReleaseSuppressedClaimAsync(token).ConfigureAwait(false);
+            return null;
+        }
+        _executionRight.LeaseClaimed(attempt, token, leaseExpiresAt, storeNow);
         return new ZLinkOwnerLeaseRenewResult.Renewed(leaseExpiresAt, storeNow);
+    }
+
+    private async ValueTask ReleaseSuppressedClaimAsync(ZLinkLocationOwnerToken token)
+    {
+        using var releaseDeadline = new CancellationTokenSource(
+            _options.OwnerLeaseRenewTimeout,
+            _time
+        );
+        try
+        {
+            _ = await ObserveStoreAsync(
+                    () => _store.ReleaseOwnerLeaseAsync(token, releaseDeadline.Token),
+                    "release"
+                )
+                .AsTask()
+                .WaitAsync(releaseDeadline.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            RecordStoreFailure(exception.Message);
+        }
     }
 
     private async ValueTask ReleaseClaimIfConfirmedAfterCancellationAsync(
@@ -1420,9 +1564,13 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 await WaitForHeartbeatAsync(scheduledRenew, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return;
+            }
+            catch (OperationCanceledException)
+            {
+                // Woken by rule 4 confirmation so the renewal starts immediately.
             }
 
             foreach (var scope in _metricScopes)
@@ -1459,22 +1607,30 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         if (scheduledRenew - _time.GetTimestamp() <= 0)
             return;
 
-        using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken
-        );
-        var remainingTicks = Math.Max(0, scheduledRenew - _time.GetTimestamp());
-        var delay = Task.Delay(
-            TimeSpan.FromSeconds(remainingTicks / (double)_time.TimestampFrequency),
-            _time,
-            waitCancellation.Token
-        );
-        // TimeProvider arms a relative timer. If the deadline passed while it was being
-        // armed, discard that wait so it cannot postpone the renewal.
-        if (scheduledRenew - _time.GetTimestamp() <= 0)
-            waitCancellation.Cancel();
-        else
-            await delay.ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
+        using var wakeCts = new CancellationTokenSource();
+        Volatile.Write(ref _heartbeatWakeCts, wakeCts);
+        try
+        {
+            using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                wakeCts.Token
+            );
+            var remainingTicks = Math.Max(0, scheduledRenew - _time.GetTimestamp());
+            var delay = Task.Delay(
+                TimeSpan.FromSeconds(remainingTicks / (double)_time.TimestampFrequency),
+                _time,
+                waitCancellation.Token
+            );
+            if (scheduledRenew - _time.GetTimestamp() <= 0)
+                waitCancellation.Cancel();
+            else
+                await delay.ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _heartbeatWakeCts, null, wakeCts);
+        }
     }
 
     private TaskCompletionSource StartHeartbeatOnLane(long leaseOperationStartedAt)
@@ -1482,8 +1638,6 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         var heartbeat = new CancellationTokenSource();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _heartbeatCts = heartbeat;
-        // Location section 5 anchors the next renewal to the preceding Store operation,
-        // including the initial claim; starting this continuation must not extend it.
         _heartbeatLoop = StartHeartbeatLoop(heartbeat.Token, started.Task, leaseOperationStartedAt);
         return started;
     }
@@ -1500,38 +1654,13 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 .ConfigureAwait(false);
         });
 
-    private bool IsOwnerAdmissionOpenOnLane() => OwnerAdmissionRemaining() > TimeSpan.Zero;
-
-    internal ValueTask<TimeSpan?> GetOwnerAdmissionDeadlineAsync(
-        ZLinkLocationOwnerToken owner,
-        TimeProvider clock
-    ) =>
-        _lane.RunAsync<TimeSpan?>(() =>
-            _ownerToken != owner || _ownerAdmissionDeadline is not { } deadline ? null
-            : ReferenceEquals(clock, _time)
-                ? clock.GetElapsedTime(0, deadline.LeaseOperationStartedAt) + deadline.Lifetime
-            : clock.GetElapsedTime(0) + Remaining(deadline)
-        );
-
-    private TimeSpan? OwnerAdmissionRemaining() =>
-        Volatile.Read(ref _ownerAdmissionDeadline) is { } deadline ? Remaining(deadline) : null;
-
-    private TimeSpan Remaining(ZLinkOwnerAdmissionDeadline deadline) =>
-        deadline.Lifetime - _time.GetElapsedTime(deadline.LeaseOperationStartedAt);
-
-    private void EnsureOwnerAdmissionOpenOnLane()
+    internal ZLinkFrameworkException OwnerAdmissionClosed()
     {
-        if (!IsOwnerAdmissionOpenOnLane())
-            throw OwnerAdmissionClosed();
-    }
-
-    internal ZLinkFrameworkException OwnerAdmissionClosed(TimeSpan? remaining = null)
-    {
-        remaining ??= OwnerAdmissionRemaining();
         var message =
             Volatile.Read(ref _disposeState) != 0 ? "The location runtime is stopping or stopped."
-            : remaining <= TimeSpan.Zero ? "The owner lease admission deadline has expired."
-            : _lastSuccessfulLease is null ? "The owner lease admission is not open yet."
+            : _executionRight.PendingConfirmation is not null
+                ? "The owner lease admission is confirming."
+            : !_executionRight.HasLiveLease ? "The owner lease admission is not open yet."
             : "The owner lease admission is closed.";
         return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, message)
         {
@@ -1546,7 +1675,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         bool OwnerCleanedForDrain
     );
 
-    private readonly record struct OwnerLeaseState(string Id, ZLinkLocationOwnerToken? Token);
+    private readonly record struct OwnerLeaseState(
+        string Id,
+        ZLinkLocationOwnerToken? Token,
+        bool SuppressClaim
+    );
 
     private async ValueTask<ZLinkLocationWriteResult> GuardStoreWriteAsync(
         Func<ValueTask<ZLinkLocationWriteResult>> write
@@ -1620,11 +1753,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             var current = Volatile.Read(ref _health);
             var next = update(current);
             if (ReferenceEquals(Interlocked.CompareExchange(ref _health, next, current), current))
-            {
-                if (current.AdmissionOpen != next.AdmissionOpen)
-                    OwnerAdmissionChanged?.Invoke(next.AdmissionOpen);
                 return;
-            }
         }
     }
 }
@@ -1636,8 +1765,5 @@ internal sealed record ZLinkLocationRuntimeHealth(
     string? StoreError
 )
 {
-    internal ZLinkStoreOutageEpisode? StoreOutage { get; init; }
-    internal bool AdmissionOpen { get; init; }
-
     public string? LastError => StoreError ?? LeaseError;
 }

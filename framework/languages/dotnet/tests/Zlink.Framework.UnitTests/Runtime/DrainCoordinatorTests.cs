@@ -2745,21 +2745,32 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var gate = new ZLinkDrainAdmissionGate();
         Assert.True(gate.BeginDrain());
 
+        var relocatingSpot = Assert.Throws<ZLinkFrameworkException>(gate.RequireSpotAdmission);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, relocatingSpot.Kind);
+
+        var relocatingActor = Assert.Throws<ZLinkFrameworkException>(gate.RequireActorAdmission);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, relocatingActor.Kind);
+
+        Assert.False(gate.TryEnterActorAdmission(out var rejectedJoin));
+        rejectedJoin.Dispose();
+
+        Assert.True(gate.BeginDrain(ZLinkDrainOwner.Shutdown));
+
         var spot = Assert.Throws<ZLinkFrameworkException>(gate.RequireSpotAdmission);
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, spot.Kind);
 
         var actor = Assert.Throws<ZLinkFrameworkException>(gate.RequireActorAdmission);
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, actor.Kind);
-
-        Assert.False(gate.TryEnterActorAdmission(out var rejectedJoin));
-        rejectedJoin.Dispose();
     }
 
     [Fact]
     public void Shutdown_owner_prevents_a_relocation_fence_from_reopening_admission()
     {
         var gate = new ZLinkDrainAdmissionGate();
-        Assert.True(gate.TryBeginRelocationFence(static snapshot => snapshot.ActiveCount == 0));
+        Assert.True(gate.TryBeginRelocationAdmission(out _));
+        Assert.True(
+            gate.TryCommitRelocationAdmission(static snapshot => snapshot.ActiveCount == 0)
+        );
         gate.Seal();
         Assert.True(gate.BeginDrain(ZLinkDrainOwner.Shutdown));
 

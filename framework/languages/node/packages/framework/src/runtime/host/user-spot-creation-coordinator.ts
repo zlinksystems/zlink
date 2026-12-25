@@ -1,4 +1,5 @@
 import { awaitWithAbort } from '../abort';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { createObjectOperationDeadline } from './object-operation-deadline';
@@ -65,6 +66,7 @@ import {
   isTargetOutcomeUnconfirmedError,
   readStoredCreationTerminalOnce,
   reserveTargetCreation,
+  runTargetCreationAdmission,
   settleTargetCreationWithKey
 } from '../locations/target-creation-settlement';
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
@@ -103,6 +105,7 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
       }
     | undefined
   >;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly pollIntervalMs?: number;
   readonly cleanupTimeoutMs?: number;
   readonly remoteCreate?: (
@@ -425,12 +428,8 @@ export class ZLinkUserSpotCreationCoordinator {
       );
     }
     if (admitted === undefined) {
-      const result = this.materializeRemoteCreate(
-        record,
-        requestPayload,
-        materialize,
-        discard,
-        signal
+      const result = runTargetCreationAdmission(this.options.admission, 'User Spot create', () =>
+        this.materializeRemoteCreate(record, requestPayload, materialize, discard, signal)
       );
       admitted = { fingerprint, result };
       this.remoteCreations.set(dedupKey, admitted);

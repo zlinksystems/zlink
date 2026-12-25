@@ -684,6 +684,9 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         {
             Assert.IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(key));
             time.Advance(TimeSpan.FromSeconds(15));
+            await host
+                .Runtime.Services.GetRequiredService<ZLinkLocationRuntime>()
+                .RenewOwnerLeaseOnceAsync();
             var afterWait = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await host
                     .Manager.GetOrCreate("expired-ready-room", SpotCloseHost.SpotType)
@@ -3164,7 +3167,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         bool actorRelocationEnabled = false,
         IZLinkRelocationStore? relocationStore = null,
         bool relocateInstances = false,
-        Action<IZLinkCodecRegistryBuilder>? configureCodecs = null
+        Action<IZLinkCodecRegistryBuilder>? configureCodecs = null,
+        Action<ZLinkLocationOptions>? configureLocations = null
     )
     {
         var store =
@@ -3188,6 +3192,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
             configureCodecs?.Invoke(options.Codecs);
             options.AddRelocationStore(relocationStore ?? new InMemoryRelocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            configureLocations?.Invoke(options.ConfigureLocations());
             if (clientOnly)
             {
                 options

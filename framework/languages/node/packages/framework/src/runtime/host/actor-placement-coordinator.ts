@@ -1,4 +1,5 @@
 import { awaitWithAbort } from '../abort';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { createObjectOperationDeadline } from './object-operation-deadline';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import { waitForAuthorityChange } from '../locations/authority-observation';
@@ -60,6 +61,7 @@ import {
   decodeTerminalOrDataLost,
   readStoredCreationTerminalOnce,
   reserveTargetCreation,
+  runTargetCreationAdmission,
   settleTargetCreationWithKey
 } from '../locations/target-creation-settlement';
 import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
@@ -104,6 +106,7 @@ export interface ZLinkActorPlacementCoordinatorOptions {
   ) => Promise<ServiceUserSpotOperationResult>;
   readonly decodeRemoteReply?: (payload: Uint8Array) => unknown;
   readonly targetHost?: (meshName: string) => ZLinkActorPlacementTargetHost | undefined;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly reservationTracker?: ZLinkUnconfirmedReservationTracker;
   readonly ownerLeaseRenewTimeoutMs?: number;
 }
@@ -495,6 +498,39 @@ export class ZLinkActorPlacementCoordinator {
    * cancellation until confirmed or owner lease / lifecycle ends.
    */
   async handleRemoteCreate(
+    record: ServiceActorCreateRecord,
+    requestPayload: Uint8Array,
+    materialize: (
+      requestPayload: Uint8Array,
+      authority: ZLinkAuthoritySnapshot,
+      signal: AbortSignal
+    ) => Promise<
+      | {
+          readonly result: 'created';
+          readonly actor: ActorRef;
+          readonly reply?: Uint8Array;
+          readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
+          readonly discard?: () => Promise<void>;
+          readonly entrySpotId: string;
+          readonly entrySpotGeneration: bigint;
+        }
+      | {
+          readonly result: 'rejected';
+          readonly reply?: Uint8Array;
+          readonly onPublished?: (authority: ZLinkAuthoritySnapshot) => void;
+          readonly discard?: () => Promise<void>;
+        }
+      | { readonly result: 'failed'; readonly error: unknown }
+    >,
+    signal: AbortSignal,
+    meshName?: string
+  ): Promise<ServiceUserSpotOperationResult> {
+    return await runTargetCreationAdmission(this.options.admission, 'Actor create', async () =>
+      this.executeRemoteCreate(record, requestPayload, materialize, signal, meshName)
+    );
+  }
+
+  private async executeRemoteCreate(
     record: ServiceActorCreateRecord,
     requestPayload: Uint8Array,
     materialize: (

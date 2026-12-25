@@ -429,7 +429,8 @@ export class DefaultZLinkSpotManager {
       entryNodeRidProvider: options.entryNodeRidProvider,
       entrySpotIdProvider: options.entrySpotIdProvider,
       spotRouteResolver: options.spotRouteResolver,
-      actorTransferRuntime: options.actorTransferRuntime
+      actorTransferRuntime: options.actorTransferRuntime,
+      admission: options.admission
     });
     this.actorIngressMembership = {
       resolveOwner: options.actorDispatchOwnerResolver,
@@ -2613,21 +2614,31 @@ export class DefaultZLinkSpotManager {
     const spotId = owner.spotId as unknown as RoutingId | null;
     const replyState = { targetCommitPublished: false };
     try {
-      const canonical =
-        record.kindData?.kind === 'actorControl' &&
-        record.kindData.canonicalActorJoin !== undefined;
-      const activation = canonical
-        ? this.requireActorJoinTarget(meshName, spotId)
-        : spotId === null
-          ? undefined
-          : this.activations.resolve(meshName, spotId);
-      if (activation?.domain.kind === 'user') {
-        await activation.serial.executeLifecycleOperation(() =>
-          this.dispatchMeshActorJoinCore(meshName, owner, record, replyState)
-        );
+      const dispatch = async (): Promise<void> => {
+        const canonical =
+          record.kindData?.kind === 'actorControl' &&
+          record.kindData.canonicalActorJoin !== undefined;
+        const activation = canonical
+          ? this.requireActorJoinTarget(meshName, spotId)
+          : spotId === null
+            ? undefined
+            : this.activations.resolve(meshName, spotId);
+        if (activation?.domain.kind === 'user') {
+          await activation.serial.executeLifecycleOperation(() =>
+            this.dispatchMeshActorJoinCore(meshName, owner, record, replyState)
+          );
+          return;
+        }
+        await this.dispatchMeshActorJoinCore(meshName, owner, record, replyState);
+      };
+      const isRemoteAbort =
+        record.parts.length > 0 &&
+        decodeFormalRemoteTransferRequest(record.parts[0]!)?.phase === REMOTE_ACTOR_JOIN_ABORT;
+      if (this.options.admission !== undefined && !isRemoteAbort) {
+        await this.options.admission.runMembershipOperation('Remote Actor join', dispatch);
         return;
       }
-      await this.dispatchMeshActorJoinCore(meshName, owner, record, replyState);
+      await dispatch();
     } catch (error) {
       if (replyState.targetCommitPublished || record.replyFailure === undefined) throw error;
       const failure =

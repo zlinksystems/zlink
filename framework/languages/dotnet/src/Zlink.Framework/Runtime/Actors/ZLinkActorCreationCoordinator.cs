@@ -65,7 +65,9 @@ internal sealed class ZLinkActorCreationCoordinator(
         ZLinkMessage createRequest,
         ulong objectGeneration,
         ulong authorityOwnerGeneration,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        long? creationTerm = null,
+        long? createdAttempt = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -86,7 +88,9 @@ internal sealed class ZLinkActorCreationCoordinator(
                                 cancellationToken,
                                 objectGeneration,
                                 authorityOwnerGeneration,
-                                durableCreation: true
+                                durableCreation: true,
+                                creationTerm: creationTerm,
+                                createdAttempt: createdAttempt
                             )
                             .AsTask(),
                     cancellationToken
@@ -279,6 +283,10 @@ internal sealed class ZLinkActorCreationCoordinator(
         CancellationToken cancellationToken
     )
     {
+        state.BeginExecutionIncarnation(
+            runtime.CurrentLocationExecutionTerm,
+            runtime.CurrentLocationAttemptNumber
+        );
         // The relocation unit that owns this Restore holds its activation admission until its
         // target commit (MeshNode §5.1); restoring the Actor itself takes none.
         await using var scope = services.CreateAsyncScope();
@@ -494,9 +502,15 @@ internal sealed class ZLinkActorCreationCoordinator(
         CancellationToken cancellationToken,
         ulong? reservedGeneration = null,
         ulong? reservedAuthorityOwnerGeneration = null,
-        bool durableCreation = false
+        bool durableCreation = false,
+        long? creationTerm = null,
+        long? createdAttempt = null
     )
     {
+        state.BeginExecutionIncarnation(
+            creationTerm ?? runtime.CurrentLocationExecutionTerm,
+            createdAttempt ?? runtime.CurrentLocationAttemptNumber
+        );
         await using var scope = services.CreateAsyncScope();
         EnsureNativeActorRef(
             state,

@@ -14,7 +14,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -61,10 +60,12 @@ class reserve_loser_repository_t final
     {
         ++reserves;
         observed = std::move (request);
-        captured = zlink::framework::runtime::protocol::decode_instance_activation_recovery (
-          relocations->get (observed->intent.request_content_reference).value ());
         if (expire_deadline) {
-            advance_activation_deadline (captured->activation.target.deadline_unix_ms).get ();
+            advance_activation_deadline (
+              static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
+                                            observed->operation_deadline.time_since_epoch ())
+                                            .count ()))
+              .get ();
             throw zlink::framework::framework_exception_t (
               zlink::framework::framework_error_kind_t::deadline_exceeded,
               "Object creation deadline expired");
@@ -77,8 +78,6 @@ class reserve_loser_repository_t final
     int reserves = 0;
     bool expire_deadline = false;
     std::optional<zlink::framework::object_reserve_request_t> observed;
-    std::shared_ptr<zlink::framework::runtime::stateful::relocation_store_port_t> relocations;
-    std::optional<zlink::framework::runtime::protocol::instance_activation_recovery_t> captured;
 };
 
 void verify_reserve_loser (bool expire_deadline, bool one_way)
@@ -89,10 +88,6 @@ void verify_reserve_loser (bool expire_deadline, bool one_way)
     namespace host = rt::host;
     auto store = std::make_shared<reserve_loser_repository_t> ();
     store->expire_deadline = expire_deadline;
-    auto blob_store = std::make_shared<rt::in_memory_relocation_store_t> ();
-    auto blobs = std::make_shared<rt::provider_relocation_repository_t> (*blob_store);
-    auto relocations = std::make_shared<rt::stateful::public_relocation_store_adapter_t> (blobs);
-    store->relocations = relocations;
     auto options = host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "reserve-loser",
                               .node_routing_id = zlink::routing_id_t::from ("target").to_bytes (),
@@ -115,7 +110,7 @@ void verify_reserve_loser (bool expire_deadline, bool one_way)
     auto reply_future = reply_promise.get_future ();
     auto target = std::make_shared<host::public_host_runtime_t> (std::move (options));
     target->configure_instance_spot_operations (
-      store, relocations, [] { return fw::location_owner_token_t{"target-owner", 1}; },
+      store, [] { return fw::location_owner_token_t{"target-owner", 1}; },
       host::instance_spot_activation_materializer_t{
         [&] (const auto &, const auto &, auto &) -> zlink::framework::task_t<bool> {
             ++prepares;
@@ -142,10 +137,9 @@ void verify_reserve_loser (bool expire_deadline, bool one_way)
       {11, 13},
       one_way ? 0u : 17u,
       false};
-    rt::protocol::instance_activation_recovery_t command{
+    rt::protocol::instance_activation_message_t command{
       request, std::nullopt,
       rt::protocol::application_payload_t{"probe", "application/json", {1, 2, 3}}};
-    std::uint64_t reply_correlation = 0;
     const auto submitted =
       one_way
         ? target
@@ -195,7 +189,6 @@ void verify_reserve_loser (bool expire_deadline, bool one_way)
     } else {
         ASSERT_EQ (std::future_status::ready, reply_future.wait_for (0ms));
         const auto reply = reply_future.get ();
-        reply_correlation = reply.correlation;
         const auto error = rt::messaging::request_failure_mapper_t{}.reply_header_exception (
           reply.terminal_result, reply.failure_code, "Reserve loser");
         EXPECT_EQ (expire_deadline ? fw::framework_error_kind_t::deadline_exceeded
@@ -212,13 +205,8 @@ void verify_reserve_loser (bool expire_deadline, bool one_way)
     EXPECT_EQ (std::chrono::system_clock::time_point (
                  std::chrono::milliseconds (request.target.deadline_unix_ms)),
                store->observed->operation_deadline);
-    ASSERT_TRUE (store->captured);
-    auto admitted_request = request;
-    admitted_request.reply_route_id = reply_correlation;
-    EXPECT_EQ (admitted_request, store->captured->activation);
-    EXPECT_EQ (command.application_payload.payload_bytes (),
-               store->captured->application_payload.payload_bytes ());
-    EXPECT_EQ (command.metadata, store->captured->metadata);
+    // Location runtime §7.1: the reservation carries no byte of the first message.
+    EXPECT_TRUE (store->observed->creation_request.empty ());
     target->close ();
 }
 
