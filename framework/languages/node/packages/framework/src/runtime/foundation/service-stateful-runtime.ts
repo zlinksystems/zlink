@@ -4707,9 +4707,7 @@ export class ServiceStatefulRuntime {
     if (signal.aborted) return false;
     if (ingress.requestSource !== undefined) return true;
     const requestDeadlineMs =
-      stateful.receiveKind === ReceiveKind.SpotRequest
-        ? stateful.sourceReadDeadlineMs
-        : undefined;
+      stateful.receiveKind === ReceiveKind.SpotRequest ? stateful.sourceReadDeadlineMs : undefined;
     const remainingMs =
       requestDeadlineMs === undefined
         ? this.defaultRequestTimeoutMs
