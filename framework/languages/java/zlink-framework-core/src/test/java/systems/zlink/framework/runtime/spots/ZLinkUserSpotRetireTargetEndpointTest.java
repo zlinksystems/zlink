@@ -1511,7 +1511,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                                 new IllegalStateException(
                                                         "injected authority read failure"))
                                         : CompletableFuture.completedFuture(value));
-        var coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore, ignored -> true);
         var envelope =
                 new ZLinkUserSpotAggregateStagingOwner.Request(
                         TestSpot.class,
@@ -1652,7 +1652,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                 sessionRouteNode(
                                         new ZLinkServiceM6BWireCodec(), backend.operations)),
                         Duration.ofSeconds(1),
-                        ignored -> CompletableFuture.completedFuture(null));
+                        (ignored, cancellation) -> CompletableFuture.completedFuture(null));
         var request =
                 new ZLinkSpotRetireControl.StageRequest(
                         new ZLinkSpotRetireControl.Fence(aggregateId, 1),
@@ -1794,7 +1794,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                                 new IllegalStateException(
                                                         "injected authority read failure"))
                                         : CompletableFuture.completedFuture(value));
-        var coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authorityStore, ignored -> true);
         var storeRequest =
                 new ZLinkAggregateRelocationCoordinator.Request(
                         relocationId,
@@ -1867,7 +1867,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                         new ZLinkServiceM6BWireCodec(),
                                         new CopyOnWriteArrayList<>())),
                         Duration.ofSeconds(1),
-                        ignored ->
+                        (ignored, cancellation) ->
                                 CompletableFuture.failedFuture(
                                         new IllegalStateException("post-open normalize failed")),
                         null,
