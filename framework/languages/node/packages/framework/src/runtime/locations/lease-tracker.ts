@@ -1,3 +1,4 @@
+import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts/Errors';
 import {
   zlinkRuntimeDefaultLocationOptions,
   type ZLinkLocationOptionOverrides,
@@ -48,10 +49,19 @@ export class ZLinkOwnerLeaseTracker {
   }
 
   clear(): void {
+    const pending = [...this.refreshes.values()];
     this.snapshots.clear();
     this.refreshes.clear();
     this.liveOwnerFingerprint = undefined;
     this.liveOwnerVersion++;
+    for (const refresh of pending) {
+      refresh.reject(
+        new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          'Location Store was replaced while reading owner lease.'
+        )
+      );
+    }
   }
 
   async isOwnerLive(ownerId: string, signal?: AbortSignal): Promise<boolean> {
@@ -175,6 +185,7 @@ export class ZLinkOwnerLeaseTracker {
       resolve = complete;
       reject = fail;
     });
+    promise.catch(() => {});
     const refresh = { promise, resolve, reject };
     this.refreshes.set(ownerId, refresh);
     return { refresh, start: true };

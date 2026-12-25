@@ -2895,10 +2895,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     ownerId: string,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseClaimResult> {
     return this.observeStore('compare_exchange', () =>
-      this.claimOwnerLeaseRequest(ownerId, leaseTtlMs, signal, host)
+      this.claimOwnerLeaseRequest(ownerId, leaseTtlMs, signal, host, attempt, deadlineMs)
     );
   }
 
@@ -2906,7 +2908,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     ownerId: string,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseClaimResult> {
     requireOwnerInput(ownerId, leaseTtlMs);
     if (host !== undefined) this.ownerLeaseReleaseDelay.configure(host.releaseWaitMs);
@@ -2933,7 +2937,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           : { kind: 'version', key: OWNER_COUNTER_KEY, expected: counter.value.version },
         storeIdCondition(storeId)
       ];
-      const { result } = await this.isolation.writeLease(
+      const { result, staleScan } = await this.isolation.writeLease(
         token,
         {
           conditions,
@@ -2952,8 +2956,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           ]
         },
         host,
-        signal
+        signal,
+        attempt,
+        deadlineMs
       );
+      if (staleScan) return { kind: 'conflict' };
       if (result.kind === 'conflict') {
         // The refused batch held the Store ID. An emptied Store must not be claimed again.
         if (!(await isCurrentStoreId(this.provider, storeId, signal)))

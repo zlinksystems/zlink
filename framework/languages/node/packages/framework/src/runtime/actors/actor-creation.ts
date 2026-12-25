@@ -120,19 +120,27 @@ export class ZLinkActorCreationCoordinator {
           this.options.actorMeshNameProvider
         )
     );
-    const actor = await (await this.createFactory(actorType)).create(context);
-    attachTransferredActorContext(actor, context);
-    await restore?.(actor);
-    if (
-      createdInTerm !== undefined &&
-      checkLifecycleExecutionTerm(lifecycle, createdInTerm) === 'lost'
-    ) {
-      throw new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.Unavailable,
-        `Actor '${actorId}' execution authority was discarded during transfer.`
-      );
+    let actor: ZLinkActor | undefined;
+    try {
+      actor = await (await this.createFactory(actorType)).create(context);
+      attachTransferredActorContext(actor, context);
+      await restore?.(actor);
+      if (
+        createdInTerm !== undefined &&
+        checkLifecycleExecutionTerm(lifecycle, createdInTerm) === 'lost'
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Actor '${actorId}' execution authority was discarded during transfer.`
+        );
+      }
+      state.bindActor(actor, context);
+    } catch (error) {
+      if (actor !== undefined && state.actor !== actor) {
+        await disposeLifecycleHandlers(actor, this.detachedTaskRunner);
+      }
+      throw error;
     }
-    state.bindActor(actor, context);
     const nativeActorNode =
       this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.();
     if (nativeActorNode !== undefined) {

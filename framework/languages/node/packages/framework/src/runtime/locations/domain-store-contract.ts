@@ -140,7 +140,9 @@ export interface ZLinkDomainLocationStore {
     ownerId: string,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseClaimResult>;
   readOwnerLease(ownerId: string, signal?: AbortSignal): Promise<ZLinkOwnerLeaseReadResult>;
   renewOwnerLease(

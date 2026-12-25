@@ -1122,6 +1122,9 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         this.handleStoreReplaced();
         return false;
       }
+      if (remainingTimeoutMs(timeoutStartedAtMs, this.options.ownerLeaseRenewTimeoutMs) <= 0) {
+        throw new OwnerLeaseRenewTimeoutError(this.options.ownerLeaseRenewTimeoutMs);
+      }
       enteredClaim = true;
       claim = await this.claimOwnerLeaseWithConfirmation(
         attempt,
@@ -1202,15 +1205,22 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     signal?.throwIfAborted();
     let request: ReturnType<ZLinkOwnerLeaseStore['claimOwnerLease']> | undefined;
     try {
+      const remainingMs = remainingTimeoutMs(
+        timeoutStartedAtMs,
+        this.options.ownerLeaseRenewTimeoutMs
+      );
+      const claimDeadlineMs = this.elapsedClock.monotonicMs() + remainingMs;
       const claim = await withTimeout(
         (claimSignal) =>
           (request = this.stores.ownerLeaseStore.claimOwnerLease(
             this.ownerId,
             this.options.ownerLeaseTtlMs,
             claimSignal,
-            this.isolationHost
+            this.isolationHost,
+            attempt.number,
+            claimDeadlineMs
           )),
-        remainingTimeoutMs(timeoutStartedAtMs, this.options.ownerLeaseRenewTimeoutMs),
+        remainingMs,
         signal
       ).catch((error: unknown) => {
         if (signal?.aborted === true || error instanceof OwnerLeaseRenewTimeoutError) throw error;

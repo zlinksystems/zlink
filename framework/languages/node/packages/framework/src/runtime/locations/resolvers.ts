@@ -199,6 +199,7 @@ export class ZLinkStoreLocationResolvers
   private readonly monotonicNowMs: () => number;
   private readonly actorRoutes = new Map<string, CachedReadyRoute<ZLinkActorLocation>>();
   private readonly directActorRoutes = new Map<string, CachedReadyRoute<ZLinkResolvedActorRoute>>();
+  private cacheEpoch = 0;
   private readonly spotRoutes = new Map<string, CachedReadyRoute<ZLinkSpotLocation>>();
   private nextActorPlacement = 0n;
 
@@ -409,7 +410,7 @@ export class ZLinkStoreLocationResolvers
 
   async resolveActorRef(actorId: string, signal?: AbortSignal): Promise<ActorRef | undefined> {
     // Find observes the current authority; only a request resolution reads or writes the route cache.
-    const direct = await this.readDirectActorRoute(actorId, signal, false);
+    const direct = await this.readDirectActorRoute(actorId, signal, false, this.cacheEpoch);
     if (direct.kind === 'ready') {
       return {
         ...direct.route.actorRef,
@@ -437,11 +438,12 @@ export class ZLinkStoreLocationResolvers
     deadlineMs?: number,
     requestOperation?: PendingOperation<unknown>
   ): Promise<ZLinkDirectActorRouteResolution> {
+    const cacheEpoch = this.cacheEpoch;
     const cached = await this.lane.run(() => this.getCachedCore(this.directActorRoutes, actorId));
     if (cached?.fresh === true) return { kind: 'ready', route: cached.row };
     this.requireRouteLookup();
     try {
-      const resolving = this.readDirectActorRoute(actorId, signal, true);
+      const resolving = this.readDirectActorRoute(actorId, signal, true, cacheEpoch);
       const result =
         requestOperation === undefined
           ? (remainingActorRequestTimeout(actorId, deadlineMs),
@@ -456,7 +458,11 @@ export class ZLinkStoreLocationResolvers
       }
       return result;
     } catch (error) {
-      if (cached !== undefined && this.canUseStaleOnFailure(cached.entry, error, signal)) {
+      if (
+        cached !== undefined &&
+        this.cacheEpoch === cacheEpoch &&
+        this.canUseStaleOnFailure(cached.entry, error, signal)
+      ) {
         return { kind: 'ready', route: cached.row };
       }
       throw error;
@@ -467,6 +473,7 @@ export class ZLinkStoreLocationResolvers
     actor: ActorRef,
     signal?: AbortSignal
   ): Promise<ZLinkResolvedActorRoute> {
+    const cacheEpoch = this.cacheEpoch;
     this.requireRouteLookup();
     const current = await this.options.stores.authorityStore.readAuthority(
       encodeAuthorityKey('actor', actor.actorId),
@@ -478,7 +485,13 @@ export class ZLinkStoreLocationResolvers
         `Actor '${actor.actorId}' authority was not found.`
       );
     }
-    const resolution = await this.projectDirectActorRoute(actor.actorId, current, signal, true);
+    const resolution = await this.projectDirectActorRoute(
+      actor.actorId,
+      current,
+      signal,
+      true,
+      cacheEpoch
+    );
     if (
       resolution.kind === 'ready' &&
       resolution.route.actorRef.objectGeneration !== actor.objectGeneration
@@ -504,7 +517,8 @@ export class ZLinkStoreLocationResolvers
   private async readDirectActorRoute(
     actorId: string,
     signal: AbortSignal | undefined,
-    cache: boolean
+    cache: boolean,
+    cacheEpoch: number
   ): Promise<ZLinkDirectActorRouteResolution> {
     const current = await this.options.stores.authorityStore.readAuthority(
       encodeAuthorityKey('actor', actorId),
@@ -512,14 +526,15 @@ export class ZLinkStoreLocationResolvers
     );
     return current.kind === 'missing'
       ? { kind: 'missing' }
-      : await this.projectDirectActorRoute(actorId, current, signal, cache);
+      : await this.projectDirectActorRoute(actorId, current, signal, cache, cacheEpoch);
   }
 
   private async projectDirectActorRoute(
     actorId: string,
     current: ZLinkAuthoritySnapshot,
     signal: AbortSignal | undefined,
-    cache: boolean
+    cache: boolean,
+    cacheEpoch: number
   ): Promise<ZLinkDirectActorRouteResolution> {
     if (current.allocation.state !== 'active') {
       return { kind: 'missing' };
@@ -564,7 +579,9 @@ export class ZLinkStoreLocationResolvers
         actorId,
         projectCanonicalActorRoute(current, actorId),
         leaseDeadlineMs,
-        cache
+        cache,
+        undefined,
+        cacheEpoch
       );
       return route === undefined ? { kind: 'missing' } : { kind: 'ready', route };
     }
@@ -591,7 +608,8 @@ export class ZLinkStoreLocationResolvers
       route,
       leaseDeadlineMs,
       cache,
-      leaseExpiresAt
+      leaseExpiresAt,
+      cacheEpoch
     );
     return cachedRoute === undefined ? { kind: 'missing' } : { kind: 'ready', route: cachedRoute };
   }
@@ -601,10 +619,12 @@ export class ZLinkStoreLocationResolvers
     route: ZLinkResolvedActorRoute | undefined,
     leaseDeadlineMs: number,
     cache: boolean,
-    leaseExpiresAt?: Date
+    leaseExpiresAt: Date | undefined,
+    cacheEpoch: number
   ): Promise<ZLinkResolvedActorRoute | undefined> {
     return await this.lane.run(() => {
       if (route === undefined) return undefined;
+      if (this.cacheEpoch !== cacheEpoch) return route;
       const maxAgeMs =
         this.options.routeCacheMaxAgeMs ?? zlinkDefaultLocationOptions.routeCacheMaxAgeMs;
       if (cache && maxAgeMs > 0) {
@@ -654,6 +674,7 @@ export class ZLinkStoreLocationResolvers
     key: ZLinkSpotLocationKey,
     signal?: AbortSignal
   ): Promise<ZLinkSpotLocation | undefined> {
+    const cacheEpoch = this.cacheEpoch;
     const cacheKey = `${key.meshName}\u0000${String(key.spotId)}`;
     const cached = await this.lane.run(() => this.getCachedCore(this.spotRoutes, cacheKey));
     if (cached?.fresh === true) return cached.row;
@@ -666,7 +687,11 @@ export class ZLinkStoreLocationResolvers
         signal
       );
     } catch (error) {
-      if (cached !== undefined && this.canUseStaleOnFailure(cached.entry, error, signal)) {
+      if (
+        cached !== undefined &&
+        this.cacheEpoch === cacheEpoch &&
+        this.canUseStaleOnFailure(cached.entry, error, signal)
+      ) {
         return cached.row;
       }
       throw error;
@@ -689,7 +714,8 @@ export class ZLinkStoreLocationResolvers
         row,
         row.ownerId,
         row.leaseGeneration,
-        signal
+        signal,
+        cacheEpoch
       ))
     ) {
       this.options.events?.spotResolveMiss(key);
@@ -733,6 +759,7 @@ export class ZLinkStoreLocationResolvers
     key: ZLinkActorLocationKey,
     signal?: AbortSignal
   ): Promise<ZLinkActorLocation | undefined> {
+    const cacheEpoch = this.cacheEpoch;
     const cacheKey = `${key.meshName}\u0000${key.actorId}`;
     const cached = await this.lane.run(() => this.getCachedCore(this.actorRoutes, cacheKey));
     if (cached?.fresh === true) return cached.row;
@@ -762,7 +789,11 @@ export class ZLinkStoreLocationResolvers
           candidate.membershipEpoch > 0n
       );
     } catch (error) {
-      if (cached !== undefined && this.canUseStaleOnFailure(cached.entry, error, signal)) {
+      if (
+        cached !== undefined &&
+        this.cacheEpoch === cacheEpoch &&
+        this.canUseStaleOnFailure(cached.entry, error, signal)
+      ) {
         return cached.row;
       }
       throw error;
@@ -785,7 +816,8 @@ export class ZLinkStoreLocationResolvers
         row,
         row.ownerId,
         row.leaseGeneration,
-        signal
+        signal,
+        cacheEpoch
       ))
     ) {
       this.options.events?.actorResolveMiss(key);
@@ -862,6 +894,7 @@ export class ZLinkStoreLocationResolvers
   }
 
   clearCache(): void {
+    this.cacheEpoch++;
     this.actorRoutes.clear();
     this.directActorRoutes.clear();
     this.spotRoutes.clear();
@@ -906,7 +939,8 @@ export class ZLinkStoreLocationResolvers
     row: TRow,
     ownerId: string,
     ownerLeaseGeneration: bigint,
-    signal?: AbortSignal
+    signal: AbortSignal | undefined,
+    cacheEpoch: number
   ): Promise<boolean> {
     const maxAgeMs =
       this.options.routeCacheMaxAgeMs ?? zlinkDefaultLocationOptions.routeCacheMaxAgeMs;
@@ -924,6 +958,7 @@ export class ZLinkStoreLocationResolvers
     if (maxAgeMs <= 0) return live;
     return await this.lane.run(() => {
       if (!live) return false;
+      if (this.cacheEpoch !== cacheEpoch) return true;
       const now = this.monotonicNowMs();
       if (
         leaseExpiresAt !== undefined &&
@@ -1094,6 +1129,7 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
   private readonly cache = new Map<string, CachedReadyRoute<ZLinkSpotRouteTarget>>();
   private readonly routeEpochs = new Map<string, number>();
   private readonly activeResolutions = new Map<string, number>();
+  private cacheEpoch = 0;
 
   constructor(
     private readonly store: ZLinkAuthorityStore,
@@ -1113,8 +1149,8 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
   ) {}
 
   clearCache(): void {
+    this.cacheEpoch++;
     this.cache.clear();
-    this.routeEpochs.clear();
   }
 
   resolve(
@@ -1246,6 +1282,7 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
       if (
         !confirmedMiss &&
         prepared.stale !== undefined &&
+        this.cacheEpoch === prepared.cacheEpoch &&
         isStoreCommunicationFailure(error, signal) &&
         !(
           prepared.stale.leaseExpiresAt !== undefined &&
@@ -1262,6 +1299,7 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
             this.cacheResolutionCore(
               key,
               prepared.epoch,
+              prepared.cacheEpoch,
               cacheTarget,
               leaseDeadlineMs,
               leaseExpiresAt
@@ -1328,30 +1366,33 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
 
   private beginResolutionCore(key: string): {
     readonly epoch: number;
+    readonly cacheEpoch: number;
     readonly cached?: ZLinkSpotRouteTarget;
     readonly stale?: CachedReadyRoute<ZLinkSpotRouteTarget>;
   } {
+    const cacheEpoch = this.cacheEpoch;
     const epoch = this.currentEpochCore(key);
     this.routeEpochs.set(key, epoch);
     this.activeResolutions.set(key, (this.activeResolutions.get(key) ?? 0) + 1);
     const cached = this.cache.get(key);
-    if (cached === undefined) return { epoch };
+    if (cached === undefined) return { epoch, cacheEpoch };
     if (
       cached.leaseExpiresAt !== undefined &&
       this.hasStoreTimeReached?.(cached.leaseExpiresAt) === true
     ) {
       this.cache.delete(key);
-      return { epoch };
+      return { epoch, cacheEpoch };
     }
     if (this.monotonicNowMs() < cached.expiresAtMs || this.isStoreReachable?.() === false) {
-      return { epoch, cached: cached.row };
+      return { epoch, cacheEpoch, cached: cached.row };
     }
-    return { epoch, stale: cached };
+    return { epoch, cacheEpoch, stale: cached };
   }
 
   private cacheResolutionCore(
     key: string,
     epoch: number,
+    cacheEpoch: number,
     target: ZLinkSpotRouteTarget,
     leaseDeadlineMs: number | undefined,
     leaseExpiresAt?: Date
@@ -1359,6 +1400,7 @@ export class ZLinkAuthoritySpotRouteResolver implements ZLinkSpotRouteResolver {
     if (
       this.routeCacheMaxAgeMs <= 0 ||
       leaseDeadlineMs === undefined ||
+      this.cacheEpoch !== cacheEpoch ||
       this.currentEpochCore(key) !== epoch
     ) {
       return;

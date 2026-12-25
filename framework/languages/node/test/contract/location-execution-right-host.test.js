@@ -1306,3 +1306,228 @@ test('expired route cache keeps serving cached entry on first store communicatio
     (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
   );
 });
+
+test('owner lease tracker settles pending reads with Unavailable when cleared', async () => {
+  const firstRead = deferred();
+  let calls = 0;
+  const tracker = new ZLinkOwnerLeaseTracker({
+    store: {
+      claimOwnerLease: async () => ({ kind: 'conflict' }),
+      renewOwnerLease: async () => ({ kind: 'stale' }),
+      releaseOwnerLease: async () => 'stale',
+      readOwnerLease: async () => {
+        calls++;
+        if (calls === 1) return firstRead.promise;
+        return {
+          kind: 'found',
+          token: { ownerId: 'owner-1', leaseGeneration: 2n },
+          leaseExpiresAt: new Date(60_000),
+          storeNow: new Date(10_000)
+        };
+      }
+    },
+    monotonicNowMs: () => 1_000
+  });
+
+  const pending = tracker.isOwnerTokenLive({ ownerId: 'owner-1', leaseGeneration: 1n });
+  await new Promise((resolve) => setImmediate(resolve));
+  tracker.clear();
+
+  await assert.rejects(
+    () => pending,
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
+  );
+
+  // Late completion from the replaced Store does not interfere with the next read.
+  firstRead.resolve({
+    kind: 'found',
+    token: { ownerId: 'owner-1', leaseGeneration: 1n },
+    leaseExpiresAt: new Date(60_000),
+    storeNow: new Date(10_000)
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    await tracker.isOwnerTokenLive({ ownerId: 'owner-1', leaseGeneration: 2n }),
+    true
+  );
+});
+
+test('route caches skip pre-replacement in-flight reads after clearCache', async () => {
+  const { encodeActorAuthorityIdentity } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
+  const { encodeServiceUserSpotAuthorityPayload } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
+  const { ZLinkAuthoritySpotRouteResolver } = require('../../packages/framework/dist/runtime/locations/resolvers');
+
+  const actorGate = deferred();
+  const spotGate = deferred();
+  let actorCalls = 0;
+  let spotCalls = 0;
+  const actorPayload = (nodeRid) =>
+    encodeActorAuthorityIdentity({
+      actor: { actorId: 'actor-ep', objectGeneration: 1n, meshName: 'mesh-a', nodeRid },
+      actorType: 'Player',
+      spotKind: framework.ZLinkSpotKind.Entry,
+      spotId: 'entry-1',
+      spotGeneration: 1n,
+      owner: { ownerId: 'owner-1', leaseGeneration: 1n },
+      ownerNodeGeneration: 1n,
+      meshName: 'mesh-a',
+      state: 'ready'
+    });
+  const spotPayload = (nodeRid) =>
+    encodeServiceUserSpotAuthorityPayload({
+      state: 'ready',
+      spotId: 'spot-ep',
+      stableType: 'Room',
+      ownerMeshName: 'mesh-a',
+      ownerNodeRid: nodeRid,
+      ownerNodeGeneration: 1n,
+      ownerId: 'owner-1',
+      ownerLeaseGeneration: 1n
+    });
+  const actorStore = {
+    readAuthority: async () => {
+      const n = ++actorCalls;
+      if (n === 1) await actorGate.promise;
+      const nodeRid = n === 1 ? 'old-node' : 'new-node';
+      return {
+        kind: 'snapshot',
+        storeVersion: { value: `v${n}` },
+        objectGeneration: 1n,
+        authorityOwnerGeneration: 1n,
+        ownerId: 'owner-1',
+        ownerLeaseGeneration: 1n,
+        allocation: {
+          state: 'active',
+          objectKind: 'actor',
+          stableType: 'Player',
+          descriptor: { meshName: 'mesh-a', rid: nodeRid },
+          descriptorLifecycleGeneration: 1n,
+          capacity: { actors: 1, spots: 0, spotType: null }
+        },
+        payload: actorPayload(nodeRid),
+        pendingCreation: null,
+        storeNow: new Date(10_000)
+      };
+    }
+  };
+  const spotStore = {
+    readAuthority: async () => {
+      const n = ++spotCalls;
+      if (n === 1) await spotGate.promise;
+      const nodeRid = n === 1 ? 'old-node' : 'new-node';
+      return {
+        kind: 'snapshot',
+        storeVersion: { value: `v${n}` },
+        objectGeneration: 1n,
+        authorityOwnerGeneration: 1n,
+        ownerId: 'owner-1',
+        ownerLeaseGeneration: 1n,
+        allocation: {
+          state: 'active',
+          objectKind: 'user_spot',
+          stableType: 'Room',
+          descriptor: { meshName: 'mesh-a', rid: nodeRid },
+          descriptorLifecycleGeneration: 1n,
+          capacity: { actors: 0, spots: 1, spotType: 'Room' }
+        },
+        payload: spotPayload(nodeRid),
+        pendingCreation: null,
+        storeNow: new Date(10_000)
+      };
+    }
+  };
+  const leaseTracker = new ZLinkOwnerLeaseTracker({
+    store: {
+      claimOwnerLease: async () => ({ kind: 'conflict' }),
+      renewOwnerLease: async () => ({ kind: 'stale' }),
+      releaseOwnerLease: async () => 'stale',
+      readOwnerLease: async () => ({
+        kind: 'found',
+        token: { ownerId: 'owner-1', leaseGeneration: 1n },
+        leaseExpiresAt: new Date(60_000),
+        storeNow: new Date(10_000)
+      })
+    },
+    monotonicNowMs: () => 1_000
+  });
+  const actorResolver = new ZLinkStoreLocationResolvers({
+    stores: {
+      authorityStore: actorStore,
+      spotStore: { resolveSpot: async () => undefined },
+      actorStore: { resolveActor: async () => undefined },
+      routeStore: { resolveRoute: async () => undefined }
+    },
+    leaseTracker,
+    routeCacheMaxAgeMs: 30_000,
+    monotonicNowMs: () => 1_000
+  });
+  const spotResolver = new ZLinkAuthoritySpotRouteResolver(
+    spotStore,
+    (mesh) => `ch:${mesh}`,
+    undefined,
+    leaseTracker,
+    30_000,
+    () => 1_000
+  );
+
+  const oldActorRead = actorResolver.resolveDirectActorRoute('actor-ep');
+  const oldSpotRead = spotResolver.resolve('spot-ep');
+  await new Promise((resolve) => setImmediate(resolve));
+  actorResolver.clearCache();
+  spotResolver.clearCache();
+  actorGate.resolve();
+  spotGate.resolve();
+  await oldActorRead;
+  await oldSpotRead;
+
+  const freshActor = await actorResolver.resolveDirectActorRoute('actor-ep');
+  const freshSpot = await spotResolver.resolve('spot-ep');
+  assert.equal(freshActor.kind, 'ready');
+  assert.equal(freshActor.route.actorRef.nodeRid, 'new-node');
+  assert.equal(freshSpot.targetNodeRid, 'new-node');
+});
+
+test('transferred actor disposes lifecycle handlers when execution term changes before bind', async () => {
+  const { ZLinkActorCreationCoordinator } = require('../../packages/framework/dist/runtime/actors/actor-creation');
+  const { ZLinkActorRuntimeState } = require('../../packages/framework/dist/runtime/actors/actor-runtime-state');
+  const { runWithLifecycleHandler } = require('../../packages/framework/dist/runtime/handlers/handler-instance-scope');
+  let term = 1;
+  let disposed = 0;
+  class SampleHandler {
+    async dispose() {
+      disposed++;
+    }
+  }
+  const creation = new ZLinkActorCreationCoordinator(
+    {
+      actorFactories: new Map([
+        [
+          'Player',
+          {
+            create: async () => ({})
+          }
+        ]
+      ]),
+      actorMeshNameProvider: () => 'mesh-a',
+      locationLifecycle: {
+        captureExecutionTerm: () => term,
+        checkExecutionTerm: (createdIn) => (createdIn === term ? 'allowed' : 'lost')
+      },
+      messageSerializers: undefined,
+      joinCoordinator: undefined,
+      boundSessionFactory: undefined
+    },
+    { runDetached: (_name, fn) => void fn() }
+  );
+
+  const state = new ZLinkActorRuntimeState('actor-term-clean', () => {}, () => {});
+  await assert.rejects(
+    creation.materializeTransferredActor('actor-term-clean', 'Player', state, async (actor) => {
+      await runWithLifecycleHandler(actor, SampleHandler, undefined, async () => {});
+      term = 2;
+    }),
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(state.actor, undefined);
+  assert.equal(disposed, 1);
+});
