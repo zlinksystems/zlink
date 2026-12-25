@@ -2,7 +2,6 @@
 
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/execution/task_result.hpp"
-#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
@@ -18,16 +17,9 @@ namespace zlink::framework::detail
 task_t<std::chrono::milliseconds> mesh_node_runtime_t::await_actor_relocation_publication (
   const actor_ref_t &actor, std::chrono::steady_clock::time_point deadline)
 {
-    if (_node && _user_spot_store) {
-        const auto read = co_await runtime::observe_until (
-          _user_spot_store->read_authority (
-            runtime::actor_authority_key (actor.actor_id ().value ())),
-          deadline);
-        const auto *current = std::get_if<authority_snapshot_t> (&read.value ());
-        if (current && current->object_generation == actor.object_generation ()
-            && current->allocation.target.node_rid.value () == actor.node_rid ().value ())
-            co_await _node->await_relocation_publication (*current, deadline);
-    }
+    if (_node && _user_spot_store)
+        co_await detail::await_actor_relocation_publication (*_user_spot_store, *_node, actor,
+                                                             deadline);
     const auto remaining = deadline - std::chrono::steady_clock::now ();
     if (remaining <= std::chrono::steady_clock::duration::zero ())
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,

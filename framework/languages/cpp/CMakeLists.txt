@@ -3893,6 +3893,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       tests/support/spot_close_scenario_fixture.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_destroy_contract.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_destroy_acceptance.cpp
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_leave_membership.cpp
       # Keep the original GoogleTest registration order across translation units.
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_user_spot_creation.cpp
       tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_maintenance_join_relay_admission.cpp
