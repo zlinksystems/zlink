@@ -60,6 +60,25 @@ struct public_host_runtime_test_access_t
         return settlement ? settlement->_claim : std::weak_ptr<mesh::service_mailbox_claim_t>{};
     }
 
+    // Replaces the preparation of a Spot's execution target with wrap (current preparation).
+    // The caller ensures that no Spot ingress runs on this host yet.
+    template <typename Wrap>
+    static void wrap_native_spot_target (public_host_runtime_t &host, Wrap wrap)
+    {
+        host._native_spot_target = wrap (std::move (host._native_spot_target));
+    }
+
+    static location_owner_token_t owner_lease (public_host_runtime_t &host)
+    {
+        const auto lease = host._local_lease_observation ();
+        return lease ? *lease : location_owner_token_t{};
+    }
+
+    static stateful::authority_relocation_port_t &relocation_authority (public_host_runtime_t &host)
+    {
+        return *host._relocation_authority;
+    }
+
     static task_t<bool> dispatch_owner (public_host_runtime_t &host,
                                         stateful::object_ref_t owner,
                                         mesh::service_mailbox_t::application_dispatch_t dispatch)

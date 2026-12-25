@@ -2061,6 +2061,7 @@ void public_host_runtime_t::configure_relocation (
     _aggregate_relocation_authority = aggregate_authority;
     _session_relocations = relocations;
     _relocation_cutover_wait = limits.cutover_wait_timeout;
+    _message_follow_duration = limits.message_follow_duration;
     auto maintenance = std::make_unique<stateful::maintenance_runtime_t> (
       _objects, std::move (authority), std::move (relocations), limits,
       std::move (relocation_observer), std::move (aggregate_authority));
@@ -2101,6 +2102,7 @@ void public_host_runtime_t::configure_maintenance (
     _aggregate_relocation_authority = providers.aggregate_authority;
     _session_relocations = providers.relocations;
     _relocation_cutover_wait = limits.cutover_wait_timeout;
+    _message_follow_duration = limits.message_follow_duration;
     auto maintenance = std::make_unique<stateful::maintenance_runtime_t> (
       _objects, std::move (providers), limits, std::move (relocation_observer));
     maintenance->configure_metrics (_relocation_metrics);

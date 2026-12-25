@@ -34,6 +34,13 @@ struct raw_stateful_dispatch_test_access_t
         return counts;
     }
 
+    // Replaces the sender authority resolver with wrap (current resolver) before any ingress.
+    template <typename Wrap>
+    static void wrap_authority_resolver (raw_stateful_dispatch_t &dispatch, Wrap wrap)
+    {
+        dispatch._authority_resolver = wrap (std::move (dispatch._authority_resolver));
+    }
+
     static bool mutex_available (raw_stateful_dispatch_t &dispatch)
     {
         const std::unique_lock lock (dispatch._mutex, std::try_to_lock);
