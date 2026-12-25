@@ -190,7 +190,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
           ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_LINUX_RUNNER }}
-          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_LINUX_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_CPP_LINUX_OVERFLOW_RUNNER }}
           ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
           EVENT_NAME: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
@@ -216,9 +216,9 @@ jobs:
     name: Framework C++ unit and contract tests
     if: ${{ !inputs.windows_only || inputs.queue_checks_only }}
     needs: select-runner
-    # Defaults to GitHub-hosted ubuntu-24.04; routes to a self-hosted overflow runner only when
-    # queued runs meet the threshold and an eligible runner is online and idle. Pull requests and
-    # forks always stay on ubuntu-24.04.
+    # Defaults to GitHub-hosted ubuntu-24.04; routes to a self-hosted overflow runner via
+    # vars.ZLINK_CPP_LINUX_OVERFLOW_RUNNER only when queued runs meet the threshold and an
+    # eligible runner is online and idle. Pull requests and forks always stay on ubuntu-24.04.
     runs-on: ${{ fromJSON(needs.select-runner.outputs.runner) }}
     steps:
       # GitHub-hosted runners have 4 cores and 16 GB. Four compiles at a time were no
