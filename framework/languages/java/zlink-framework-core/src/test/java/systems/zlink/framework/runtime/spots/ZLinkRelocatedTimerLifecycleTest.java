@@ -146,7 +146,6 @@ final class ZLinkRelocatedTimerLifecycleTest {
         var options = configured.options();
         var locationStore = new ZLinkInMemoryLocationStore();
         options.addLocationStore(locationStore);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh("mesh")
                 .listen("inproc://instance-constructor-" + UUID.randomUUID())
                 .objects()
@@ -393,7 +392,6 @@ final class ZLinkRelocatedTimerLifecycleTest {
         var configured = controlledOptions();
         var options = configured.options();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh("mesh")
                 .listen("inproc://timer-ready-" + UUID.randomUUID())
                 .objects()

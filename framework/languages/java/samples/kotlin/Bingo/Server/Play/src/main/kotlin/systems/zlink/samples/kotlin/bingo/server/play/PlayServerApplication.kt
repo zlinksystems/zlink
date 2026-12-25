@@ -18,8 +18,6 @@ import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.configureDispatch
 import systems.zlink.framework.kotlin.useCoroutineHandlers
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -53,13 +51,6 @@ class PlayServerApplication {
         options.useCoroutineHandlers(Dispatchers.Default)
         options.configureDispatch { messageFlow(topology.diagnosticsLevel) }
         options.configureLocations()
-        options.addRelocationStore(
-            ZLinkRedisRelocationStore(
-                ZLinkRedisRelocationOptions()
-                    .setConnectionString(topology.redisEndpoint)
-                    .setKeyPrefix(topology.redisKeyPrefix + "relocation:")
-            )
-        )
         val node = options.addRouteMesh(SampleNames.Mesh)
         node.listen(topology.selectedPlaySpotRouterEndpoint()).setRoutingIdPrefix("play")
         options.addClientServerChannel(SampleNames.ApiChannel).client()

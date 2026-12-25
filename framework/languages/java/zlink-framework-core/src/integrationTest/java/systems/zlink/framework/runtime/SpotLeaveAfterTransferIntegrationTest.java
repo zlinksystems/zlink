@@ -439,17 +439,15 @@ final class SpotLeaveAfterTransferIntegrationTest {
      * Starts two hosts, moves the players into the Room on the second host and runs the scenario.
      */
     private static void runInRoom(List<String> players, RoomScenario scenario) throws Exception {
-        var relocations = new InMemoryRelocationStore();
         try (var origin =
                 RuntimeTestSupport.startFixedRidFramework(
-                        options("leave-origin", relocations, null),
-                        new ZLinkJavaBackendAdapterFactory())) {
+                        options("leave-origin", null), new ZLinkJavaBackendAdapterFactory())) {
             var routed = create(origin, ROUTED, "player");
             assertEquals(RoutingId.from("leave-origin"), routed.actor().nodeRid());
             var endpoint = origin.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint();
             try (var runtime =
                     RuntimeTestSupport.startFixedRidFramework(
-                            options("leave-target", relocations, endpoint),
+                            options("leave-target", endpoint),
                             new ZLinkJavaBackendAdapterFactory())) {
                 roomActors = ZLinkFrameworkRuntimeTestAccess.actors(runtime);
                 var room = createRoom(runtime, ROOM);
@@ -534,12 +532,10 @@ final class SpotLeaveAfterTransferIntegrationTest {
         }
     }
 
-    private static DefaultZLinkFrameworkOptions options(
-            String rid, InMemoryRelocationStore relocations, String originEndpoint) {
+    private static DefaultZLinkFrameworkOptions options(String rid, String originEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.ERRORS);
         options.addLocationStore(store);
-        options.addRelocationStore(relocations);
         var node = options.addRouteMesh("game");
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(rid));
         var objects = node.objects().server();

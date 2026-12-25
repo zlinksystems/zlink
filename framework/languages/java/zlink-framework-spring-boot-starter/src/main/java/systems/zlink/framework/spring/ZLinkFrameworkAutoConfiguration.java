@@ -84,9 +84,7 @@ public class ZLinkFrameworkAutoConfiguration {
             ZLinkHandlerActivator handlerFactory,
             DefaultListableBeanFactory beanFactory) {
         var lifecycle = new ZLinkFrameworkLifecycle(options, backendAdapterFactory, handlerFactory);
-        var registration = options.registration();
-        transferStoreDestruction(beanFactory, registration.locations().storeInstance());
-        transferStoreDestruction(beanFactory, registration.relocationStore());
+        transferStoreDestruction(beanFactory, options.registration().locations().storeInstance());
         return lifecycle;
     }
 

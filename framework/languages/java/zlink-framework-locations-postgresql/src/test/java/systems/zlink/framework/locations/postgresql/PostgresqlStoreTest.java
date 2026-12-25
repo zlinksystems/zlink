@@ -47,8 +47,6 @@ class PostgresqlStoreTest {
         assertThrows(
                 IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
         options.setConnectionString("jdbc:postgresql://127.0.0.1:1/unreachable");
-        assertThrows(
-                IllegalArgumentException.class, () -> new ZLinkPostgresqlRelocationStore(options));
         options.setNamespace("é".repeat(33));
         assertThrows(
                 IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
@@ -57,10 +55,10 @@ class PostgresqlStoreTest {
                 IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
         options.setSchema("invalid\0schema");
         assertThrows(
-                IllegalArgumentException.class, () -> new ZLinkPostgresqlRelocationStore(options));
+                IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
         options.setSchema("zlink").setOperationTimeout(Duration.ZERO);
         assertThrows(
-                IllegalArgumentException.class, () -> new ZLinkPostgresqlRelocationStore(options));
+                IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
         options.setOperationTimeout(Duration.ofSeconds(1));
         try (var store = new ZLinkPostgresqlLocationStore(options)) {
             assertNotNull(store);
@@ -68,8 +66,6 @@ class PostgresqlStoreTest {
         options.setConnectionString("not PostgreSQL");
         assertThrows(
                 IllegalArgumentException.class, () -> new ZLinkPostgresqlLocationStore(options));
-        assertThrows(
-                IllegalArgumentException.class, () -> new ZLinkPostgresqlRelocationStore(options));
     }
 
     @Test
@@ -192,43 +188,34 @@ class PostgresqlStoreTest {
     }
 
     @Test
-    void missingClockFailsLocationAndRelocationOperations() throws Exception {
+    void missingClockFailsLocationOperations() throws Exception {
         try (var db = new PostgresqlTestDatabase();
-                var location = new ZLinkPostgresqlLocationStore(db.options());
-                var relocation = new ZLinkPostgresqlRelocationStore(db.options())) {
+                var location = new ZLinkPostgresqlLocationStore(db.options())) {
             db.execute("DELETE FROM " + db.table("store_clock"));
-            assertAllOperationsFail(location, relocation);
+            assertAllOperationsFail(location);
         }
     }
 
     @Test
-    void readOnlyServerFailsLocationAndRelocationOperations() throws Exception {
+    void readOnlyServerFailsLocationOperations() throws Exception {
         try (var db = new PostgresqlTestDatabase()) {
             var options = db.options();
             options.setConnectionString(
                     PostgresqlTestDatabase.withParameter(
                             options.connectionString(),
                             "options=-c%20default_transaction_read_only%3Don"));
-            try (var location = new ZLinkPostgresqlLocationStore(options);
-                    var relocation = new ZLinkPostgresqlRelocationStore(options)) {
-                assertAllOperationsFail(location, relocation);
+            try (var location = new ZLinkPostgresqlLocationStore(options)) {
+                assertAllOperationsFail(location);
             }
         }
     }
 
-    static void assertAllOperationsFail(
-            ZLinkPostgresqlLocationStore location, ZLinkPostgresqlRelocationStore relocation) {
-        var reference = new ZLinkBlobReference("blob");
-        var retention = Duration.ofSeconds(1);
+    static void assertAllOperationsFail(ZLinkPostgresqlLocationStore location) {
         failed(location.read(TARGET, null));
         failed(
                 location.write(
                         request(List.of(), new ZLinkStorePut(TARGET, new byte[0], null)), null));
         failed(location.scan(new ZLinkStoreScanRequest("", null, 1), null));
-        failed(relocation.read(reference, null));
-        failed(relocation.put(reference, new byte[0], retention, null));
-        failed(relocation.renew(reference, retention, null));
-        failed(relocation.delete(reference, null));
     }
 
     @Test

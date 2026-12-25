@@ -3,7 +3,7 @@ package systems.zlink.framework.runtime.locations;
 import java.time.Duration;
 import java.util.Objects;
 
-/** Millisecond retention used by Location and Relocation Store providers. */
+/** Millisecond retention used by Location Store providers. */
 public final class ZLinkStoreRetention {
     private ZLinkStoreRetention() {}
 

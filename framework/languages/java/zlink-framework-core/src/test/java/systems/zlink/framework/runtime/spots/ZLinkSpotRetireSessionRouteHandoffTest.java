@@ -22,7 +22,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.*;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
@@ -499,7 +498,6 @@ final class ZLinkSpotRetireSessionRouteHandoffTest {
     private static DefaultZLinkFrameworkOptions options(ZLinkLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(new InMemoryRelocationStore());
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingIdPrefix("source-node")

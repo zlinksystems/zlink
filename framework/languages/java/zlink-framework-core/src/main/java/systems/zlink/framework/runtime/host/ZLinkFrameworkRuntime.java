@@ -211,12 +211,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                     new ZLinkHostStop.Operations() {
                         @Override
                         public void expireStores() {
-                            registration.locations().expireStores();
+                            registration.locations().storeLifetime().expire();
                         }
 
                         @Override
                         public boolean handedOffStoreCalls() {
-                            return registration.locations().handedOffStoreCalls();
+                            return registration.locations().storeLifetime().handedOff();
                         }
 
                         @Override
@@ -401,11 +401,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         () -> hostStop.draining() || closeGate.closing(),
                         telemetryHost,
                         construction);
-        if (this.registration.relocationStore() != null) {
-            runtimeHandlers.add(
-                    systems.zlink.framework.runtime.internal.locations.ZLinkRelocationStore.class,
-                    this.registration.relocationStore());
-        }
         this.locationStores = locationSubsystem.locationStores();
         if (locationSubsystem.enabled()) {
             this.locationRuntime = locationSubsystem.locationRuntime();
@@ -2590,7 +2585,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             channels().beginClose();
         }
         ZLinkFrameworkShutdown shutdown = new ZLinkFrameworkShutdown(closeDeadline::expired);
-        shutdown.deferCloseStage("store_close", registration.locations()::closeStores);
+        shutdown.deferCloseStage("store_close", registration.locations().storeLifetime()::close);
         // Close completion admission after accepted runtime components have
         // finished their teardown, so graceful drain can still publish the
         // replies it already accepted.

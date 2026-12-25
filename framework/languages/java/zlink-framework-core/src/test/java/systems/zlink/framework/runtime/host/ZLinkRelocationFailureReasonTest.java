@@ -13,7 +13,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -93,10 +92,8 @@ final class ZLinkRelocationFailureReasonTest {
                                         throw failure.getCause();
                                     }
                                 });
-        var relocations = new InMemoryRelocationStore();
         try (var source =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options("source", sourceStore, relocations, null))) {
+                ZLinkFrameworkRuntimeTestAccess.start(options("source", sourceStore, null))) {
             awaitReady(source);
             source.spotManager()
                     .getOrCreate("room", "room")
@@ -106,7 +103,7 @@ final class ZLinkRelocationFailureReasonTest {
             String endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target =
                             ZLinkFrameworkRuntimeTestAccess.start(
-                                    options("target", inner, relocations, endpoint));
+                                    options("target", inner, endpoint));
                     var sourceReady = new Ready(source.routeMeshRuntime().observe(MESH, 8));
                     var targetReady = new Ready(target.routeMeshRuntime().observe(MESH, 8))) {
                 awaitReady(target);
@@ -130,13 +127,9 @@ final class ZLinkRelocationFailureReasonTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            String rid,
-            ZLinkLocationStore locations,
-            InMemoryRelocationStore relocations,
-            String peer) {
+            String rid, ZLinkLocationStore locations, String peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")

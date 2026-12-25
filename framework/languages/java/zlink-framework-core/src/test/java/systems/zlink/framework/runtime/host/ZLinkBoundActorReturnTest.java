@@ -10,7 +10,6 @@ import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.*;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -49,11 +48,10 @@ final class ZLinkBoundActorReturnTest {
     void existingActorJoinsEntrySpotOnAnotherNode() throws Exception {
         joined = new CompletableFuture<>();
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         try (var sourceHost =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(
-                                options("entry-source", locations, relocations, null)))) {
+                                options("entry-source", locations, null)))) {
             var source = sourceHost.runtime();
             var created =
                     assertInstanceOf(
@@ -72,11 +70,7 @@ final class ZLinkBoundActorReturnTest {
             try (var targetHost =
                             readyHost(
                                     ZLinkFrameworkRuntimeTestAccess.start(
-                                            options(
-                                                    "entry-target",
-                                                    locations,
-                                                    relocations,
-                                                    endpoint)));
+                                            options("entry-target", locations, endpoint)));
                     var sourceReady =
                             observe(
                                     source.routeMeshRuntime().observe(MESH, 8),
@@ -97,11 +91,10 @@ final class ZLinkBoundActorReturnTest {
     void boundActorReturnsToItsFirstNodeWithoutSealTimeout() throws Exception {
         joined = new CompletableFuture<>();
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         try (var zoneBHost =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(
-                                options("zone-b", locations, relocations, null)))) {
+                                options("zone-b", locations, null)))) {
             var zoneB = zoneBHost.runtime();
             var roomB =
                     zoneB.spotManager()
@@ -127,7 +120,7 @@ final class ZLinkBoundActorReturnTest {
             try (var zoneAHost =
                             readyHost(
                                     ZLinkFrameworkRuntimeTestAccess.start(
-                                            options("zone-a", locations, relocations, endpointB)));
+                                            options("zone-a", locations, endpointB)));
                     var zoneAReady =
                             observe(
                                     zoneAHost.runtime().routeMeshRuntime().observe(MESH, 8),
@@ -144,7 +137,6 @@ final class ZLinkBoundActorReturnTest {
                 var endpointA = zoneA.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
                 var gatewayOptions = new DefaultZLinkFrameworkOptions();
                 gatewayOptions.addLocationStore(locations);
-                gatewayOptions.addRelocationStore(relocations);
                 gatewayOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 var gatewayMesh =
                         gatewayOptions
@@ -225,7 +217,6 @@ final class ZLinkBoundActorReturnTest {
     @Test
     void returnedActorCanDepartAgainWhenActorLeftWasDropped() throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var firstLeft = new CompletableFuture<Void>();
         var secondLeft = new CompletableFuture<Void>();
         var dropped = new java.util.concurrent.atomic.AtomicInteger();
@@ -233,7 +224,7 @@ final class ZLinkBoundActorReturnTest {
         try (var sourceHost =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(
-                                options("repeat-b", locations, relocations, null), backend))) {
+                                options("repeat-b", locations, null), backend))) {
             var source = sourceHost.runtime();
             var roomB =
                     source.spotManager()
@@ -255,8 +246,7 @@ final class ZLinkBoundActorReturnTest {
             try (var targetHost =
                             readyHost(
                                     ZLinkFrameworkRuntimeTestAccess.start(
-                                            options("repeat-a", locations, relocations, endpoint),
-                                            backend));
+                                            options("repeat-a", locations, endpoint), backend));
                     var ready =
                             observe(
                                     targetHost.runtime().routeMeshRuntime().observe(MESH, 8),
@@ -355,7 +345,6 @@ final class ZLinkBoundActorReturnTest {
         scopeEntered = new CompletableFuture<>();
         scopeRelease = new CompletableFuture<>();
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var armed = new java.util.concurrent.atomic.AtomicBoolean();
         var entered = new CompletableFuture<Void>();
         var release = new CompletableFuture<Void>();
@@ -405,7 +394,7 @@ final class ZLinkBoundActorReturnTest {
         try (var sourceHost =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(
-                                options("cleanup-source", sourceStore, relocations, null)))) {
+                                options("cleanup-source", sourceStore, null)))) {
             var source = sourceHost.runtime();
             var sourceActors =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.actors(
@@ -427,11 +416,7 @@ final class ZLinkBoundActorReturnTest {
             try (var targetHost =
                             readyHost(
                                     ZLinkFrameworkRuntimeTestAccess.start(
-                                            options(
-                                                    "cleanup-target",
-                                                    locations,
-                                                    relocations,
-                                                    endpoint)));
+                                            options("cleanup-target", locations, endpoint)));
                     var targetReady =
                             observe(
                                     targetHost.runtime().routeMeshRuntime().observe(MESH, 8),
@@ -495,11 +480,10 @@ final class ZLinkBoundActorReturnTest {
     @Test
     void oldFollowCleanupPreservesTheReturnedActorsAuthority() throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         try (var host =
                 readyHost(
                         ZLinkFrameworkRuntimeTestAccess.start(
-                                options("stale-follow", locations, relocations, null)))) {
+                                options("stale-follow", locations, null)))) {
             var runtime =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.actors(
                             host.runtime());
@@ -631,11 +615,9 @@ final class ZLinkBoundActorReturnTest {
     private static DefaultZLinkFrameworkOptions options(
             String rid,
             systems.zlink.framework.locationprovider.ZLinkLocationStore locations,
-            InMemoryRelocationStore relocations,
             String peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         // Longer than the test: only the commit may retire the first stay's record.

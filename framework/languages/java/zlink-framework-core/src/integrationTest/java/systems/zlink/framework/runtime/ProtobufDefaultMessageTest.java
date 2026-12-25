@@ -117,13 +117,7 @@ final class ProtobufDefaultMessageTest {
 
     @Test
     void sameNodeJoinReply() throws Exception {
-        try (var node =
-                start(
-                        ACTOR_NODE,
-                        new ZLinkInMemoryLocationStore(),
-                        new InMemoryRelocationStore(),
-                        null,
-                        true)) {
+        try (var node = start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true)) {
             createActor(node);
             createRoom(node);
             requestJoin(node);
@@ -207,12 +201,10 @@ final class ProtobufDefaultMessageTest {
     private static ZLinkFrameworkRuntime start(
             RoutingId rid,
             ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
             String peerEndpoint,
             boolean hostsRoom) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         var mesh = options.addRouteMesh(MESH);
         mesh.listen("tcp://127.0.0.1:0").setRoutingId(rid);
         var objects = mesh.objects().server();
@@ -239,8 +231,7 @@ final class ProtobufDefaultMessageTest {
 
         private TwoNodes() throws Exception {
             var locations = new ZLinkInMemoryLocationStore();
-            var relocations = new InMemoryRelocationStore();
-            actor = start(ACTOR_NODE, locations, relocations, null, false);
+            actor = start(ACTOR_NODE, locations, null, false);
             ZLinkFrameworkRuntime started = null;
             try {
                 createActor(actor);
@@ -248,7 +239,6 @@ final class ProtobufDefaultMessageTest {
                         start(
                                 ROOM_NODE,
                                 locations,
-                                relocations,
                                 actor.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint(),
                                 true);
                 awaitPeer(started, ACTOR_NODE);

@@ -16,7 +16,6 @@ import systems.zlink.framework.configuration.ZLinkMeshObjectRoleBuilder;
 import systems.zlink.framework.configuration.ZLinkMeshObjectServerBuilder;
 import systems.zlink.framework.configuration.ZLinkSpotRelocationCoordinationMode;
 import systems.zlink.framework.configuration.ZLinkUserSpotFactoryBuilder;
-import systems.zlink.framework.locationprovider.ZLinkRelocationStore;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
@@ -25,62 +24,33 @@ import systems.zlink.framework.spots.ZLinkSpotRelocationReadyCall;
 import systems.zlink.framework.spots.ZLinkSpotRelocationReadyCompletion;
 import systems.zlink.framework.spots.ZLinkSpotRelocationReadyOutcome;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 final class RelocationPublicContractTest {
     @Test
-    void exposesSeparatedRelocationStoreRegistration() throws Exception {
-        assertEquals(
-                void.class,
-                ZLinkFrameworkOptions.class
-                        .getMethod(
+    void doesNotExposeRelocationStoreTypesOrRegistration() {
+        assertThrows(
+                NoSuchMethodException.class,
+                () ->
+                        ZLinkFrameworkOptions.class.getMethod(
                                 "addRelocationStore",
-                                systems.zlink.framework.locationprovider.ZLinkRelocationStore.class)
-                        .getReturnType());
-        assertEquals(
-                CompletionStage.class,
-                ZLinkRelocationStore.class
-                        .getMethod(
-                                "put",
-                                systems.zlink.framework.locationprovider.ZLinkBlobReference.class,
-                                byte[].class,
-                                Duration.class,
-                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation
-                                        .class)
-                        .getReturnType());
-        assertEquals(
-                CompletionStage.class,
-                ZLinkRelocationStore.class
-                        .getMethod(
-                                "read",
-                                systems.zlink.framework.locationprovider.ZLinkBlobReference.class,
-                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation
-                                        .class)
-                        .getReturnType());
-        assertEquals(
-                CompletionStage.class,
-                ZLinkRelocationStore.class
-                        .getMethod(
-                                "renew",
-                                systems.zlink.framework.locationprovider.ZLinkBlobReference.class,
-                                Duration.class,
-                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation
-                                        .class)
-                        .getReturnType());
-        assertEquals(
-                CompletionStage.class,
-                ZLinkRelocationStore.class
-                        .getMethod(
-                                "delete",
-                                systems.zlink.framework.locationprovider.ZLinkBlobReference.class,
-                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation
-                                        .class)
-                        .getReturnType());
+                                systems.zlink.framework.locationprovider.ZLinkLocationStore.class));
         for (String removedType :
                 List.of(
+                        "systems.zlink.framework.locationprovider.ZLinkRelocationStore",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobReference",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobPutResult",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobStored",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobAlreadyStored",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobConflict",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobReadResult",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobFound",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobMissing",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobRenewResult",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobRenewed",
+                        "systems.zlink.framework.locationprovider.ZLinkBlobRenewMissing",
                         "systems.zlink.framework.locations.ZLinkLocationStore",
                         "systems.zlink.framework.locations.ZLinkRelocationStore",
                         "systems.zlink.framework.locations.ZLinkRelocationStored",

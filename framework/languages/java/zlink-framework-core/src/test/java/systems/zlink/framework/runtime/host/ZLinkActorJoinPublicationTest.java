@@ -17,7 +17,6 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
@@ -54,21 +53,15 @@ final class ZLinkActorJoinPublicationTest {
         boolean remote = placement.equals("remote");
         var observations = new Scenario();
         scenario = observations;
-        var relocations = new InMemoryRelocationStore();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(
-                        options(SOURCE, observations.store, relocations, null, !remote))) {
+                        options(SOURCE, observations.store, null, !remote))) {
             awaitReady(source);
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var peer =
                             remote
                                     ? ZLinkFrameworkRuntimeTestAccess.start(
-                                            options(
-                                                    TARGET,
-                                                    observations.store,
-                                                    relocations,
-                                                    endpoint,
-                                                    true))
+                                            options(TARGET, observations.store, endpoint, true))
                                     : null;
                     AutoCloseable release = observations::release) {
                 var target = remote ? peer : source;
@@ -194,14 +187,9 @@ final class ZLinkActorJoinPublicationTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid,
-            ZLinkLocationStore locations,
-            InMemoryRelocationStore relocations,
-            String peer,
-            boolean hostsRoom) {
+            RoutingId rid, ZLinkLocationStore locations, String peer, boolean hostsRoom) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
         if (peer != null) node.peerConnections().connect(peer);

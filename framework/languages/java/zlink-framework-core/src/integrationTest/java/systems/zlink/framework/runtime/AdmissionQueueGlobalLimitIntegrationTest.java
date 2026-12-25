@@ -166,7 +166,6 @@ final class AdmissionQueueGlobalLimitIntegrationTest {
             ZLinkInMemoryLocationStore store, String rid, boolean first) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         options.addRouteMesh("game")
                 .listen("tcp://127.0.0.1:0")

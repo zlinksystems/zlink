@@ -119,7 +119,6 @@ abstract class InstanceSpotHostRelocationFixture {
             RoutingId rid, ZLinkFrameworkRuntimeTestAccess.Construction construction) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         if (traceMessageFlow) {
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

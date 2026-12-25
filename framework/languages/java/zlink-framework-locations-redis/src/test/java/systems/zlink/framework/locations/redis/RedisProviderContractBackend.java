@@ -32,14 +32,6 @@ final class RedisProviderContractBackend implements AutoCloseable {
         return proxy.holdWriteResponse();
     }
 
-    ZLinkRedisRelocationStore relocationStore(WriteResponseProxy through) throws Exception {
-        return new ZLinkRedisRelocationStore(
-                new ZLinkRedisRelocationOptions()
-                        .setConnectionString(proxiedEndpoint(through))
-                        .setKeyPrefix(prefix)
-                        .setCommandTimeout(COMMAND_TIMEOUT));
-    }
-
     String proxiedEndpoint() throws Exception {
         return proxiedEndpoint(proxy);
     }

@@ -11,7 +11,7 @@ kotlin {
 dependencies {
     implementation(project(":kotlin:Shared"))
     implementation(libs.zlink.framework.core)
-    // Spot 단계가 쓰는 Location Store·Relocation Store 구현이다.
+    // Spot 단계가 쓰는 Location Store 구현이다.
     implementation(libs.zlink.framework.locations.redis)
     // DI and lifecycle registration (EnableZLinkFramework).
     implementation(libs.zlink.framework.spring.boot.starter)

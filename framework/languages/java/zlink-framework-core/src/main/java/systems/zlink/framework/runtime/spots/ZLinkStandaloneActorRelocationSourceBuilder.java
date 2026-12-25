@@ -554,7 +554,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                 // and
                                                 //  travels directly with the stage request; nothing
                                                 // is
-                                                //  written to a relocation store (spec 28 §4.2).
+                                                //  written to a store.
                                                 long advertisedReceiveChunkLimitBytes =
                                                         directJoin == null
                                                                 ? 0L

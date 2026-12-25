@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireRuntime;
@@ -79,7 +78,6 @@ final class ZLinkRelocationPreflightFailureTest {
                                 });
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh("preflight")
                 .listen("inproc://preflight-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from("preflight-source"))

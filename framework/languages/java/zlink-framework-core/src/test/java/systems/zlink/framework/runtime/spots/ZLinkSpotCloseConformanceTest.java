@@ -37,7 +37,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
@@ -271,7 +270,6 @@ final class ZLinkSpotCloseConformanceTest {
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         var node = options.addRouteMesh("close-mesh");
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(nodeId));
         var objects = node.objects().server();

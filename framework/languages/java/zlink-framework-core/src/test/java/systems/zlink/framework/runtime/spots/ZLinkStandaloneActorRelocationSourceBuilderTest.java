@@ -7,9 +7,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.*;
-import systems.zlink.framework.locationprovider.ZLinkRelocationStore;
 import systems.zlink.framework.locations.*;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -64,8 +62,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         SnapshotAdapter.captured.set(null);
         var locations = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(locations);
-        var relocations = new InMemoryRelocationStore();
-        DefaultZLinkFrameworkOptions options = options(locations, relocations);
+        DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
         var nodeRegistration = registration.meshNodes().getFirst();
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
@@ -256,8 +253,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         SnapshotAdapter.captured.set(null);
         var locations = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(locations);
-        var relocations = new InMemoryRelocationStore();
-        DefaultZLinkFrameworkOptions options = options(locations, relocations);
+        DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
         var nodeRegistration = registration.meshNodes().getFirst();
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
@@ -359,8 +355,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         SnapshotAdapter.captured.set(null);
         var locations = new ZLinkInMemoryLocationStore();
         var repository = new ZLinkProviderLocationRepository(locations);
-        var relocations = new InMemoryRelocationStore();
-        DefaultZLinkFrameworkOptions options = options(locations, relocations);
+        DefaultZLinkFrameworkOptions options = options(locations);
         var registration = options.registration();
         var nodeRegistration = registration.meshNodes().getFirst();
         try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
@@ -635,11 +630,9 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         }
     }
 
-    private static DefaultZLinkFrameworkOptions options(
-            ZLinkInMemoryLocationStore locations, ZLinkRelocationStore relocations) {
+    private static DefaultZLinkFrameworkOptions options(ZLinkInMemoryLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingIdPrefix(SOURCE_RID.toString())

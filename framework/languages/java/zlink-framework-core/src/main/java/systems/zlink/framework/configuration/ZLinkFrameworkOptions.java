@@ -2,7 +2,6 @@ package systems.zlink.framework.configuration;
 
 import systems.zlink.framework.ZLinkHandlerFilter;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
-import systems.zlink.framework.locationprovider.ZLinkRelocationStore;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 
 import java.time.Duration;
@@ -32,8 +31,6 @@ public interface ZLinkFrameworkOptions {
     ZLinkStreamNodeBuilder addStreamNode(String streamNodeName);
 
     void addLocationStore(ZLinkLocationStore store);
-
-    void addRelocationStore(ZLinkRelocationStore store);
 
     void setApplicationVersion(long version);
 

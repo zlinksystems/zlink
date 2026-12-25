@@ -18,8 +18,6 @@ import systems.zlink.framework.kotlin.useCoroutineHandlers
 import systems.zlink.framework.kotlin.useFilter
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
 import systems.zlink.tutorial.server.actors.Player
@@ -55,18 +53,6 @@ class ServerApplication {
                 .setKeyPrefix("zlink-tutorial-kotlin:location:")
         options.addLocationStore(ZLinkRedisLocationStore(locationOptions))
         // --8<-- [end:location-store]
-
-        // --8<-- [start:relocation-store]
-        // Registering any Spot factory requires this store, even with relocation
-        // turned off: the registration itself is the condition.
-        options.addRelocationStore(
-            ZLinkRedisRelocationStore(
-                ZLinkRedisRelocationOptions()
-                    .setConnectionString("127.0.0.1:6379")
-                    .setKeyPrefix("zlink-tutorial-kotlin:relocation:")
-            )
-        )
-        // --8<-- [end:relocation-store]
 
         // --8<-- [start:coroutine-handlers]
         // Installs the invoker that runs a suspending handler. Without it the

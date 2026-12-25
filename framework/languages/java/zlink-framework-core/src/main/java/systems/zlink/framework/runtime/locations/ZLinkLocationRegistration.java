@@ -7,26 +7,10 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
 public final class ZLinkLocationRegistration {
     private final ZLinkLocationOptions options = new ZLinkLocationOptions();
     private ZLinkLocationStore storeInstance;
-    private final java.util.IdentityHashMap<Object, ZLinkStoreLifetime> lifetimes =
-            new java.util.IdentityHashMap<>();
+    private ZLinkStoreLifetime storeLifetime = new ZLinkStoreLifetime(null);
 
-    public ZLinkStoreLifetime lifetime(Object provider) {
-        return lifetimes.computeIfAbsent(provider, ZLinkStoreLifetime::new);
-    }
-
-    public void expireStores() {
-        lifetimes.values().forEach(ZLinkStoreLifetime::expire);
-    }
-
-    public boolean handedOffStoreCalls() {
-        return lifetimes.values().stream().anyMatch(ZLinkStoreLifetime::handedOff);
-    }
-
-    public java.util.concurrent.CompletionStage<Void> closeStores() {
-        return java.util.concurrent.CompletableFuture.allOf(
-                lifetimes.values().stream()
-                        .map(lifetime -> lifetime.close().toCompletableFuture())
-                        .toArray(java.util.concurrent.CompletableFuture[]::new));
+    public ZLinkStoreLifetime storeLifetime() {
+        return storeLifetime;
     }
 
     public ZLinkLocationOptions options() {
@@ -39,7 +23,7 @@ public final class ZLinkLocationRegistration {
 
     public void setStoreInstance(ZLinkLocationStore storeInstance) {
         this.storeInstance = storeInstance;
-        if (storeInstance != null) lifetime(storeInstance);
+        storeLifetime = new ZLinkStoreLifetime(storeInstance);
     }
 
     public boolean enabled() {

@@ -13,7 +13,6 @@ import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerSurface;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationTimeRules;
-import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRegistration;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.spots.SpotNodeRegistration;
@@ -56,7 +55,6 @@ public final class ZLinkFrameworkRegistration {
     final ExecutorService serialExecutor;
     private Duration defaultRequestTimeout = Duration.ofSeconds(30);
     private Duration sessionReplacementCallbackTimeout = Duration.ofMillis(30_000);
-    private ZLinkRelocationStore relocationStore;
     private long applicationVersion;
     private String maintenanceWave;
 
@@ -231,19 +229,6 @@ public final class ZLinkFrameworkRegistration {
             throw new ZLinkConfigurationException("location store is already registered");
         }
         locations.setStoreInstance(store);
-    }
-
-    public ZLinkRelocationStore relocationStore() {
-        return relocationStore;
-    }
-
-    void setRelocationStore(systems.zlink.framework.locationprovider.ZLinkRelocationStore store) {
-        if (relocationStore != null) {
-            throw new ZLinkConfigurationException("relocation store is already registered");
-        }
-        relocationStore =
-                new systems.zlink.framework.runtime.internal.locations
-                        .ZLinkProviderRelocationRepository(store, locations.lifetime(store));
     }
 
     void useVirtualThreadHandlers() {

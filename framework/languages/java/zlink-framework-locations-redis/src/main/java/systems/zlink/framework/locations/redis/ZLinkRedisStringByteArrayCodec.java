@@ -8,10 +8,9 @@ import java.nio.ByteBuffer;
 /**
  * Redis codec pairing UTF-8 string keys with 8-bit-clean byte[] values.
  *
- * <p>Used by the stores that persist the normative {@code zlink-location-v3} opaque record layer
- * (21-location-runtime.md#2.4) and the relocation blob store (23-relocation-store-redis.md#8): both
- * require raw bytes to reach Lua's {@code cmsgpack}/{@code redis.call} boundary untouched by any
- * text-safe sub-encoding such as base64.
+ * <p>Used by the store that persists the normative {@code zlink-location-v3} opaque record layer
+ * (21-location-runtime.md#2.4): it requires raw bytes to reach Lua's {@code cmsgpack}/{@code
+ * redis.call} boundary untouched by any text-safe sub-encoding such as base64.
  */
 final class ZLinkRedisStringByteArrayCodec implements RedisCodec<String, byte[]> {
     static final ZLinkRedisStringByteArrayCodec INSTANCE = new ZLinkRedisStringByteArrayCodec();

@@ -15,7 +15,6 @@ import systems.zlink.framework.ZLinkJsonOptional;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
@@ -204,7 +203,6 @@ final class ZLinkRoutedSpotFailureFlowTest {
             var options = new DefaultZLinkFrameworkOptions();
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.DETAILED);
             options.addLocationStore(new ZLinkInMemoryLocationStore());
-            options.addRelocationStore(new InMemoryRelocationStore());
             options.addRouteMesh(MESH)
                     .listen("inproc://" + spotId)
                     .objects()

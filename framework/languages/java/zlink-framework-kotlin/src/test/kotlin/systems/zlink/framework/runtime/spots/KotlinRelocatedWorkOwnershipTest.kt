@@ -20,7 +20,6 @@ import systems.zlink.framework.actors.ZLinkRelocationCancellation
 import systems.zlink.framework.kotlin.ZLinkSuspendingEntrySpotActorRequestHandler
 import systems.zlink.framework.locationprovider.ZLinkLocationStore
 import systems.zlink.framework.monitoring.ZLinkListenerKind
-import systems.zlink.framework.runtime.InMemoryRelocationStore
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions
@@ -37,11 +36,10 @@ class KotlinRelocatedWorkOwnershipTest {
     @Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun coroutineHandlerRunsOnceOnTheOwner() {
         val locations = ZLinkInMemoryLocationStore()
-        val relocations = InMemoryRelocationStore()
         val sourceStore = ZLinkRelocatedWorkFixture.SourceStore(locations, ACTOR)
         val commit = ZLinkRelocatedWorkFixture.TargetCommit(sourceStore::holdReads)
         ZLinkRelocatedWorkFixture.start(
-                options("kotlin-source", sourceStore, relocations, null),
+                options("kotlin-source", sourceStore, null),
                 ZLinkFrameworkRuntimeTestAccess.Construction(),
             )
             .use { source ->
@@ -49,7 +47,7 @@ class KotlinRelocatedWorkOwnershipTest {
                 await(source.actorManager().create(ACTOR, "player").submit())
                 val endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint()
                 ZLinkRelocatedWorkFixture.start(
-                        options("kotlin-target", locations, relocations, endpoint),
+                        options("kotlin-target", locations, endpoint),
                         ZLinkFrameworkRuntimeTestAccess.Construction()
                             .aggregateRelocationAuthorityStoreDecorator(
                                 UnaryOperator<ZLinkLocationRepository>(commit::hold)
@@ -123,12 +121,10 @@ class KotlinRelocatedWorkOwnershipTest {
     private fun options(
         name: String,
         locations: ZLinkLocationStore,
-        relocations: InMemoryRelocationStore,
         peer: String?,
     ): DefaultZLinkFrameworkOptions {
         val options = DefaultZLinkFrameworkOptions()
         options.addLocationStore(locations)
-        options.addRelocationStore(relocations)
         val mesh = options.addRouteMesh(MESH)
         mesh.listen("tcp://127.0.0.1:0").setRoutingIdPrefix(name)
         if (peer != null) mesh.peerConnections().connect(peer)

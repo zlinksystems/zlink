@@ -418,8 +418,6 @@ final class ZLinkPrestartCallLifecycleTest {
                 .addRequestHandler(NodeRequest.class, Ping.class, String.class);
         if (objects(entry)) {
             options.addLocationStore(new ZLinkInMemoryLocationStore());
-            options.addRelocationStore(
-                    new systems.zlink.framework.runtime.InMemoryRelocationStore());
             mesh.setRoutingIdPrefix("prestart");
             mesh.objects()
                     .server()

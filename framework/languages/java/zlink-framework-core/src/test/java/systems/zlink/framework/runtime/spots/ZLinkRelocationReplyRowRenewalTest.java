@@ -17,7 +17,6 @@ import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
@@ -249,7 +248,6 @@ final class ZLinkRelocationReplyRowRenewalTest {
     private static DefaultZLinkFrameworkOptions options(ZLinkLocationStore provider) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(provider);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setOwnerLeaseTtl(Duration.ofMinutes(2));
         options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(1));
         options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(5));
