@@ -6,7 +6,10 @@ const {
   ZLinkFrameworkRelocationMode,
   ZLinkFrameworkRelocationOutcome,
   ZLinkFrameworkRelocationReason,
-  ZLinkFrameworkRuntimeState
+  ZLinkFrameworkRuntimeState,
+  ZLinkFrameworkTerminationOutcome,
+  ZLinkFrameworkTerminationReason,
+  ZLinkUserSpotExecutionMode
 } = require('../../packages/framework/dist/contracts');
 const framework = require('../../packages/framework/dist/internal');
 const {
@@ -379,4 +382,335 @@ test('relocateMesh reports committed unit count and preserves target-side eviden
   quietStop.abort(new Error('sibling mesh failed'));
   releaseLast.resolve();
   assert.deepEqual(await completing, { targetCommittedCount: 1 });
+});
+
+function recordHostStates(t, host) {
+  const states = [];
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const done = (async () => {
+    for await (const event of host.observe(abort.signal)) {
+      states.push(event.status.state);
+    }
+  })();
+  return { states, done };
+}
+
+test('multi-mesh host relocation finishes as ShutdownRequested without Error when shutdown follows a target commit', async (t) => {
+  const { host, rollbackCalls } = await startTwoMeshHost(t);
+  const observer = recordHostStates(t, host);
+  const publishedStates = [];
+  const originalPublish = host.spotNodeRuntime.publishMeshNodeState.bind(host.spotNodeRuntime);
+  t.mock.method(host.spotNodeRuntime, 'publishMeshNodeState', async (state, signal, meshName) => {
+    publishedStates.push({ meshName, state });
+    return originalPublish(state, signal, meshName);
+  });
+
+  const meshACommitted = deferred();
+  const meshBStopObserved = deferred();
+  const releaseMeshB = deferred();
+  let shuttingDown;
+  let stateAtRelocateEnd;
+  let descriptorStatesAtRelocateEnd;
+
+  t.mock.method(
+    host.serviceRelocation,
+    'relocateMesh',
+    async (meshName, _targetVersion, _signal, stopStartingSignal) => {
+      if (meshName === MESH_A) {
+        meshACommitted.resolve();
+        return { targetCommittedCount: 1 };
+      }
+      const onAbort = () => meshBStopObserved.resolve();
+      if (stopStartingSignal?.aborted === true) onAbort();
+      else stopStartingSignal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        await meshBStopObserved.promise;
+        await releaseMeshB.promise;
+        throw stopStartingSignal?.reason ?? new Error('Shutdown requested.');
+      } finally {
+        stopStartingSignal?.removeEventListener('abort', onAbort);
+      }
+    }
+  );
+
+  const relocating = host
+    .relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 5_000
+    })
+    .then(async (result) => {
+      stateAtRelocateEnd = host.status.state;
+      descriptorStatesAtRelocateEnd = {
+        [MESH_A]: await readLocalDescriptorState(host, MESH_A),
+        [MESH_B]: await readLocalDescriptorState(host, MESH_B)
+      };
+      return result;
+    });
+
+  await meshACommitted.promise;
+  shuttingDown = host.shutdown({ deadlineMs: 5_000 });
+  await meshBStopObserved.promise;
+  releaseMeshB.resolve();
+
+  const result = await relocating;
+  const shutdownResult = await shuttingDown;
+  await observer.done;
+  t.diagnostic(`multi-mesh observed states: ${observer.states.join(' -> ')}`);
+
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
+  assert.equal(stateAtRelocateEnd, ZLinkFrameworkRuntimeState.Draining);
+  assert.ok(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Draining),
+    `Expected Draining transition in observed states: ${observer.states.join(', ')}`
+  );
+  assert.ok(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Stopped),
+    `Expected Stopped transition in observed states: ${observer.states.join(', ')}`
+  );
+  assert.equal(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Error),
+    false,
+    `Host state must never enter Error: ${observer.states.join(', ')}`
+  );
+  assert.notEqual(descriptorStatesAtRelocateEnd[MESH_A], ZLinkFrameworkRuntimeState.Serving);
+  assert.notEqual(descriptorStatesAtRelocateEnd[MESH_B], ZLinkFrameworkRuntimeState.Serving);
+  assert.equal(rollbackCalls.length, 0);
+  assert.equal(
+    publishedStates.some((entry) => entry.state === ZLinkFrameworkRuntimeState.Serving),
+    false,
+    'Serving descriptor must not be republished after relocation starts'
+  );
+  await host.routeMeshCoordinator.rollbackHostRetire(1_000);
+  assert.equal(rollbackCalls.length, 0, 'Prepared retiring state must be cleared');
+  assert.deepEqual(shutdownResult, {
+    outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+    reason: ZLinkFrameworkTerminationReason.None
+  });
+  assert.equal(host.status.state, ZLinkFrameworkRuntimeState.Stopped);
+});
+
+test('single-mesh host relocation finishes as ShutdownRequested without Error when shutdown follows a committed unit', async (t) => {
+  class Room {}
+  const { host } = await createFakeRelocationHost({
+    spotNodes: {
+      [MESH_A]: {
+        objectRole: 'server',
+        router: { bind: 'tcp://127.0.0.1:0', routingId: 'source' },
+        spotFactoryRegistrations: {
+          room: {
+            implementation: Room,
+            options: { executionMode: ZLinkUserSpotExecutionMode.PerActor },
+            relocation: { kind: 'disabled' }
+          }
+        }
+      }
+    },
+    nodeRid: 'source'
+  });
+  t.after(async () => {
+    await host.shutdown({ deadlineMs: 5_000 }).catch(() => undefined);
+  });
+
+  const observer = recordHostStates(t, host);
+  const rollbackCalls = [];
+  const publishedStates = [];
+  const originalPublish = host.spotNodeRuntime.publishMeshNodeState.bind(host.spotNodeRuntime);
+  t.mock.method(
+    host.spotNodeRuntime,
+    'reconcileAndPublishMeshNodeState',
+    async function (state, meshName, signal) {
+      if (state === ZLinkFrameworkRuntimeState.Serving) {
+        rollbackCalls.push(meshName);
+      }
+      return originalPublish(state, signal, meshName);
+    }
+  );
+  t.mock.method(host.spotNodeRuntime, 'publishMeshNodeState', async (state, signal, meshName) => {
+    publishedStates.push({ meshName, state });
+    return originalPublish(state, signal, meshName);
+  });
+
+  const activation = {
+    spotId: 'room-1',
+    spotType: Room,
+    domain: { kind: 'user' },
+    executionMode: ZLinkUserSpotExecutionMode.PerActor
+  };
+  const standaloneActor = { actorId: 'actor-1', meshName: MESH_A, actor: {} };
+  t.mock.method(host.serviceRelocation.options, 'spotManager', () => ({
+    relocationActivations: () => [activation],
+    formalRemoteActorAdmissions: { discardUnclaimedAccepted() {} }
+  }));
+  t.mock.method(host.serviceRelocation.options, 'actorManager', () => ({
+    snapshotStates: () => [standaloneActor],
+    getState: (id) => (id === standaloneActor.actorId ? standaloneActor : undefined)
+  }));
+
+  let shuttingDown;
+  let actorStarted = false;
+  let stateAtRelocateEnd;
+  let descriptorStateAtRelocateEnd;
+  t.mock.method(host.serviceRelocation, 'relocatePerActorSpotShell', async () => {
+    shuttingDown = host.shutdown({ deadlineMs: 5_000 });
+  });
+  t.mock.method(host.serviceRelocation, 'relocateStandaloneActor', async () => {
+    actorStarted = true;
+  });
+
+  const result = await host
+    .relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 5_000
+    })
+    .then(async (outcome) => {
+      stateAtRelocateEnd = host.status.state;
+      descriptorStateAtRelocateEnd = await readLocalDescriptorState(host, MESH_A);
+      return outcome;
+    });
+  assert.ok(shuttingDown, 'Expected shutdown to start after the first unit committed');
+  const shutdownResult = await shuttingDown;
+  await observer.done;
+  t.diagnostic(`single-mesh observed states: ${observer.states.join(' -> ')}`);
+
+  assert.equal(actorStarted, false, 'Later batch must not start after shutdown is requested');
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
+  assert.equal(stateAtRelocateEnd, ZLinkFrameworkRuntimeState.Draining);
+  assert.ok(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Draining),
+    `Expected Draining transition in observed states: ${observer.states.join(', ')}`
+  );
+  assert.ok(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Stopped),
+    `Expected Stopped transition in observed states: ${observer.states.join(', ')}`
+  );
+  assert.equal(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Error),
+    false,
+    `Host state must never enter Error: ${observer.states.join(', ')}`
+  );
+  assert.notEqual(descriptorStateAtRelocateEnd, ZLinkFrameworkRuntimeState.Serving);
+  assert.equal(rollbackCalls.length, 0);
+  assert.equal(
+    publishedStates.some((entry) => entry.state === ZLinkFrameworkRuntimeState.Serving),
+    false,
+    'Serving descriptor must not be republished after relocation starts'
+  );
+  await host.routeMeshCoordinator.rollbackHostRetire(1_000);
+  assert.equal(rollbackCalls.length, 0, 'Prepared retiring state must be cleared');
+  assert.deepEqual(shutdownResult, {
+    outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+    reason: ZLinkFrameworkTerminationReason.None
+  });
+  assert.equal(host.status.state, ZLinkFrameworkRuntimeState.Stopped);
+});
+
+test('multi-mesh host relocation finishes as ShutdownRequested when shutdown starts and every mesh commits', async (t) => {
+  const { host, rollbackCalls } = await startTwoMeshHost(t);
+  const observer = recordHostStates(t, host);
+  const publishedStates = [];
+  const originalPublish = host.spotNodeRuntime.publishMeshNodeState.bind(host.spotNodeRuntime);
+  t.mock.method(host.spotNodeRuntime, 'publishMeshNodeState', async (state, signal, meshName) => {
+    publishedStates.push({ meshName, state });
+    return originalPublish(state, signal, meshName);
+  });
+
+  const meshACommitted = deferred();
+  const meshBStopObserved = deferred();
+  const releaseMeshB = deferred();
+  let shuttingDown;
+  let stateAtRelocateEnd;
+  let descriptorStatesAtRelocateEnd;
+
+  t.mock.method(
+    host.serviceRelocation,
+    'relocateMesh',
+    async (meshName, _targetVersion, _signal, stopStartingSignal) => {
+      if (meshName === MESH_A) {
+        meshACommitted.resolve();
+        return { targetCommittedCount: 1 };
+      }
+      const onAbort = () => meshBStopObserved.resolve();
+      if (stopStartingSignal?.aborted === true) onAbort();
+      else stopStartingSignal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        await meshBStopObserved.promise;
+        await releaseMeshB.promise;
+        return { targetCommittedCount: 1 };
+      } finally {
+        stopStartingSignal?.removeEventListener('abort', onAbort);
+      }
+    }
+  );
+
+  const relocating = host
+    .relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 5_000
+    })
+    .then(async (result) => {
+      stateAtRelocateEnd = host.status.state;
+      descriptorStatesAtRelocateEnd = {
+        [MESH_A]: await readLocalDescriptorState(host, MESH_A),
+        [MESH_B]: await readLocalDescriptorState(host, MESH_B)
+      };
+      return result;
+    });
+
+  await meshACommitted.promise;
+  shuttingDown = host.shutdown({ deadlineMs: 5_000 });
+  await meshBStopObserved.promise;
+  releaseMeshB.resolve();
+
+  const result = await relocating;
+  const shutdownResult = await shuttingDown;
+  await observer.done;
+  t.diagnostic(
+    `multi-mesh all-committed shutdown observed states: ${observer.states.join(' -> ')}`
+  );
+
+  assert.equal(result.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+  assert.equal(result.reason, ZLinkFrameworkRelocationReason.ShutdownRequested);
+  assert.equal(stateAtRelocateEnd, ZLinkFrameworkRuntimeState.Draining);
+  assert.ok(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Draining),
+    `Expected Draining transition in observed states: ${observer.states.join(', ')}`
+  );
+  assert.ok(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Stopped),
+    `Expected Stopped transition in observed states: ${observer.states.join(', ')}`
+  );
+  assert.equal(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Relocated),
+    false,
+    `Host state must never enter Relocated after shutdown: ${observer.states.join(', ')}`
+  );
+  assert.equal(
+    observer.states.includes(ZLinkFrameworkRuntimeState.Error),
+    false,
+    `Host state must never enter Error after shutdown: ${observer.states.join(', ')}`
+  );
+  for (const meshName of [MESH_A, MESH_B]) {
+    assert.notEqual(descriptorStatesAtRelocateEnd[meshName], ZLinkFrameworkRuntimeState.Serving);
+    assert.notEqual(descriptorStatesAtRelocateEnd[meshName], ZLinkFrameworkRuntimeState.Relocated);
+  }
+  assert.equal(rollbackCalls.length, 0);
+  assert.equal(
+    publishedStates.some(
+      (entry) =>
+        entry.state === ZLinkFrameworkRuntimeState.Serving ||
+        entry.state === ZLinkFrameworkRuntimeState.Relocated
+    ),
+    false,
+    'Serving or Relocated descriptor must not be published after shutdown starts'
+  );
+  await host.routeMeshCoordinator.rollbackHostRetire(1_000);
+  assert.equal(rollbackCalls.length, 0, 'Prepared retiring state must be cleared');
+  assert.deepEqual(shutdownResult, {
+    outcome: ZLinkFrameworkTerminationOutcome.Stopped,
+    reason: ZLinkFrameworkTerminationReason.None
+  });
+  assert.equal(host.status.state, ZLinkFrameworkRuntimeState.Stopped);
 });

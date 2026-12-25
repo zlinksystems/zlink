@@ -548,7 +548,10 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       const reason: ZLinkDrainForceReason = deadline.signal.aborted
         ? 'deadline_exceeded'
         : classified;
-      if (error instanceof ServiceRelocationAuthorityError) {
+      if (
+        error instanceof ServiceRelocationAuthorityError ||
+        stopStartingSignal?.aborted === true
+      ) {
         this.hostRetiringPrepared = false;
         return { kind: 'forceStopped', reason, error };
       }
