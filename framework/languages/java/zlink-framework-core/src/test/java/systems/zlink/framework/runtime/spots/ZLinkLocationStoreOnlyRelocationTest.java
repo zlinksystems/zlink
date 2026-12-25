@@ -126,7 +126,11 @@ final class ZLinkLocationStoreOnlyRelocationTest {
                 var accepted =
                         assertInstanceOf(ZLinkActorJoinCompletion.Accepted.class, await(joined));
                 assertEquals(RoutingId.from(TARGET), accepted.actor().nodeRid());
-                assertEquals(0, source.activeActorCount(MESH));
+                // The source ends its Actor on its own, after the target opened it.
+                await(
+                        ZLinkStatusAwait.matching(
+                                source.routeMeshRuntime().observe(MESH, 8),
+                                status -> status.placement().activeActorCount() == 0));
                 assertEquals(new Held(TARGET, STATE), ask(target, Moved.ACTOR, new Write("")));
                 assertEquals(new Held(TARGET, STATE), ask(source, Moved.ACTOR, new Write("")));
             }
