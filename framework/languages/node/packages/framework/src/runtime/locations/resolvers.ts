@@ -915,7 +915,12 @@ export class ZLinkStoreLocationResolvers
       live,
       deadlineMs: leaseDeadlineMs,
       leaseExpiresAt
-    } = await readOwnerTokenLeaseWindow(this.options.leaseTracker, owner, this.monotonicNowMs, signal);
+    } = await readOwnerTokenLeaseWindow(
+      this.options.leaseTracker,
+      owner,
+      this.monotonicNowMs,
+      signal
+    );
     if (maxAgeMs <= 0) return live;
     return await this.lane.run(() => {
       if (!live) return false;
