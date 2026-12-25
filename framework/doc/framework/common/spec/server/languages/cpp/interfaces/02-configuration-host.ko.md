@@ -210,12 +210,12 @@ handler 예외, runtime 오류, signal shutdown은 host가 수집하고 종료 �
 | Host가 끝난 방식 | `run`의 반환값 |
 |---|---|
 | `shutdown()`, 정지 요청이나 종료 signal로 끝남. 결과가 `stopped`이든 `force_stopped`이든 같고, `force_stopped`의 reason도 가리지 않는다 | `0` |
-| 시작에 실패했거나, 종료하면서 runtime 작업을 멈추고 resource를 닫는 동안 그 작업이나 닫기가 오류로 끝남. 위의 경우와 겹치면 이 값이다 | `1` |
+| 시작에 실패했거나, 종료하면서 hosted service를 멈추고 resource를 닫는 동안 host가 오류를 수집함. 위의 경우와 겹치면 이 값이다 | `1` |
 
 `shutdown()`, 정지 요청이나 종료 signal로 끝나면서 Store를 놓다가 실패한 것은 둘째 줄에 들지 않는다. 결과는
-`force_stopped`와 `teardown_failed`이고 반환값은 `0`이다.
+`force_stopped`와 `teardown_failed`이고, 둘째 줄의 오류가 따로 없으면 반환값은 `0`이다.
 
-실행 중에 host가 수집한 runtime 오류는 진단 로그에 남기고 반환값을 바꾸지 않는다. 기한이 지나 강제로 끝난 것은 `run`의 오류가 아니다. 강제 종료를 알아채려는 앱은 `shutdown()`이 돌려주는
+Hosted service를 멈추기 전에 host가 수집한 runtime 오류는 진단 로그에 남기고 반환값을 바꾸지 않는다. 기한이 지나 강제로 끝난 것은 `run`의 오류가 아니다. 강제 종료를 알아채려는 앱은 `shutdown()`이 돌려주는
 `termination_result_t`를 본다. 종료 signal로 멈추는 앱은 이 결과를 받지 않으므로
 [Runtime metrics](../../../06-observability/02-runtime-metrics.ko.md)의 `zlink.host.shutdown.forced`와 그
 `reason`으로 알아챈다.
