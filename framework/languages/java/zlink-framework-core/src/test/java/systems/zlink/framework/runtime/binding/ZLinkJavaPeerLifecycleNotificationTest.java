@@ -19,7 +19,6 @@ import systems.zlink.framework.testsupport.CommonPoolOccupation;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -212,9 +211,10 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
     @Test
     void peerThatKeepsItsConnectionIsAnsweredAfterThisNodeForgetsIt() throws Exception {
         var period = Duration.ofHours(1);
+        var meshName = "keeping-" + java.util.UUID.randomUUID();
         try (var context = Zlink.createContext();
-                var peer = node(context, period);
-                var source = node(context, period)) {
+                var peer = node(context, meshName, period);
+                var source = node(context, meshName, period)) {
             source.setApplicationReceiver(replyingReceiver());
             start(source);
             peer.setRoutingId(RoutingId.from("keeping-peer"));
@@ -233,7 +233,7 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
             awaitReady(peer, source.routingId());
             long route = source.observePeerRoute(peer.routingId()).selectedGeneration();
             // A receive turn still running here would send the HELLO without being woken.
-            awaitReceiveOwnersAsleep();
+            awaitReceiveOwnersAsleep(meshName);
 
             source.forgetPeerAdmissionExpectation(peer.routingId())
                     .toCompletableFuture()
@@ -258,10 +258,11 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
         }
     }
 
-    private static ZLinkJavaRawMeshNode node(Context context, Duration period) {
+    private static ZLinkJavaRawMeshNode node(
+            Context context, String meshName, Duration period) {
         return new ZLinkJavaRawMeshNode(
                 context,
-                "keeping",
+                meshName,
                 System::currentTimeMillis,
                 System::nanoTime,
                 period,
@@ -286,24 +287,25 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
         };
     }
 
-    /** Waits until both receive threads block in Core; the handshake left them nothing to do. */
-    private static void awaitReceiveOwnersAsleep() {
+    /** Waits until the receive threads of both nodes block in Core with nothing left to do. */
+    private static void awaitReceiveOwnersAsleep(String meshName) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (Thread.getAllStackTraces().entrySet().stream()
-                        .filter(thread -> thread.getKey().getName().endsWith("-keeping"))
-                        .filter(
-                                thread ->
-                                        Arrays.stream(thread.getValue())
-                                                .anyMatch(
-                                                        frame ->
-                                                                frame.getMethodName()
-                                                                        .equals(
-                                                                                "waitForOwnerReady")))
+                        .filter(thread -> thread.getKey().getName().endsWith(meshName))
+                        .filter(thread -> waitsForCore(thread.getValue()))
                         .count()
                 != 2) {
             assertTrue(System.nanoTime() < deadline, "both receive threads must wait for Core");
             Thread.yield();
         }
+    }
+
+    private static boolean waitsForCore(StackTraceElement[] stack) {
+        for (int index = 1; index < stack.length; index++) {
+            if (stack[index].getMethodName().equals("waitForOwnerReady"))
+                return stack[index - 1].getMethodName().equals("wait");
+        }
+        return false;
     }
 
     /** Waits for the node's own route notification; registration reports the current state once. */

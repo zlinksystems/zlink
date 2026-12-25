@@ -232,7 +232,7 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
             fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
             assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
-            // The newer descriptor follows only after Core accepted this node's own ADMIT.
+            // The exchange ends, and the newer descriptor is sent, with this node's own ADMIT.
             assertEquals(exchangeOpen, fixture.node.helloExchanges.containsKey(fixture.peerRid));
             admitToPeer.complete(null);
             fixture.assertPeerReceives(ServiceRecord.UPDATE_FIELD_NUMBER);
@@ -307,10 +307,12 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         try (var fixture = new Fixture(reason != NoHello.ROUTE_ENDED)) {
             fixture.admitRoute();
             if (reason == NoHello.HOST_SEALED) fixture.node.peerAdmissionSealed = () -> true;
+            long period = System.nanoTime();
             if (reason == NoHello.REFUSED_BY_PEER) {
                 fixture.send(ServiceRecord.REJECT_FIELD_NUMBER);
                 fixture.dispatch(ServiceRecord.REJECT_FIELD_NUMBER);
-                fixture.node.tickLiveness(System.nanoTime());
+                period = System.nanoTime();
+                fixture.node.tickLiveness(period);
                 fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
                 fixture.send(ServiceRecord.REJECT_FIELD_NUMBER);
                 fixture.dispatch(ServiceRecord.REJECT_FIELD_NUMBER);
@@ -343,7 +345,9 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
                     .get(5, TimeUnit.SECONDS);
             fixture.assertPeerReceives(ServiceRecord.UPDATE_FIELD_NUMBER);
             if (reason == NoHello.REFUSED_BY_PEER) {
-                fixture.node.tickLiveness(System.nanoTime() + Duration.ofSeconds(5).toNanos());
+                // The removal does not move the period that the refused HELLO started.
+                fixture.node.tickLiveness(
+                        period + ZLinkServiceLivenessRegistry.DEFAULT_PROBE_INTERVAL.toNanos());
                 fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
             }
         }
