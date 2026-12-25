@@ -45,9 +45,11 @@ pub use contracts::eventing::monitor::{
     SocketMonitorOpenOptions, TransportLane,
 };
 pub use contracts::eventing::poller::{
-    POLLCOMPLETION, POLLCONNECT, POLLIN, POLLOUT, POLLROUTE, PollEvent, PollItem, PollSourceKind,
-    Pollable, Poller, poll,
+    POLLCOMPLETION, POLLCONNECT, POLLIN, POLLOUT, POLLROUTE, PollEvent, PollSourceKind, Pollable,
+    Poller,
 };
+#[cfg(unix)]
+pub use contracts::eventing::poller::{PollItem, poll};
 pub use contracts::eventing::timer::Timer;
 pub use contracts::messaging::message::{Message, multipart_close};
 pub use contracts::messaging::operations::{

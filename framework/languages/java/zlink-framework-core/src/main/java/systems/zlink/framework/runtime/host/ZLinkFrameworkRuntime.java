@@ -2646,12 +2646,13 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             shutdown.deferCloseStage(
                     "client_server_quiescence",
                     () -> {
-                        channels().markClientServerDraining();
+                        channels().markClientServerDraining(hostStop.deadline().monotonicTime());
                         if (hostStop.forced().isDone()) {
                             return CompletableFuture.completedFuture(null);
                         }
                         channels().beginClose();
-                        return channels().awaitClientServerQuiescence();
+                        return channels()
+                                .awaitClientServerQuiescence(hostStop.deadline().monotonicTime());
                     });
         }
         if (actors() != null) {
@@ -2724,16 +2725,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         meshDrains.awaitAllZero()));
                 },
                 () -> {
-                    if (channels() != null) channels().markClientServerDraining();
+                    if (channels() != null) {
+                        channels().markClientServerDraining(hostStop.deadline().monotonicTime());
+                    }
                 },
                 () -> {
                     if (streams != null) streams.beginDrain();
                     if (spots() != null) spots().beginDrain().exceptionally(error -> null);
                     if (actors() != null) actors().beginDrain();
-                    if (channels() != null) {
-                        long remaining = Math.max(0L, hostStop.deadline().remainingNanos());
-                        channels().beginDrain(Duration.ofNanos(remaining));
-                    }
                 },
                 () -> {
                     publishRuntimeState(ZLinkFrameworkRuntimeState.DRAINING);
@@ -2818,7 +2817,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                                     ? CompletableFuture
                                                                             .completedFuture(null)
                                                                     : channels()
-                                                                            .awaitClientServerQuiescence()))
+                                                                            .awaitClientServerQuiescence(
+                                                                                    hostStop.deadline()
+                                                                                            .monotonicTime())))
                                     .thenCompose(
                                             barrierStep ->
                                                     traceDrainStage(
