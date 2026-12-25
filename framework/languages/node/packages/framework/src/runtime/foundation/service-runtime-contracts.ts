@@ -229,6 +229,7 @@ export interface ReceiveRecord {
     signal: AbortSignal
   ) => boolean | Promise<boolean>;
   readonly spotTargetAdmission?: import('./service-stateful-runtime').ServiceSpotTargetAdmission;
+  readonly publishTurn?: import('./service-stateful-runtime').ServiceSpotPublishTurn;
   readonly statefulMailboxRecord?: import('./service-mailbox').ServiceMailboxRecord;
   readonly requestSource?: import('../locations/request-source-resolver').ZLinkRequestSourceFence;
   readonly kind: number;

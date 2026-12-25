@@ -2806,6 +2806,8 @@ class MailboxClaim implements RawClaim {
         decoded = decodeMultipartRecord(this.runtime, record);
       } catch (error) {
         record.applicationJob?.close();
+        // A publish that ends here is no longer the Spot's work, so no relocation takes it over.
+        (record.stateful as ServiceStatefulMailboxData | undefined)?.publishTurn?.take();
         if (error instanceof ServiceWireProtocolError) {
           this.runtime.mailbox.releaseClaimedPayload(record);
           continue;
@@ -2816,6 +2818,7 @@ class MailboxClaim implements RawClaim {
         // Earlier records therefore still belong to this failed batch.
         for (const decoded of records) {
           for (const part of decoded.parts) part.close();
+          decoded.publishTurn?.take();
           decoded.releaseRetainedIngress?.();
         }
         throw error;
@@ -3006,31 +3009,41 @@ function replyActorJoinNotSupported(): SubmitResultValue {
   return SubmitResult.NotSupported;
 }
 
-export function decodeRelocatedInstanceSpotRecord(
+export function decodeRelocatedSpotRecord(
   frozen: import('../../foundation/service-stateful-wire-codec').ServiceWireFrozenRecord,
+  spotId: string,
   reply: NonNullable<ServiceStatefulMailboxData['reply']>,
   spotTargetAdmission: NonNullable<ServiceStatefulMailboxData['spotTargetAdmission']>
 ): ReceiveRecord {
-  const record = frozen.instanceSpot!;
+  const { instanceSpot, publish, replyRouteId } = frozen;
   const payload = frozen.applicationPayload!;
   const mailbox: ServiceMailboxRecord = {
-    owner: `spot:${record.route.targetSpotId}`,
+    owner: `spot:${spotId}`,
     domain: 'application',
     parts: [],
     sourceRoutingId: frozen.source.nodeRid,
-    correlation: record.replyRouteId
+    correlation: replyRouteId
   };
+  const request = replyRouteId !== undefined;
   return {
     ...decodeStatefulRecord(
       mailbox,
       {
-        receiveKind: ReceiveKind.InstanceSpotActivation,
+        receiveKind:
+          instanceSpot !== undefined
+            ? ReceiveKind.InstanceSpotActivation
+            : publish !== undefined
+              ? ReceiveKind.SpotMulticast
+              : request
+                ? ReceiveKind.SpotRequest
+                : ReceiveKind.SpotSend,
         operationKind: frozen.operationKind,
-        sourceSpotId: record.sourceSpotId,
-        activationRecord: record,
+        sourceSpotId: frozen.sourceSpotId,
+        ...publish,
+        activationRecord: instanceSpot,
         spotTargetAdmission,
         applicationMetadata: frozen.metadataFrame,
-        ...(record.replyRouteId === undefined ? {} : { reply })
+        ...(request ? { reply } : {})
       },
       {
         packetName: payload.packetName,
@@ -3078,6 +3091,7 @@ function decodeStatefulRecord(
       : {
           spotTargetAdmission: stateful.spotTargetAdmission
         }),
+    ...(stateful.publishTurn === undefined ? {} : { publishTurn: stateful.publishTurn }),
     statefulMailboxRecord: record,
     commandId: record.ingress?.command,
     domain: readyDomain(record.domain),

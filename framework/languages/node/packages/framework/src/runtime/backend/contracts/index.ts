@@ -918,6 +918,7 @@ export interface ZLinkBackendSpot extends ZLinkBackendObject {
   status(): { readonly routingId: RoutingId; readonly lifecycleGeneration: bigint };
   close(): void;
   setSubscription(channelName: string, topic: string): void;
+  unsetSubscription(channelName: string, topic: string): void;
   subscribe(result: TopicMessage, flags: ZLinkBackendRecvFlags): boolean;
   recvActorLifecycle(flags: ZLinkBackendRecvFlags): unknown | null;
   drainReply(): number;
