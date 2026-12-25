@@ -970,7 +970,7 @@ public sealed class RealHostCreationStoredResultTests
     }
 
     [Fact]
-    public async Task ActorCommitCleansUpActivationWhenEncodeThrowsAndFailWriteThrows()
+    public async Task ActorCreationReleasesActivationAfterWriteFailure()
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
@@ -990,7 +990,7 @@ public sealed class RealHostCreationStoredResultTests
         var admission = harness.TargetRuntime.GetMeshNodeRuntime(Mesh).ActivationAdmission;
         targetStore.FailDeleteFor(
             metaKey,
-            new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DataLost, "abort-stopped")
+            new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DataLost, "store-write-failed")
         );
         LookupEntrySpot.Reset(true);
         LookupEntrySpot.ReplyOverride = _ => ZLinkMessage.From(new ThrowingReply());
@@ -1028,23 +1028,31 @@ public sealed class RealHostCreationStoredResultTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OversizedActorCreationReplySettlesFailedAndAllowsRetry(bool accept)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task OversizedActorCreationReplySettlesFailedAndAllowsRetry(
+        bool accept,
+        bool local
+    )
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await TwoNodeHarness.StartAsync(targetStore, rawStore);
         var repository = new ZLinkProviderLocationRepository(rawStore);
-        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
-        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var targetRuntimeNode = harness.TargetRuntime.GetSpotNodeRuntime(Mesh);
+        var callerNode = local
+            ? targetRuntimeNode.Node
+            : harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = targetRuntimeNode.Node.MeshStatus();
         var deadlineMs = checked(
             (ulong)DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds()
         );
         var encodedReq = ZLinkMessage
             .From(new LookupRequest("small-retry"))
             .Encode(harness.SourceRuntime.Registration.Codecs);
-        var actorId = $"actor-oversized-{accept}-{Guid.NewGuid():N}";
+        var actorId = $"actor-oversized-{accept}-{local}-{Guid.NewGuid():N}";
         var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
             ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
         );
@@ -1055,25 +1063,38 @@ public sealed class RealHostCreationStoredResultTests
         try
         {
             var firstOp = new ZLinkCreationOperationId(
-                sourceNode.RoutingId,
-                sourceNode.MeshStatus().LifecycleGeneration,
+                callerNode.RoutingId,
+                callerNode.MeshStatus().LifecycleGeneration,
                 951,
-                accept ? 952UL : 953UL
+                1UL + (accept ? 1UL : 0UL) + (local ? 2UL : 0UL)
             );
             var failed = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await sourceNode.CreateActorRemoteAsync(
-                    harness.TargetRid,
-                    targetStatus.LifecycleGeneration,
-                    actorId,
-                    ActorType,
-                    firstOp,
-                    encodedReq.ContentType,
-                    encodedReq.Payload.Bytes,
-                    deadlineMs,
-                    TimeSpan.FromSeconds(5),
-                    CancellationToken.None
-                )
-            );
+            {
+                if (local)
+                    await targetRuntimeNode.CreateActorLocalAsync(
+                        actorId,
+                        ActorType,
+                        targetStatus.LifecycleGeneration,
+                        firstOp,
+                        encodedReq.ContentType,
+                        encodedReq.Payload.Bytes,
+                        deadlineMs,
+                        CancellationToken.None
+                    );
+                else
+                    await callerNode.CreateActorRemoteAsync(
+                        harness.TargetRid,
+                        targetStatus.LifecycleGeneration,
+                        actorId,
+                        ActorType,
+                        firstOp,
+                        encodedReq.ContentType,
+                        encodedReq.Payload.Bytes,
+                        deadlineMs,
+                        TimeSpan.FromSeconds(5),
+                        CancellationToken.None
+                    );
+            });
             Assert.Equal(ZLinkFrameworkErrorKind.InternalFailure, failed.Kind);
             Assert.Equal((int)Pb.FrameworkErrorCode.ActorCreateFailed, failed.FrameworkFailureCode);
             Assert.Equal(1, targetStore.WriteCountForKey(metaKey));
@@ -1096,31 +1117,48 @@ public sealed class RealHostCreationStoredResultTests
 
             LookupEntrySpot.Reset(true);
             var retryOp = new ZLinkCreationOperationId(
-                sourceNode.RoutingId,
-                sourceNode.MeshStatus().LifecycleGeneration,
+                callerNode.RoutingId,
+                callerNode.MeshStatus().LifecycleGeneration,
                 954,
-                accept ? 955UL : 956UL
+                1UL + (accept ? 1UL : 0UL) + (local ? 2UL : 0UL)
             );
-            var retryReply = await sourceNode.CreateActorRemoteAsync(
-                harness.TargetRid,
-                targetStatus.LifecycleGeneration,
-                actorId,
-                ActorType,
-                retryOp,
-                encodedReq.ContentType,
-                encodedReq.Payload.Bytes,
-                deadlineMs,
-                TimeSpan.FromSeconds(5),
-                CancellationToken.None
-            );
-            try
+            if (local)
             {
-                Assert.NotNull(retryReply.Completion);
-                Assert.Equal(ActorCreateResult.Created, retryReply.Completion.Result);
+                var localRetry = await targetRuntimeNode.CreateActorLocalAsync(
+                    actorId,
+                    ActorType,
+                    targetStatus.LifecycleGeneration,
+                    retryOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    CancellationToken.None
+                );
+                Assert.Equal(ActorCreateResult.Created, localRetry.Completion.Result);
             }
-            finally
+            else
             {
-                ZLinkMessageParts.DisposeAll(retryReply.Reply);
+                var retryReply = await callerNode.CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    actorId,
+                    ActorType,
+                    retryOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
+                );
+                try
+                {
+                    Assert.NotNull(retryReply.Completion);
+                    Assert.Equal(ActorCreateResult.Created, retryReply.Completion.Result);
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(retryReply.Reply);
+                }
             }
         }
         finally
@@ -1130,23 +1168,31 @@ public sealed class RealHostCreationStoredResultTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OversizedUserSpotCreationReplySettlesFailedAndAllowsRetry(bool accept)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task OversizedUserSpotCreationReplySettlesFailedAndAllowsRetry(
+        bool accept,
+        bool local
+    )
     {
         var rawStore = new ZLinkInMemoryProviderLocationStore();
         var targetStore = new ReserveInterceptStore(rawStore);
         await using var harness = await TwoNodeHarness.StartAsync(targetStore, rawStore);
         var repository = new ZLinkProviderLocationRepository(rawStore);
-        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
-        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var targetRuntimeNode = harness.TargetRuntime.GetSpotNodeRuntime(Mesh);
+        var callerNode = local
+            ? targetRuntimeNode.Node
+            : harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = targetRuntimeNode.Node.MeshStatus();
         var deadlineMs = checked(
             (ulong)DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds()
         );
         var encodedReq = ZLinkMessage
             .From(new LookupRequest("small-retry-spot"))
             .Encode(harness.SourceRuntime.Registration.Codecs);
-        var spotId = $"spot-oversized-{accept}-{Guid.NewGuid():N}";
+        var spotId = $"spot-oversized-{accept}-{local}-{Guid.NewGuid():N}";
         var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
             ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
         );
@@ -1156,25 +1202,38 @@ public sealed class RealHostCreationStoredResultTests
         try
         {
             var firstOp = new ZLinkCreationOperationId(
-                sourceNode.RoutingId,
-                sourceNode.MeshStatus().LifecycleGeneration,
+                callerNode.RoutingId,
+                callerNode.MeshStatus().LifecycleGeneration,
                 961,
-                accept ? 962UL : 963UL
+                1UL + (accept ? 1UL : 0UL) + (local ? 2UL : 0UL)
             );
             var failed = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await sourceNode.CreateUserSpotAsync(
-                    harness.TargetRid,
-                    targetStatus.LifecycleGeneration,
-                    spotId,
-                    SpotType,
-                    firstOp,
-                    encodedReq.ContentType,
-                    encodedReq.Payload.Bytes,
-                    deadlineMs,
-                    TimeSpan.FromSeconds(5),
-                    CancellationToken.None
-                )
-            );
+            {
+                if (local)
+                    await targetRuntimeNode.CreateUserSpotLocalAsync(
+                        spotId,
+                        SpotType,
+                        targetStatus.LifecycleGeneration,
+                        firstOp,
+                        encodedReq.ContentType,
+                        encodedReq.Payload.Bytes,
+                        deadlineMs,
+                        CancellationToken.None
+                    );
+                else
+                    await callerNode.CreateUserSpotAsync(
+                        harness.TargetRid,
+                        targetStatus.LifecycleGeneration,
+                        spotId,
+                        SpotType,
+                        firstOp,
+                        encodedReq.ContentType,
+                        encodedReq.Payload.Bytes,
+                        deadlineMs,
+                        TimeSpan.FromSeconds(5),
+                        CancellationToken.None
+                    );
+            });
             Assert.Equal(ZLinkFrameworkErrorKind.InternalFailure, failed.Kind);
             Assert.Equal((int)Pb.FrameworkErrorCode.SpotCreateFailed, failed.FrameworkFailureCode);
             Assert.Equal(1, targetStore.WriteCountForKey(metaKey));
@@ -1196,23 +1255,34 @@ public sealed class RealHostCreationStoredResultTests
 
             LookupUserSpot.Reset(true);
             var retryOp = new ZLinkCreationOperationId(
-                sourceNode.RoutingId,
-                sourceNode.MeshStatus().LifecycleGeneration,
+                callerNode.RoutingId,
+                callerNode.MeshStatus().LifecycleGeneration,
                 964,
-                accept ? 965UL : 966UL
+                1UL + (accept ? 1UL : 0UL) + (local ? 2UL : 0UL)
             );
-            var retryReply = await sourceNode.CreateUserSpotAsync(
-                harness.TargetRid,
-                targetStatus.LifecycleGeneration,
-                spotId,
-                SpotType,
-                retryOp,
-                encodedReq.ContentType,
-                encodedReq.Payload.Bytes,
-                deadlineMs,
-                TimeSpan.FromSeconds(5),
-                CancellationToken.None
-            );
+            var retryReply = local
+                ? await targetRuntimeNode.CreateUserSpotLocalAsync(
+                    spotId,
+                    SpotType,
+                    targetStatus.LifecycleGeneration,
+                    retryOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    CancellationToken.None
+                )
+                : await callerNode.CreateUserSpotAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    spotId,
+                    SpotType,
+                    retryOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
+                );
             try
             {
                 Assert.NotNull(retryReply.Completion);
@@ -1286,7 +1356,19 @@ public sealed class RealHostCreationStoredResultTests
                 .AsTask();
 
             await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await Assert.ThrowsAnyAsync<Exception>(() => createTask.WaitAsync(TimeSpan.FromSeconds(5)));
+            var callerError = await Assert.ThrowsAnyAsync<Exception>(() =>
+                createTask.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.IsNotType<TimeoutException>(callerError);
+            Assert.True(createTask.IsCompleted);
+            Assert.True(
+                callerError
+                    is OperationCanceledException
+                        or ZLinkFrameworkException
+                        {
+                            Kind: ZLinkFrameworkErrorKind.DeadlineExceeded,
+                        }
+            );
             await Task.Delay(50);
 
             Assert.Equal(
@@ -1393,7 +1475,19 @@ public sealed class RealHostCreationStoredResultTests
                 .AsTask();
 
             await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await Assert.ThrowsAnyAsync<Exception>(() => createTask.WaitAsync(TimeSpan.FromSeconds(5)));
+            var callerError = await Assert.ThrowsAnyAsync<Exception>(() =>
+                createTask.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.IsNotType<TimeoutException>(callerError);
+            Assert.True(createTask.IsCompleted);
+            Assert.True(
+                callerError
+                    is OperationCanceledException
+                        or ZLinkFrameworkException
+                        {
+                            Kind: ZLinkFrameworkErrorKind.DeadlineExceeded,
+                        }
+            );
             await Task.Delay(50);
 
             Assert.Equal(
@@ -1527,10 +1621,9 @@ public sealed class RealHostCreationStoredResultTests
                 call > 1 && _secondAccept.HasValue
                     ? _secondAccept.Value
                     : Volatile.Read(ref _accept) != 0;
-            var reply =
-                ReplyOverride is { } buildReply
-                    ? buildReply(request)
-                    : ZLinkMessage.From(new LookupReply(request.Decode<LookupRequest>().Text));
+            var reply = ReplyOverride is { } buildReply
+                ? buildReply(request)
+                : ZLinkMessage.From(new LookupReply(request.Decode<LookupRequest>().Text));
             return accept
                 ? ZLinkActorCreateResponse.Accept(reply)
                 : ZLinkActorCreateResponse.Reject(reply);
@@ -1609,10 +1702,9 @@ public sealed class RealHostCreationStoredResultTests
                 call > 1 && _secondAccept.HasValue
                     ? _secondAccept.Value
                     : Volatile.Read(ref _accept) != 0;
-            var payload =
-                ReplyOverride is { } buildReply
-                    ? buildReply(request)
-                    : new LookupReply(request.Decode<LookupRequest>().Text);
+            var payload = ReplyOverride is { } buildReply
+                ? buildReply(request)
+                : new LookupReply(request.Decode<LookupRequest>().Text);
             return accept
                 ? ZLinkSpotCreateResponse.Accept(payload)
                 : ZLinkSpotCreateResponse.Reject(payload);
