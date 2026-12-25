@@ -13,16 +13,20 @@ import static systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFix
 import static systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.STAGE_DEADLINE;
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDelete;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityDeleted;
@@ -37,6 +41,7 @@ import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -222,6 +227,77 @@ final class ZLinkCanonicalRelocationSettlementTest {
         staging.handle((ignored, failure) -> null).get(3, TimeUnit.SECONDS);
         assertEquals(1, fixture.endpoint.aborted.get());
         assertEquals(0, fixture.commits.get());
+    }
+
+    @Test
+    void shutdownAfterPrepareAcceptedReportsUnavailableToSource() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.endpoint.stageCompletion = new CompletableFuture<>();
+        var staging =
+                fixture.source
+                        .stage(
+                                fixture.targetRid,
+                                fixture.request,
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        fixture.endpoint.stageEntered.get(3, TimeUnit.SECONDS);
+        var terminal = fixture.target.sealAcceptedTargetRelocations().toCompletableFuture();
+        fixture.endpoint.stageCompletion.complete(null);
+        terminal.get(3, TimeUnit.SECONDS);
+        assertTargetUnavailable(staging, fixture);
+    }
+
+    @Test
+    void stopDeadlineAfterStorePrepareReportsUnavailableToSource() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.prepareCompletion = new CompletableFuture<>();
+        var staging =
+                fixture.source
+                        .stage(
+                                fixture.targetRid,
+                                fixture.request,
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        fixture.prepareEntered.get(3, TimeUnit.SECONDS);
+        fixture.target.stopAt(new ZLinkDrainDeadline(Instant.now(), 0L, () -> 1L));
+        fixture.prepareCompletion.complete(null);
+        assertTargetUnavailable(staging, fixture);
+    }
+
+    @Test
+    void storeCancellationDuringPrepareReportsUnavailableToSource() throws Exception {
+        Fixture fixture = new Fixture();
+        fixture.prepareCompletion = new CompletableFuture<>();
+        var staging =
+                fixture.source
+                        .stage(
+                                fixture.targetRid,
+                                fixture.request,
+                                Duration.ofSeconds(2),
+                                STAGE_DEADLINE)
+                        .toCompletableFuture();
+        fixture.prepareEntered.get(3, TimeUnit.SECONDS);
+        fixture.target.stopAt(new ZLinkDrainDeadline(Instant.now(), 0L, () -> 1L));
+        fixture.prepareCompletion.completeExceptionally(new CancellationException());
+        assertTargetUnavailable(staging, fixture);
+    }
+
+    private static void assertTargetUnavailable(CompletableFuture<?> staging, Fixture fixture)
+            throws Exception {
+        var failure = staging.handle((ignored, error) -> error).get(3, TimeUnit.SECONDS);
+        var explicit =
+                assertInstanceOf(
+                        ZLinkRelocationHandOff.ExplicitFailure.class,
+                        failure instanceof CompletionException completion
+                                ? completion.getCause()
+                                : failure);
+        var framework = assertInstanceOf(ZLinkFrameworkException.class, explicit.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, framework.kind());
+        assertEquals(
+                List.of(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE),
+                fixture.failedFailureCodes);
     }
 
     @Test

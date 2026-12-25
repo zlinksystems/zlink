@@ -5,9 +5,10 @@
 
 namespace zlink::framework::test
 {
-inline service::v1::ServiceRecord decode_service_control (std::span<const std::uint8_t> bytes)
+inline ::zlink::framework::service::v1::ServiceRecord
+decode_service_control (std::span<const std::uint8_t> bytes)
 {
-    service::v1::ServiceRecord record;
+    ::zlink::framework::service::v1::ServiceRecord record;
     if (!runtime::protocol::parse_service_record_head (bytes, record))
         throw runtime::protocol::service_wire_error_t ("invalid control head");
     runtime::protocol::validate_service_record (record);
