@@ -1531,12 +1531,12 @@ request identifier.
 | Retention | Up to 5 minutes after the original deadline. Uses the Store time the provider returned. |
 | Re-response | Only the same request can be read. The response is freshly built with the current connection's correlation and reply route. |
 
-**When the final result with the application reply exceeds this size, the target ends the creation as a failure.** It checks
-the size before it submits the result. When the size is exceeded, it does the same as for a callback exception above: it
-deletes `Creating`, returns the space, records a typed `Failed`, and discards the object it made. The call ends with
-`InternalFailure`. This is the same whether the callback approved or declined, for an Actor and a User Spot, and for a local
-and a remote creation. If `Created` were recorded without the reply, a source that lost the answer would read a different
-result.
+**When the application reply can't be encoded, or the final result with the reply exceeds this size, the target ends the
+creation as a failure.** It encodes the reply and checks the size before it submits the result. In either case it does the
+same as for a callback exception above: it deletes `Creating`, returns the space, records a typed `Failed`, and discards the
+object it made. The call ends with `InternalFailure`. This is the same whether the callback approved or declined, for
+an Actor and a User Spot, and for a local and a remote creation. If `Created` were recorded without the reply, a source that
+lost the answer would read a different result.
 
 **Only the target writes the final result.** The target writes it in the same batch as the `Ready` change or the deletion of
 `Creating`, on the condition that the final result of the same operation is `Missing`. The source only reads it. When this
@@ -2716,9 +2716,9 @@ store record golden fixture. Each item maps to one test.
   record deletion, space return, and a failure result together.
 - The same request can re-read the stored final result for 5 minutes from the original
   deadline.
-- When the application reply of an approval or a decline makes the final result exceed 1,048,576 bytes, for an Actor and for a
-  User Spot, `Failed` is recorded once and the call ends with `InternalFailure`. No object and no pending space remain, and
-  the next `GetOrCreate` of the same ID creates a new one.
+- When the application reply of an approval or a decline can't be encoded or makes the final result exceed 1,048,576 bytes,
+  for an Actor and for a User Spot, `Failed` is recorded once and the call ends with `InternalFailure`. No object
+  and no pending space remain, and the next `GetOrCreate` of the same ID creates a new one.
 - A target in one language reserves and finishes a creation that a source in another language sent with command 47 or 49,
   and no creation record other than the authority record and the final-result record appears in the Store meanwhile.
 - When several sources create on one target at the same time, every batch that secures that target's capacity is submitted
