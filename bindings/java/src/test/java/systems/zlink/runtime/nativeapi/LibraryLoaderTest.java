@@ -100,12 +100,12 @@ class LibraryLoaderTest {
     @Test
     void processesThatExtractAtTheSameTimeFindCompleteFiles() throws Exception {
         Path cacheRoot = temporaryDirectory.resolve("cache");
-        long start = System.currentTimeMillis() + 2_000;
+        int probes = 4;
         List<Process> processes = new ArrayList<>();
         try {
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < probes; i++) {
                 processes.add(probe(LibraryLoaderConcurrentProbe.class, List.of(), "",
-                        cacheRoot.toString(), Long.toString(start)).start());
+                        cacheRoot.toString(), Integer.toString(probes)).start());
             }
             for (Process process : processes) {
                 ProcessResult result = finish(process);
@@ -211,9 +211,13 @@ class LibraryLoaderTest {
         return finish(builder.start());
     }
 
-    private static ProcessResult runLoader(Path cacheRoot, List<String> vmArgs,
+    private ProcessResult runLoader(Path cacheRoot, List<String> vmArgs,
             String extraClassPath) throws Exception {
-        ProcessBuilder builder = probe(LibraryLoaderFallbackProbe.class, vmArgs, extraClassPath);
+        // An installed library must not answer when the packaged one does not load.
+        List<String> allVmArgs = new ArrayList<>(vmArgs);
+        allVmArgs.add("-Djava.library.path=" + temporaryDirectory.resolve("no-libraries"));
+        ProcessBuilder builder =
+                probe(LibraryLoaderFallbackProbe.class, allVmArgs, extraClassPath);
         builder.environment().put("ZLINK_JAVA_NATIVE_CACHE", cacheRoot.toString());
         builder.environment().remove("ZLINK_LIBRARY_PATH");
         return finish(builder.start());
