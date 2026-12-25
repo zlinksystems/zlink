@@ -28,7 +28,7 @@ struct peer_connection_t
     std::vector<std::uint8_t> node_routing_id;
     std::vector<std::uint8_t> connection_id;
 
-    auto operator<=> (const peer_connection_t &) const = default;
+    auto operator<= > (const peer_connection_t &) const = default;
 };
 
 // Decides whether this host may run its objects (Location runtime §5.1). Nothing else decides it.

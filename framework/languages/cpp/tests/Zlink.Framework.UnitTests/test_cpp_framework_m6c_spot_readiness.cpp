@@ -32,11 +32,15 @@ namespace m6c_test
 
 using namespace zlink::framework::runtime::stateful;
 
-static_assert (requires (zlink::framework::spot_context_t &context) {
-    { context.relocation_ready () } -> std::same_as<zlink::framework::spot_relocation_ready_call_t>;
+static_assert (requires (zlink::framework::spot_context_t & context) {
+    {
+        context.relocation_ready ()
+    } -> std::same_as<zlink::framework::spot_relocation_ready_call_t>;
 });
-static_assert (requires (zlink::framework::spot_relocation_ready_call_t &call) {
-    { call.defer () } -> std::same_as<void>;
+static_assert (requires (zlink::framework::spot_relocation_ready_call_t & call) {
+    {
+        call.defer ()
+    } -> std::same_as<void>;
 });
 static_assert (!std::copy_constructible<zlink::framework::spot_relocation_ready_call_t>);
 

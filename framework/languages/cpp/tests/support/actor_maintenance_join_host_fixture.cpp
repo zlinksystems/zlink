@@ -180,9 +180,8 @@ void configure (host_t &host,
           options.configure_locations ().owner_lease_ttl + owner_lease_renew_interval
           + std::chrono::seconds (30);
     }
-    const auto isolation =
-      options.configure_locations ().owner_isolation_timeout.value_or (
-        options.configure_locations ().owner_lease_ttl + std::chrono::seconds (30));
+    const auto isolation = options.configure_locations ().owner_isolation_timeout.value_or (
+      options.configure_locations ().owner_lease_ttl + std::chrono::seconds (30));
     const auto required_margin =
       std::chrono::milliseconds ((isolation.count () + 2'000'000 + 1998) / 1999);
     options.configure_locations ().owner_lease_fencing_margin =

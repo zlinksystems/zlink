@@ -79,11 +79,15 @@ class monitoring_spot_t final : public zlink::framework::spot_t<monitoring_actor
     zlink::framework::spot_context_t _context;
 };
 
-template <typename T>
-concept exposes_descriptor_revision = requires (const T &value) { value.descriptor_revision; };
+template <typename T> concept exposes_descriptor_revision = requires (const T &value)
+{
+    value.descriptor_revision;
+};
 
-template <typename T>
-concept exposes_endpoint = requires (const T &value) { value.endpoint; };
+template <typename T> concept exposes_endpoint = requires (const T &value)
+{
+    value.endpoint;
+};
 
 static_assert (!exposes_descriptor_revision<zlink::framework::mesh_node_snapshot_t>);
 

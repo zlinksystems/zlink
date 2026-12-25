@@ -460,7 +460,8 @@ TEST (ZLinkFrameworkStartupLease, DefinitiveClaimRejectionFailsStartup)
         EXPECT_NE (0, app.run (1, argv));
         EXPECT_EQ (framework_runtime_state_t::error, app.runtime_state ());
         EXPECT_FALSE (app.is_ready ());
-        EXPECT_TRUE (store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
+        EXPECT_TRUE (
+          store->list_mesh_nodes_core ("startup-lease").result ().value ().items.empty ());
     }
 }
 } // namespace

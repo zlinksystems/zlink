@@ -225,10 +225,9 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidCompetingStartupRejectsLoserAfter
                : std::static_pointer_cast<location_repository_t> (
                    std::make_shared<in_memory_location_repository_t> ());
         std::array<std::shared_ptr<location_repository_t>, 2> repositories{
-          repository,
-          mode ? std::static_pointer_cast<location_repository_t> (
-                   std::make_shared<provider_location_repository_t> (*store))
-               : repository};
+          repository, mode ? std::static_pointer_cast<location_repository_t> (
+                               std::make_shared<provider_location_repository_t> (*store))
+                           : repository};
         location_reclaim_test_access_t clock;
         clock.bind (store->inner);
         for (auto &repo : repositories)
@@ -552,7 +551,8 @@ void verify_startup_failure_joins_shutdown (bool handoff_before_run_check)
     EXPECT_EQ (exits[loser], 1);
     EXPECT_EQ (apps[loser]->runtime_state (), framework_runtime_state_t::error);
     EXPECT_TRUE (stop_started);
-    const auto descriptors = repository->list_mesh_nodes_core ("startup-review-0").result ().value ();
+    const auto descriptors =
+      repository->list_mesh_nodes_core ("startup-review-0").result ().value ();
     ASSERT_EQ (descriptors.items.size (), 1u);
     EXPECT_EQ (descriptors.items.front ().owner_id, winner_owner->owner_id);
     EXPECT_EQ (descriptors.items.front ().lease_generation, winner_owner->lease_generation);
@@ -745,14 +745,17 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidNormalRestartServesWithoutRelease
             ASSERT_TRUE (view->wait_ready ());
             EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::serving);
             EXPECT_EQ (
-              repository->list_mesh_nodes_core ("normal-restart").result ().value ().items.size (), 1u);
+              repository->list_mesh_nodes_core ("normal-restart").result ().value ().items.size (),
+              1u);
             EXPECT_EQ (store->mesh_claims.load (), claims + 1);
             EXPECT_EQ (location_reclaim_test_access_t::observations (*repository), 0u);
             app.request_stop ();
             running.join ();
             EXPECT_EQ (exit_code, 0);
-            EXPECT_TRUE (
-              repository->list_mesh_nodes_core ("normal-restart").result ().value ().items.empty ());
+            EXPECT_TRUE (repository->list_mesh_nodes_core ("normal-restart")
+                           .result ()
+                           .value ()
+                           .items.empty ());
         }
     }
 }
@@ -897,7 +900,8 @@ TEST (CppFrameworkOpaqueLocationStore, PreparingHostStopsBeforeFixedRidClaim)
         ASSERT_TRUE (view->wait_reads (1));
         EXPECT_EQ (app.runtime_state (), framework_runtime_state_t::preparing);
         EXPECT_EQ (store->mesh_claims.load (), claims);
-        const auto descriptors = repository->list_mesh_nodes_core ("preparing-stop").result ().value ();
+        const auto descriptors =
+          repository->list_mesh_nodes_core ("preparing-stop").result ().value ();
         ASSERT_EQ (descriptors.items.size (), 1u);
         EXPECT_EQ (descriptors.items.front ().owner_id, owner.owner_id);
         app.request_stop ();

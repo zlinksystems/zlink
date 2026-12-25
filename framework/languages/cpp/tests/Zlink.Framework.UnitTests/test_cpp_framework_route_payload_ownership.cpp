@@ -131,7 +131,7 @@ std::shared_ptr<detail::task_wait_registration_t>
 make_continuation_registration (TState &state, std::coroutine_handle<> continuation)
 {
     detail::task_scheduler_t scheduler = [] (std::function<void ()> &&work) { work (); };
-    if constexpr (requires (TState &candidate, std::coroutine_handle<> handle,
+    if constexpr (requires (TState & candidate, std::coroutine_handle<> handle,
                             detail::task_scheduler_t resume) {
                       candidate.set_continuation (handle, std::move (resume));
                   }) {
@@ -144,7 +144,10 @@ make_continuation_registration (TState &state, std::coroutine_handle<> continuat
 
 template <typename TTask>
 inline constexpr bool has_task_promise_registration_v =
-  requires (typename TTask::promise_type &promise) { promise.continuation_registration (); };
+  requires (typename TTask::promise_type & promise)
+{
+    promise.continuation_registration ();
+};
 
 template <typename TState, typename TRegistration>
 std::size_t
@@ -153,7 +156,7 @@ measure_continuation_link_allocations (TState &state,
                                        std::coroutine_handle<> continuation)
 {
     detail::task_scheduler_t scheduler = [] (std::function<void ()> &&work) { work (); };
-    if constexpr (requires (TState &candidate, const std::shared_ptr<TRegistration> &prepared,
+    if constexpr (requires (TState & candidate, const std::shared_ptr<TRegistration> &prepared,
                             std::coroutine_handle<> handle, detail::task_scheduler_t resume) {
                       prepared->prepare (handle, resume);
                       candidate.set_continuation (prepared);
