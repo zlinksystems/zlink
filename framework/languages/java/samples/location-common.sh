@@ -27,16 +27,19 @@ zlink_location_remove_by_id() {
     "${container_id}" >/dev/null 2>&1
 }
 
-# Removes the container of a failed attempt. A docker create that timed out returned no id,
-# so look the id up by the name, which only this attempt used.
+# Removes the container of a failed attempt. A docker create that timed out or was interrupted
+# returned no id, so look the id up by the name, which only this attempt used. Docker may still be
+# creating the container then, so look for about a second.
 zlink_location_remove_attempt() {
   local container_id="$1"
   local name="$2"
 
-  if [[ ! "${container_id}" =~ ^[0-9a-f]{12,64}$ ]]; then
+  for _ in 1 2 3 4 5; do
+    [[ ! "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || break
+    sleep 0.2
     container_id="$(timeout -k 2s 5s docker inspect --type container \
       -f '{{.Id}}' "${name}" 2>/dev/null || true)"
-  fi
+  done
   if [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]]; then
     zlink_location_remove_by_id "${container_id}" || true
   fi

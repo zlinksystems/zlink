@@ -246,6 +246,13 @@ case "$1" in
   create)
     number=$(( $(wc -l <"${state}/created") + 1 ))
     id="$(printf '%064x' "${number}")"
+    if [[ "${FAKE_DOCKER_MODE}" == *-creating ]]; then
+      # The daemon finishes the container after its client got the signal.
+      set -m
+      { sleep 0.3; printf '%s %s\n' "$3" "${last}" >>"${state}/created"; mkdir "${state}/${id}"; } &
+      touch "${state}/creating"
+      sleep 10
+    fi
     printf '%s %s\n' "$3" "${last}" >>"${state}/created"
     mkdir "${state}/${id}"
     printf '%s\n' "$5" >"${state}/${id}/publish"
@@ -263,6 +270,10 @@ case "$1" in
   logs) [[ "${FAKE_DOCKER_MODE}" == *-ready && ! -e "${state}/ready" ]] || echo '{"version":"0","listen":"0.0.0.0:2379"}' ;;
   inspect)
     case "$*" in
+      *.Id*)
+        number="$(grep -n "^${last} " "${state}/created" | cut -d: -f1)"
+        [[ -n "${number}" ]] && printf '%064x\n' "${number}"
+        ;;
       *StartedAt*) echo 2026-01-01T00:00:00Z ;;
       *Running*) [[ "${FAKE_DOCKER_MODE}" == stopped-ready ]] && echo false || echo true ;;
       *HostPort*) IFS=: read -r _ port _ <"${state}/${last}/publish"; echo "${port}" ;;
@@ -359,6 +370,22 @@ location_interrupt() {
 location_interrupt group-ready
 # Only the runner gets the signal, and the server becomes ready after it.
 location_interrupt runner-ready
+
+set -m
+location_run group-creating &
+runner_pid=$!
+set +m
+for _ in $(seq 1 100); do
+  [[ -e "${TEST_ROOT}/location-group-creating/creating" ]] && break
+  sleep 0.1
+done
+kill -TERM -- "-${runner_pid}"
+wait "${runner_pid}" 2>/dev/null
+sleep 2
+check 'group-creating: the container was created after the signal' '1' \
+  "$(wc -l <"${TEST_ROOT}/location-group-creating/created" | tr -d ' ')"
+check 'group-creating: an interrupted start leaves no container' '0' \
+  "$(location_left group-creating)"
 
 if ((FAILED > 0)); then
   printf '%d check(s) failed\n' "${FAILED}" >&2
