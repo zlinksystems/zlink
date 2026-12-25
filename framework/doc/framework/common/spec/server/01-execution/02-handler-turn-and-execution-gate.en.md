@@ -348,7 +348,7 @@ distinguishes exactly which are prohibited.
 | Call | Verdict |
 |---|---|
 | A handler sends a public request to its own Actor and waits for the result | Prohibited. The Actor queue claim remains held even after `Yield`, so `InvalidOperation` before submission |
-| A handler uses a terminal that keeps the current turn while waiting on its own Spot or another target that requires the same gate | Prohibited. `InvalidOperation` before submission |
+| A handler uses a terminal that keeps the current turn while waiting on its own Spot or another target that requires the same gate | Prohibited. `InvalidOperation` before submission. A close of its own Spot follows the close rules below |
 | A handler uses a terminal that keeps the current turn while waiting on a target that uses another gate, and that target waits for a result that needs this Spot gate (for example, an Entry Spot handler waits for an Actor, and that Actor waits while it creates an Actor in the same Entry Spot) | Not rejected. Neither call waits directly for a gate that it holds, so this can't be known before submission. The earlier of the two deadlines ends it with `DeadlineExceeded` |
 | An eligible `SpotWide`/Instance context waits with `Yield` on a request or Actor/Spot create/get-or-create call | Allowed. Releases the shared gate and resumes in a new turn at the back of the queue |
 | The runtime internally composes an execution context to run a handler | Allowed. This isn't a submission of new work |
@@ -683,7 +683,8 @@ confirmation condition" and are not listed here.
   run.
 - A call that waits on itself within the same execution authority (an
   Actor sends a request to itself and waits, a current-turn terminal
-  waits on the same gate) ends in `InvalidOperation` before submission.
+  waits on the same gate) ends in `InvalidOperation` before submission. A
+  close of the caller's own Spot isn't part of this item.
 - A call that waited with `Yield` in an eligible context resumes, after
   completion, in a new turn at the back of the original queue.
 

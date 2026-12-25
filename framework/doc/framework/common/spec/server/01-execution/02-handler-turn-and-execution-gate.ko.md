@@ -307,7 +307,7 @@ local·remote bounded resource의 오류 선택은 [Framework 오류 모델 §5]
 | 호출 | 판정 |
 |---|---|
 | handler가 자기 Actor에 public request를 보내고 결과를 기다린다 | 금지. `Yield` 뒤에도 Actor queue claim을 유지하므로 제출 전에 `InvalidOperation` |
-| handler가 현재 turn을 유지하는 terminal로 자기 Spot이나 같은 gate가 필요한 대상을 기다린다 | 금지. 제출 전에 `InvalidOperation` |
+| handler가 현재 turn을 유지하는 terminal로 자기 Spot이나 같은 gate가 필요한 대상을 기다린다 | 금지. 제출 전에 `InvalidOperation`. 자기 Spot의 close에는 아래의 close 규칙을 적용한다 |
 | handler가 현재 turn을 유지하는 terminal로 다른 gate를 쓰는 대상을 기다리고, 그 대상이 다시 이 Spot gate가 필요한 결과를 기다린다(예: Entry Spot handler가 Actor를 기다리고, 그 Actor가 같은 Entry Spot에 Actor를 만들며 기다린다) | 거부하지 않는다. 어느 호출도 자기가 쥔 gate를 직접 기다리지 않으므로 제출 전에 알 수 없다. 둘 가운데 이른 기한이 `DeadlineExceeded`로 끝낸다 |
 | 허용된 `SpotWide`·Instance 문맥에서 request 또는 Actor·Spot create/get-or-create를 `Yield`로 기다린다 | 허용. Shared gate를 반납하고 완료 뒤 queue 뒤의 새 turn에서 재개한다 |
 | runtime이 handler를 실행하려고 내부적으로 실행 문맥을 합성한다 | 허용. 새 작업의 제출이 아니다 |
@@ -581,7 +581,7 @@ callback, handler 실행 순서를 관찰할 수 있는 side effect, application
 - `SpotWide` member Actor가 `Yield`한 뒤에도 같은 Actor의 다음 record는 먼저 실행되지
   않고, 다른 Actor·Spot handler·timer는 실행된다.
 - 같은 실행 권한 안에서 자기 자신을 기다리는 호출(자기 Actor에 request를 보내고 대기,
-  같은 gate를 기다리는 현재-turn terminal)은 제출 전 `InvalidOperation`으로 끝난다.
+  같은 gate를 기다리는 현재-turn terminal)은 제출 전 `InvalidOperation`으로 끝난다. 자기 Spot의 close는 이 항목에 들지 않는다.
 - 허용된 문맥에서 `Yield`로 기다린 호출은 완료 뒤 원래 queue 뒤의 새 turn에서 재개한다.
 
 **Actor Join과 `Defer()`**
