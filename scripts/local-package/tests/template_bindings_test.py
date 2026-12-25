@@ -77,6 +77,8 @@ class TemplateBindingTests(unittest.TestCase):
                 'ZLINK_TEMPLATE_NETWORK_SYNC_VERSION=0.36.0',
                 'ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION=1.30.1',
             ))
+        if language == 'java':
+            lines.append('ZLINK_TEMPLATE_LOCATION_SERVER_VERSION=0.37.0')
         write(self.root / f'framework/languages/{language}/templates/TEMPLATE_VERSIONS', '\n'.join(lines) + '\n')
 
     def run_main(self):

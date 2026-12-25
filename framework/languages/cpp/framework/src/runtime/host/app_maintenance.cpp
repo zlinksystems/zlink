@@ -924,7 +924,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         terminal.reason = relocation_reason_t::none;
     }
     catch (const framework_exception_t &error) {
-        if (error.kind () == framework_error_kind_t::shutting_down)
+        if (shutdown_requested ())
             terminal.reason = relocation_reason_t::shutdown_requested;
         else if (error.kind () == framework_error_kind_t::deadline_exceeded)
             terminal.reason = relocation_reason_t::deadline_exceeded;

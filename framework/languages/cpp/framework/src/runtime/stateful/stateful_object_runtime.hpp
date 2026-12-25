@@ -29,6 +29,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace zlink::framework::runtime
@@ -473,6 +474,7 @@ class stateful_object_runtime_t
         stateful_error_t error = stateful_error_t::none;
         std::function<void ()> delivery;
         bool relocation_handoff = false;
+        object_ref_t owner;
     };
     using posted_enqueue_t =
       runtime::state_lane_internal::result_bridge_t<enqueue_outcome_t>::future_t;
@@ -634,6 +636,7 @@ class stateful_object_runtime_t
         std::uint64_t attempt = 0;
         std::string membership;
         std::optional<relocation_restore_identity_t> restore_identity;
+        std::optional<relocation_restore_identity_t> committed_restore_identity;
         queue_t queue;
         std::map<std::uint64_t, logical_timer_t> timers;
         std::set<std::pair<std::string, std::string>> subscriptions;
@@ -689,13 +692,26 @@ class stateful_object_runtime_t
         auto *object = find_application_owner_on_lane (owner, committed, temporary, outcome.error);
         if (object == nullptr)
             return outcome;
-        auto admitted = admit (seal_binding_on_lane (*object));
+        const auto accepted_owner = committed
+                                        && committed->target.authority_owner_generation
+                                             > object->reference.authority_owner_generation
+                                      ? committed->target
+                                      : object->reference;
+        auto admitted = [&] {
+            if constexpr (std::is_invocable_v<Admit &, const relocation_seal_binding_t *,
+                                              const object_ref_t &>)
+                return admit (seal_binding_on_lane (*object), accepted_owner);
+            else
+                return admit (seal_binding_on_lane (*object));
+        }();
         if (admitted.error != stateful_error_t::none) {
             outcome.error = admitted.error;
             return outcome;
         }
-        return place_application_on_lane (*object, object->reference, std::move (admitted.turn),
-                                          admitted.after_cut, restored);
+        outcome = place_application_on_lane (*object, object->reference, std::move (admitted.turn),
+                                             admitted.after_cut, restored);
+        outcome.owner = accepted_owner;
+        return outcome;
     }
     enqueue_outcome_t place_application_on_lane (object_record_t &object,
                                                  const object_ref_t &owner,

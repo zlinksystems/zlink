@@ -251,13 +251,34 @@ class spot_node_builder_state_t
      * that intent is accepted. */
     struct actor_destroy_t
     {
-        explicit actor_destroy_t (std::uint64_t generation) : generation (generation) {}
+        using queue_ref_t = std::weak_ptr<runtime::serial_execution_queue_t>;
+
+        explicit actor_destroy_t (std::uint64_t generation,
+                                  queue_ref_t spot_queue = {},
+                                  queue_ref_t actor_queue = {}) :
+            generation (generation),
+            spot_queue (std::move (spot_queue)),
+            actor_queue (std::move (actor_queue))
+        {
+        }
+
+        /* Spec 04-actor-model 6.8: the steps after Closing need the Actor's
+         * turn and can need the Entry Spot gate, so steps started in a turn of
+         * either queue follow that turn. Records such a turn until it ends and
+         * returns whether this one is. Lane only. */
+        bool join (const std::shared_ptr<serial_turn_t> &turn);
+        bool joined_by (const std::shared_ptr<serial_turn_t> &turn) const;
 
         const std::uint64_t generation;
-        // Lane-owned. Set once the Closing CAS succeeded.
-        bool closing_accepted = false;
+        const queue_ref_t spot_queue;
+        const queue_ref_t actor_queue;
+        // Lane-owned. A weak reference never matches a later turn at the same address.
+        std::vector<std::weak_ptr<serial_turn_t>> accepted_turns;
+        // The result of the Closing CAS, which is the result of every destroy call. A failed
+        // destroy leaves destroying_actors before it completes this.
         task_completion_source_t<bool> accepted;
-        task_completion_source_t<bool> terminal;
+        // The end of the remaining steps. No destroy call waits for it.
+        task_completion_source_t<void> terminal;
     };
     std::map<std::string, std::shared_ptr<actor_destroy_t>> destroying_actors;
     /* Spec 04-actor-model 6.8: until the Closing CAS succeeds, a failed CAS
@@ -272,6 +293,12 @@ class spot_node_builder_state_t
     };
     std::map<std::string, actor_cleanup_t> actor_cleanups;
     bool actor_disposed (const std::string &key) const;
+    /* The destroy of this incarnation that has not left the node, if any. Lane only. */
+    std::shared_ptr<actor_destroy_t> actor_destroy (const std::string &key,
+                                                    std::uint64_t generation) const;
+    /* Whether this incarnation is gone for good: its Closing CAS succeeded, or this node has
+     * already erased it as not found. Lane only. */
+    bool actor_ended (const std::string &key, std::uint64_t generation) const;
     // A request id is reserved before dispatch and receives one terminal
     // reply. The table owns both states so replay and retry use the same
     // exactly-once transition.
@@ -716,10 +743,11 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
                         bool current_turn = false,
                         std::function<void ()> rejected = {});
 
-    bool execute_actor_lifecycle (const actor_executor_ptr_t &executor,
+    // Runs work, or calls rejected with the reason that the queue gives for not running it.
+    void execute_actor_lifecycle (const actor_executor_ptr_t &executor,
                                   std::string name,
                                   queue_t::async_work_t work,
-                                  std::function<void ()> rejected);
+                                  std::function<void (const result_t<void> &)> rejected);
 
     bool ensure_actor_queue (const std::string &actor_id)
     {
@@ -1323,9 +1351,16 @@ class spot_node_runtime_t
     run_actor_turn (actor_ref_t actor_ref,
                     std::function<task_t<result_t<bool>> (actor_t &, std::stop_token)> work,
                     std::stop_token cancellation = {});
+    /* `authority_closing`: the caller read Closing for this incarnation, so an incarnation that
+     * has left this node was destroyed and the call returns true instead of false. */
     task_t<result_t<bool>> destroy_actor (actor_ref_t actor_ref,
                                           std::optional<std::string> entry_spot = std::nullopt,
-                                          std::string expected_store_version = {});
+                                          std::string expected_store_version = {},
+                                          bool authority_closing = false);
+    /* Spec 04-actor-model 6.5: whether the current turn destroyed this Actor
+     * and that destroy has not ended. Waits at most for its Closing CAS. */
+    task_t<bool> destroy_accepted_in_current_turn (std::string stable_type,
+                                                   actor_id_t actor_id) const;
     void record_actor_spot (const actor_ref_t &actor_ref, spot_id_t spot_id);
     std::optional<spot_route_t> actor_route (const actor_ref_t &actor_ref) const;
     bool matches_actor_message_follow_source (
@@ -1860,6 +1895,18 @@ class spot_node_runtime_t
     result_t<bool> release_local_actor_on_lane (const actor_ref_t &actor_ref,
                                                 framework_error_kind_t disposal);
     void erase_local_actor_on_lane (const actor_ref_t &actor_ref, framework_error_kind_t disposal);
+    // Starts or joins the destroy of this incarnation; null when the incarnation is gone.
+    task_t<result_t<std::shared_ptr<spot_node_builder_state_t::actor_destroy_t>>>
+    open_actor_destroy (actor_ref_t actor,
+                        std::shared_ptr<serial_turn_t> turn,
+                        std::optional<std::string> entry_spot,
+                        std::string expected_store_version,
+                        bool authority_closing);
+    task_t<void> publish_actor_closing (actor_ref_t actor, std::string expected_store_version);
+    task_t<void>
+    accept_actor_destroy (actor_ref_t actor,
+                          std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation,
+                          std::string expected_store_version);
     task_t<void>
     finish_actor_destroy (actor_ref_t actor,
                           std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation);

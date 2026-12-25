@@ -1,3 +1,4 @@
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import type { RoutingId } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
@@ -26,6 +27,7 @@ export interface ZLinkRemoteActorJoinReceiverOptions {
   readonly actorManager: () => DefaultZLinkActorManager | undefined;
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
   readonly authorityStore: () => ZLinkAuthorityStore | undefined;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
 }
 
 export class ZLinkRemoteActorJoinReceiver {
@@ -39,62 +41,68 @@ export class ZLinkRemoteActorJoinReceiver {
     readonly actorGeneration: string;
     readonly reply?: string;
   }> {
-    let join: ReturnType<typeof decodeRemoteActorJoinPayload>;
-    try {
-      join = decodeRemoteActorJoinPayload(payload);
-    } catch (error) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestProtocolError,
-        'Remote Actor Join payload is invalid.',
-        error
-      );
-    }
-    const actorManager = this.requireActorManager();
-    const stableType = hasAuthorityFence(join)
-      ? await this.resolveStableType(join)
-      : join.actorType;
-    if (hasAuthorityFence(join) && join.actorType !== stableType) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorTypeMismatch,
-        `Actor '${join.actorId}' join stable type does not match its Authority row.`
-      );
-    }
-    const actor = await actorManager.getOrCreateActor(join.actorId, stableType);
-    const state = actorManager.getState(join.actorId);
-    if (state === undefined) {
-      throw new Error(`Actor '${join.actorId}' state was not created.`);
-    }
-    const actorRef = {
-      nodeRid: join.actorNodeRid,
-      actorId: join.actorId,
-      generation: BigInt(join.actorGeneration)
-    };
-    state.setNativeActorRef(actorRef as unknown as ZLinkBackendActorRef);
-    const request = RuntimeMessage.from(Buffer.from(join.request, 'base64'));
-    try {
-      const response = await this.requireSpotManager().admitActorJoin(
-        join.spotId as RoutingId,
-        actor,
-        request,
-        (spot) => {
-          state.setJoinedSpot(join.spotId as RoutingId, spot);
-        },
-        undefined,
-        undefined,
-        join.requestContentType
-      );
-      const reply = response.reply as Message | undefined;
-      return {
-        accepted: response.accepted,
-        actorNodeRid: String(join.actorNodeRid),
-        actorNodeRidHex: routingIdWireHex(join.actorNodeRid),
+    const run = async () => {
+      let join: ReturnType<typeof decodeRemoteActorJoinPayload>;
+      try {
+        join = decodeRemoteActorJoinPayload(payload);
+      } catch (error) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RequestProtocolError,
+          'Remote Actor Join payload is invalid.',
+          error
+        );
+      }
+      const actorManager = this.requireActorManager();
+      const stableType = hasAuthorityFence(join)
+        ? await this.resolveStableType(join)
+        : join.actorType;
+      if (hasAuthorityFence(join) && join.actorType !== stableType) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorTypeMismatch,
+          `Actor '${join.actorId}' join stable type does not match its Authority row.`
+        );
+      }
+      const actor = await actorManager.getOrCreateActor(join.actorId, stableType);
+      const state = actorManager.getState(join.actorId);
+      if (state === undefined) {
+        throw new Error(`Actor '${join.actorId}' state was not created.`);
+      }
+      const actorRef = {
+        nodeRid: join.actorNodeRid,
         actorId: join.actorId,
-        actorGeneration: join.actorGeneration,
-        reply: reply?.data().toString('base64')
+        generation: BigInt(join.actorGeneration)
       };
-    } finally {
-      request.close();
+      state.setNativeActorRef(actorRef as unknown as ZLinkBackendActorRef);
+      const request = RuntimeMessage.from(Buffer.from(join.request, 'base64'));
+      try {
+        const response = await this.requireSpotManager().admitActorJoin(
+          join.spotId as RoutingId,
+          actor,
+          request,
+          (spot) => {
+            state.setJoinedSpot(join.spotId as RoutingId, spot);
+          },
+          undefined,
+          undefined,
+          join.requestContentType
+        );
+        const reply = response.reply as Message | undefined;
+        return {
+          accepted: response.accepted,
+          actorNodeRid: String(join.actorNodeRid),
+          actorNodeRidHex: routingIdWireHex(join.actorNodeRid),
+          actorId: join.actorId,
+          actorGeneration: join.actorGeneration,
+          reply: reply?.data().toString('base64')
+        };
+      } finally {
+        request.close();
+      }
+    };
+    if (this.options.admission !== undefined) {
+      return await this.options.admission.runMembershipOperation('Remote Actor join', run);
     }
+    return await run();
   }
 
   /**
@@ -108,6 +116,7 @@ export class ZLinkRemoteActorJoinReceiver {
   async prepareCanonicalActorJoin(
     join: ZLinkCanonicalActorJoinAuthorityFence
   ): Promise<{ readonly actorType: string }> {
+    this.options.admission?.requireMembershipAdmission('Remote Actor join');
     const actorManager = this.requireActorManager();
     const stableType = await this.resolveStableType(join);
     actorManager.requireRelocationActorFactory(stableType);

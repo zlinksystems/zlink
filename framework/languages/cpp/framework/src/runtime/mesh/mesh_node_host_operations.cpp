@@ -47,6 +47,17 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     if (_nodes.empty ())
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::not_configured, "No object Client or Server Mesh is registered");
+    // Actor model §6.5: a turn that destroyed the Actor creates it again only after it ends.
+    for (const auto &registration : _registrations) {
+        if (!registration || !registration->spot_state)
+            continue;
+        if (co_await detail::spot_node_runtime_t (registration->spot_state)
+              .destroy_accepted_in_current_turn (stable_type, actor_id))
+            co_return result_t<actor_create_result_t>::failure (
+              exclusive ? framework_error_kind_t::already_exists
+                        : framework_error_kind_t::invalid_operation,
+              "This turn destroyed the Actor; it can be created after the turn ends");
+    }
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
     std::string selected_mesh;

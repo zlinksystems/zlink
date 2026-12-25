@@ -233,7 +233,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 targetOwnerAdmissionOpen: () =>
                     autoConnect?.LocalSpotDescriptorState(spotChannelName)
                         == ZLinkFrameworkRuntimeState.Serving
-                    && _locationLifecycle?.IsOwnerAdmissionOpen == true,
+                    && _locationLifecycle?.IsOwnerAdmissionOpen == true
+                    && _locationLifecycle?.IsStoreReachable == true,
                 awaitTargetReady: async (envelope, cancellationToken) =>
                 {
                     foreach (

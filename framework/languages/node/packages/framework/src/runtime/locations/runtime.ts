@@ -204,6 +204,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   private handlingStoreReplaced = false;
   private renewalKickScheduled = false;
   private notifyingExecutionRight = false;
+  private executionRightNotificationPending = false;
   private readonly stallConfirmationHandlers = new Set<() => void>();
   private readonly storeReplacedHandlers = new Set<() => void>();
   private readonly ownershipLostHandlers = new Set<(event: ZLinkOwnershipLostEvent) => void>();
@@ -508,33 +509,43 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   }
 
   private onExecutionRightChanged(): void {
-    if (this.notifyingExecutionRight) return;
+    if (this.notifyingExecutionRight) {
+      this.executionRightNotificationPending = true;
+      return;
+    }
     this.notifyingExecutionRight = true;
     try {
-      const state = this.executionRight.state();
-      if (state.term !== this.observedExecutionTerm) {
-        this.observedExecutionTerm = state.term;
-        this.discardAllExecutions();
-      }
-      this.scheduleOwnerDeadlines();
-      this.notifyOwnerAdmissionState();
-      this.wakeExecution();
-      const confirmation = this.executionRight.confirmation();
-      if (confirmation !== undefined) {
-        for (const handler of [...this.stallConfirmationHandlers]) {
-          try {
-            handler();
-          } catch {
-            // Isolate listener failures so stall confirmation never blocks peer probes.
+      do {
+        this.executionRightNotificationPending = false;
+        const state = this.executionRight.state();
+        if (state.term !== this.observedExecutionTerm) {
+          this.observedExecutionTerm = state.term;
+          this.discardAllExecutions();
+        }
+        this.scheduleOwnerDeadlines();
+        this.notifyOwnerAdmissionState();
+        this.wakeExecution();
+        const confirmation = this.executionRight.confirmation();
+        if (confirmation !== undefined) {
+          for (const handler of [...this.stallConfirmationHandlers]) {
+            try {
+              handler();
+            } catch {
+              // Isolate listener failures so stall confirmation never blocks peer probes.
+            }
+          }
+          if (confirmation.renewalNeeded && this.started && !this.renewalKickScheduled) {
+            this.scheduleConfirmationRenewalKick();
           }
         }
-        if (confirmation.renewalNeeded && this.started && !this.renewalKickScheduled) {
-          this.scheduleConfirmationRenewalKick();
-        }
-      }
+      } while (this.hasPendingExecutionRightNotification());
     } finally {
       this.notifyingExecutionRight = false;
     }
+  }
+
+  private hasPendingExecutionRightNotification(): boolean {
+    return this.executionRightNotificationPending;
   }
 
   private notifyOwnerAdmissionState(): void {

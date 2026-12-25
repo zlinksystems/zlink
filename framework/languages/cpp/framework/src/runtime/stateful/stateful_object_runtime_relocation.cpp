@@ -698,6 +698,7 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore (
             return stateful_error_t::conflict;
         move_held_application_locked (*record);
         activate_object_on_lane (*record);
+        record->committed_restore_identity = std::move (record->restore_identity);
         record->restore_identity.reset ();
         notify_quiescence ();
         return stateful_error_t::none;
@@ -763,6 +764,7 @@ stateful_error_t stateful_object_runtime_t::commit_relocation_restore_aggregate 
         for (auto *record : records) {
             move_held_application_locked (*record);
             activate_object_on_lane (*record);
+            record->committed_restore_identity = std::move (record->restore_identity);
             record->restore_identity.reset ();
         }
         notify_quiescence ();
