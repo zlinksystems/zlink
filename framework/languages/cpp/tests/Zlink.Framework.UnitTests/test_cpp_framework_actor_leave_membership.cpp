@@ -10,6 +10,7 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
+#include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -1072,10 +1073,8 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
         const fw::store_write_request_t &request) -> fw::task_t<bool> {
           const auto row = co_await repository->read_authority (key);
           const auto *current = std::get_if<fw::authority_snapshot_t> (&row);
-          if (!current || current->allocation.target.node_rid.value () != second_rid)
-              co_return false;
-          const auto member = rt::decode_direct_actor_authority_payload (current->payload);
-          if (!member || !member->has_relocation_state)
+          if (!current || current->allocation.target.node_rid.value () != second_rid
+              || !rt::finishing_relocation (*current))
               co_return false;
           for (const auto &condition : request.conditions) {
               const auto *version = std::get_if<fw::store_version_condition_t> (&condition);
@@ -1100,8 +1099,7 @@ TEST (ActorLeaveAfterARemoteJoin, CommitsTheEntrySpotOfTheCurrentNode)
     ASSERT_TRUE (sealed && *sealed);
     const auto *sealed_snapshot = std::get_if<fw::authority_snapshot_t> (&sealed->value ());
     ASSERT_TRUE (sealed_snapshot);
-    const auto sealed_member = rt::decode_direct_actor_authority_payload (sealed_snapshot->payload);
-    ASSERT_TRUE (sealed_member && sealed_member->has_relocation_state);
+    ASSERT_TRUE (rt::finishing_relocation (*sealed_snapshot).has_value ());
 
     const auto node =
       fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())

@@ -267,6 +267,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Actor membership authority is unavailable");
             if (member->has_relocation_state
+                || (snapshot->aggregate && snapshot->aggregate->relocation)
                 || member->state == runtime::actor_authority_state_t::closing)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Actor membership is sealed");
