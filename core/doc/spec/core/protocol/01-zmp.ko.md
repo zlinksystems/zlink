@@ -272,7 +272,8 @@ Count `2`의 한 lane이 끊기면 두 lane을 모두 닫고 같은 새 local ge
 새 generation이 ready가 되면 현재 receive-flow 절대 상태를 다시 보내며 이전 connection ID와
 generation의 REPLY와 FLOWSTATE는 폐기한다.
 
-Count `2`의 socket을 닫을 때는 Completion connection을 끝낸 뒤 Application connection을 끝낸다.
+Count `2`의 socket을 닫을 때는 Completion connection을 끝낸 뒤 Application connection의 보내기를 끝낸다. Peer가 닫기를
+기다리는 시간은 두 connection에서 함께 흐르며 더해지지 않는다.
 
 DEALER-ROUTER single connection의 DATA·REQUEST·REPLY·error reply는 같은 physical FIFO와
 Application byte HWM을 사용하고 peer가 알린 PAUSED를 함께 적용한다. FLOWSTATE와 WEIGHT는 Core

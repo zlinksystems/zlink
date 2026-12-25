@@ -69,9 +69,8 @@ A Context's lifecycle proceeds in the order **create → use → shutdown signal
   may block until every socket created within the Context has closed. A socket registered in a poller
   keeps its lifetime pin after close until it is removed from the poller or the poller is destroyed
   ([Polling §5](05-polling.en.md#5-source-lifetime-and-serialization)), so term waits for that socket.
-  When a peer does not close its connection, term can take up to one second longer, within the rest of
-  the [linger](socket/README.en.md#zlink_close) period. With linger `-1` it is up to one second. The waits
-  of several connections run at the same time and do not add up.
+  When a peer does not close its connection, term can take longer by the time that
+  [`zlink_close`](socket/README.en.md#zlink_close) defines, up to one second.
   Each Context must be terminated exactly once.
 
 If multiple threads are using sockets concurrently, call shutdown before

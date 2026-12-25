@@ -286,8 +286,9 @@ with the same new local generation. When the new generation becomes ready, Core 
 absolute receive-flow state and discards REPLY and FLOWSTATE from the previous connection ID and
 generation.
 
-When a socket with count `2` is closed, Core ends the Completion connection before the Application
-connection.
+When a socket with count `2` is closed, Core ends the Completion connection and then ends the sending
+side of the Application connection. The waits for the peer to close run at the same time on both
+connections and do not add up.
 
 On a DEALER-ROUTER single connection, DATA, REQUEST, REPLY, and error reply use the same physical
 FIFO and Application byte HWM and jointly apply the peer's PAUSED state. FLOWSTATE and WEIGHT are

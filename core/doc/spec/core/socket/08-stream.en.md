@@ -373,6 +373,12 @@ The disconnect request is placed after the send frames that connection has alrea
 before the disconnect and doesn't drop them because of the request. A successful return doesn't mean the peer has
 received them.
 
+After Core has written every accepted frame, it ends its sending side and waits for the peer to close, for
+the shorter of the socket's `ZLINK_OPT_LINGER` at that moment and one second (the same wait as
+[`zlink_close`](README.en.md#zlink_close)). The call doesn't wait for this. While frames remain in the send
+queue, linger doesn't limit them. When the queue is empty and only the last write remains, linger limits it
+from then on, so with linger `0` the connection can close before that write finishes.
+
 ## 10. Internals
 
 > **Contract ownership for this section** — §1–§9 of this document own the

@@ -699,8 +699,9 @@ first, discards what still arrives until the peer closes, and then closes the
 connection. It waits for the rest of the `ZLINK_OPT_LINGER` period or one second,
 whichever is shorter; for one second with `-1`, and not at all with `0`. Messages
 that the peer does not receive within that time may not be delivered. A connection
-whose handshake is not complete is closed at once. The `zlink_close` call itself
-does not wait for this.
+whose required transport or protocol handshake is not complete is closed at once.
+The waits of several connections run at the same time and do not add up. The
+`zlink_close` call itself does not wait for this.
 
 Public handles follow a tiered contract: hot-path
 send operations can be called concurrently from multiple threads,
