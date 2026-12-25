@@ -876,6 +876,14 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
           co_return co_await _node->cutover_relocation_remote (s->target.node_rid, cutover);
       },
       .restore_deadline = s->deadline,
+      .observe_target_actor_leave =
+        [this, s] () -> task_t<std::optional<std::chrono::steady_clock::time_point>> {
+          spot_node_runtime_t spot (_state->spot_state);
+          co_return co_await spot.observe_target_actor_leave (
+            s->actor, s->transfer_id, *s->source_spot, s->source_spot_generation,
+            s->actor_authority_owner_generation, s->target.node_rid.to_bytes (),
+            s->target.node_generation, s->source_node_generation);
+      },
       .target_route =
         [this, s] {
             return _node->transport ().peer_route (s->target.node_rid.to_bytes (),

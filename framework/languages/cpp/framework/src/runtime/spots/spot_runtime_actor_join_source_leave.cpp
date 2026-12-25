@@ -80,6 +80,7 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
 {
     return [] (spot_node_runtime_t self, runtime::protocol::actor_left_command_t command,
                std::vector<std::uint8_t> sender, std::uint64_t sender_generation) -> task_t<void> {
+        const auto arrived_at = std::chrono::steady_clock::now ();
         auto state = self._state;
         using pending_t = spot_node_builder_state_t::pending_remote_actor_leave_t;
         using match_t = spot_node_builder_state_t::source_leave_match_t;
@@ -169,7 +170,8 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
                    .source_spot_generation = command.previous_spot_generation,
                    .target_fence = {command.actor_id, command.object_generation, sender,
                                     sender_generation, command.current_authority_owner_generation,
-                                    0}});
+                                    0},
+                   .arrived_at = arrived_at});
                 state->management_next_due.store (spot_node_builder_state_t::management_due_now,
                                                   std::memory_order_release);
                 parked = true;
@@ -198,6 +200,45 @@ spot_node_runtime_t::receive_actor_left (runtime::protocol::actor_left_command_t
         }
         report_unmatched ();
     }(*this, std::move (command), std::move (sender), sender_generation);
+}
+
+task_t<std::optional<std::chrono::steady_clock::time_point>>
+spot_node_runtime_t::observe_target_actor_leave (const actor_ref_t &actor,
+                                                 std::string transfer_id,
+                                                 spot_id_t source_spot_id,
+                                                 std::uint64_t source_spot_generation,
+                                                 std::uint64_t previous_owner_generation,
+                                                 std::vector<std::uint8_t> target_node_routing_id,
+                                                 std::uint64_t target_node_generation,
+                                                 std::uint64_t source_node_generation) const
+{
+    if (transfer_id.empty () || source_spot_id.empty () || source_spot_generation == 0
+        || target_node_routing_id.empty () || target_node_generation == 0)
+        co_return std::nullopt;
+    co_return co_await _state->lane.run_task (
+      [&] () -> std::optional<std::chrono::steady_clock::time_point> {
+          auto expected_spot_generation = source_spot_generation;
+          if (const auto context = _state->spot_contexts_by_id.find (std::string (source_spot_id));
+              context != _state->spot_contexts_by_id.end () && context->second._state) {
+              expected_spot_generation =
+                context->second._state->is_entry_spot ()
+                  ? (source_node_generation != 0 ? source_node_generation : source_spot_generation)
+                  : context->second._state->object_generation;
+          }
+          const actor_left_key_t expected{
+            actor.actor_id ().value (), actor.object_generation (), source_spot_id,
+            expected_spot_generation,   target_node_routing_id,     target_node_generation};
+          std::optional<std::chrono::steady_clock::time_point> earliest;
+          for (const auto &entry : _state->pending_remote_actor_leaves) {
+              if (entry.transfer_id != transfer_id || actor_left_key (entry) != expected
+                  || !owner_generation_advanced (previous_owner_generation,
+                                                 entry.target_fence.authority_owner_generation))
+                  continue;
+              if (!earliest || entry.arrived_at < *earliest)
+                  earliest = entry.arrived_at;
+          }
+          return earliest;
+      });
 }
 
 task_t<result_t<bool>> spot_node_runtime_t::submit_remote_actor_leave_async (
