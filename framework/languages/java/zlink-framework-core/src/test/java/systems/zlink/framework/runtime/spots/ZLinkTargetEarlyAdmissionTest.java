@@ -15,7 +15,9 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAuthorityFence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.locations.*;
@@ -23,9 +25,11 @@ import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFix
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.*;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -42,6 +46,11 @@ final class ZLinkTargetEarlyAdmissionTest {
     private static final RoutingId SOURCE = RoutingId.from("source");
     private static final RoutingId TARGET = RoutingId.from("target");
     private static final RoutingId PEER = RoutingId.from("peer");
+    private static final PeerAuthorityFence SOURCE_FENCE =
+            new PeerAuthorityFence(SOURCE, 11, "source-owner", 12);
+    private static final PeerAuthorityFence PEER_FENCE =
+            new PeerAuthorityFence(PEER, 21, "peer-owner", 31);
+    private static final RoutingId SESSION = RoutingId.from("session");
     private static final String ACTOR = "actor-a";
     private static final String SPOT = "room-a";
     private static final String ACTOR_KEY = ZLinkAuthorityKeyCodec.actor(ACTOR);
@@ -241,6 +250,125 @@ final class ZLinkTargetEarlyAdmissionTest {
         }
     }
 
+    @Test
+    void sendAndRelayedMessageWithTheCommittedGenerationWaitForThePublication() throws Exception {
+        var fixture = new Fixture();
+        assertTrue(fixture.offerSpot(SOURCE_FENCE, false, 1, 6, 1, new CompletableFuture<>()));
+        assertTrue(
+                fixture.offerActor(SOURCE_FENCE, false, 1, 8, null, 1, new CompletableFuture<>()));
+        var relayedSpot = new CompletableFuture<Integer>();
+        assertTrue(fixture.offerSpot(SOURCE_FENCE, true, 1, 6, 2, relayedSpot));
+        var relayedActor = new CompletableFuture<Integer>();
+        assertTrue(fixture.offerActor(SOURCE_FENCE, true, 1, 8, null, 2, relayedActor));
+        assertEquals(List.of(), fixture.executed);
+        fixture.open();
+        assertEquals(2, relayedSpot.get(5, TimeUnit.SECONDS));
+        assertEquals(2, relayedActor.get(5, TimeUnit.SECONDS));
+        assertEquals(
+                List.of("spot-1", "spot-2"),
+                fixture.executed.stream().filter(value -> value.startsWith("spot-")).toList());
+        assertEquals(
+                List.of("actor-1", "actor-2"),
+                fixture.executed.stream().filter(value -> value.startsWith("actor-")).toList());
+    }
+
+    @Test
+    void messageThatWaitedForTheCommitIsQueuedWithTheCommittedGeneration() throws Exception {
+        var fixture = new Fixture();
+        assertTrue(fixture.offerSpot(SOURCE_FENCE, true, 1, 5, 1, new CompletableFuture<>()));
+        assertTrue(
+                fixture.offerActor(SOURCE_FENCE, true, 1, 7, null, 1, new CompletableFuture<>()));
+        fixture.open();
+        assertEquals(List.of(6L, 8L), fixture.backend.queuedOwnerGenerations());
+    }
+
+    @Test
+    void onlyTheBindingThatMovesWithTheActorIsHeld() throws Exception {
+        var fixture = new Fixture(true);
+        var reply = new CompletableFuture<Integer>();
+        assertTrue(
+                fixture.offerActor(
+                        SOURCE_FENCE, true, 1, 8, new BoundSessionTail(SESSION, 9, 1), 1, reply));
+        for (var other :
+                List.of(
+                        new BoundSessionTail(SESSION, 10, 2),
+                        new BoundSessionTail(RoutingId.from("other-session"), 9, 2))) {
+            assertFalse(
+                    fixture.offerActor(
+                            SOURCE_FENCE, true, 1, 8, other, 2, new CompletableFuture<>()));
+        }
+        var tail = new BoundSessionTail(SESSION, 9, 2);
+        for (var other :
+                List.of(
+                        new PeerAuthorityFence(SOURCE, 21, "peer-owner", 31),
+                        new PeerAuthorityFence(PEER, 22, "peer-owner", 31))) {
+            assertFalse(
+                    fixture.offerActor(other, true, 0, 8, tail, 3, new CompletableFuture<>()),
+                    "only the Session owner sends the first hop");
+        }
+        var direct = new CompletableFuture<Integer>();
+        assertTrue(fixture.offerActor(PEER_FENCE, true, 0, 8, tail, 4, direct));
+        fixture.open();
+        assertEquals(1, reply.get(5, TimeUnit.SECONDS));
+        assertEquals(4, direct.get(5, TimeUnit.SECONDS));
+        assertEquals(List.of("actor-1", "actor-4"), fixture.executed);
+    }
+
+    @Test
+    void abortedRelocationRefusesTheMessagesItHeld() throws Exception {
+        var fixture = new Fixture();
+        fixture.blockedKey.set(SPOT_KEY);
+        var held =
+                List.of(
+                        new CompletableFuture<Integer>(),
+                        new CompletableFuture<Integer>(),
+                        new CompletableFuture<Integer>());
+        assertTrue(fixture.offerSpot(SOURCE_FENCE, true, 1, 5, 1, held.get(0)));
+        assertTrue(fixture.offerSpot(SOURCE_FENCE, true, 1, 6, 2, held.get(1)));
+        assertTrue(fixture.offerActor(SOURCE_FENCE, true, 1, 7, null, 3, held.get(2)));
+        fixture.endpoint.abort(fixture.request).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        fixture.releaseRead.complete(null);
+        fixture.backend.drainIngress();
+        for (var reply : held) {
+            assertThrows(
+                    java.util.concurrent.ExecutionException.class,
+                    () -> reply.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals(List.of(), fixture.executed);
+        assertEquals(5, fixture.current(SOURCE_FENCE, false, SPOT, 3, 5));
+    }
+
+    @Test
+    void onlyTheOriginOfTheMoveMaySendItsEarlierGeneration() throws Exception {
+        var fixture = new Fixture();
+        assertEquals(5, fixture.current(SOURCE_FENCE, false, SPOT, 3, 5), "before the commit");
+        fixture.open();
+        assertEquals(6, fixture.current(SOURCE_FENCE, false, SPOT, 3, 5));
+        assertEquals(8, fixture.current(SOURCE_FENCE, true, ACTOR, 4, 7));
+
+        assertEquals(
+                5,
+                fixture.current(
+                        new PeerAuthorityFence(PEER, 11, "source-owner", 12), false, SPOT, 3, 5),
+                "another node");
+        assertEquals(
+                5,
+                fixture.current(
+                        new PeerAuthorityFence(SOURCE, 13, "source-owner", 12), false, SPOT, 3, 5),
+                "the origin after a restart");
+        assertEquals(4, fixture.current(SOURCE_FENCE, false, SPOT, 3, 4), "an older generation");
+        assertEquals(5, fixture.current(SOURCE_FENCE, false, SPOT, 2, 5), "another object");
+        assertEquals(7, fixture.current(SOURCE_FENCE, false, ACTOR, 4, 7), "another kind");
+
+        fixture.endpoint.objectEnded(false, SPOT, 3);
+        assertEquals(5, fixture.current(SOURCE_FENCE, false, SPOT, 3, 5), "the object ended");
+        assertEquals(8, fixture.current(SOURCE_FENCE, true, ACTOR, 4, 7));
+        fixture.endpoint.messageFollowEnded(UUID.randomUUID());
+        assertEquals(8, fixture.current(SOURCE_FENCE, true, ACTOR, 4, 7));
+        fixture.endpoint.messageFollowEnded(fixture.request.fence().aggregateId());
+        assertEquals(7, fixture.current(SOURCE_FENCE, true, ACTOR, 4, 7), "the follow ended");
+    }
+
     private static final class Fixture {
         final AuthorityState authority = new AuthorityState();
         final List<String> executed = new ArrayList<>();
@@ -261,7 +389,15 @@ final class ZLinkTargetEarlyAdmissionTest {
             this(false, false);
         }
 
+        Fixture(boolean boundSession) {
+            this(false, false, boundSession);
+        }
+
         Fixture(boolean delayReady, boolean readAfterNormalization) {
+            this(delayReady, readAfterNormalization, false);
+        }
+
+        private Fixture(boolean delayReady, boolean readAfterNormalization, boolean boundSession) {
             if (!delayReady) ready.complete(null);
             var store =
                     authority.proxy(
@@ -398,7 +534,7 @@ final class ZLinkTargetEarlyAdmissionTest {
                                 executed.add("relayed-" + lane);
                                 return CompletableFuture.completedFuture(null);
                             },
-                            null,
+                            boundSession ? sessionRoutes() : null,
                             Duration.ofSeconds(1),
                             preparedAuthority ->
                                     coordinator.normalizePublished(preparedAuthority, () -> false),
@@ -423,7 +559,21 @@ final class ZLinkTargetEarlyAdmissionTest {
                             false,
                             false,
                             ZLinkRelocationStreamFixture.receive(root),
-                            participants);
+                            participants,
+                            boundSession
+                                    ? List.of(
+                                            new ZLinkSpotRetireControl.SessionRouteFence(
+                                                    ACTOR,
+                                                    4,
+                                                    7,
+                                                    "version-1",
+                                                    PEER,
+                                                    21,
+                                                    "peer-owner",
+                                                    31,
+                                                    SESSION,
+                                                    9))
+                                    : List.of());
             var publication =
                     new CompletableFuture<ZLinkAggregateRelocationCoordinator.Published>();
             endpoint.stage(
@@ -442,51 +592,100 @@ final class ZLinkTargetEarlyAdmissionTest {
 
         CompletableFuture<Integer> actor(PeerAuthorityFence source, int value) {
             var result = new CompletableFuture<Integer>();
-            boolean accepted =
-                    endpoint.handleActor(
-                            source,
-                            new ActorMessage(
-                                    true,
-                                    (long) value,
-                                    null,
-                                    new ActorRouteFence(
-                                            new ZLinkBackendActorRef(TARGET, ACTOR, 4), 17, 8, 23)),
-                            () ->
-                                    ZLinkAcceptedJournalTestRecords.actor(
-                                            ACTOR,
-                                            value,
-                                            "probe",
-                                            Map.of(),
-                                            new byte[] {(byte) value}),
-                            List.of(),
-                            null,
-                            parts -> complete(result, parts),
-                            result::completeExceptionally);
-            if (!accepted)
+            if (!offerActor(source, true, 0, 8, null, value, result))
                 result.completeExceptionally(new AssertionError("Actor ingress rejected"));
             return result;
         }
 
+        boolean offerActor(
+                PeerAuthorityFence source,
+                boolean request,
+                int hop,
+                long generation,
+                BoundSessionTail session,
+                int value,
+                CompletableFuture<Integer> result) {
+            return endpoint.handleActor(
+                    source,
+                    new ActorMessage(
+                            request,
+                            request ? (long) value : null,
+                            1,
+                            1,
+                            hop,
+                            null,
+                            new ActorRouteFence(
+                                    new ZLinkBackendActorRef(TARGET, ACTOR, 4), 17, generation, 23),
+                            session),
+                    () ->
+                            ZLinkAcceptedJournalTestRecords.actor(
+                                    ACTOR,
+                                    request ? value : 0,
+                                    "probe",
+                                    Map.of(),
+                                    new byte[] {(byte) value}),
+                    List.of(),
+                    null,
+                    parts -> completeActor(result, parts),
+                    result::completeExceptionally);
+        }
+
         CompletableFuture<Integer> spot(long generation, int value) {
             var result = new CompletableFuture<Integer>();
-            boolean accepted =
-                    endpoint.handleSpot(
-                            new PeerAuthorityFence(PEER, 21, "peer-owner", 31),
-                            new SpotMessage(
-                                    true,
-                                    (long) value,
-                                    "source-spot",
-                                    new SpotRouteFence(SPOT, 3, TARGET, 17, generation, 23)),
-                            MetadataFrame.getDefaultInstance(),
-                            () -> acceptedSpotRequest(SPOT, value),
-                            0,
-                            List.of(),
-                            null,
-                            parts -> complete(result, parts),
-                            result::completeExceptionally);
-            if (!accepted)
+            if (!offerSpot(PEER_FENCE, true, 0, generation, value, result))
                 result.completeExceptionally(new AssertionError("Spot ingress rejected"));
             return result;
+        }
+
+        boolean offerSpot(
+                PeerAuthorityFence source,
+                boolean request,
+                int hop,
+                long generation,
+                int value,
+                CompletableFuture<Integer> result) {
+            return endpoint.handleSpot(
+                    source,
+                    new SpotMessage(
+                            request,
+                            request ? (long) value : null,
+                            1,
+                            1,
+                            hop,
+                            "source-spot",
+                            new SpotRouteFence(SPOT, 3, TARGET, 17, generation, 23)),
+                    MetadataFrame.getDefaultInstance(),
+                    () -> acceptedSpotRequest(SPOT, value),
+                    0,
+                    List.of(),
+                    null,
+                    parts -> complete(result, parts),
+                    result::completeExceptionally);
+        }
+
+        /** Accepts the route switch the endpoint sends to the Session owner. */
+        private static ZLinkSessionRelocationPeerClient sessionRoutes() {
+            return new ZLinkSessionRelocationPeerClient(
+                    (ZLinkInternalMeshNode)
+                            Proxy.newProxyInstance(
+                                    ZLinkInternalMeshNode.class.getClassLoader(),
+                                    new Class<?>[] {ZLinkInternalMeshNode.class},
+                                    (proxy, method, arguments) -> {
+                                        assertEquals(
+                                                "sendSessionRelocationRoute", method.getName());
+                                        assertEquals(PEER, arguments[0]);
+                                        return CompletableFuture.completedFuture(null);
+                                    }));
+        }
+
+        long current(
+                PeerAuthorityFence source,
+                boolean actor,
+                String objectId,
+                long objectGeneration,
+                long generation) {
+            return endpoint.currentOwnerGeneration(
+                    source, actor, objectId, objectGeneration, generation);
         }
 
         void open() throws Exception {
@@ -494,6 +693,19 @@ final class ZLinkTargetEarlyAdmissionTest {
                             request, endpoint.prepareCompletions(request, List.of(), Runnable::run))
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
+        }
+
+        /** The caller of an Actor request reads its reply from a STREAM frame. */
+        private static void completeActor(CompletableFuture<Integer> result, List<Message> parts) {
+            try (var part = parts.getFirst()) {
+                result.complete(
+                        (int)
+                                ZLinkStreamFrameCodec.tryDecode(part.toByteArray())
+                                        .orElseThrow()
+                                        .body()[0]);
+            } catch (RuntimeException invalidFrame) {
+                result.completeExceptionally(invalidFrame);
+            }
         }
 
         private static void complete(CompletableFuture<Integer> result, List<Message> parts) {

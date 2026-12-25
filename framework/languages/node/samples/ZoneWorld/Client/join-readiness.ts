@@ -5,8 +5,7 @@ import type { JoinWorldRes, ZoneStateNotify } from '../Shared/contracts';
 
 async function joinAndWaitForOwnedState(
   client: ZlinkStreamConnector,
-  playerId: string,
-  expectedZoneId?: string
+  playerId: string
 ): Promise<JoinWorldRes> {
   // Client pushes are not replayed. Arm both completion-owned JoinWorldRes
   // and the first owned state before submitting JoinWorldReq.
@@ -19,10 +18,7 @@ async function joinAndWaitForOwnedState(
     .waitFor<ZoneStateNotify>(PacketNames.zoneStateNotify)
     .where((message) =>
       message.payload.players.some(
-        (player) =>
-          player.playerId === playerId &&
-          player.zoneId === message.payload.zoneId &&
-          (expectedZoneId === undefined || message.payload.zoneId === expectedZoneId)
+        (player) => player.playerId === playerId && player.zoneId === message.payload.zoneId
       )
     )
     .timeout(10_000)

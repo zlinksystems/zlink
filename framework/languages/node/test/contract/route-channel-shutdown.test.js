@@ -19,7 +19,7 @@ function fixture(spotKind) {
       createChannelAdapter() {
         return { createContext: () => ({
           async dispose() {},
-          getCoreHwmBudgetSnapshot() { return undefined; }
+          getCoreHwmBudgetSnapshot() { return { resolvedMemoryLimitBytes: 0n }; }
         }) };
       }
     }
@@ -145,7 +145,7 @@ function createHostBackend() {
   const context = {
     async dispose() {},
     getCoreHwmBudgetSnapshot() {
-      return undefined;
+      return { resolvedMemoryLimitBytes: 0n };
     }
   };
   const channelAdapter = {

@@ -481,11 +481,12 @@ final class ZLinkRelocationObservationPublicTest {
         var locations = new ZLinkInMemoryLocationStore();
         var sourceOptions = options("source", locations, null);
         try (var source = ZLinkFrameworkRuntimeTestAccess.start(sourceOptions);
+                // Only a source that cannot be paused reports the permit it reserved.
                 var heldPermit =
                         sourceOptions
                                 .registration()
                                 .applicationJobQueue()
-                                .acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                                .acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                                 .toCompletableFuture()
                                 .get(WAIT.toSeconds(), TimeUnit.SECONDS)) {
             awaitReady(source);
@@ -1114,7 +1115,8 @@ final class ZLinkRelocationObservationPublicTest {
                                                 registrations,
                                                 () ->
                                                         fail(
-                                                                "the legacy object must block before target lookup"))
+                                                                "the legacy object must block before placement closes"),
+                                                new CompletableFuture<>())
                                         .toCompletableFuture()
                                         .join());
         return assertInstanceOf(RelocationBlockedException.class, failure.getCause()).reason();

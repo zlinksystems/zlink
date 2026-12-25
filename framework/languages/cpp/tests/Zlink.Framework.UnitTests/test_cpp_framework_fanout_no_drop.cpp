@@ -149,17 +149,17 @@ class binding_fanout_pair_t
     const std::string topic = "fanout.no-drop";
 };
 
-struct fanout_record_t
+struct no_drop_record_t
 {
     static constexpr const char *packet_name = "fanout.no-drop.record";
     std::string payload;
 };
 }
 
-template <> struct zlink::json::dto_traits<fanout_record_t>
+template <> struct zlink::json::dto_traits<no_drop_record_t>
 {
     static constexpr auto fields =
-      std::tuple{zlink::json::field ("payload", &fanout_record_t::payload)};
+      std::tuple{zlink::json::field ("payload", &no_drop_record_t::payload)};
 };
 
 namespace
@@ -170,12 +170,12 @@ struct framework_options_fixture_t
 {
     framework_options_fixture_t () : options (services, handlers, serializers, zlink)
     {
-        serializers.add<fanout_record_t> (
-          [] (const fanout_record_t &value) {
+        serializers.add<no_drop_record_t> (
+          [] (const no_drop_record_t &value) {
               return zlink::framework::encoded_payload_t::from_string (value.payload);
           },
           [] (const zlink::framework::encoded_payload_t &payload) {
-              return fanout_record_t{payload.to_string ()};
+              return no_drop_record_t{payload.to_string ()};
           },
           "application/x-zlink-fanout-no-drop");
     }
@@ -244,7 +244,7 @@ TEST (cpp_framework_fanout_no_drop, no_drop_send_timeout_maps_to_deadline_exceed
       });
 
     const auto result = fixture.zlink.publisher ()
-                          .publish ("events", "fanout.no-drop", fanout_record_t{"payload"})
+                          .publish ("events", "fanout.no-drop", no_drop_record_t{"payload"})
                           .async ()
                           .result ();
 

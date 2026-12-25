@@ -41,8 +41,8 @@ bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서
 | Docker Desktop | runner가 샘플마다 Redis container를 하나 띄운다. 설치되어 실행 중이어야 한다 | 같다 (WSL integration 또는 Linux의 Docker Engine) |
 | `curl` | Windows 10 이상에 들어 있다 | 배포판 패키지 |
 
-이 밖에는 zlink 저장소, package manager, Node.js가 필요 없다. ZoneWorld의 ZW-B8 장애 proxy까지
-C++로 샘플과 함께 빌드된다. bootstrap은 공개 prefix를 내려받아 풀고, 이후 설치는 이를 재사용한다.
+이 밖에는 zlink 저장소, package manager, Node.js가 필요 없다.
+bootstrap은 공개 prefix를 내려받아 풀고, 이후 설치는 이를 재사용한다.
 
 ## 내려받기와 설치
 
@@ -72,7 +72,7 @@ cmake -P bootstrap.cmake
 cmake --build build --config Release --parallel
 ```
 
-역할별 실행 파일 28개와 ZoneWorld proxy는 Windows의 `build\Release\`, Linux의
+역할별 실행 파일 28개는 Windows의 `build\Release\`, Linux의
 `build/` 아래에 생성된다. Windows에서는 Core `zlink.dll`과 서드파티 DLL이 실행 파일 옆에 함께
 복사된다. Linux runner는 실행 전에 자기 샘플의 target을 다시 빌드하므로 한 샘플만 볼 때는
 `cmake --build`를 건너뛰어도 된다.
@@ -112,7 +112,9 @@ cmake --build build --config Release --parallel
 client self-check와 정리를 순서대로 수행한다. application 포트는 `127.0.0.1`의 20100–21999
 안에서 실행마다 새로 고른다.
 
-`ZLINK_CPP_BUILD_DIR`을 지정하면 `build/` 대신 그 빌드 트리의 실행 파일을 쓴다.
+`ZLINK_CPP_BUILD_DIR`을 지정하면 `build/` 대신 그 빌드 트리의 실행 파일을 쓴다. Windows에서 그 트리를
+Ninja로 만들었으면 runner도 Ninja로 빌드하므로 x64 Visual Studio 개발자 셸에서 실행한다. Ninja 트리는 구성이 하나이므로
+Debug와 Release를 함께 쓰려면 트리를 따로 만든다.
 
 ## 검증
 

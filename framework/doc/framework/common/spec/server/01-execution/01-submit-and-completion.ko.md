@@ -187,7 +187,8 @@ Local Framework capacity가 부족하면 Framework는 capacity가 회복되거�
 admission을 받지 않을 때까지 기다린다. Core HWM으로 binding operation이 대기하면 Core는 WRITABLE 통지를
 소유하고, binding은 보관한 payload의 재제출과 operation별 completion awaitable(binding 결과 객체의
 `admitted`) 완료를 소유한다. Framework는
-별도 readiness callback, retry waiter 또는 binding adapter를 만들지 않으며 다음 규칙을 따른다.
+별도 readiness callback, retry waiter 또는 binding adapter를 만들지 않으며 다음 규칙을 따른다. ClientServer의 reply만 예외다. Raw reply에는
+Core의 대기 토큰이 없으므로 [ClientServer §5.4](../02-channel-transport/03-client-server-channel.ko.md#reply-wait)를 따른다.
 
 - 송신 경로나 queue의 capacity가 일시적으로 부족한 내부 상태인
   [`Backpressured`](../00-foundation/02-glossary.ko.md#backpressured)는 public terminal result가
@@ -633,7 +634,8 @@ terminal 결과 객체의 `result`로 받는다.
 Publish는 HWM-free이고 동기 terminal을 사용한다. Raw reply는 peer topology에 따라 다르다.
 RouteMesh ROUTER-ROUTER reply는 별도 [Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)에서 HWM-free다. ClientServer
 ROUTER가 Client DEALER로 보내는 raw reply는 single Application connection의 HWM·PAUSED와
-`SNDTIMEO` admission을 적용하므로 `BACKPRESSURED`로 끝날 수 있다. 두 경우의 동기 one-shot
+`SNDTIMEO` admission을 적용하므로 `BACKPRESSURED`로 끝날 수 있다. Framework가 그 reply를 다시 내는 방법은
+[ClientServer §5.4](../02-channel-transport/03-client-server-channel.ko.md#reply-wait)가 정한다. 두 경우의 동기 one-shot
 terminal은 binding 스펙이 소유한다. Raw reply가 Framework completion queue에 들어간 뒤
 Application Job Queue permit을 우회하는 규칙과 first-terminal 규칙은 그대로 적용한다.
 

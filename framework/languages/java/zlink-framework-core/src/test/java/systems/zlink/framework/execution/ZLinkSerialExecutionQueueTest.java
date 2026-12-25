@@ -66,6 +66,7 @@ final class ZLinkSerialExecutionQueueTest {
                         jobs.acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
                                 .toCompletableFuture()
                                 .join()) {
+            held.queued();
             var permit =
                     jobs.acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
                             .toCompletableFuture()
@@ -1136,6 +1137,68 @@ final class ZLinkSerialExecutionQueueTest {
         }
         boundary.finished().toCompletableFuture().get(3, TimeUnit.SECONDS);
         queue.close();
+    }
+
+    @Test
+    void boundaryThatHoldsTheSharedSpotGateSealsFromAnotherThread() throws Exception {
+        CountingExecutor executor = new CountingExecutor();
+        ZLinkSerialExecutionQueue spot =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSerialExecutionQueue actor =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        actor.bindSharedSpotGate(new ZLinkSerialExecutionQueue.SharedSpotGate(spot));
+        ZLinkSerialExecutionQueue.RelocationBoundary boundary =
+                actor.reserveRelocationTurnBoundary().orElseThrow();
+        executor.take().run();
+        assertTrue(boundary.reached().toCompletableFuture().isDone());
+
+        // The gate turn has returned, so this thread is not the gate's.
+        var sealing =
+                ZLinkSpotCloseCallAccess.trySealRelocation(actor, boundary).toCompletableFuture();
+        assertTrue(sealing.isDone(), "the seal waits for the gate that its own boundary holds");
+        var seal = sealing.join().orElseThrow();
+
+        boundary.release();
+        executor.runUntil(boundary.finished().toCompletableFuture());
+        var aborted = ZLinkSpotCloseCallAccess.abortRelocation(actor, seal).toCompletableFuture();
+        executor.runUntil(aborted);
+        assertTrue(aborted.join());
+        AtomicInteger handled = new AtomicInteger();
+        var after =
+                spot.enqueue(
+                                () -> {
+                                    handled.incrementAndGet();
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                null)
+                        .toCompletableFuture();
+        executor.runUntil(after);
+        assertEquals(1, handled.get());
+    }
+
+    @Test
+    void boundaryOfASetSealsInATurnOfTheSharedSpotGate() throws Exception {
+        CountingExecutor executor = new CountingExecutor();
+        ZLinkSerialExecutionQueue spot =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSerialExecutionQueue actor =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        var gate = new ZLinkSerialExecutionQueue.SharedSpotGate(spot);
+        actor.bindSharedSpotGate(gate);
+        var reservation = gate.reserveBoundary(List.of(actor)).toCompletableFuture();
+        executor.runUntil(reservation);
+        ZLinkSerialExecutionQueue.RelocationBoundary boundary = reservation.join().get(actor);
+        executor.runUntil(boundary.reached().toCompletableFuture());
+
+        // The gate keeps running its turns, so the seal is one of them.
+        var sealing =
+                ZLinkSpotCloseCallAccess.trySealRelocation(actor, boundary).toCompletableFuture();
+        assertFalse(sealing.isDone());
+        executor.runUntil(sealing);
+        assertTrue(sealing.join().isPresent());
+
+        boundary.release();
+        executor.runUntil(boundary.finished().toCompletableFuture());
     }
 
     @Test

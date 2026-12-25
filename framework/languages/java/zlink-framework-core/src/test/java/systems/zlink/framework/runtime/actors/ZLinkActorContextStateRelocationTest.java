@@ -121,6 +121,33 @@ final class ZLinkActorContextStateRelocationTest {
     }
 
     @Test
+    void membershipSettlesWhenTheRegisteredJoinAndTheMoveHaveEnded() {
+        var state =
+                new ZLinkActorContextState(
+                        new ZLinkBackendActorRef(RoutingId.from("source"), "actor-a", 7),
+                        "mesh",
+                        "entry-source");
+        assertTrue(state.membershipSettled().isDone());
+
+        Object join = new Object();
+        assertTrue(state.tryClaimDeferredJoin(join));
+        state.beginMove();
+        var settled = state.membershipSettled();
+        state.releaseDeferredJoin(join);
+        assertFalse(settled.isDone(), "the move still runs");
+        state.endMove();
+        assertTrue(settled.isDone());
+
+        // A failed completion callback seals the Actor while its Join has ended.
+        assertTrue(state.tryClaimDeferredJoin(join));
+        var sealing = state.membershipSettled();
+        assertFalse(sealing.isDone());
+        state.sealDeferredJoin();
+        assertTrue(sealing.isDone());
+        assertTrue(state.membershipSettled().isDone());
+    }
+
+    @Test
     void snapshotsBoundSessionFence() {
         RoutingId actorNode = RoutingId.from("actor-node");
         RoutingId sessionOwner = RoutingId.from("session-owner");

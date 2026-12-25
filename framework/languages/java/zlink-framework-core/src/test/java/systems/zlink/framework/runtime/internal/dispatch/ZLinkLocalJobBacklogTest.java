@@ -41,11 +41,16 @@ final class ZLinkLocalJobBacklogTest {
                 new ZLinkApplicationJobQueue(
                         ZLinkApplicationJobQueueProfile.BALANCED,
                         OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, 1, 1, 1))) {
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, 1, 1, 1),
+                        ZLinkApplicationJobQueue.DEFAULT_PAUSE_THRESHOLD_PERCENT,
+                        ZLinkApplicationJobQueue.DEFAULT_RESUME_THRESHOLD_PERCENT,
+                        System::nanoTime,
+                        4096L)) {
             var held =
                     queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                             .toCompletableFuture()
                             .join();
+            held.queued();
             var pending = new ArrayList<CompletableFuture<ZLinkApplicationJobQueue.Permit>>();
             for (int i = 0; i < 3; i++)
                 pending.add(
@@ -81,13 +86,20 @@ final class ZLinkLocalJobBacklogTest {
                 new ZLinkApplicationJobQueue(
                         ZLinkApplicationJobQueueProfile.BALANCED,
                         OptionalLong.of(3),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, 1, 1, 1))) {
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, 1, 1, 1),
+                        ZLinkApplicationJobQueue.DEFAULT_PAUSE_THRESHOLD_PERCENT,
+                        ZLinkApplicationJobQueue.DEFAULT_RESUME_THRESHOLD_PERCENT,
+                        System::nanoTime,
+                        3L * 4096L)) {
             var held = new ArrayList<ZLinkApplicationJobQueue.Permit>();
-            for (int i = 0; i < 3; i++)
-                held.add(
+            for (int i = 0; i < 3; i++) {
+                var p =
                         queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                                 .toCompletableFuture()
-                                .join());
+                                .join();
+                p.queued();
+                held.add(p);
+            }
             for (int i = 0; i < 4; i++)
                 pending.add(
                         queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)

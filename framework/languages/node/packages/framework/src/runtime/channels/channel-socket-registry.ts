@@ -48,7 +48,8 @@ import { discoveryAvailabilityForRuntimeState } from '../foundation/runtime-stat
 import { ServiceDiscoveryRegistry } from '../foundation/service-discovery-registry';
 import {
   DEFAULT_SERVICE_PEER_TIMEOUT_MS,
-  DEFAULT_SERVICE_PROBE_INTERVAL_MS
+  DEFAULT_SERVICE_PROBE_INTERVAL_MS,
+  ServiceReadClock
 } from '../foundation/service-liveness-registry';
 import { decodeRoutingId, routingIdWireHex } from '../routing-id';
 import {
@@ -125,7 +126,9 @@ interface FanoutPublisherConnection {
   readonly physicalConnectionId: symbol;
   transportReady: boolean;
   ready: boolean;
+  /** On the read clock, which stands still while the receiver waits for a permit. */
   deadlineAt?: number;
+  readonly readClock: ServiceReadClock;
 }
 
 export class ZLinkChannelSocketRegistry {
@@ -141,7 +144,6 @@ export class ZLinkChannelSocketRegistry {
   private readonly channelRouters = new Map<string, ZLinkBackendRouterSocket>();
   private readonly publishers = new Map<string, ZLinkBackendPublisherSocket>();
   private readonly routeRouters = new Map<string, ZLinkBackendRouterSocket>();
-  private clientServerReplyDrainDeadlineAtMs: number | undefined;
   private readonly routeMembers = new ZLinkRouteMemberSnapshot();
   private readonly clientServerIdentities = new Map<
     string,
@@ -426,6 +428,8 @@ export class ZLinkChannelSocketRegistry {
     // closed the old connection. Without handover the ROUTER closes the new connection and
     // the requests the Client already sent on it fail.
     router.handover = true;
+    // Replies are the only sends here that would wait for room, and they must not stop the event loop.
+    router.sendTimeout = 0;
     const publicWeight = channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.clientServerPublicWeights.set(channelName, publicWeight);
     router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? publicWeight : 0;
@@ -520,28 +524,6 @@ export class ZLinkChannelSocketRegistry {
 
   clientServerServerSocket(channelName: string): ZLinkBackendRouterSocket {
     return this.channelRouter(channelName);
-  }
-
-  beginClientServerReplyDrain(remainingMs: number): void {
-    const remaining = Number.isFinite(remainingMs) ? Math.max(0, Math.ceil(remainingMs)) : 0;
-    const deadlineAtMs = performance.now() + remaining;
-    this.clientServerReplyDrainDeadlineAtMs =
-      this.clientServerReplyDrainDeadlineAtMs === undefined
-        ? deadlineAtMs
-        : Math.min(this.clientServerReplyDrainDeadlineAtMs, deadlineAtMs);
-    for (const router of this.channelRouters.values()) {
-      const current = router.sendTimeout;
-      if (current < 0 || current > remaining) router.sendTimeout = remaining;
-    }
-  }
-
-  refreshClientServerReplyDrain(): void {
-    if (this.clientServerReplyDrainDeadlineAtMs === undefined) return;
-    this.beginClientServerReplyDrain(this.clientServerReplyDrainDeadlineAtMs - performance.now());
-  }
-
-  disableClientServerReplyWait(): void {
-    this.beginClientServerReplyDrain(0);
   }
 
   clientServerServerWeight(channelName: string): number {
@@ -1193,7 +1175,8 @@ export class ZLinkChannelSocketRegistry {
       callbacks,
       physicalConnectionId: Symbol(connectionId),
       transportReady: false,
-      ready: false
+      ready: false,
+      readClock: new ServiceReadClock()
     };
     this.ownedResources.add(subscriber);
     const created: (
@@ -1311,7 +1294,7 @@ export class ZLinkChannelSocketRegistry {
       connection.callbacks.onTerminated('protocol');
       return { consumed: true };
     }
-    connection.deadlineAt = nowMs + FANOUT_PEER_DEADLINE_MS;
+    connection.deadlineAt = connection.readClock.readTimeMs(nowMs) + FANOUT_PEER_DEADLINE_MS;
     if (!connection.ready) {
       connection.ready = true;
       connection.callbacks.onReady();
@@ -1319,6 +1302,10 @@ export class ZLinkChannelSocketRegistry {
     return classification.kind === 'beacon'
       ? { consumed: true }
       : { consumed: false, decodedHeader: classification.header };
+  }
+
+  fanoutReadClock(connectionId: string): ServiceReadClock | undefined {
+    return this.fanoutConnections.get(connectionId)?.readClock;
   }
 
   isFanoutConnectionReady(connectionId: string): boolean {
@@ -1419,7 +1406,11 @@ export class ZLinkChannelSocketRegistry {
       }
     }
     for (const [connectionId, connection] of [...this.fanoutConnections]) {
-      if (connection.deadlineAt === undefined || nowMs < connection.deadlineAt) continue;
+      if (
+        connection.deadlineAt === undefined ||
+        nowMs < connection.readClock.monotonicMs(connection.deadlineAt)
+      )
+        continue;
       connection.ready = false;
       connection.deadlineAt = undefined;
       connection.callbacks.onTerminated('deadline');

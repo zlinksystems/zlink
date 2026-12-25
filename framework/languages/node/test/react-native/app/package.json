@@ -1,0 +1,19 @@
+{
+  "name": "zlink-react-native-check",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "protobufjs": "7.6.6",
+    "react": "19.1.0",
+    "react-native": "0.80.3"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@babel/runtime": "^7.25.0",
+    "@react-native-community/cli": "19.1.2",
+    "@react-native-community/cli-platform-android": "19.1.2",
+    "@react-native/babel-preset": "0.80.3",
+    "@react-native/metro-config": "0.80.3",
+    "protobufjs-cli": "1.3.3"
+  }
+}

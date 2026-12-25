@@ -47,7 +47,7 @@ public final class ZLinkRequestStages {
                     if (failure == null) admission.complete(null);
                     else admission.completeExceptionally(unwrap(failure));
                 });
-        ZLinkCompletionBridge.forwardCancellation(admission, reply);
+        ZLinkCompletionBridge.forwardCancellationOnly(admission, reply);
         CompletionStage<Void> managed = ZLinkSerialExecutionQueue.manageCurrentInTurn(admission);
         return new RequestStage<>(reply, admission, managed == admission ? null : managed);
     }

@@ -40,6 +40,7 @@ set(unittests
     unittest_receive_metadata
     unittest_publish_rollback
     unittest_monitor_ready_drain
+    unittest_stream_disconnect_order
     unittest_stream_monitor_ready
     unittest_proxy_metadata
     unittest_proxy_close
@@ -51,6 +52,7 @@ set(unittests
     unittest_phase3_request_reply_owners
     unittest_inproc_unbind_peer_async
     unittest_inproc_reconnect_close
+    unittest_inproc_pending_owner
     unittest_flow_state_socket
     unittest_flow_state_monitor
     unittest_ctx_lifecycle

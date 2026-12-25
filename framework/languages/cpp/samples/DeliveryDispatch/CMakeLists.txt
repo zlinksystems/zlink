@@ -82,7 +82,8 @@ foreach(_target IN LISTS _sample_targets)
     target_link_libraries(${_target} PRIVATE Boost::headers)
   endif()
   get_target_property(_target_type ${_target} TYPE)
-  if(WIN32 AND _target_type STREQUAL "EXECUTABLE")
+  if(WIN32 AND _target_type STREQUAL "EXECUTABLE"
+      AND NOT TARGET zlink_framework_cpp_stage_native_runtime) # The Framework build copies them itself.
     # Windows has no RPATH: the loader looks next to the executable. Core is a
     # DLL (zlink.dll) that no package manager deploys for us, so copy every
     # runtime DLL this target links, Core included, beside it.
