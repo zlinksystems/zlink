@@ -1595,13 +1595,13 @@ test('client DEALER event loop handler settles after connect and reconnect with 
   };
 
   // A handler that keeps being called never leaves 200 ms without a call.
-  const waitForQuietHandler = async (label) => {
+  const waitForQuietHandler = async (label, connectReadyBefore) => {
     const deadline = Date.now() + 10_000;
     for (;;) {
       const calls = handlerCalls;
       await new Promise((resolve) => setTimeout(resolve, 200));
-      if (handlerCalls === calls) return;
-      assert.ok(Date.now() < deadline, `The handler was never quiet for 200 ms after ${label}.`);
+      if (handlerCalls === calls && connectReadyCalls > connectReadyBefore) return;
+      assert.ok(Date.now() < deadline, `No connectReady followed by 200 quiet ms after ${label}.`);
     }
   };
 
@@ -1674,8 +1674,7 @@ test('client DEALER event loop handler settles after connect and reconnect with 
       0,
       'initial ConnectionReady'
     );
-    await waitForQuietHandler('connect');
-    assert.ok(connectReadyCalls > 0, 'expected connectReady after connect');
+    await waitForQuietHandler('connect', 0);
 
     const connectBeforeReconnect = connectReadyCalls;
     const stoppedServer = server;
@@ -1694,8 +1693,7 @@ test('client DEALER event loop handler settles after connect and reconnect with 
       index,
       'reconnect ConnectionReady'
     );
-    await waitForQuietHandler('reconnect');
-    assert.ok(connectReadyCalls > connectBeforeReconnect, 'expected connectReady after reconnect');
+    await waitForQuietHandler('reconnect', connectBeforeReconnect);
 
     const routeClient = new framework.DefaultZLinkRouteClient(
       clientRegistration,
