@@ -331,6 +331,9 @@ export class ZLinkSpotNodeRuntimeManager {
       if (this.options.dispatchErrors !== undefined) {
         node.setDispatchErrorReporter?.(this.options.dispatchErrors, spotNodeName);
       }
+      node.setDefaultRequestTimeoutMs?.(
+        spotNode.requestTimeoutMs ?? this.options.registration.requestTimeoutMs
+      );
       // Session-Actor binding §4: the Session owner identity comes from the
       // host's own descriptor or from a peer descriptor that passed the
       // Location runtime §4.1 owner lease check.
