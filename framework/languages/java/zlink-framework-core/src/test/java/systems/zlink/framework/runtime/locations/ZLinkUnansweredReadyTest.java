@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
@@ -35,6 +37,7 @@ import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -61,17 +64,39 @@ final class ZLinkUnansweredReadyTest {
     }
 
     @Test
-    void theNextMessageStartsTheInstanceSpotFromItsReadyRecord() {
+    void theInstanceSpotIsUsedWhenTheStoreConfirmsItsReadyRecord() {
         var store = new ZLinkReplaceableStore();
         try (var host = start(store)) {
             beforeReady = () -> store.loseNextReply = true;
-            var first = askInstance(host, "first");
-            assertThrows(CompletionException.class, () -> await(first));
-            assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("instance")));
+            assertEquals(new Echo("first"), await(askInstance(host, "first")));
 
             assertEquals(new Echo("second"), await(askInstance(host, "second")));
+            assertEquals(List.of("first", "second"), HANDLED);
+            assertEquals(1, CREATED.get());
+        }
+    }
+
+    /**
+     * The object of an unconfirmed Ready has ended here. This host settles that record before it
+     * uses the ID again, with or without a renewal in between, and hands out no reference to it.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theInstanceSpotIsCreatedAgainAfterAnOutageHidItsReadyRecord(boolean renewed) {
+        var store = new ZLinkReplaceableStore();
+        try (var host = start(store)) {
+            beforeReady = () -> stopBehindTheNextWrite(store);
+            var first = askInstance(host, "first");
+            assertThrows(CompletionException.class, () -> await(first));
+            store.unavailable = false;
+            assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("instance")));
+
+            if (renewed) renew(host);
+            assertEquals(new Echo("second"), await(askInstance(host, "second")));
+            renew(host);
+            assertEquals(new Echo("third"), await(askInstance(host, "third")));
             // The message of the failed creation is not kept for the next one.
-            assertEquals(List.of("second"), HANDLED);
+            assertEquals(List.of("second", "third"), HANDLED);
             assertEquals(2, CREATED.get());
         }
     }
@@ -100,8 +125,9 @@ final class ZLinkUnansweredReadyTest {
         }
     }
 
-    @Test
-    void theUserSpotIsCreatedAgainAfterAnOutageHidItsReadyRecord() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theUserSpotIsCreatedAgainAfterAnOutageHidItsReadyRecord(boolean renewed) {
         var store = new ZLinkReplaceableStore();
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
@@ -110,15 +136,18 @@ final class ZLinkUnansweredReadyTest {
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("room")));
 
-            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host)));
+            if (renewed) renew(host);
             await(host.spotManager().getOrCreate("room", "room").submit());
             assertEquals(new Echo("next"), await(askRoom(host, "next")));
+            renew(host);
+            assertEquals(new Echo("later"), await(askRoom(host, "later")));
             assertEquals(2, CREATED.get());
         }
     }
 
-    @Test
-    void theActorIsCreatedAgainAfterAnOutageHidItsReadyRecord() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theActorIsCreatedAgainAfterAnOutageHidItsReadyRecord(boolean renewed) {
         var store = new ZLinkReplaceableStore();
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
@@ -127,11 +156,39 @@ final class ZLinkUnansweredReadyTest {
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.actor("player")));
 
-            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host)));
+            if (renewed) renew(host);
             await(host.actorManager().getOrCreate("player", "player").submit());
             assertEquals(new Echo("next"), await(askPlayer(host, "next")));
+            renew(host);
+            assertEquals(new Echo("later"), await(askPlayer(host, "later")));
             assertEquals(2, CREATED.get());
         }
+    }
+
+    @Test
+    void theHostFindsNothingWhereItsReadyWasNotConfirmed() {
+        var store = new ZLinkReplaceableStore();
+        try (var host = start(store)) {
+            beforeReady = () -> stopBehindTheNextWrite(store);
+            var room = host.spotManager().getOrCreate("room", "room").submit();
+            assertThrows(CompletionException.class, () -> await(room));
+            // While the Store is silent the host cannot tell, so it names no object either.
+            assertThrows(CompletionException.class, () -> await(host.spotManager().find("room")));
+            store.unavailable = false;
+            assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("room")));
+            assertEquals(Optional.empty(), await(host.spotManager().find("room")));
+
+            beforeReady = () -> stopBehindTheNextWrite(store);
+            var player = host.actorManager().getOrCreate("player", "player").submit();
+            assertThrows(CompletionException.class, () -> await(player));
+            store.unavailable = false;
+            assertTrue(isReady(store, ZLinkAuthorityKeyCodec.actor("player")));
+            assertEquals(Optional.empty(), await(host.actorManager().find("player")));
+        }
+    }
+
+    private static void renew(ZLinkFrameworkRuntime host) {
+        assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host)));
     }
 
     private static void stopBehindTheNextWrite(ZLinkReplaceableStore store) {

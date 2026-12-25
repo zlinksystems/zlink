@@ -152,8 +152,9 @@ public final class ZLinkActorCreationCoordinator
             long deadline,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
-        return locations
-                .readCreationTerminal(operation, OPEN)
+        return actors.locations
+                .settleEndedCreation(actorId)
+                .thenCompose(ignored -> locations.readCreationTerminal(operation, OPEN))
                 .thenCompose(
                         read -> {
                             if (read instanceof ZLinkCreationTerminalFound found) {
@@ -495,7 +496,6 @@ public final class ZLinkActorCreationCoordinator
         } catch (ZLinkFrameworkException closed) {
             return serializeTarget(actorId, () -> executeTarget(request, null, closed));
         }
-        // The operation can end before the factory does; the tail still waits for the factory.
         var created = serializeTarget(actorId, () -> executeTarget(request, creation, null));
         return creation == null ? created : creation.untilLost(created);
     }
@@ -643,7 +643,8 @@ public final class ZLinkActorCreationCoordinator
                                         createRequest,
                                         snapshot.objectGeneration(),
                                         snapshot.authorityOwnerGeneration(),
-                                        intent.deadlineUnixMs()))
+                                        intent.deadlineUnixMs(),
+                                        creation))
                 .thenCompose(
                         result -> {
                             // §5.1: a result under an ended lease is neither recorded nor used.

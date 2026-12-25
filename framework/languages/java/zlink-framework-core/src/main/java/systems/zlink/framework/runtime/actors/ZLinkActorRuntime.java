@@ -77,6 +77,7 @@ import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
@@ -1060,7 +1061,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 responseSink,
                 true,
                 0,
-                Long.MAX_VALUE);
+                Long.MAX_VALUE,
+                null);
     }
 
     private CompletionStage<ZLinkActor> activateLocalActor(
@@ -1073,7 +1075,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             Consumer<ZLinkActorCreateResponse> responseSink,
             boolean releaseLocationOnReject,
             long reservedObjectGeneration,
-            long deadlineUnixMs) {
+            long deadlineUnixMs,
+            Creation creation) {
         Message nativeCreateRequest = messageFromRequest(createRequest);
         ZLinkBackendActorRef actorRef;
         try {
@@ -1090,8 +1093,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw new ZLinkConfigurationException("duplicate actor id: " + actorId);
         }
         DefaultActorContext context = new DefaultActorContext(actorRef);
-        return ZLinkObjectCreationDeadline.invokeApplication(
-                        deadlineUnixMs, () -> createFactory(factoryType).create(context))
+        CompletionStage<ZLinkActor> made =
+                ZLinkObjectCreationDeadline.invokeApplication(
+                        deadlineUnixMs, () -> createFactory(factoryType).create(context));
+        // §5.1: once the right ends, the next creation of the ID does not wait for this factory.
+        return (creation == null ? made : creation.stepUntilLost(made))
                 .thenCompose(
                         actor -> {
                             try {
@@ -1159,7 +1165,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkMessage createRequest,
             long objectGeneration,
             long authorityOwnerGeneration,
-            long deadlineUnixMs) {
+            long deadlineUnixMs,
+            Creation creation) {
         requireActorId(actorId);
         if (objectGeneration <= 0 || authorityOwnerGeneration <= 0) {
             throw new IllegalArgumentException("reserved Actor generations must be positive");
@@ -1193,7 +1200,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     response::set,
                                     false,
                                     objectGeneration,
-                                    deadlineUnixMs)
+                                    deadlineUnixMs,
+                                    creation)
                             .thenApply(
                                     actor -> {
                                         spotNode.rememberActorAuthority(

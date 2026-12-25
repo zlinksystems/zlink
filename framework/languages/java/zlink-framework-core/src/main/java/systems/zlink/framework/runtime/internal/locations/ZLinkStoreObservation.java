@@ -30,6 +30,7 @@ final class ZLinkStoreObservation {
     static final int REMEMBERED_ID_COUNTERS = 10_000;
 
     private static final long NOT_STORED = 0L;
+    private static final long UNREADABLE = -1L;
 
     private final ZLinkWriterLease writer;
     private volatile ZLinkStoreObserver observer;
@@ -70,6 +71,7 @@ final class ZLinkStoreObservation {
                 answered(asked, missing.storeNow());
             }
             if (held != null && showsEnd(answer, held)) ended(asked, held);
+            if (value == UNREADABLE) return;
             if (value < before) wentBack(asked);
             else asked.remember(key, value);
         };
@@ -149,7 +151,7 @@ final class ZLinkStoreObservation {
         try {
             return ZLinkLocationStoreFormat.decodeCounter(bytes);
         } catch (NumberFormatException unreadable) {
-            return Long.MAX_VALUE;
+            return UNREADABLE;
         }
     }
 
@@ -175,7 +177,7 @@ final class ZLinkStoreObservation {
         }
 
         private synchronized void remember(ZLinkStoreKey key, long value) {
-            if (value == NOT_STORED || value == Long.MAX_VALUE) return;
+            if (value == NOT_STORED || value == UNREADABLE) return;
             if (key.equals(ZLinkProviderOwnerLeaseRepository.OWNER_COUNTER))
                 ownerCounter = Math.max(ownerCounter, value);
             else idCounters.merge(key, value, Math::max);

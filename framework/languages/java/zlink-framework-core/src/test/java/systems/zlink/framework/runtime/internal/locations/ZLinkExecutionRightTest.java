@@ -325,6 +325,36 @@ final class ZLinkExecutionRightTest {
 
     // Rule 3
 
+    /** §5.1: a companion has given news of this Store once on its current connection. */
+    @Test
+    void aCompanionThatMovesToAnotherStoreStaysACompanionUntilItDisconnects() {
+        openWithCompanion();
+        news(PEER, OTHER_STORE, STORE_START);
+        loseStoreUntil(ISOLATION);
+        assertEquals(Admission.ALLOWED, right.check(0));
+
+        var confirming = stall();
+        assertTrue(right.confirmation().orElseThrow().unanswered().contains(PEER));
+        right.attemptUnresolved(confirming);
+        assertEquals(Admission.PAUSED, right.check(0), "its answer is awaited like before");
+        right.peerClosed(PEER);
+        assertEquals(Admission.PAUSED, right.check(0), "nobody is left");
+    }
+
+    @Test
+    void newsOfTheNextStoreMakesACompanionBeforeThisHostUsesThatStore() {
+        openWithCompanion();
+        news(PEER, OTHER_STORE, STORE_START.plusSeconds(3));
+        assertFalse(right.hasStoreTimeReached(STORE_START.plusSeconds(3)));
+
+        right.storeIdentified(OTHER_STORE);
+        assertTrue(right.hasStoreTimeReached(STORE_START.plusSeconds(3)));
+        claim(NEXT_TOKEN);
+        right.descriptorPublished(NEXT_TOKEN);
+        loseStoreFor(ISOLATION);
+        assertEquals(Admission.ALLOWED, right.check(1));
+    }
+
     @Test
     void aLoneHostClosesAtTheIsolationTimeoutAndDiscardsFifteenSecondsLater() {
         open();
@@ -673,6 +703,19 @@ final class ZLinkExecutionRightTest {
         assertEquals(OTHER_STORE, right.directNews().orElseThrow().storeId());
         news(PEER, STORE, STORE_START.plus(Duration.ofDays(1)));
         assertEquals(Admission.ALLOWED, right.check(1), "news of the old Store");
+    }
+
+    /** A Store that went back keeps its ID, but the times it gave before are void. */
+    @Test
+    void theSameStoreStartsWithoutTheTimesFromBeforeItsRollback() {
+        openWithCompanion();
+        news(PEER, STORE, STORE_START.plusSeconds(20));
+        right.storeReplaced();
+        right.storeIdentified(STORE);
+        assertFalse(right.hasStoreTimeReached(STORE_START));
+        news(PEER, STORE, STORE_START.plusSeconds(1));
+        assertTrue(right.hasStoreTimeReached(STORE_START.plusSeconds(1)));
+        assertFalse(right.hasStoreTimeReached(STORE_START.plusSeconds(2)));
     }
 
     @Test

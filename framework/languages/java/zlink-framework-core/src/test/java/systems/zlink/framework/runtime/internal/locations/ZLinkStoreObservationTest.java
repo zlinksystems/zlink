@@ -123,6 +123,16 @@ final class ZLinkStoreObservationTest {
         assertEquals(1, rollbacks());
     }
 
+    /** The largest counter is a value like any other, not a mark for an unreadable one. */
+    @Test
+    void aCounterThatFallsFromItsLargestValueWentBack() {
+        observation.read(COUNTER).accept(counter(Long.MAX_VALUE));
+        observation.read(COUNTER).accept(counter(Long.MAX_VALUE));
+        assertEquals(0, rollbacks());
+        observation.read(COUNTER).accept(counter(Long.MAX_VALUE - 1));
+        assertEquals(1, rollbacks());
+    }
+
     /** §5.1 rule 1: {@code Missing} and another token are definite answers. */
     @Test
     void anyReadThatDoesNotFindTheOwnLeaseReportsItsEnd() {

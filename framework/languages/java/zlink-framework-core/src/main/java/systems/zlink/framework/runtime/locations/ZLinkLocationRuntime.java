@@ -428,12 +428,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
         /** The result of the creation, or the loss of the right if that comes first. */
         public <T> CompletionStage<T> untilLost(CompletionStage<T> creation) {
+            // The object, if there is one, is tracked as an execution once its creation ended.
+            return stepUntilLost(
+                    creation.whenComplete((ignored, failure) -> creations.remove(this)));
+        }
+
+        /** One step of the creation, which it does not wait for either once the right ended. */
+        public <T> CompletionStage<T> stepUntilLost(CompletionStage<T> step) {
             var result = new CompletableFuture<T>();
             lost.whenComplete((ignored, failure) -> result.completeExceptionally(failure));
-            creation.whenComplete(
+            step.whenComplete(
                     (value, failure) -> {
-                        // The object, if there is one, is tracked as an execution from here on.
-                        creations.remove(this);
                         if (failure == null) result.complete(value);
                         else result.completeExceptionally(unwrap(failure));
                     });
@@ -446,10 +451,19 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             if (ended) endedReservations.add(value);
         }
 
+        /** The object is tracked as an execution from here on, so a loss discards it instead. */
+        public void tracked() {
+            creations.remove(this);
+        }
+
         /** Asked before Ready is written and before the queue opens. */
         public void requireHeld(ZLinkLocationOwnerToken reservedFor) {
-            if (right.check(term) == Admission.DISCARDED || !right.holdsLease(reservedFor))
-                throw rightLost();
+            if (right.check(term) != Admission.DISCARDED && right.holdsLease(reservedFor)) return;
+            // The lease can have ended before this creation started, so its loss is noticed here.
+            // The Store refuses the ended lease, and a renewal removes the record instead.
+            ZLinkObjectReservation reserved = reservation;
+            if (reserved != null) endedReservations.add(reserved);
+            throw rightLost();
         }
 
         /**
@@ -738,8 +752,19 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(cleanup)
                     .whenComplete(
                             (ignored, failure) -> {
-                                if (failure == null) attempt.complete(null);
-                                else attempt.completeExceptionally(unwrap(failure));
+                                if (failure == null) {
+                                    attempt.complete(null);
+                                    return;
+                                }
+                                ZLinkTelemetryOwner.log(
+                                        null,
+                                        LOGGER,
+                                        Level.WARNING,
+                                        () ->
+                                                "location.object_disposal_failed key="
+                                                        + String.valueOf(key).replace("\0", "\\0"),
+                                        unwrap(failure));
+                                attempt.completeExceptionally(unwrap(failure));
                             });
             return attempt;
         }
@@ -779,19 +804,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 () ->
                         systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromRunnable(
                                 cleanup));
-    }
-
-    /**
-     * A renewal of the same token does not confirm each object (§5.1), so {@code recovered} is
-     * never called. ZLinkSpotRuntime still passes it.
-     */
-    public Execution executionAsync(
-            Supplier<String> authorityKey,
-            BooleanSupplier steady,
-            Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> recovered,
-            Supplier<String> parent,
-            Supplier<CompletionStage<Void>> cleanup) {
-        return executionAsync(authorityKey, steady, () -> false, parent, cleanup);
     }
 
     /** {@code relocating} reports a relocation of this object that still runs on this host. */
@@ -1471,9 +1483,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             cleanupIsolationInBackground(isolatedAuthorities, startupLifecycle.stopDeadline());
         Runnable scan = objectHostScanCore();
         ZLinkLocationOwnerToken owner = ownerToken;
+        // A cleanup that still runs, for example behind a callback, is not joined again.
         var discarded =
                 executions.values().stream()
                         .filter(execution -> owner != null && execution.discarded())
+                        .filter(execution -> execution.operation == null)
                         .distinct()
                         .toList();
         List<ZLinkObjectReservation> reservations =
@@ -1614,12 +1628,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             }
                             var completion = new CompletableFuture<Void>();
                             execution.operation = completion;
+                            boolean isolated =
+                                    execution.key != null
+                                            && isolatedAuthorities.contains(execution.key);
                             return () ->
                                     CompletableFuture.completedFuture(null)
                                             .thenCompose(
                                                     ignored ->
                                                             cleanupDiscardedExecution(
-                                                                    execution, owner))
+                                                                    execution, owner, isolated))
                                             .whenComplete(
                                                     (ignored, failure) ->
                                                             completeExecution(
@@ -1630,13 +1647,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 .thenCompose(Supplier::get);
     }
 
+    /**
+     * Waits until the object has ended here, whether or not its local disposal failed: the discard
+     * is recorded, so the record names no running object (§5.1). Only an isolated authority needs
+     * proof of the disposal (§3.5).
+     */
     private CompletionStage<Void> cleanupDiscardedExecution(
-            Execution execution, ZLinkLocationOwnerToken owner) {
-        if (!execution.discarded()) return CompletableFuture.completedFuture(null);
+            Execution execution, ZLinkLocationOwnerToken owner, boolean isolated) {
+        CompletableFuture<Void> disposal = execution.localCompletion.get();
+        if (disposal == null) return CompletableFuture.completedFuture(null);
         CompletionStage<Boolean> cleanup =
-                execution
-                        .localCompletion
-                        .get()
+                (isolated ? disposal : disposal.handle((ignored, failure) -> (Void) null))
                         // Local disposal can complete inside a turn of this lane.
                         .thenComposeAsync(
                                 ignored ->
@@ -1751,6 +1772,36 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 .thenAccept(
                         done -> {
                             if (done) endedReservations.remove(reservation);
+                        });
+    }
+
+    /**
+     * Settles what an ended creation of this host left under {@code authorityKey}, before this host
+     * reads the record. A Ready whose write got no answer can stand there although its object has
+     * already ended here, and its reference must not be handed out (§7, §10).
+     */
+    public CompletionStage<Void> settleEndedCreation(String authorityKey) {
+        if (endedReservations.isEmpty()) return CompletableFuture.completedFuture(null);
+        var left =
+                endedReservations.stream()
+                        .filter(reservation -> reservation.authorityKey().equals(authorityKey))
+                        .toList();
+        if (left.isEmpty()) return CompletableFuture.completedFuture(null);
+        ZLinkLocationOwnerToken owner = ownerToken;
+        if (owner == null) return CompletableFuture.failedFuture(ownerLeaseAdmissionClosed());
+        return CompletableFuture.allOf(
+                        left.stream()
+                                .map(
+                                        reservation ->
+                                                cleanupReservation(reservation, owner)
+                                                        .toCompletableFuture())
+                                .toArray(CompletableFuture[]::new))
+                .thenAccept(
+                        ignored -> {
+                            if (left.stream().anyMatch(endedReservations::contains))
+                                throw new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        "An ended creation of this object is still in the Store.");
                         });
     }
 

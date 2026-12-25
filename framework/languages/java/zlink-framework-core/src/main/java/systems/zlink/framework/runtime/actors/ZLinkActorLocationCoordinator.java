@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDea
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.ActorRouteFence;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.spots.SpotRef;
@@ -75,6 +76,13 @@ final class ZLinkActorLocationCoordinator {
     /** Null on a host without a Location Store: no lease can end its creations. */
     systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation startCreation() {
         return lifecycle == null ? null : lifecycle.startCreation();
+    }
+
+    /** Before this host uses the record of an Actor whose creation ended here (§10). */
+    CompletionStage<Void> settleEndedCreation(String actorId) {
+        return lifecycle == null
+                ? CompletableFuture.completedFuture(null)
+                : lifecycle.settleEndedCreation(ZLinkAuthorityKeyCodec.actor(actorId));
     }
 
     void ensureOwnerAdmissionOpen() {
@@ -172,8 +180,8 @@ final class ZLinkActorLocationCoordinator {
         if (resolvers == null) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
-        return resolvers
-                .findActor(actorId)
+        return settleEndedCreation(actorId)
+                .thenCompose(ignored -> resolvers.findActor(actorId))
                 .thenApply(row -> row == null ? Optional.empty() : Optional.of(row.actorRef()));
     }
 

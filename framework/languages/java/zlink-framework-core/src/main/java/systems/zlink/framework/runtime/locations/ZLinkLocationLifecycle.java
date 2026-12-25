@@ -80,6 +80,11 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
         return runtime.startCreation();
     }
 
+    /** See {@link ZLinkLocationRuntime#settleEndedCreation}. */
+    public CompletionStage<Void> settleEndedCreation(String authorityKey) {
+        return runtime.settleEndedCreation(authorityKey);
+    }
+
     public boolean isOwnerAdmissionOpen() {
         return runtime.isOwnerAdmissionOpen();
     }

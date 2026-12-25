@@ -913,6 +913,12 @@ final class ZLinkUserSpotOperationHandler
                         authorityStore.commit(
                                 admission.reservation(), ready, request.intent().deadlineUnixMs());
         return (creation == null ? write.get() : creation.writeReady(write))
+                // Whatever the Store has recorded, this Spot never opens (§10).
+                .exceptionallyCompose(
+                        unanswered ->
+                                SpotActivationBase.finishCleanup(
+                                                unanswered, lifecycle.discardReserved(prepared))
+                                        .thenApply(ignored -> (ZLinkObjectCommitResult) null))
                 .thenCompose(
                         result -> {
                             if (result != ZLinkObjectCommitResult.COMMITTED

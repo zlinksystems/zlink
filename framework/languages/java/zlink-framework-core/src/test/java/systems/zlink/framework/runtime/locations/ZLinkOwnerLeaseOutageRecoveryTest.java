@@ -30,6 +30,7 @@ import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOutcome;
@@ -43,6 +44,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
+import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -67,6 +69,10 @@ import java.time.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 final class ZLinkOwnerLeaseOutageRecoveryTest {
     private static final Duration TTL = Duration.ofSeconds(30);
@@ -337,11 +343,12 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
      * an Actor the Store holds the result Created with that Ready, and the caller reads it (§7).
      */
     @ParameterizedTest
-    @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.LOBBY_ACTOR})
+    @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
     void aLostLeaseCleansUpAnObjectWhoseReadyCommitWasNotAnswered(String id) throws Exception {
         try (var f = new RetainedHost("source", null, RetainedHost.store())) {
             var answer = f.holdReadyAnswer(id);
-            var created = f.submitCreate(id);
+            // The first request of an Instance Spot creates it.
+            var created = id.equals(RetainedHost.INSTANCE) ? f.start(id) : f.submitCreate(id);
             get(answer.started());
             var ready = f.authorityOf(id);
 
@@ -349,10 +356,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             if (id.equals(RetainedHost.LOBBY_ACTOR)) {
                 assertInstanceOf(ZLinkActorCreateResult.Created.class, get(created));
             } else {
-                var lost = assertThrows(ExecutionException.class, () -> get(created));
-                assertEquals(
-                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                        assertInstanceOf(ZLinkFrameworkException.class, lost.getCause()).kind());
+                assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, created);
             }
             f.assertRecordRemoved(id);
 
@@ -363,6 +367,188 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             Reply next = get(f.start(id));
             assertEquals(1, next.handled());
             assertTrue(f.authorityOf(id).objectGeneration() > ready.objectGeneration());
+        }
+    }
+
+    /**
+     * Location runtime §5.1: the caller learns at once that its creation ended. The application
+     * code that still runs decides nothing any more, and the ID is free.
+     */
+    @ParameterizedTest
+    @CsvSource({
+        RetainedHost.ROOM + ",false",
+        RetainedHost.INSTANCE + ",false",
+        RetainedHost.LOBBY_ACTOR + ",false",
+        RetainedHost.LOBBY_ACTOR + ",true"
+    })
+    void aLostLeaseEndsACreationWhoseObjectStillInitializes(String id, boolean entrySpotDecides)
+            throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var initializing =
+                    f.holdNext(entrySpotDecides ? f.state.deciding : f.state.initializing);
+            var readyWrites = new AtomicInteger();
+            // The ended creation gives its reservation back after it has cleaned up its object.
+            var cleanedUp = new CompletableFuture<Void>();
+            f.calls =
+                    (host, method, arguments, call) -> {
+                        if (method.equals("commit")) readyWrites.incrementAndGet();
+                        if (method.equals("abort")) cleanedUp.complete(null);
+                        return call.get();
+                    };
+            var created = f.start(id);
+            get(initializing.started());
+            f.replaceLease();
+            assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, created);
+            f.assertRecordRemoved(id);
+
+            var following = f.start(id);
+            // onCreateActor holds the turn of the Entry Spot, which the next Actor needs as well.
+            if (!entrySpotDecides) get(following);
+            initializing.release().complete(null);
+            Reply next = get(following);
+            assertEquals(1, next.handled());
+            get(cleanedUp);
+            assertEquals(next.next(), f.probe(id), "the ended creation changed nothing");
+            assertEquals(1, readyWrites.get(), "only the second creation wrote Ready");
+        }
+    }
+
+    /**
+     * The lease can also end before the creation starts here. The host that took the reservation
+     * has a new lease by then, but the reservation belongs to the ended one.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
+    void aReservationOfAnEndedLeaseRunsNoFactory(String id) throws Exception {
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            var reserved = f.holdReservation();
+            var created = f.start(id);
+            get(reserved.started());
+            f.replaceLease();
+            var initializing = f.holdNext(f.state.initializing);
+            reserved.release().complete(null);
+            assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, created);
+            assertFalse(initializing.started().isDone(), "the factory ran");
+
+            initializing.release().complete(null);
+            assertTrue(get(f.locations.renewOwnerLeaseOnce()), f.locations::lastError);
+            f.assertRecordRemoved(id);
+            assertEquals(1, get(f.start(id)).handled());
+        }
+    }
+
+    /** What the application still does with a discarded object holds up nothing else. */
+    @Test
+    void aRunningHandlerOfADiscardedSpotHoldsNeitherRenewalsNorOtherObjects() throws Exception {
+        String id = RetainedHost.ROOM;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(id);
+            var handling = f.holdNext(f.state.handling);
+            var running = f.start(id, CompletableFuture.completedFuture(null));
+            get(handling.started());
+            var ended = f.locations.currentOwnerToken();
+            f.endLease();
+            // This call also waits for the cleanup, a heartbeat does not.
+            var withCleanup = f.locations.renewOwnerLeaseOnce().toCompletableFuture();
+            RetainedHost.awaitCondition(
+                    "no lease was taken after the lost one",
+                    () ->
+                            f.locations.isOwnerAdmissionOpen()
+                                    && !f.locations.currentOwnerToken().equals(ended));
+            assertFalse(withCleanup.isDone());
+            for (int renewal = 0; renewal < 3; renewal++)
+                assertTrue(get(f.locations.renewOwnerLeaseOnce()), f.locations::lastError);
+            assertEquals(1, get(f.start(RetainedHost.INSTANCE)).handled());
+
+            handling.release().complete(null);
+            get(running.handle((reply, failure) -> null));
+            assertTrue(get(withCleanup), f.locations::lastError);
+            f.assertRecordRemoved(id);
+            assertEquals(1, get(f.start(id)).handled());
+        }
+    }
+
+    /** §5.1: the record names an object that no longer runs, whatever its disposal reported. */
+    @ParameterizedTest
+    @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
+    void aFailedDisposalStillRemovesTheRecordOfTheObject(String id) throws Exception {
+        try (var warnings = new DisposalWarnings();
+                var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(id);
+            f.state.failDisposal = true;
+            f.replaceLease();
+            assertTrue(f.state.failedDisposals.get() > 0, "the disposal did not fail");
+            assertEquals(1, warnings.count());
+            f.assertRecordRemoved(id);
+
+            f.state.failDisposal = false;
+            assertEquals(1, get(f.start(id)).handled());
+        }
+    }
+
+    /** The Store did not answer the removal, so the next renewal removes the record. */
+    @Test
+    void theNextRenewalRemovesARecordThatStayed() throws Exception {
+        String id = RetainedHost.ROOM;
+        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+            f.create(id);
+            var refused = new AtomicInteger();
+            f.calls =
+                    (host, method, arguments, call) ->
+                            method.equals("cleanupDiscarded") && refused.getAndIncrement() == 0
+                                    ? CompletableFuture.failedFuture(
+                                            new IllegalStateException("Store unavailable"))
+                                    : call.get();
+            f.endLease();
+            get(f.locations.renewOwnerLeaseOnce().handle((done, failure) -> null));
+            assertEquals(1, refused.get());
+            assertInstanceOf(ZLinkAuthoritySnapshot.class, f.authorityOf(id));
+
+            assertTrue(get(f.locations.renewOwnerLeaseOnce()), f.locations::lastError);
+            f.assertRecordRemoved(id);
+            assertEquals(1, get(f.start(id)).handled());
+        }
+    }
+
+    /**
+     * Another host reads a Ready that its owner could not confirm. Until the owner settles the
+     * record at its next renewal, a message to that User Spot or Actor ends at once with an error,
+     * and a message to that Instance Spot starts it again.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {RetainedHost.ROOM, RetainedHost.INSTANCE, RetainedHost.LOBBY_ACTOR})
+    void aMessageFromAnotherHostToAnUnconfirmedReadyEnds(String id) throws Exception {
+        var backing = RetainedHost.store();
+        try (var owner = new RetainedHost("source", null, backing)) {
+            owner.loseReadyAnswers(id);
+            CompletionStage<?> created =
+                    id.equals(RetainedHost.INSTANCE) ? owner.start(id) : owner.submitCreate(id);
+            // For an Actor the Store holds the result Created with that Ready and answers reads.
+            if (id.equals(RetainedHost.LOBBY_ACTOR))
+                assertInstanceOf(ZLinkActorCreateResult.Created.class, get(created));
+            else assertThrows(ExecutionException.class, () -> get(created));
+            owner.calls = RetainedHost.PASS;
+            assertTrue(owner.authorityOf(id).steadyReady());
+            assertFalse(owner.isLocal(id));
+            try (var other = new RetainedHost("target", owner.endpoint(), backing)) {
+                for (var host : java.util.List.of(owner, other)) host.awaitPeer();
+                var asked = other.start(id, CompletableFuture.completedFuture(null));
+                if (id.equals(RetainedHost.INSTANCE)) {
+                    Reply first = get(asked);
+                    assertEquals(1, first.handled());
+                    assertTrue(get(owner.locations.renewOwnerLeaseOnce()));
+                    assertEquals(first.next(), other.probe(id));
+                    return;
+                }
+                assertFails(
+                        id.equals(RetainedHost.ROOM)
+                                ? ZLinkFrameworkErrorKind.UNAVAILABLE
+                                : ZLinkFrameworkErrorKind.NOT_FOUND,
+                        asked);
+                assertTrue(get(owner.locations.renewOwnerLeaseOnce()), owner.locations::lastError);
+                owner.assertRecordRemoved(id);
+                assertEquals(1, get(other.start(id)).handled());
+            }
         }
     }
 
@@ -579,6 +765,40 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     }
 
     /** A step of the host that waits for {@code release} after it reported {@code started}. */
+    /** Counts the warnings about an object whose local disposal failed. */
+    private static final class DisposalWarnings extends Handler implements AutoCloseable {
+        private static final String END = "end of the warnings";
+        private final Logger logger = Logger.getLogger(ZLinkLocationRuntime.class.getName());
+        private final AtomicInteger count = new AtomicInteger();
+        private final CompletableFuture<Void> end = new CompletableFuture<>();
+
+        DisposalWarnings() {
+            logger.addHandler(this);
+        }
+
+        /** Warnings are delivered in order by another thread. */
+        int count() throws Exception {
+            ZLinkTelemetryOwner.log(null, logger, Level.WARNING, () -> END, null);
+            get(end);
+            return count.get();
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            String message = String.valueOf(record.getMessage());
+            if (message.startsWith("location.object_disposal_failed")) count.incrementAndGet();
+            if (message.equals(END)) end.complete(null);
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
+        }
+    }
+
     private record HeldAnswer(CompletableFuture<Void> started, CompletableFuture<Void> release) {
         HeldAnswer() {
             this(new CompletableFuture<>(), new CompletableFuture<>());
@@ -741,8 +961,12 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
         /** Creates the object and sends it its first request. */
         CompletableFuture<Reply> start(String id) {
-            return submitCreate(id)
-                    .thenApplyAsync(
+            return start(id, submitCreate(id));
+        }
+
+        /** Sends the object a request after {@code before}. */
+        CompletableFuture<Reply> start(String id, CompletionStage<?> before) {
+            return before.thenApplyAsync(
                             ignored -> {
                                 try {
                                     return Reply.parse(request(id));
@@ -794,6 +1018,48 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             if (id.equals(ROOM)) return host.spotManager().getOrCreate(ROOM, "room").submit();
             if (id.equals(INSTANCE)) return CompletableFuture.completedFuture(null);
             return host.actorManager().create(id, "player").submit();
+        }
+
+        /** Stops the application at its next use of {@code step}. */
+        HeldAnswer holdNext(java.util.concurrent.atomic.AtomicReference<HeldAnswer> step) {
+            var held = new HeldAnswer();
+            heldAnswer = held;
+            step.set(held);
+            return held;
+        }
+
+        /** The Store applies Ready, but answers neither that write nor the question after it. */
+        void loseReadyAnswers(String id) {
+            String key = key(id);
+            calls =
+                    (ignored, method, arguments, call) -> {
+                        CompletionStage<?> answer = call.get();
+                        if (!method.equals("commit")
+                                || !((ZLinkObjectReservation) arguments[0])
+                                        .authorityKey()
+                                        .equals(key)) return answer;
+                        return answer.thenCompose(
+                                result ->
+                                        CompletableFuture.failedFuture(
+                                                new IllegalStateException("lost reply")));
+                    };
+        }
+
+        /** Holds the answer to the next reservation, which the Store has applied. */
+        HeldAnswer holdReservation() {
+            var held = new HeldAnswer();
+            heldAnswer = held;
+            calls =
+                    (ignored, method, arguments, call) -> {
+                        CompletionStage<?> answer = call.get();
+                        if (!method.equals("reserve")) return answer;
+                        return answer.<Object>thenCompose(
+                                result ->
+                                        held.started().complete(null)
+                                                ? held.release().<Object>thenApply(done -> result)
+                                                : CompletableFuture.completedFuture(result));
+                    };
+            return held;
         }
 
         /** Holds the answer to the commit of Ready, which the Store has applied. */
@@ -955,11 +1221,16 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         /** The Store refuses the lease, so the same renewal claims the next token. */
         void replaceLease() throws Exception {
             var ended = locations.descriptorPublicationOwnerToken();
-            get(provider.releaseOwnerLease(ended));
-            store.renew = null;
-            now.incrementAndGet();
+            endLease();
             assertTrue(get(locations.renewOwnerLeaseOnce()), () -> locations.lastError());
             assertNotEquals(ended, locations.currentOwnerToken());
+        }
+
+        /** The Store no longer holds the lease; this host learns it at its next renewal. */
+        void endLease() throws Exception {
+            get(provider.releaseOwnerLease(locations.descriptorPublicationOwnerToken()));
+            store.renew = null;
+            now.incrementAndGet();
         }
 
         void assertRecordRemoved(String id) throws Exception {
@@ -1133,6 +1404,40 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         final CompletableFuture<Void> closingStarted = new CompletableFuture<>();
         volatile CompletableFuture<Void> closing;
         volatile boolean refuseRestore;
+        final java.util.concurrent.atomic.AtomicReference<HeldAnswer> initializing =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<HeldAnswer> deciding =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<HeldAnswer> handling =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final AtomicInteger failedDisposals = new AtomicInteger();
+        volatile boolean failDisposal;
+
+        private static CompletionStage<Void> step(
+                java.util.concurrent.atomic.AtomicReference<HeldAnswer> step) {
+            var held = step.getAndSet(null);
+            if (held == null) return CompletableFuture.completedFuture(null);
+            held.started().complete(null);
+            return held.release();
+        }
+
+        CompletionStage<Void> initialize() {
+            return step(initializing);
+        }
+
+        CompletionStage<Void> decide() {
+            return step(deciding);
+        }
+
+        CompletionStage<String> handle(Counted object) {
+            return step(handling).thenCompose(ignored -> object.reply());
+        }
+
+        void dispose() {
+            if (!failDisposal) return;
+            failedDisposals.incrementAndGet();
+            throw new IllegalStateException("the application failed to close");
+        }
 
         CompletionStage<Void> restore(Counted object, byte[] saved) {
             if (refuseRestore)
@@ -1191,15 +1496,23 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     public record RetainedActorFactory(RetainedState state) implements ZLinkActorFactory {
         @Override
         public CompletionStage<ZLinkActor> create(ZLinkActorContext context) {
-            return CompletableFuture.completedFuture(new RetainedActor(context, state));
+            return state.initialize().thenApply(ignored -> new RetainedActor(context, state));
         }
     }
 
     public static final class RetainedLobby implements ZLinkEntrySpot<RetainedActor> {
         private final ZLinkEntrySpotContext context;
+        private final RetainedState state;
 
-        public RetainedLobby(ZLinkEntrySpotContext context) {
+        public RetainedLobby(ZLinkEntrySpotContext context, RetainedState state) {
             this.context = context;
+            this.state = state;
+        }
+
+        @Override
+        public CompletionStage<ZLinkActorCreateResponse> onCreateActor(
+                RetainedActor actor, ZLinkMessage createRequest) {
+            return state.decide().thenApply(ignored -> ZLinkActorCreateResponse.accept());
         }
 
         @Override
@@ -1246,6 +1559,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
 
         @Override
+        public CompletionStage<Void> onInitialize() {
+            return state.initialize();
+        }
+
+        @Override
         public CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
                 String actorId, ZLinkMessage request) {
             return CompletableFuture.completedFuture(ZLinkSpotActorJoinResult.accept());
@@ -1270,9 +1588,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
     public static final class RetainedInstance extends Counted implements ZLinkInstanceSpot {
         private final ZLinkInstanceSpotContext context;
+        private final RetainedState state;
 
-        public RetainedInstance(ZLinkInstanceSpotContext context) {
+        public RetainedInstance(ZLinkInstanceSpotContext context, RetainedState state) {
             this.context = context;
+            this.state = state;
         }
 
         @Override
@@ -1283,6 +1603,11 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         @Override
         public void configure() {
             context.handlers().addPacket(RetainedInstanceProbe.class);
+        }
+
+        @Override
+        public CompletionStage<Void> onInitialize() {
+            return state.initialize();
         }
     }
 
@@ -1344,16 +1669,22 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
-    public static final class LobbyProbe
+    public record LobbyProbe(RetainedState state)
             implements ZLinkEntrySpotActorRequestHandler<
-                    RetainedLobby, RetainedActor, RetainedProbe, String> {
+                            RetainedLobby, RetainedActor, RetainedProbe, String>,
+                    AutoCloseable {
         @Override
         public CompletionStage<String> handle(
                 RetainedLobby spot,
                 RetainedActor actor,
                 ZLinkMessageContext context,
                 RetainedProbe request) {
-            return actor.reply();
+            return state.handle(actor);
+        }
+
+        @Override
+        public void close() {
+            state.dispose();
         }
     }
 
@@ -1383,19 +1714,30 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
     }
 
-    public static final class RoomProbe
-            implements ZLinkSpotRequestHandler<RetainedRoom, RetainedProbe, String> {
+    public record RoomProbe(RetainedState state)
+            implements ZLinkSpotRequestHandler<RetainedRoom, RetainedProbe, String>, AutoCloseable {
         @Override
         public CompletionStage<String> handle(RetainedRoom spot, RetainedProbe request) {
-            return spot.reply();
+            return state.handle(spot);
+        }
+
+        @Override
+        public void close() {
+            state.dispose();
         }
     }
 
-    public static final class RetainedInstanceProbe
-            implements ZLinkSpotRequestHandler<RetainedInstance, RetainedProbe, String> {
+    public record RetainedInstanceProbe(RetainedState state)
+            implements ZLinkSpotRequestHandler<RetainedInstance, RetainedProbe, String>,
+                    AutoCloseable {
         @Override
         public CompletionStage<String> handle(RetainedInstance spot, RetainedProbe request) {
-            return spot.reply();
+            return state.handle(spot);
+        }
+
+        @Override
+        public void close() {
+            state.dispose();
         }
     }
 
@@ -2115,12 +2457,15 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
     /** The caller of a request to a lost object gets NOT_FOUND, here or from the wire. */
     private static void assertNotFound(CompletionStage<?> request) throws Exception {
+        assertFails(ZLinkFrameworkErrorKind.NOT_FOUND, request);
+    }
+
+    private static void assertFails(ZLinkFrameworkErrorKind kind, CompletionStage<?> request)
+            throws Exception {
         Throwable failure = get(request.handle((reply, lost) -> lost));
         while ((failure instanceof CompletionException || failure instanceof ExecutionException)
                 && failure.getCause() != null) failure = failure.getCause();
-        assertEquals(
-                ZLinkFrameworkErrorKind.NOT_FOUND,
-                assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
+        assertEquals(kind, assertInstanceOf(ZLinkFrameworkException.class, failure).kind());
     }
 
     private static void assertStale(Runnable check) {

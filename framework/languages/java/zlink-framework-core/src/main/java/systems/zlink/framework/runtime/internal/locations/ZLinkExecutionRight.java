@@ -6,6 +6,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime.Point
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -113,7 +114,10 @@ public final class ZLinkExecutionRight {
     private long lastAnsweredAttempt;
     private Point lastAttemptAt;
     private boolean otherObjectHosts = true;
-    private final Map<PeerConnection, StoreNews> readyPeers = new LinkedHashMap<>();
+    // The largest time that each ready connection has given for each Store. A peer that moved on to
+    // another Store stays a companion here until its connection closes (§5.1).
+    private final Map<PeerConnection, Map<ZLinkStoreId, Instant>> readyPeers =
+            new LinkedHashMap<>();
     private Point aloneSince;
     private boolean aloneDiscarded;
     private long confirmations = NO_CONFIRMATION;
@@ -218,7 +222,9 @@ public final class ZLinkExecutionRight {
                 now -> {
                     if (storeId != null && !storeId.equals(identified)) forgetStore();
                     storeId = identified;
-                    for (var news : readyPeers.values()) confirmStoreTime(news);
+                    for (var heard : readyPeers.values())
+                        if (heard.get(identified) instanceof Instant storeNow)
+                            confirmStoreTime(new StoreNews(identified, storeNow));
                 });
     }
 
@@ -316,7 +322,7 @@ public final class ZLinkExecutionRight {
     }
 
     public void peerReady(PeerConnection connection) {
-        apply(now -> readyPeers.putIfAbsent(connection, null));
+        apply(now -> readyPeers.putIfAbsent(connection, new HashMap<>()));
     }
 
     public void peerClosed(PeerConnection connection) {
@@ -341,8 +347,12 @@ public final class ZLinkExecutionRight {
                     if (news != null) {
                         // A time that has passed stays passed, even if the connection has closed.
                         confirmStoreTime(news);
-                        if (readyPeers.containsKey(connection))
-                            readyPeers.put(connection, news.latest(readyPeers.get(connection)));
+                        var heard = readyPeers.get(connection);
+                        if (heard != null)
+                            heard.merge(
+                                    news.storeId,
+                                    news.storeNow,
+                                    (known, told) -> told.isAfter(known) ? told : known);
                     }
                     if (stall != null && stall.number == confirmation)
                         stall.unanswered.remove(connection);
@@ -420,21 +430,21 @@ public final class ZLinkExecutionRight {
         return hostsObjects
                 && otherObjectHosts
                 && hasLiveLease()
-                && readyPeers.values().stream().noneMatch(this::isFromThisStore);
+                && readyPeers.values().stream().noneMatch(heard -> heard.containsKey(storeId));
     }
 
     /** Ready peers whose current connection has given news of the Store this host uses. */
     private Set<PeerConnection> companions() {
         var companions = new LinkedHashSet<PeerConnection>();
         readyPeers.forEach(
-                (connection, news) -> {
-                    if (isFromThisStore(news)) companions.add(connection);
+                (connection, heard) -> {
+                    if (heard.containsKey(storeId)) companions.add(connection);
                 });
         return companions;
     }
 
     private boolean isFromThisStore(StoreNews news) {
-        return news != null && news.storeId.equals(storeId);
+        return news.storeId.equals(storeId);
     }
 
     private boolean isClosed() {
@@ -499,12 +509,13 @@ public final class ZLinkExecutionRight {
     private void forgetStore() {
         term++;
         lease = null;
+        // A Store that went back keeps its ID, so its old times must not count again.
+        for (var heard : readyPeers.values()) heard.remove(storeId);
         storeId = null;
         directNews = null;
         confirmedStoreTime = null;
         otherObjectHosts = true;
         lastAnsweredAttempt = attempts;
-        readyPeers.replaceAll((connection, news) -> null);
     }
 
     private void receiveDirect(StoreNews answer) {

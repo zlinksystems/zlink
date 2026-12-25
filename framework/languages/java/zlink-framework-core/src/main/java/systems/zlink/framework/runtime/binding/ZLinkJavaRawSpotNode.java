@@ -522,7 +522,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     @Override
     public ZLinkBackendSpot createSpot(String spotId) {
         Objects.requireNonNull(spotId, "spotId");
-        return createSpot(spotId, nextGeneration.getAndIncrement());
+        ZLinkJavaRawSpot existing = spots.get(spotId);
+        return existing != null ? existing : createSpot(spotId, nextGeneration.getAndIncrement());
     }
 
     @Override
@@ -532,9 +533,12 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             throw new IllegalArgumentException("Spot lifecycle generation must be non-zero");
         }
         ZLinkJavaRawSpot created = new ZLinkJavaRawSpot(this, spotId, lifecycleGeneration);
-        ZLinkJavaRawSpot existing = spots.putIfAbsent(spotId, created);
-        if (existing != null) {
-            return existing;
+        ZLinkJavaRawSpot existing;
+        while ((existing = spots.putIfAbsent(spotId, created)) != null) {
+            if (existing.lifecycleGeneration() >= lifecycleGeneration) return existing;
+            // The Store has already ended the older incarnation. Application code of its creation
+            // can still run here (Location runtime §5.1), but the ID is no longer its own.
+            existing.close();
         }
         rememberSpotAuthority(
                 routingId(),
