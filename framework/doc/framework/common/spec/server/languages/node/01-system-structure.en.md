@@ -33,7 +33,7 @@
 | `@zlink-systems/nestjs` | NestJS host adapter — the `ZLinkModule.forRoot(...)` registration surface | `framework`, NestJS common/core, `reflect-metadata`, `rxjs` |
 | `@zlink-systems/framework-codec-protobuf` | Protobuf codec **extension** for the stream connector (the server Framework uses the built-in codec) | `framework`, `stream-connector`, `protobufjs` |
 | `@zlink-systems/framework-codec-msgpack` | MessagePack codec **extension** | `framework`, `stream-connector`, `@msgpack/msgpack` |
-| `@zlink-systems/framework-locations-redis` | Redis location store **extension** | `framework`, `zlink`, `redis` |
+| `@zlink-systems/framework-locations-etcd` | etcd location store **extension** | `framework`, `zlink`, `@grpc/grpc-js` |
 | `@zlink-systems/http-client` | Fluent HTTP/JSON client | `framework`, `undici` |
 | `@zlink-systems/stream-connector` | **Client** connector — doesn't depend on the server framework | `stream-wire` |
 | `@zlink-systems/stream-wire` | The **wire layer** shared between connector and server | None |
@@ -47,7 +47,7 @@
  [Framework API §9](../../00-foundation/06-framework-api.en.md#12-codec).
 - **The [location store](../../00-foundation/02-glossary.en.md#location-store)
  implementation is also an extension.** Core only knows the store
- contract — the Redis implementation is provided by a separate package
+ contract — the etcd implementation is provided by a separate package
  (§10).
 - **The connector doesn't reference the server framework package.** The
  reverse direction is the same.
@@ -63,7 +63,7 @@
 |---|---|---|
 | `@zlink-systems/framework` · `@zlink-systems/nestjs` | npm | Server application |
 | `@zlink-systems/framework-codec-*` | npm | Server/browser client that needs a codec |
-| `@zlink-systems/framework-locations-redis` | npm | Multi-process deployment |
+| `@zlink-systems/framework-locations-etcd` | npm | Multi-process deployment |
 | `@zlink-systems/stream-connector` | npm | Browser-family client |
 | `@zlink-systems/stream-wire` | npm | Shared between connector and server |
 
@@ -277,7 +277,7 @@ owned by
 The Spot/Actor factory is registered on the owner MeshNode.
 [Spot direct](../../00-foundation/02-glossary.en.md#spot-direct) and Logical
 Multicast use the same ROUTER as Node/Channel messaging. Discovery uses
-the registered Redis location store.
+the registered location store.
 
 | Builder | What it turns on |
 |---|---|
@@ -383,8 +383,8 @@ The contract is owned by
 
 **Arbitrary source auto-discovery isn't supported.**
 
-The Redis store is provided by
-`@zlink-systems/framework-locations-redis` (§1).
+The etcd store is provided by
+`@zlink-systems/framework-locations-etcd` (§1).
 
 ## 11. Startup Validation
 

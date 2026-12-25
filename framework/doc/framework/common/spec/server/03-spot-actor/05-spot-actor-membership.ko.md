@@ -345,7 +345,7 @@ Session owner에 target route 적용과 seal 해제를 one-way로 알린다.
 | Actor generation이 현재 값과 다르다. | `InvalidOperation` |
 | Owner 또는 membership fence가 다르거나 Actor가 이동 중이다. [Location runtime §8.1](../05-location-relocation/01-location-runtime.ko.md#81-같은-이동과-target-요청을-구분하는-값)의 `SpotWide` aggregate 제약으로 대상 User Spot의 membership 변경이 거부된 경우도 포함한다. | `Unavailable` |
 | Runtime shutdown이 먼저 시작되어 relay-ready accepted 전에 중단한다. | `ShuttingDown` |
-| Target User Spot이 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)로 폐기되어 relay-ready accepted 전에 중단한다([Relocation flow §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)). | `Unavailable` |
+| Target User Spot이 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)로 폐기되어 relay-ready accepted 전에 중단한다([Relocation flow §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)). | `Unavailable` |
 
 `Accepted`는 위치와 membership 변경이 commit되었다는 뜻이다. Completion callback 실행까지
 끝났다는 뜻은 아니다. Framework는 lifecycle callback과 source membership cleanup을 처리한
@@ -837,8 +837,8 @@ unavailable 상태가 된다. 자동 target replacement와 process 재시작 뒤
 같은 process 안의 재시도 때문에 factory, `Restore`와 lifecycle callback은 두 번 이상 호출될
 수 있다. Callback은 같은 object generation과 입력을 다시 받아도 수렴해야 하며 exactly-once
 external side effect를 가정하면 안 된다. Process pause 뒤 재개한 이전 owner는 stale
-[AuthorityOwnerGeneration](../00-foundation/02-glossary.ko.md#authorityownergeneration), owner lease와 local
-admission deadline 때문에 message, timer, phase update와 cleanup을 수행하지 못한다.
+[AuthorityOwnerGeneration](../00-foundation/02-glossary.ko.md#authorityownergeneration), owner lease와
+[실행권 판정](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다) 때문에 새 message, timer, phase update와 cleanup을 수행하지 못한다.
 
 ## 9. Message Follow
 

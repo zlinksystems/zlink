@@ -312,7 +312,7 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 3 | `reject` | infrastructure | none | — | `send` | Rejects admission |
 | 4 | `update` | infrastructure | none | — | `send` | Updates the admitted descriptor revision |
 | 5 | `livenessProbe` | infrastructure | none | — | `send` | Confirms the current connection's round trip |
-| 6 | `livenessAck` | infrastructure | none | — | `send` | Responds to the same probe ID |
+| 6 | `livenessAck` | infrastructure | none | — | `send` | Responds to the same probe ID. Store time that the sending host received directly from the Store, and the Store ID ([Transport liveness §3](05-transport-liveness.en.md)) |
 | 16 | `nodeSend` | application | required | allowed | `send` | Node one-way |
 | 17 | `nodeRequest` | application | required | allowed | `request` | Node request |
 | 18 | `channelSend` | application | required | — | `send` | Channel one-way (RouteMesh connections only) |
@@ -512,6 +512,7 @@ use a generic reservation to create the final object/owner generation and
 a `Creating` row.
 
 - A creation record preserves the object kind, global key, stable type, target descriptor, capacity delta, and provider-issued fence. An Actor or User Spot create also preserves the content reference/hash of a complete request envelope up to 1 MiB. An Instance activation has neither, because its first message isn't stored.
+- <a id="creation-request-envelope"></a>**The request envelope of an Actor or User Spot create:** The packet name is always `ZLinkFrameworkCreationRequest`, and the content type is that of the codec that encoded the request. The target selects the codec by this content type and decodes the request with it. The source doesn't replace the content type with a fixed value: if it differs from the real codec, the target selects the wrong codec or finds none.
 - The application code that actually creates the object is called the [Factory](../00-foundation/02-glossary.en.md#factory). Once Factory, initialize, and initial membership finish, the reservation commit and the `Ready` CAS run under the same fence.
 - Manager `Find` and ID-only messaging use only `Ready`.
 - Entry Spot is published after startup initialization, before the host becomes `Serving`, and is never created by a caller.

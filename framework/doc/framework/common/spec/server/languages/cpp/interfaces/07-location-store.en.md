@@ -1,12 +1,12 @@
-# C++ Location · Relocation Store · Redis Per-Language Interface
+# C++ Location Store Per-Language Interface
 
 [C++ per-language interface table of contents](README.en.md) ·
 [Location Runtime](../../../05-location-relocation/01-location-runtime.en.md) ·
-[Redis Location Store](../../../05-location-relocation/02-location-store-redis.en.md)
+[Location Store SPI](../../../05-location-relocation/02-location-store.en.md)
 
 This document fixes the minimal public SPI an external provider
 implements, the location option and operational query an application
-uses, and the public declaration of the official Redis extension.
+uses, and the public declaration of the official etcd extension.
 Authority, owner lease, reservation, capacity, aggregate, and the
 relocation state machine are encoded by the Framework as opaque
 records. The provider doesn't know that domain type or processing
@@ -42,30 +42,31 @@ struct location_options_t {
  std::uint64_t relocation_payload_chunk_limit_bytes{262144};
  std::uint64_t relocation_in_flight_payload_budget_bytes{16777216};
  std::uint64_t relocation_node_in_flight_payload_budget_bytes{0};
- bool store_outage_retention{false};
+ std::optional<std::chrono::milliseconds> owner_isolation_timeout;
 };
 
 } // namespace zlink::framework
 ```
 
-`owner_lease_ttl` defaults to 30 seconds. `store_outage_retention` is a startup-only bool option, default `false`.
-Retention eligibility, the admission bound when `false`, and domain-wide identical settings follow
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage).
+`owner_lease_ttl` defaults to 30 seconds.
+`owner_isolation_timeout` is the time until a host that can't reach the
+Location Store and isn't connected to any other host closes new work. It is set only at startup. If
+omitted, it is the owner lease TTL plus 30 seconds.
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+defines the allowed range and the condition that hosts in the same namespace must meet together.
 
 The Store registration member is owned by
 [Configuration and host](02-configuration-host.en.md)'s
-`zlink_framework_options_t`. The application registers each of the two
-capabilities once with the existing `add_location_store(...)` and
-`add_relocation_store(...)`. A `use_*` member of the same meaning, or a
-Redis-specific registration helper, isn't provided.
+`zlink_framework_options_t`. The application registers the Store once
+with `add_location_store(...)`. A `use_*` member of the same meaning, or
+a registration helper for one provider, isn't provided.
 
 Once registration succeeds, the Framework takes over the Store
 instance's logical lifetime. After registration, the caller doesn't
 call or replace the Store directly. The `std::shared_ptr` the Framework
 holds is released only after ending the dependent runtime and
-in-progress operations first. If two Stores share a connection,
-whether the connection closes when the last Store is released, or an
-external owner keeps the connection, is managed by the provider.
+in-progress operations first. The provider manages when the connection
+the Store uses is closed.
 
 ## 2. Location Store
 
@@ -216,7 +217,7 @@ does it apply every mutation as one atomic commit. If even one
 condition is false, both mutation and version increase are 0, and it
 returns `store_write_conflict_t`. The condition kinds, the capacity counter operations
 (`store_sum_at_most_condition_t`, `store_add_t`), and `store_write_corrupt_t`
-follow [Location Store §4](../../../05-location-relocation/02-location-store-redis.en.md#4-conditional-atomic-batch) and [§4.1](../../../05-location-relocation/02-location-store-redis.en.md#41-capacity-counters). The conflict result doesn't carry domain
+follow [Location Store §4](../../../05-location-relocation/02-location-store.en.md#4-conditional-atomic-batch) and [§4.1](../../../05-location-relocation/02-location-store.en.md#41-capacity-counters). The conflict result doesn't carry domain
 state or the current value — the Framework does a direct read of the
 needed key.
 
@@ -232,95 +233,7 @@ returns `store_scan_expired_t`, and the Framework discards the partial
 result and reads from the first page again. A page can return fewer
 items than limit once it reaches 4 MiB encoded.
 
-## 3. Relocation Store
-
-```cpp
-namespace zlink::framework {
-
-struct blob_reference_t {
- std::string value;
-};
-
-struct blob_stored_t {
- std::chrono::system_clock::time_point expires_at{};
- std::chrono::system_clock::time_point store_now{};
-};
-
-struct blob_already_stored_t {
- std::chrono::system_clock::time_point expires_at{};
- std::chrono::system_clock::time_point store_now{};
-};
-
-struct blob_conflict_t {
- std::chrono::system_clock::time_point store_now{};
-};
-
-using blob_put_result_t =
- std::variant<blob_stored_t, blob_already_stored_t, blob_conflict_t>;
-
-struct blob_missing_t {
- std::chrono::system_clock::time_point store_now{};
-};
-
-struct blob_found_t {
- std::vector<std::byte> bytes;
- std::chrono::system_clock::time_point expires_at{};
- std::chrono::system_clock::time_point store_now{};
-};
-
-using blob_read_result_t = std::variant<blob_missing_t, blob_found_t>;
-
-struct blob_renewed_t {
- std::chrono::system_clock::time_point expires_at{};
- std::chrono::system_clock::time_point store_now{};
-};
-
-using blob_renew_result_t = std::variant<blob_missing_t, blob_renewed_t>;
-
-class relocation_store_t {
-public:
- virtual ~relocation_store_t() = default;
-
- virtual task_t<blob_put_result_t> put(
- blob_reference_t reference,
- std::span<const std::byte> payload,
- std::chrono::milliseconds retention) = 0;
-
- virtual task_t<blob_read_result_t> read(
- blob_reference_t reference) = 0;
-
- virtual task_t<blob_renew_result_t> renew(
- blob_reference_t reference,
- std::chrono::milliseconds retention) = 0;
-
- // an idempotent operation that succeeds even when the reference doesn't exist.
- virtual task_t<void> erase(blob_reference_t reference) = 0;
-};
-
-} // namespace zlink::framework
-```
-
-[Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.en.md#3-reference-and-storage-size)
-defines reference and retry behavior. C++ maps the two outcomes to
-`blob_already_stored_t` and `blob_conflict_t`. `retention` must be positive.
-
-One data chunk is at most 64 MiB of application bytes; the encoded blob limit the provider
-receives is owned by [Relocation Store Redis §3](../../../05-location-relocation/03-relocation-store-redis.en.md#3-reference-and-storage-size). The state/queue/timer handoff payload of
-Actor and Spot relocation doesn't pass through this Store — the
-Framework splits the payload in source memory into chunks and sends
-them directly over the source–target ordered mesh connection. The
-normal-execution responsibilities that remain in the Store are
-recording the first message and creation information of Instance Spot
-cold activation, and recording the reply payload and terminal result
-of pending requests that complete after relocation. Checksum and
-record encoding are owned by the Framework, and the provider doesn't
-interpret the payload.
-
-The input span the provider receives is valid only until the
-asynchronous operation ends. Ownership of the returned byte vector
-transfers to the caller.
-
-## 4. Call Failure And Reconciliation
+## 3. Call Failure And Reconciliation
 
 The C++ interface doesn't directly port a different language's
 cancellation token. If host shutdown or deadline is confirmed before
@@ -328,16 +241,16 @@ the Framework starts an operation, it doesn't call the provider. If a
 timeout, transport error, or process interruption occurs after a call
 has started, whether the commit was applied may be uncertain. The
 Framework reconciles the result with the Location Store's read
-and version, or the Relocation Store's Framework-issued reference.
+and version.
 
 A caller error, such as an input range violation, is validated before
-starting the operation. Conflict, Missing, Expired, and AlreadyStored
+starting the operation. Conflict, Missing, and Expired
 are normal result variants, and aren't expressed as an exception. A
 provider failure converts to the runtime's provider-failure
 classification, and doesn't expose internal information, such as a
-Redis key or script, to the application error.
+key of the store, to the application error.
 
-## 5. Operational Query
+## 4. Operational Query
 
 The application looks up an aggregate projection instead of directly
 reading a stored key or private record.
@@ -484,47 +397,7 @@ at most 4 MiB, and the continuation token is an opaque value issued by
 the query. A Store query failure fails the whole operation with
 `framework_error_kind_t::unavailable` and does not return a partial page.
 
-## 6. Redis Extension
-
-```cpp
-namespace zlink::framework::redis {
-
-struct redis_location_options_t {
- std::string connection_string;
- std::string key_prefix;
- std::chrono::milliseconds operation_timeout{5000};
-};
-
-struct redis_relocation_options_t {
- std::string connection_string;
- std::string key_prefix;
- std::chrono::milliseconds operation_timeout{5000};
-};
-
-class redis_location_store_t final : public location_store_t {
-public:
- explicit redis_location_store_t(redis_location_options_t options);
- ~redis_location_store_t() override;
-};
-
-class redis_relocation_store_t final : public relocation_store_t {
-public:
- explicit redis_relocation_store_t(redis_relocation_options_t options);
- ~redis_relocation_store_t() override;
-};
-
-} // namespace zlink::framework::redis
-```
-
-The provider surface the official Redis package makes public is two
-options and two Store implementation classes. Redis key layout, Lua
-script, private record encoding, retry, and connection lease are
-implementation details. The two Stores can share the same Redis
-deployment, or be physically separate. Even when using the same
-deployment, they use different `key_prefix`es, and don't require a
-cross-store transaction.
-
-## 7. etcd Extension
+## 5. etcd Extension
 
 ```cpp
 namespace zlink::framework::etcd {
@@ -562,59 +435,23 @@ public:
 ```
 
 The provider surface the official etcd package makes public is the options and one Location Store
-implementation class. It doesn't provide a Relocation Store. The meaning and conditions of each
+implementation class. The meaning and conditions of each
 option are defined by the [common options](../../../05-location-relocation/07-location-store-etcd.en.md#11-public-options), and `key_namespace` is the common
 option `namespace`. The constructor throws `std::invalid_argument` before connecting to etcd if
 those conditions are violated. Public headers don't expose gRPC or etcd client types. The
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md) owns the rest of the behavior.
 
-## 8. PostgreSQL Extension
-
-```cpp
-namespace zlink::framework::postgresql {
-
-struct postgresql_location_options_t {
-    std::string connection_string;                       // libpq connection string (keyword/value or URI)
-    std::string schema{"zlink"};
-    std::string key_namespace;
-    std::chrono::milliseconds operation_timeout{5000};
-};
-
-class postgresql_location_store_t final : public location_store_t {
-public:
-    explicit postgresql_location_store_t(postgresql_location_options_t options);
-    ~postgresql_location_store_t() override;
-};
-
-class postgresql_relocation_store_t final : public relocation_store_t {
-public:
-    explicit postgresql_relocation_store_t(postgresql_location_options_t options);
-    ~postgresql_relocation_store_t() override;
-};
-
-} // namespace zlink::framework::postgresql
-```
-
-The provider surface of the official PostgreSQL package (header `<zlink/locations/postgresql.hpp>`, CMake target
-`zlink::framework_locations_postgresql`) is the options and one Location Store and one Relocation Store
-implementation class. Both Stores take the same options and are registered separately with `add_location_store`
-and `add_relocation_store` (§1). The meaning and conditions of each option are owned by the
-[common options](../../../05-location-relocation/08-location-store-postgresql.en.md#12-public-options); `key_namespace` is the common `namespace` option. `connection_string` is a
-connection string that libpq parses. The constructor throws `std::invalid_argument` before it connects to the
-database when an option violates those conditions. The public header exposes no database client type. The
-[official PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.en.md) owns the remaining behavior.
-
-## 9. Types Not Made Public
+## 6. Types Not Made Public
 
 The following types and operations are Framework-private records or
-Redis implementation details.
+implementation details of a provider.
 
 - Authority/owner-lease/reservation/capacity/fence/aggregate DTO
 - A domain operation such as `reserve`, `commit`, `abort`,
  `prepare_aggregate`
 - Relocation phase/manifest/participant DTO and a provider-generated
  relocation reference
-- Raw Redis command adapter, script, and key codec
+- Raw command adapter and key codec of the store
 - Spot/Actor-dedicated Store and per-capability Store interface
 
 ## Session Relocation Seal Timeout

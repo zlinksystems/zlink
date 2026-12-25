@@ -53,7 +53,7 @@ that **the target is settled to exactly one**.
 A Spot is called by id, not by host. That requires **somewhere to record which node it is on
 right now**. That is the Location Store, and it is required once you register even one Spot.
 
-Choose Redis or Redis with etcd in [Location Store plugin setup](25-location.en.md#store-setup), and register the required Stores. This chapter's tutorial uses Redis. A node with an Instance Spot factory or any factory using `RecreateOnRelocation` or `PreserveStateWith` must register a Relocation Store. A node with no Instance Spot factory where every factory uses `DisableRelocation` may omit the Relocation Store.
+Start the server and register the Store as described in [The Location server and Store registration](25-location.en.md#store-setup). Nodes that run Spots and nodes that only call them use the same single Store.
 
 A node that only calls needs the Location Store alone —
 [the calling side](#4-the-calling-side--the-node-that-calls-a-spot).
