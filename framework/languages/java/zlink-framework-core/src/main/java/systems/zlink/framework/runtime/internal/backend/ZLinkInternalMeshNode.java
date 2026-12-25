@@ -4,6 +4,8 @@ import com.google.protobuf.ByteString;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
@@ -59,6 +61,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     /** Installs the host-owned dispatch-error sink used by transport completion observers. */
     default void setDispatchErrorReporter(ZLinkDispatchErrorReporter reporter) {
         // Alternate backends may report transport failures through their own diagnostics path.
+    }
+
+    default boolean isServing() {
+        return true;
+    }
+
+    default Optional<String> localEntrySpotId() {
+        return Optional.empty();
     }
 
     default int[] actorCreateFailure(String actorId, RoutingId sourceRid, Throwable failure) {
@@ -1016,29 +1026,65 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 RoutingId sourceNodeRid, ZLinkServiceM6BWireCodec.BoundSessionReplaced replacement);
     }
 
+    default CompletionStage<UserSpotCreateResponse> requestUserSpotCreate(
+            RoutingId targetNodeRid,
+            UserSpotCreateIntent intent,
+            Duration timeout,
+            long operationHigh,
+            long operationLow,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
+        return requestUserSpotCreate(targetNodeRid, intent, timeout, application);
+    }
+
     record UserSpotCreateIntent(
             String spotId,
             String stableType,
-            ZLinkServiceM6BWireCodec.ReservationFence reservation,
+            RoutingId targetNodeRid,
+            long targetNodeGeneration,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             long deadlineUnixMs) {
         public UserSpotCreateIntent {
             Objects.requireNonNull(spotId, "spotId");
             Objects.requireNonNull(stableType, "stableType");
-            Objects.requireNonNull(reservation, "reservation");
+            Objects.requireNonNull(targetNodeRid, "targetNodeRid");
+            Objects.requireNonNull(payload, "payload");
+            if (targetNodeGeneration == 0) {
+                throw new IllegalArgumentException("targetNodeGeneration must be nonzero");
+            }
+            if (payload.payloadForCodec().remaining()
+                    > systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits
+                            .MAXIMUM_VALUE_BYTES) {
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                        "User Spot creation request payload exceeds 1 MiB");
+            }
         }
     }
 
     record ActorCreateIntent(
             String actorId,
             String stableType,
-            ZLinkServiceM6BWireCodec.ReservationFence reservation,
+            RoutingId targetNodeRid,
+            long targetNodeGeneration,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             long operationHigh,
             long operationLow,
             long deadlineUnixMs) {
         public ActorCreateIntent {
             Objects.requireNonNull(actorId, "actorId");
             Objects.requireNonNull(stableType, "stableType");
-            Objects.requireNonNull(reservation, "reservation");
+            Objects.requireNonNull(targetNodeRid, "targetNodeRid");
+            Objects.requireNonNull(payload, "payload");
+            if (targetNodeGeneration == 0) {
+                throw new IllegalArgumentException("targetNodeGeneration must be nonzero");
+            }
+            if (payload.payloadForCodec().remaining()
+                    > systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits
+                            .MAXIMUM_VALUE_BYTES) {
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                        "Actor creation request payload exceeds 1 MiB");
+            }
             if (operationHigh == 0 && operationLow == 0) {
                 throw new IllegalArgumentException("operationId must not be zero");
             }
@@ -1077,12 +1123,24 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             ZLinkServiceM6BWireCodec.UserSpotCreateResult result,
             String spotId,
             long objectGeneration,
-            List<Message> applicationReply) {
+            List<Message> applicationReply,
+            String applicationReplyContentType) {
+        public UserSpotCreateResponse(
+                ZLinkServiceM6BWireCodec.UserSpotCreateResult result,
+                String spotId,
+                long objectGeneration,
+                List<Message> applicationReply) {
+            this(result, spotId, objectGeneration, applicationReply, null);
+        }
+
         public UserSpotCreateResponse {
             Objects.requireNonNull(result, "result");
             Objects.requireNonNull(spotId, "spotId");
             applicationReply =
                     List.copyOf(Objects.requireNonNull(applicationReply, "applicationReply"));
+            if (applicationReplyContentType != null && applicationReplyContentType.isBlank()) {
+                throw new IllegalArgumentException("applicationReplyContentType must not be blank");
+            }
         }
     }
 

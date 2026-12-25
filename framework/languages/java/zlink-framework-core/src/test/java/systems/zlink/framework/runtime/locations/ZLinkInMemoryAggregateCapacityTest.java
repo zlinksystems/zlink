@@ -781,7 +781,8 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         key,
                                                         "player",
-                                                        new byte[32],
+                                                        systems.zlink.framework.testing
+                                                                .ZLinkTestCreationOperations.next(),
                                                         SOURCE_DESCRIPTOR,
                                                         7,
                                                         owner,

@@ -39,7 +39,6 @@ import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -128,14 +127,23 @@ final class ZLinkUnansweredReadyTest {
         }
     }
 
+    /**
+     * Per §7, while the target's owner lease is alive, an unanswered Ready read failure is retried
+     * instead of abandoning confirmation. The source ends at its deadline while the Store is down;
+     * once the Store returns, the target confirms its Ready and keeps the object across renewal.
+     */
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void theUserSpotIsCreatedAgainAfterAnOutageHidItsReadyRecord(boolean renewed) {
+    void theUserSpotOpensOnceTheStoreAnswersAgain(boolean renewed) {
         var store = new ZLinkReplaceableStore();
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
-            var first = host.spotManager().getOrCreate("room", "room").submit();
-            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(first));
+            var first =
+                    host.spotManager()
+                            .getOrCreate("room", "room")
+                            .timeout(Duration.ofSeconds(2))
+                            .submit();
+            assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, failureOf(first));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("room")));
 
@@ -144,50 +152,62 @@ final class ZLinkUnansweredReadyTest {
             assertEquals(new Echo("next"), await(askRoom(host, "next")));
             renew(host);
             assertEquals(new Echo("later"), await(askRoom(host, "later")));
-            assertEquals(2, CREATED.get());
+            assertEquals(1, CREATED.get());
         }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void theActorIsCreatedAgainAfterAnOutageHidItsReadyRecord(boolean renewed) {
+    void theActorOpensOnceTheStoreAnswersAgain(boolean renewed) {
         var store = new ZLinkReplaceableStore();
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
-            var first = host.actorManager().getOrCreate("player", "player").submit();
-            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(first));
+            var first =
+                    host.actorManager()
+                            .getOrCreate("player", "player")
+                            .timeout(Duration.ofSeconds(2))
+                            .submit();
+            assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, failureOf(first));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.actor("player")));
 
             if (renewed) renew(host);
             await(host.actorManager().getOrCreate("player", "player").submit());
-            assertEquals(new Echo("next"), await(askPlayer(host, "next")));
+            assertEquals(new Echo("next"), awaitConfirmed(host, "next"));
             renew(host);
             assertEquals(new Echo("later"), await(askPlayer(host, "later")));
-            assertEquals(2, CREATED.get());
+            assertEquals(1, CREATED.get());
         }
     }
 
     @Test
-    void theHostFindsNothingWhereItsReadyWasNotConfirmed() {
+    void theHostFindsWhatItsStoreHoldsOnceItAnswersAgain() {
         var store = new ZLinkReplaceableStore();
         try (var host = start(store)) {
             beforeReady = () -> stopBehindTheNextWrite(store);
-            var room = host.spotManager().getOrCreate("room", "room").submit();
-            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(room));
+            var room =
+                    host.spotManager()
+                            .getOrCreate("room", "room")
+                            .timeout(Duration.ofSeconds(2))
+                            .submit();
+            assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, failureOf(room));
             // While the Store is silent the host cannot tell, so it names no object either.
             var found = host.spotManager().find("room");
             assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(found));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.spot("room")));
-            assertEquals(Optional.empty(), await(host.spotManager().find("room")));
+            assertTrue(await(host.spotManager().find("room")).isPresent());
 
             beforeReady = () -> stopBehindTheNextWrite(store);
-            var player = host.actorManager().getOrCreate("player", "player").submit();
-            assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failureOf(player));
+            var player =
+                    host.actorManager()
+                            .getOrCreate("player", "player")
+                            .timeout(Duration.ofSeconds(2))
+                            .submit();
+            assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, failureOf(player));
             store.unavailable = false;
             assertTrue(isReady(store, ZLinkAuthorityKeyCodec.actor("player")));
-            assertEquals(Optional.empty(), await(host.actorManager().find("player")));
+            assertTrue(await(host.actorManager().find("player")).isPresent());
         }
     }
 
@@ -223,6 +243,31 @@ final class ZLinkUnansweredReadyTest {
                 .requestToActor("player", new Echo(value))
                 .timeout(Duration.ofSeconds(20))
                 .submit(Echo.class);
+    }
+
+    private static Echo awaitConfirmed(ZLinkFrameworkRuntime host, String value) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (true) {
+            try {
+                return await(askPlayer(host, value));
+            } catch (CompletionException failure) {
+                Throwable cause = failure.getCause();
+                while ((cause instanceof CompletionException || cause instanceof ExecutionException)
+                        && cause.getCause() != null) cause = cause.getCause();
+                if (cause instanceof ZLinkFrameworkException framework
+                        && framework.kind() == ZLinkFrameworkErrorKind.NOT_FOUND
+                        && System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw failure;
+                    }
+                    continue;
+                }
+                throw failure;
+            }
+        }
     }
 
     private static boolean isReady(ZLinkReplaceableStore store, String key) {

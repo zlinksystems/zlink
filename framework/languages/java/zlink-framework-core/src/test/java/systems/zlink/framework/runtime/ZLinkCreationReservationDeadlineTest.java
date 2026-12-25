@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
@@ -38,12 +39,67 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkCreationReservationDeadlineTest {
     @ParameterizedTest
     @CsvSource({"actor,true", "spot,true", "actor,false", "spot,false"})
     void getOrCreateClassifiesReservationCancellation(String kind, boolean expire) {
-        var store = new ReservationStore(kind, expire);
+        var store = new ReservationStore(kind, expire, false);
+        var options = options(store);
+
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            Duration timeout = expire ? Duration.ofSeconds(1) : Duration.ofSeconds(30);
+            CompletionStage<?> call = submitGetOrCreate(runtime, kind, timeout);
+
+            if (expire) {
+                var failure =
+                        assertThrows(
+                                CompletionException.class,
+                                () ->
+                                        call.toCompletableFuture()
+                                                .copy()
+                                                .orTimeout(5, TimeUnit.SECONDS)
+                                                .join());
+                assertTrue(store.writeAttempts.get() >= 1, "the reservation must reach the Store");
+                assertEquals(
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            } else {
+                call.toCompletableFuture().copy().orTimeout(5, TimeUnit.SECONDS).join();
+                assertTrue(
+                        store.writeAttempts.get() >= 2,
+                        "an unanswered reservation cancellation before the deadline must be retried");
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"actor", "spot"})
+    void repeatedReservationCancellationRetriesUntilDeadline(String kind) {
+        var store = new ReservationStore(kind, false, true);
+        var options = options(store);
+
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            CompletionStage<?> call = submitGetOrCreate(runtime, kind, Duration.ofMillis(300));
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    call.toCompletableFuture()
+                                            .copy()
+                                            .orTimeout(5, TimeUnit.SECONDS)
+                                            .join());
+            assertTrue(
+                    store.writeAttempts.get() >= 2,
+                    "repeated unanswered cancellations before the deadline must retry");
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
+    private static DefaultZLinkFrameworkOptions options(ReservationStore store) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.addRouteMesh("deadline")
@@ -57,51 +113,36 @@ final class ZLinkCreationReservationDeadlineTest {
                         PlayerFactory.class,
                         factory -> factory.disableRelocation())
                 .addSpotFactory("room", Room.class, factory -> factory.disableRelocation());
+        return options;
+    }
 
-        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-            Duration timeout = expire ? Duration.ofSeconds(1) : Duration.ofSeconds(30);
-            CompletionStage<?> call =
-                    kind.equals("actor")
-                            ? runtime.actorManager()
-                                    .getOrCreate("deadline-object", "player")
-                                    .timeout(timeout)
-                                    .submit()
-                            : runtime.spotManager()
-                                    .getOrCreate("deadline-object", "room")
-                                    .timeout(timeout)
-                                    .submit();
-
-            var failure =
-                    assertThrows(
-                            CompletionException.class,
-                            () ->
-                                    call.toCompletableFuture()
-                                            .copy()
-                                            .orTimeout(5, TimeUnit.SECONDS)
-                                            .join());
-            assertTrue(store.reservationAttempted.get(), "the reservation must reach the Store");
-            if (expire) {
-                assertEquals(
-                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            } else {
-                var unavailable =
-                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
-                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, unavailable.kind());
-                assertInstanceOf(CancellationException.class, unavailable.getCause());
-            }
-        }
+    private static CompletionStage<?> submitGetOrCreate(
+            systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime runtime,
+            String kind,
+            Duration timeout) {
+        return kind.equals("actor")
+                ? runtime.actorManager()
+                        .getOrCreate("deadline-object", "player")
+                        .timeout(timeout)
+                        .submit()
+                : runtime.spotManager()
+                        .getOrCreate("deadline-object", "room")
+                        .timeout(timeout)
+                        .submit();
     }
 
     private static final class ReservationStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
-        private final AtomicBoolean reservationAttempted = new AtomicBoolean();
+        private final AtomicInteger writeAttempts = new AtomicInteger();
+        private final AtomicBoolean cancelledOnce = new AtomicBoolean();
         private final String authorityKey;
         private final boolean expire;
+        private final boolean failEveryWrite;
 
-        ReservationStore(String kind, boolean expire) {
+        ReservationStore(String kind, boolean expire, boolean failEveryWrite) {
             this.authorityKey = "authority\0" + kind + "\0deadline-object";
             this.expire = expire;
+            this.failEveryWrite = failEveryWrite;
         }
 
         @Override
@@ -120,7 +161,10 @@ final class ZLinkCreationReservationDeadlineTest {
                                             && put.key().value().equals(authorityKey))) {
                 return inner.write(request, cancellation);
             }
-            reservationAttempted.set(true);
+            writeAttempts.incrementAndGet();
+            if (!expire && !failEveryWrite && !cancelledOnce.compareAndSet(false, true)) {
+                return inner.write(request, cancellation);
+            }
             return failWhenCancelled(cancellation);
         }
 

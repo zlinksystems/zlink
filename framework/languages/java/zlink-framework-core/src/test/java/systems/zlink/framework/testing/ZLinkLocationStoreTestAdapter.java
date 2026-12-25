@@ -163,12 +163,6 @@ public abstract class ZLinkLocationStoreTestAdapter implements ZLinkLocationRepo
     }
 
     @Override
-    public CompletionStage<Optional<byte[]>> readCreationRequest(
-            String reservationId, ZLinkStoreCancellation cancellation) {
-        return unsupported();
-    }
-
-    @Override
     public CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
             ZLinkCreationOperationIdentity operation, ZLinkStoreCancellation cancellation) {
         return unsupported();

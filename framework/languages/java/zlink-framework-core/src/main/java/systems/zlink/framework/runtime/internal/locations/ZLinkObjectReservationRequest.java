@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.internal.locations;
 
-import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 
 import java.util.Objects;
@@ -9,7 +8,7 @@ public record ZLinkObjectReservationRequest(
         ZLinkPlacementObjectKind objectKind,
         String authorityKey,
         String stableType,
-        byte[] creationRequest,
+        ZLinkCreationOperationIdentity creationOperation,
         ZLinkMeshNodeDescriptorKey targetDescriptor,
         long targetDescriptorLifecycleGeneration,
         ZLinkLocationOwnerToken targetOwner,
@@ -25,11 +24,14 @@ public record ZLinkObjectReservationRequest(
         if (stableType.isBlank()) {
             throw new IllegalArgumentException("stableType must not be blank");
         }
-        creationRequest = Objects.requireNonNull(creationRequest, "creationRequest").clone();
-        if (creationRequest.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES
-                || (objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                        && creationRequest.length != 0)) {
-            throw new IllegalArgumentException("invalid creation request size");
+        if (objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
+            if (creationOperation != null) {
+                throw new IllegalArgumentException(
+                        "Instance Spot reservation must not carry a creation operation");
+            }
+        } else if (creationOperation == null) {
+            throw new IllegalArgumentException(
+                    "Actor and User Spot reservations require a creation operation");
         }
         Objects.requireNonNull(targetDescriptor, "targetDescriptor");
         if (targetDescriptorLifecycleGeneration == 0) {
@@ -45,19 +47,7 @@ public record ZLinkObjectReservationRequest(
     }
 
     public ZLinkPendingObjectCreation describeCreation(String reservationId) {
-        if (objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
-            return ZLinkPendingObjectCreation.instance(reservationId);
-        }
-        return new ZLinkPendingObjectCreation(
-                reservationId,
-                ZLinkCreationRequest.RECORD_REFERENCE,
-                ZLinkCreationRequest.sha256(creationRequest),
-                creationRequest.length);
-    }
-
-    @Override
-    public byte[] creationRequest() {
-        return creationRequest.clone();
+        return new ZLinkPendingObjectCreation(reservationId);
     }
 
     @Override

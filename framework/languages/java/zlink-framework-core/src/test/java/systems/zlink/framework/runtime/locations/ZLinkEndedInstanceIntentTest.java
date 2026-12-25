@@ -191,11 +191,9 @@ final class ZLinkEndedInstanceIntentTest {
                                                         kind,
                                                         key,
                                                         "room",
-                                                        kind
-                                                                        == ZLinkPlacementObjectKind
-                                                                                .INSTANCE_SPOT
-                                                                ? new byte[0]
-                                                                : new byte[1],
+                                                        systems.zlink.framework.testing
+                                                                .ZLinkTestCreationOperations
+                                                                .forKind(kind),
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 MESH_NAME, rid),
                                                         1,

@@ -10,6 +10,7 @@ import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -276,12 +277,18 @@ public final class ZLinkServiceM6BWireCodec {
                                         .setSourceNodeGeneration(message.sourceNodeGeneration())
                                         .setSpotId(message.spotId())
                                         .setStableType(message.stableType())
-                                        .setReservation(protobufReservation(message.reservation()))
-                                        .setDeadlineUnixMs(message.deadlineUnixMs()))
-                        .build());
+                                        .setDeadlineUnixMs(message.deadlineUnixMs())
+                                        .setTargetNodeRid(
+                                                ByteString.copyFrom(
+                                                        message.targetNodeRid().toBytes()))
+                                        .setTargetNodeGeneration(message.targetNodeGeneration())
+                                        .setPayloadDescriptor(message.payload().descriptor()))
+                        .build(),
+                message.payload().payloadForCodec());
     }
 
-    public UserSpotCreate projectUserSpotCreate(ServiceWireV1.UserSpotCreate value) {
+    public UserSpotCreate projectUserSpotCreate(
+            ServiceWireV1.UserSpotCreate value, ByteBuffer payload) {
         return new UserSpotCreate(
                 value.getCorrelation(),
                 value.getOperation().getHigh(),
@@ -290,7 +297,9 @@ public final class ZLinkServiceM6BWireCodec {
                 value.getSourceNodeGeneration(),
                 value.getSpotId(),
                 value.getStableType(),
-                projectReservation(value.getReservation()),
+                RoutingId.from(value.getTargetNodeRid().toByteArray()),
+                value.getTargetNodeGeneration(),
+                ZLinkRouteMeshApplicationWire.application(value.getPayloadDescriptor(), payload),
                 value.getDeadlineUnixMs());
     }
 
@@ -310,12 +319,17 @@ public final class ZLinkServiceM6BWireCodec {
                                         .setSourceNodeGeneration(message.sourceNodeGeneration())
                                         .setActorId(message.actorId())
                                         .setStableType(message.stableType())
-                                        .setReservation(protobufReservation(message.reservation()))
-                                        .setDeadlineUnixMs(message.deadlineUnixMs()))
-                        .build());
+                                        .setDeadlineUnixMs(message.deadlineUnixMs())
+                                        .setTargetNodeRid(
+                                                ByteString.copyFrom(
+                                                        message.targetNodeRid().toBytes()))
+                                        .setTargetNodeGeneration(message.targetNodeGeneration())
+                                        .setPayloadDescriptor(message.payload().descriptor()))
+                        .build(),
+                message.payload().payloadForCodec());
     }
 
-    public ActorCreate projectActorCreate(ServiceWireV1.ActorCreate value) {
+    public ActorCreate projectActorCreate(ServiceWireV1.ActorCreate value, ByteBuffer payload) {
         return new ActorCreate(
                 value.getCorrelation(),
                 value.getOperation().getHigh(),
@@ -324,7 +338,9 @@ public final class ZLinkServiceM6BWireCodec {
                 value.getSourceNodeGeneration(),
                 value.getActorId(),
                 value.getStableType(),
-                projectReservation(value.getReservation()),
+                RoutingId.from(value.getTargetNodeRid().toByteArray()),
+                value.getTargetNodeGeneration(),
+                ZLinkRouteMeshApplicationWire.application(value.getPayloadDescriptor(), payload),
                 value.getDeadlineUnixMs());
     }
 
@@ -382,34 +398,6 @@ public final class ZLinkServiceM6BWireCodec {
 
     private static ServiceWireV1.OperationId protobufOperation(long high, long low) {
         return ServiceWireV1.OperationId.newBuilder().setHigh(high).setLow(low).build();
-    }
-
-    private static ServiceWireV1.ObjectReservationFence protobufReservation(
-            ReservationFence value) {
-        return ServiceWireV1.ObjectReservationFence.newBuilder()
-                .setReservationId(value.reservationId())
-                .setExpectedStoreVersion(value.storeVersion())
-                .setObjectGeneration(value.objectGeneration())
-                .setAuthorityOwnerGeneration(value.authorityOwnerGeneration())
-                .setTargetNodeRid(ByteString.copyFrom(value.targetNodeRid().toBytes()))
-                .setTargetNodeGeneration(value.targetNodeGeneration())
-                .setTargetOwnerId(value.targetOwnerId())
-                .setTargetOwnerLeaseGeneration(value.targetOwnerLeaseGeneration())
-                .setPendingCapacityDelta((int) value.pendingCapacityDelta())
-                .build();
-    }
-
-    private static ReservationFence projectReservation(ServiceWireV1.ObjectReservationFence value) {
-        return new ReservationFence(
-                value.getReservationId(),
-                value.getExpectedStoreVersion(),
-                value.getObjectGeneration(),
-                value.getAuthorityOwnerGeneration(),
-                RoutingId.from(value.getTargetNodeRid().toByteArray()),
-                value.getTargetNodeGeneration(),
-                value.getTargetOwnerId(),
-                value.getTargetOwnerLeaseGeneration(),
-                Integer.toUnsignedLong(value.getPendingCapacityDelta()));
     }
 
     public byte[] encodeUserSpotCreateReply(
@@ -630,16 +618,28 @@ public final class ZLinkServiceM6BWireCodec {
                                             .setActorObjectGeneration(actor.objectGeneration()))
                             .build();
             case REJECTED ->
-                    value.setCase3(ServiceWireV1.ActorCreateTerminal.Case3.getDefaultInstance())
+                    value.setCase3(
+                                    ServiceWireV1.ActorCreateTerminal.Case3.newBuilder()
+                                            .setActorId(actor.actorId())
+                                            .setActorObjectGeneration(actor.objectGeneration()))
                             .build();
         };
     }
 
     private static ActorCreateTerminal projectCreation(
             ServiceWireV1.ActorCreateTerminal terminal, String meshName, RoutingId nodeRid) {
-        if (terminal.hasCase3()) return new ActorCreateTerminal(ActorCreateResult.REJECTED, null);
         if (meshName == null || nodeRid == null) {
             throw protocol("Actor create terminal target route is required");
+        }
+        if (terminal.hasCase3()) {
+            var rejected = terminal.getCase3();
+            return new ActorCreateTerminal(
+                    ActorCreateResult.REJECTED,
+                    new ActorRef(
+                            rejected.getActorId(),
+                            rejected.getActorObjectGeneration(),
+                            meshName,
+                            nodeRid));
         }
         if (terminal.hasCase1()) {
             var existing = terminal.getCase1();
@@ -1412,44 +1412,6 @@ public final class ZLinkServiceM6BWireCodec {
         }
     }
 
-    public record ReservationFence(
-            String reservationId,
-            String storeVersion,
-            long objectGeneration,
-            long authorityOwnerGeneration,
-            RoutingId targetNodeRid,
-            long targetNodeGeneration,
-            String targetOwnerId,
-            long targetOwnerLeaseGeneration,
-            long pendingCapacityDelta) {
-        public ReservationFence {
-            if (reservationId == null
-                    || reservationId.isBlank()
-                    || storeVersion == null
-                    || storeVersion.isBlank()
-                    || targetOwnerId == null
-                    || targetOwnerId.isBlank()) {
-                throw protocol("reservation text fields are required");
-            }
-            Objects.requireNonNull(targetNodeRid, "targetNodeRid");
-            // targetNodeGeneration is a node lifecycle-generation opaque
-            // equality token (.NET ulong, spec 01-glossary "Lifecycle
-            // generation"): full range, only zero is unassigned. A signed
-            // `<= 0` sentinel wrongly rejects a legitimate negative-as-long
-            // value. objectGeneration/authorityOwnerGeneration/
-            // targetOwnerLeaseGeneration are spec-bounded to
-            // `1..long.MaxValue`, so `<= 0` is correct for them.
-            if (objectGeneration <= 0
-                    || authorityOwnerGeneration <= 0
-                    || targetNodeGeneration == 0
-                    || targetOwnerLeaseGeneration <= 0
-                    || pendingCapacityDelta <= 0
-                    || pendingCapacityDelta > MAX_U32_VALUE) {
-                throw protocol("reservation generations must be nonzero");
-            }
-        }
-    }
-
     public record UserSpotCreate(
             long correlation,
             long operationHigh,
@@ -1458,14 +1420,24 @@ public final class ZLinkServiceM6BWireCodec {
             long sourceNodeGeneration,
             String spotId,
             String stableType,
-            ReservationFence reservation,
+            RoutingId targetNodeRid,
+            long targetNodeGeneration,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             long deadlineUnixMs) {
         public UserSpotCreate {
             Objects.requireNonNull(sourceNodeRid, "sourceNodeRid");
             Objects.requireNonNull(spotId, "spotId");
-            Objects.requireNonNull(reservation, "reservation");
+            Objects.requireNonNull(targetNodeRid, "targetNodeRid");
+            Objects.requireNonNull(payload, "payload");
             if (stableType == null || stableType.isBlank()) {
                 throw protocol("stableType is required");
+            }
+            if (targetNodeGeneration == 0) {
+                throw protocol("targetNodeGeneration must be nonzero");
+            }
+            if (payload.payloadForCodec().remaining()
+                    > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
+                throw protocol("User Spot creation request payload exceeds 1 MiB");
             }
         }
     }
@@ -1478,7 +1450,9 @@ public final class ZLinkServiceM6BWireCodec {
             long sourceNodeGeneration,
             String actorId,
             String stableType,
-            ReservationFence reservation,
+            RoutingId targetNodeRid,
+            long targetNodeGeneration,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             long deadlineUnixMs) {
         public ActorCreate {
             Objects.requireNonNull(sourceNodeRid, "sourceNodeRid");
@@ -1488,7 +1462,15 @@ public final class ZLinkServiceM6BWireCodec {
                     || stableType.isBlank()) {
                 throw protocol("Actor create identity is required");
             }
-            Objects.requireNonNull(reservation, "reservation");
+            Objects.requireNonNull(targetNodeRid, "targetNodeRid");
+            Objects.requireNonNull(payload, "payload");
+            if (targetNodeGeneration == 0) {
+                throw protocol("targetNodeGeneration must be nonzero");
+            }
+            if (payload.payloadForCodec().remaining()
+                    > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
+                throw protocol("Actor creation request payload exceeds 1 MiB");
+            }
         }
     }
 
@@ -1501,8 +1483,8 @@ public final class ZLinkServiceM6BWireCodec {
     public record ActorCreateTerminal(ActorCreateResult result, ActorRef actor) {
         public ActorCreateTerminal {
             Objects.requireNonNull(result, "result");
-            if ((result == ActorCreateResult.REJECTED) != (actor == null)) {
-                throw protocol("Rejected has no ActorRef and other results require it");
+            if (actor == null) {
+                throw protocol("ActorCreateTerminal requires an ActorRef");
             }
         }
     }

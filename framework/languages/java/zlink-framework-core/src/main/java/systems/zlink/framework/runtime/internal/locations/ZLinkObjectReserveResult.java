@@ -6,4 +6,5 @@ public sealed interface ZLinkObjectReserveResult
                 ZLinkObjectAlreadyExists,
                 ZLinkObjectTypeMismatch,
                 ZLinkPlacementCapacityExhausted,
-                ZLinkObjectGenerationExhausted {}
+                ZLinkObjectGenerationExhausted,
+                ZLinkObjectOperationCompleted {}

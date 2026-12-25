@@ -38,7 +38,6 @@ final class ZLinkInMemoryAuthorityStore {
     private final Predicate<ZLinkLocationOwnerToken> ownerLeaseIsLive;
     private final ZLinkOwnerLeaseWaitTracker ownerLeaseWait;
     private final DescriptorLookup descriptorLookup;
-    private final Map<String, byte[]> creationRequests = new HashMap<>();
     final Map<String, Row> rows = new HashMap<>();
     private final Map<String, ReservationState> reservations = new HashMap<>();
     private final Map<ZLinkCreationOperationIdentity, ZLinkCreationOperationTerminal>
@@ -111,11 +110,6 @@ final class ZLinkInMemoryAuthorityStore {
                         if (row.allocation.state() == ZLinkPlacementAllocationState.ACTIVE)
                             adjustActive(row.allocation, row.allocation.capacityBundle(), -1);
                         else adjustPending(row.allocation, row.allocation.capacityBundle(), -1);
-                        var reservation = reservations.get(entry.getKey());
-                        if (reservation != null
-                                && pendingReservationMatches(row, reservation.reservation)) {
-                            removeCreationRequest(row.allocation, reservation);
-                        }
                         iterator.remove();
                         removed++;
                     }
@@ -522,7 +516,6 @@ final class ZLinkInMemoryAuthorityStore {
         var reservation = reservations.remove(key);
         if (reservation != null && !active) {
             reservation.state = State.ABORTED;
-            removeCreationRequest(current.allocation, reservation);
         }
         rows.remove(key);
         for (String memberKey : members) {
@@ -583,9 +576,27 @@ final class ZLinkInMemoryAuthorityStore {
 
     public CompletionStage<ZLinkObjectReserveResult> reserve(
             ZLinkObjectReservationRequest request, ZLinkStoreCancellation cancellation) {
+        return reserve(request, cancellation, UUID.randomUUID().toString());
+    }
+
+    public CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            String reservationVersion) {
+        if (reservationVersion == null || reservationVersion.isBlank()) {
+            throw new IllegalArgumentException("reservationId must not be blank");
+        }
         return inStateLane(
                 () -> {
                     Instant now = clock.instant();
+                    if (request.creationOperation() != null) {
+                        ZLinkCreationOperationTerminal terminal =
+                                activeTerminal(request.creationOperation());
+                        if (terminal != null) {
+                            return completed(
+                                    new ZLinkObjectOperationCompleted(terminal.terminalEnvelope()));
+                        }
+                    }
                     String key = request.authorityKey();
                     Row current = rows.get(key);
                     if (current != null
@@ -625,7 +636,6 @@ final class ZLinkInMemoryAuthorityStore {
                             || revision == Long.MAX_VALUE) {
                         return completed(new ZLinkObjectGenerationExhausted());
                     }
-                    String reservationVersion = UUID.randomUUID().toString();
                     var pending = request.describeCreation(reservationVersion);
                     long nextGeneration = objectGeneration + 1;
                     long nextOwnerGeneration = authorityOwnerGeneration + 1;
@@ -662,9 +672,6 @@ final class ZLinkInMemoryAuthorityStore {
                     authorityOwnerGeneration = nextOwnerGeneration;
                     rows.put(key, row);
                     adjustPending(allocation, request.capacityBundle(), 1);
-                    if (allocation.objectKind() != ZLinkPlacementObjectKind.INSTANCE_SPOT) {
-                        creationRequests.put(reservationVersion, request.creationRequest());
-                    }
                     reservations.put(
                             request.authorityKey(),
                             new ReservationState(reservation, pending, State.PREPARED));
@@ -746,9 +753,8 @@ final class ZLinkInMemoryAuthorityStore {
         revision++;
         rows.put(reservation.authorityKey(), ready);
         activateAllocation(current.allocation);
-        removeCreationRequest(current.allocation, state);
         state.state = State.COMMITTED;
-        if (terminal != null) {
+        if (terminal != null && terminal.expiresAt().isAfter(clock.instant())) {
             creationTerminals.put(terminal.operation(), terminal);
         }
         return ZLinkObjectCommitResult.COMMITTED;
@@ -786,10 +792,11 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     rows.remove(reservation.authorityKey());
                     adjustPending(current.allocation, current.allocation.capacityBundle(), -1);
-                    removeCreationRequest(current.allocation, state);
                     state.state = State.ABORTED;
                     revision++;
-                    creationTerminals.put(terminal.operation(), terminal);
+                    if (terminal.expiresAt().isAfter(clock.instant())) {
+                        creationTerminals.put(terminal.operation(), terminal);
+                    }
                     return completed(ZLinkObjectRejectResult.REJECTED);
                 });
     }
@@ -814,7 +821,6 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     rows.remove(reservation.authorityKey());
                     adjustPending(current.allocation, current.allocation.capacityBundle(), -1);
-                    removeCreationRequest(current.allocation, state);
                     state.state = State.ABORTED;
                     return completed(ZLinkObjectAbortResult.ABORTED);
                 });
@@ -852,30 +858,12 @@ final class ZLinkInMemoryAuthorityStore {
                     }
                     rows.remove(reservation.authorityKey());
                     adjustPending(current.allocation, current.allocation.capacityBundle(), -1);
-                    removeCreationRequest(current.allocation, state);
                     state.state = State.ABORTED;
-                    creationTerminals.put(terminal.operation(), terminal);
+                    if (terminal.expiresAt().isAfter(clock.instant())) {
+                        creationTerminals.put(terminal.operation(), terminal);
+                    }
                     return completed(ZLinkObjectAbortResult.ABORTED);
                 });
-    }
-
-    CompletionStage<Optional<byte[]>> readCreationRequest(
-            String reservationId, ZLinkStoreCancellation cancellation) {
-        return stateLane.runNowOrQueue(
-                () -> {
-                    if (cancellation.isCancellationRequested()) {
-                        throw new java.util.concurrent.CancellationException();
-                    }
-                    return Optional.ofNullable(creationRequests.get(reservationId))
-                            .map(byte[]::clone);
-                });
-    }
-
-    private void removeCreationRequest(
-            ZLinkPlacementAllocation allocation, ReservationState state) {
-        if (allocation.objectKind() != ZLinkPlacementObjectKind.INSTANCE_SPOT) {
-            creationRequests.remove(state.reservation.reservationVersion());
-        }
     }
 
     public CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(

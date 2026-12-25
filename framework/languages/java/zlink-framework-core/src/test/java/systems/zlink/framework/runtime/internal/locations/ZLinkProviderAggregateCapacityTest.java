@@ -268,7 +268,9 @@ final class ZLinkProviderAggregateCapacityTest {
                     ZLinkPlacementObjectKind.USER_SPOT,
                     ZLinkAuthorityKeyCodec.spot(spotId),
                     "room",
-                    new byte[4],
+                    new systems.zlink.framework.runtime.internal.locations
+                            .ZLinkCreationOperationIdentity(
+                            RoutingId.from("redis-src"), 1, 1, Math.abs(spotId.hashCode()) + 1L),
                     new ZLinkMeshNodeDescriptorKey(node.meshName(), node.rid()),
                     node.lifecycleGeneration(),
                     owner,

@@ -6,29 +6,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.CompletionStage;
 
 class ZLinkStoreLifetimeTest {
     private final ZLinkStoreLifetime store = new ZLinkStoreLifetime(new Object());
-    private final RuntimeException failure = new IllegalStateException("operation failed");
 
     @Test
-    void operationKeepsItsFailureWhenTheStopEndedTheStore() {
+    void aCallAfterTheStopEndedTheStoreIsCancelled() {
         store.expire();
-        var call = store.submit(() -> false, ignored -> CompletableFuture.completedFuture(null));
-
-        assertSame(failure, failureOf(call));
-    }
-
-    @Test
-    void storeFailureThatIsNoStopIsReported() {
-        var storeFailure = new IllegalArgumentException("store failed");
         var call =
-                store.submit(() -> false, ignored -> CompletableFuture.failedFuture(storeFailure));
+                store.submit(() -> false, ignored -> CompletableFuture.completedFuture(null))
+                        .toCompletableFuture();
 
-        assertSame(storeFailure, failureOf(call));
+        assertThrows(CancellationException.class, call::join);
     }
 
     /** A call whose operation threw an Error has ended, so the close does not wait for it. */
@@ -47,10 +38,5 @@ class ZLinkStoreLifetimeTest {
                                             throw missing;
                                         })));
         assertTrue(store.close().toCompletableFuture().isDone());
-    }
-
-    private Throwable failureOf(CompletionStage<?> call) {
-        var observed = ZLinkStoreLifetime.afterFailure(failure, call).toCompletableFuture();
-        return assertThrows(CompletionException.class, observed::join).getCause();
     }
 }

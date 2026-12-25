@@ -2,8 +2,6 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -107,7 +105,26 @@ final class ZLinkObjectCreationDeadlineTest {
                 new ZLinkActorRuntime(
                         spotNode(), Map.of("player", PlayerFactory.class), timeout, serializer);
         actors.setMeshName("mesh");
-        try (var registry =
+        var localSpot =
+                new systems.zlink.framework.runtime.locations.ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10));
+        var localLifecycle =
+                new systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle(localSpot);
+        localSpot.start(NODE).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        var localOwner = localSpot.currentOwnerToken();
+        assertEquals(
+                ZLinkLocationWriteStatus.STORED,
+                await(
+                                repository.updateMeshNode(
+                                        descriptorWithOwner(NODE, 100, localOwner),
+                                        ZLinkLocationWriteIntent.NEW_CLAIM))
+                        .status());
+        actors.setLocationLifecycle(localLifecycle);
+        try (var ignoredRuntime = localSpot;
+                var ignoredLifecycle = localLifecycle;
+                var registry =
                         new ZLinkServiceOperationRegistry(
                                 new IllegalStateException("closed"),
                                 () ->
@@ -210,7 +227,26 @@ final class ZLinkObjectCreationDeadlineTest {
                 new ZLinkActorRuntime(
                         spotNode(), Map.of("player", PlayerFactory.class), timeout, serializer);
         actors.setMeshName("mesh");
-        try (var registry =
+        var localSpot =
+                new systems.zlink.framework.runtime.locations.ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10));
+        var localLifecycle =
+                new systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle(localSpot);
+        localSpot.start(NODE).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        var localOwner = localSpot.currentOwnerToken();
+        assertEquals(
+                ZLinkLocationWriteStatus.STORED,
+                await(
+                                repository.updateMeshNode(
+                                        descriptorWithOwner(NODE, 100, localOwner),
+                                        ZLinkLocationWriteIntent.NEW_CLAIM))
+                        .status());
+        actors.setLocationLifecycle(localLifecycle);
+        try (var ignoredRuntime = localSpot;
+                var ignoredLifecycle = localLifecycle;
+                var registry =
                         new ZLinkServiceOperationRegistry(
                                 new IllegalStateException("closed"),
                                 () ->
@@ -255,8 +291,11 @@ final class ZLinkObjectCreationDeadlineTest {
             if (!writeStarted) return false;
 
             store.releaseReservationWrite.complete(null);
-            assertThrows(
-                    TimeoutException.class, () -> mesh.submitted.get(100, TimeUnit.MILLISECONDS));
+            await(mesh.submitted)
+                    .response()
+                    .toCompletableFuture()
+                    .handle((ignored, err) -> null)
+                    .get(5, TimeUnit.SECONDS);
             assertInstanceOf(
                     ZLinkAuthorityMissing.class,
                     await(repository.read(ZLinkAuthorityKeyCodec.actor(actorId), () -> false)));
@@ -290,7 +329,26 @@ final class ZLinkObjectCreationDeadlineTest {
                         serializer);
         actors.setMeshName("mesh");
         var admissions = new ZLinkActivationAdmission(1);
-        try (var held =
+        var localSpot =
+                new systems.zlink.framework.runtime.locations.ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10));
+        var localLifecycle =
+                new systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle(localSpot);
+        localSpot.start(NODE).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        var localOwner = localSpot.currentOwnerToken();
+        assertEquals(
+                ZLinkLocationWriteStatus.STORED,
+                await(
+                                repository.updateMeshNode(
+                                        descriptorWithOwner(NODE, 100, localOwner),
+                                        ZLinkLocationWriteIntent.NEW_CLAIM))
+                        .status());
+        actors.setLocationLifecycle(localLifecycle);
+        try (var ignoredRuntime = localSpot;
+                var ignoredLifecycle = localLifecycle;
+                var held =
                         failure == TargetFailure.ACTIVATION_ADMISSION
                                 ? admissions.acquire("held activation")
                                 : null;
@@ -322,15 +380,18 @@ final class ZLinkObjectCreationDeadlineTest {
                             request.sourceNodeRid(), request.sourceNodeGeneration(),
                             request.operationHigh(), request.operationLow());
             if (failure == TargetFailure.RESERVATION_ID) {
-                var error =
-                        assertThrows(ExecutionException.class, () -> await(submitted.response()));
-                var unavailable = assertInstanceOf(ZLinkFrameworkException.class, error.getCause());
-                assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, unavailable.kind());
+                var terminal =
+                        new ZLinkServiceM6BWireCodec()
+                                .decodeCreationOperationTerminal(
+                                        await(submitted.response()).terminalEnvelope(),
+                                        "mesh",
+                                        NODE);
                 assertEquals(
-                        FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
-                        mesh.node.actorCreateFailure(ACTOR, NODE, unavailable)[1]);
+                        zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                                .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
+                        terminal.failureCode());
                 assertInstanceOf(
-                        ZLinkAuthoritySnapshot.class,
+                        ZLinkAuthorityMissing.class,
                         await(repository.read(ZLinkAuthorityKeyCodec.actor(ACTOR), () -> false)));
             } else {
                 var terminal =
@@ -339,22 +400,19 @@ final class ZLinkObjectCreationDeadlineTest {
                                         await(submitted.response()).terminalEnvelope(),
                                         "mesh",
                                         NODE);
-                var kind =
+                int[] expected =
                         failure == TargetFailure.DEADLINE
-                                ? ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED
-                                : ZLinkFrameworkErrorKind.UNAVAILABLE;
-                int[] expected = ZLinkRequestFailureMapping.outgoing(kind);
+                                ? ZLinkRequestFailureMapping.outgoing(
+                                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)
+                                : ZLinkRequestFailureMapping.outgoing(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                                                .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE);
                 assertEquals(expected[0], terminal.terminalResult());
                 assertEquals(expected[1], terminal.failureCode());
                 assertInstanceOf(
                         ZLinkAuthorityMissing.class,
                         await(repository.read(ZLinkAuthorityKeyCodec.actor(ACTOR), () -> false)));
-                assertTrue(
-                        await(
-                                        repository.readCreationRequest(
-                                                request.intent().reservation().reservationId(),
-                                                () -> false))
-                                .isEmpty());
             }
             assertInstanceOf(
                     ZLinkCreationTerminalMissing.class,
@@ -362,6 +420,31 @@ final class ZLinkObjectCreationDeadlineTest {
         } finally {
             await(actors.closeAsync());
         }
+    }
+
+    private static ZLinkMeshNodeDescriptor descriptorWithOwner(
+            RoutingId rid, int weight, ZLinkLocationOwnerToken owner) {
+        var base = ActorPlacementFixture.descriptor(rid, weight);
+        return new ZLinkMeshNodeDescriptor(
+                base.meshName(),
+                base.rid(),
+                base.lifecycleGeneration(),
+                base.descriptorRevision(),
+                base.endpoint(),
+                base.channelWeights(),
+                base.applicationVersion(),
+                base.objectCapabilities(),
+                base.objectRole(),
+                base.entrySpotId(),
+                base.placementWeight(),
+                base.capacity(),
+                base.activationConcurrency(),
+                base.maintenanceWave(),
+                base.state(),
+                base.securityIdentity(),
+                owner.ownerId(),
+                owner.leaseGeneration(),
+                base.updatedAt());
     }
 
     private enum TargetFailure {
@@ -413,6 +496,10 @@ final class ZLinkObjectCreationDeadlineTest {
                                             case "status" ->
                                                     ActorPlacementFixture.status(
                                                             NODE, MeshNodeState.READY, 1);
+                                            case "isServing" -> true;
+                                            case "localEntrySpotId" ->
+                                                    java.util.Optional.of(
+                                                            "entry-00000000-0000-4000-8000-000000000001");
                                             case "peers" -> List.of();
                                             case "actorCreateFailure" ->
                                                     java.lang.reflect.InvocationHandler
@@ -448,24 +535,16 @@ final class ZLinkObjectCreationDeadlineTest {
 
     private static ActorCreateIntent overrideIntent(
             ActorCreateIntent intent, TargetFailure failure) {
-        var fence = intent.reservation();
-        if (failure == TargetFailure.RESERVATION_ID) {
-            fence =
-                    new ZLinkServiceM6BWireCodec.ReservationFence(
-                            "other-reservation",
-                            fence.storeVersion(),
-                            fence.objectGeneration(),
-                            fence.authorityOwnerGeneration(),
-                            fence.targetNodeRid(),
-                            fence.targetNodeGeneration(),
-                            fence.targetOwnerId(),
-                            fence.targetOwnerLeaseGeneration(),
-                            fence.pendingCapacityDelta());
-        }
+        long targetGeneration =
+                failure == TargetFailure.RESERVATION_ID
+                        ? intent.targetNodeGeneration() + 1
+                        : intent.targetNodeGeneration();
         return new ActorCreateIntent(
                 intent.actorId(),
                 intent.stableType(),
-                fence,
+                intent.targetNodeRid(),
+                targetGeneration,
+                intent.payload(),
                 intent.operationHigh(),
                 intent.operationLow(),
                 failure == TargetFailure.DEADLINE

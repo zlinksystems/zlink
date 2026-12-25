@@ -11,7 +11,6 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
-import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import systems.zlink.framework.locations.ZLinkCapacityUsage;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
@@ -426,18 +425,15 @@ final class ZLinkEtcdLocationRepositoryTest {
                             .get()
                             .status());
 
-            byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
-            for (int index = 0; index < content.length; index++) {
-                content[index] = (byte) (index * 31 + 7);
-            }
-            byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content);
             String key = ZLinkAuthorityKeyCodec.actor("one-mib-live");
             var request =
                     new ZLinkObjectReservationRequest(
                             ZLinkPlacementObjectKind.ACTOR,
                             key,
                             "player",
-                            content,
+                            new systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkCreationOperationIdentity(
+                                    descriptor.rid(), descriptor.lifecycleGeneration(), 1, 1),
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             descriptor.lifecycleGeneration(),
                             owner,
@@ -459,20 +455,9 @@ final class ZLinkEtcdLocationRepositoryTest {
                             store.read(request.authorityKey(), () -> false)
                                     .toCompletableFuture()
                                     .get());
-            var pending = stored.pendingCreation().orElseThrow();
-            assertEquals(content.length, pending.requestEncodedSize());
-            org.junit.jupiter.api.Assertions.assertArrayEquals(sha256, pending.requestSha256());
-            assertEquals("record-v1", pending.requestContentReference());
-            var recordKey = ZLinkOpaqueRecordKey.of("creation-request", pending.reservationId());
-            var record =
-                    assertInstanceOf(
-                                    ZLinkStoreReadFound.class,
-                                    handle.store()
-                                            .read(recordKey, () -> false)
-                                            .toCompletableFuture()
-                                            .get())
-                            .value();
-            org.junit.jupiter.api.Assertions.assertArrayEquals(content, record.bytes());
+            assertEquals(
+                    reserved.reservation().reservationVersion(),
+                    stored.pendingCreation().orElseThrow().reservationId());
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
                     store.commit(
@@ -738,7 +723,12 @@ final class ZLinkEtcdLocationRepositoryTest {
                 ZLinkPlacementObjectKind.USER_SPOT,
                 key,
                 "room",
-                new byte[32],
+                new systems.zlink.framework.runtime.internal.locations
+                        .ZLinkCreationOperationIdentity(
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration(),
+                        1,
+                        Math.abs(key.hashCode()) + 1L),
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
@@ -786,7 +776,12 @@ final class ZLinkEtcdLocationRepositoryTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 authorityKey,
                 stableType,
-                new byte[32],
+                new systems.zlink.framework.runtime.internal.locations
+                        .ZLinkCreationOperationIdentity(
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration(),
+                        2,
+                        Math.abs(authorityKey.hashCode()) + 1L),
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,

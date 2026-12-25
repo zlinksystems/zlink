@@ -72,8 +72,11 @@ class ZLinkJavaApplicationOperationRetryTest {
         return new ZLinkInternalMeshNode.UserSpotCreateIntent(
                 "room",
                 "room",
-                new ZLinkServiceM6BWireCodec.ReservationFence(
-                        "reservation", "store-1", 17, 19, target, targetGeneration, "owner", 23, 1),
+                target,
+                targetGeneration,
+                new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                        .ApplicationPayload(
+                        "ZLinkFrameworkCreationRequest", "application/json", new byte[] {'{', '}'}),
                 System.currentTimeMillis() + LONG.toMillis());
     }
 

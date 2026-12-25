@@ -98,20 +98,30 @@ final class ServiceWireProtoRoundTripTest {
         var codec = new ZLinkServiceM6BWireCodec();
         var target = RoutingId.from("target");
         for (String caseName :
-                new String[] {"creationTerminalEmpty", "creationTerminalWithInlinePayload"}) {
+                new String[] {
+                    "creationTerminalEmpty",
+                    "creationTerminalWithInlinePayload",
+                    "rejectedNamesItsObject",
+                    "rejectedWithInlinePayload"
+                }) {
             byte[] encoded = golden(fixture, "canonical", caseName);
             var value = codec.decodeCreationOperationTerminal(encoded, "game", target);
             assertEquals("actor-a", value.creation().actor().actorId());
             assertEquals(1L, value.creation().actor().objectGeneration());
             assertArrayEquals(encoded, codec.encodeCreationOperationTerminal(value));
         }
-        byte[] old = golden(fixture, "reject", "legacyV1VersionByte");
-        var error =
-                assertThrows(
-                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                        () -> codec.decodeCreationOperationTerminal(old, "game", target));
-        assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
+        for (String caseName :
+                new String[] {
+                    "rejectedWithoutObject", "rejectedWithoutGeneration", "legacyV1VersionByte"
+                }) {
+            byte[] bad = golden(fixture, "reject", caseName);
+            var error =
+                    assertThrows(
+                            systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                            () -> codec.decodeCreationOperationTerminal(bad, "game", target));
+            assertEquals(
+                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
+        }
     }
 
     private static byte[] golden(String name, String disposition, String caseName)
