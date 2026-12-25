@@ -461,6 +461,24 @@ task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::read_reloca
     });
 }
 
+task_t<bool> spot_node_runtime_t::has_inflight_relocation_work_async () const
+{
+    const auto state = _state;
+    if (!state)
+        co_return false;
+    auto [has_lane_work, coordinator] = co_await state->lane.run_task ([state] {
+        const bool active = state->active_leave_actors > 0
+                            || !state->pending_spot_creations_by_id.empty ()
+                            || !state->pending_actor_contexts.empty ();
+        return std::pair{active, state->actor_transfer_coordinator};
+    });
+    if (has_lane_work)
+        co_return true;
+    if (coordinator)
+        co_return co_await coordinator->has_active_work_async ();
+    co_return false;
+}
+
 task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::begin_relocation_units (
   std::chrono::steady_clock::time_point deadline_at) const
 {

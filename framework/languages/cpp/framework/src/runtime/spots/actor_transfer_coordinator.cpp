@@ -1727,6 +1727,22 @@ actor_transfer_cleanup_snapshot_t actor_transfer_coordinator_t::cleanup_expired_
     return snapshot;
 }
 
+task_t<bool> actor_transfer_coordinator_t::has_active_work_async () const
+{
+    return _lane.run_task ([this] {
+        if (!_admissions.empty ())
+            return true;
+        for (const auto &[key, move] : _moves) {
+            if (move.phase == actor_move_phase_t::local
+                || move.phase == actor_move_phase_t::local_completion_failed
+                || move.phase == actor_move_phase_t::target_committing
+                || move.phase == actor_move_phase_t::target_committed || is_source_move (move))
+                return true;
+        }
+        return false;
+    });
+}
+
 std::size_t actor_transfer_coordinator_t::pending_count () const
 {
     return _lane.run ([&, this] { return _admissions.size (); }).get ();

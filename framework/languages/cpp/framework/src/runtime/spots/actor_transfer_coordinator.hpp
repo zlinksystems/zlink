@@ -453,6 +453,7 @@ class actor_transfer_coordinator_t
                            std::vector<std::string> blocked_candidates,
                            pending_restore_t has_pending_restore = {});
     task_t<std::vector<discarded_actor_admission_t>> discard_unclaimed_admissions_async ();
+    task_t<bool> has_active_work_async () const;
     std::size_t pending_count () const;
     // True when an admission expiry, a reconcile, or a Message Follow route
     // removal may be due at now. The coordinator keeps an early bound of its

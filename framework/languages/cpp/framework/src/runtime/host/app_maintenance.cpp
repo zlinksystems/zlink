@@ -149,14 +149,16 @@ std::int64_t relocation_target_application_version (const relocation_options_t &
 task_t<relocation_preflight_t> relocation_topology_preflight_once (
   detail::app_state_t &state,
   const relocation_options_t &options,
-  const std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> &inventory)
+  const std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> &inventory,
+  bool has_inflight_work = false)
 {
     if (state.has_manual_service_topology && state.has_manual_service_topology ())
         co_return relocation_preflight_t{relocation_reason_t::manual_topology_unsupported, 0};
     try {
-        const bool requires_target =
+        const bool has_units =
           std::any_of (inventory.begin (), inventory.end (),
                        [] (const auto &entry) { return !entry.second.empty (); });
+        const bool requires_target = has_units || has_inflight_work;
         if (!requires_target) {
             const auto source_version = mesh_node_descriptor_t{}.application_version;
             co_return relocation_preflight_t{
@@ -294,22 +296,31 @@ std::chrono::milliseconds relocation_topology_poll_interval (detail::app_state_t
 task_t<relocation_preflight_t>
 relocation_topology_preflight_until (detail::app_state_t &state,
                                      const relocation_options_t &options,
-                                     std::chrono::steady_clock::time_point deadline_at)
+                                     std::chrono::steady_clock::time_point deadline_at,
+                                     const std::function<bool ()> &shutdown_requested = {})
 {
-    std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> inventory;
-    for (const auto &node : state.route_mesh_nodes) {
-        if (!node)
-            continue;
-        const auto mesh = node->mesh_name ();
-        if (inventory.contains (mesh))
-            continue;
-        const auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh);
-        if (runtime)
-            inventory.emplace (mesh, co_await runtime->read_relocation_units ());
-    }
     const auto polling_interval = relocation_topology_poll_interval (state);
     for (;;) {
-        auto result = co_await relocation_topology_preflight_once (state, options, inventory);
+        if (shutdown_requested && shutdown_requested ()) {
+            co_return relocation_preflight_t{relocation_reason_t::shutdown_requested, 0};
+        }
+        std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> inventory;
+        bool has_inflight_work = false;
+        for (const auto &node : state.route_mesh_nodes) {
+            if (!node)
+                continue;
+            const auto mesh = node->mesh_name ();
+            if (inventory.contains (mesh))
+                continue;
+            const auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh);
+            if (!runtime)
+                continue;
+            inventory.emplace (mesh, co_await runtime->read_relocation_units ());
+            if (!has_inflight_work)
+                has_inflight_work = co_await runtime->has_inflight_relocation_work_async ();
+        }
+        auto result = co_await relocation_topology_preflight_once (state, options, inventory,
+                                                                   has_inflight_work);
         if (result.blocker != relocation_reason_t::target_unavailable
             || std::chrono::steady_clock::now () >= deadline_at) {
             co_return result;
@@ -667,23 +678,54 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         }
 
         readiness_meshes = begin_application_relocation_readiness (state);
-        for (const auto &mesh : readiness_meshes) {
-            if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh)) {
-                inventory.emplace (mesh, co_await runtime->begin_relocation_units (deadline_at));
-                sealed_meshes.push_back (mesh);
+        for (;;) {
+            if (shutdown_requested ()) {
+                terminal.reason = relocation_reason_t::shutdown_requested;
+                complete (terminal);
+                co_return;
             }
-        }
-        if (shutdown_requested ()) {
+            if (std::chrono::steady_clock::now () >= deadline_at) {
+                terminal.reason = relocation_reason_t::deadline_exceeded;
+                complete (terminal);
+                co_return;
+            }
+            inventory.clear ();
+            for (const auto &mesh : readiness_meshes) {
+                if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh)) {
+                    inventory.emplace (mesh,
+                                       co_await runtime->begin_relocation_units (deadline_at));
+                    sealed_meshes.push_back (mesh);
+                }
+            }
+            if (shutdown_requested ()) {
+                co_await release_inventory_seals ();
+                terminal.reason = relocation_reason_t::shutdown_requested;
+                complete (terminal);
+                co_return;
+            }
+            if (std::chrono::steady_clock::now () >= deadline_at) {
+                co_await release_inventory_seals ();
+                terminal.reason = relocation_reason_t::deadline_exceeded;
+                complete (terminal);
+                co_return;
+            }
+            const auto post_seal = co_await relocation_topology_preflight_once (
+              state, operation.options, inventory, false);
+            if (!post_seal.blocker)
+                break;
             co_await release_inventory_seals ();
-            terminal.reason = relocation_reason_t::shutdown_requested;
-            complete (terminal);
-            co_return;
-        }
-        if (std::chrono::steady_clock::now () >= deadline_at) {
-            co_await release_inventory_seals ();
-            terminal.reason = relocation_reason_t::deadline_exceeded;
-            complete (terminal);
-            co_return;
+            if (post_seal.blocker != relocation_reason_t::target_unavailable) {
+                terminal.reason = *post_seal.blocker;
+                complete (terminal);
+                co_return;
+            }
+            const auto waited = co_await relocation_topology_preflight_until (
+              state, operation.options, deadline_at, shutdown_requested);
+            if (waited.blocker) {
+                terminal.reason = *waited.blocker;
+                complete (terminal);
+                co_return;
+            }
         }
         if (!publish_mesh_descriptor_state (state, framework_runtime_state_t::relocating)) {
             co_await release_inventory_seals ();

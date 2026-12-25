@@ -1431,6 +1431,7 @@ class spot_node_runtime_t
     std::vector<actor_ref_t> local_actor_refs () const;
     task_t<bool> relocation_ready_async () const;
     task_t<relocation_units_t> read_relocation_units () const;
+    task_t<bool> has_inflight_relocation_work_async () const;
     task_t<relocation_units_t> relocation_units () const;
     task_t<relocation_units_t>
     begin_relocation_units (std::chrono::steady_clock::time_point deadline_at =
