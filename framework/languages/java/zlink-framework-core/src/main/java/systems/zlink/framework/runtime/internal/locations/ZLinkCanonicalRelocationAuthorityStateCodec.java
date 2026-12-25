@@ -226,7 +226,8 @@ public final class ZLinkCanonicalRelocationAuthorityStateCodec {
         int size = Math.toIntExact(encodedSize);
         body.skip(size);
         int end = body.offset();
-        validateActivationRecovery(body, shape);
+        // ZLAU §3.4 reserves the final conditional section as absent.
+        if (body.u8() != 0 || body.u32Unsigned() != 0) throw invalid();
         if (!body.end()) throw invalid();
         return new Slot(
                 body.bytes(),
@@ -305,34 +306,6 @@ public final class ZLinkCanonicalRelocationAuthorityStateCodec {
         RoutingId.from(body.sized8());
         body.nonzeroU64();
         return new AuthorityShape(operationKind, objectKind, objectState, authoritySpotKind);
-    }
-
-    private static void validateActivationRecovery(Reader body, AuthorityShape shape) {
-        int present = body.u8();
-        long encodedSize = body.u32Unsigned();
-        if (present == 0) {
-            if (encodedSize != 0) throw invalid();
-            return;
-        }
-        if (present != 1
-                || shape.objectKind() != 2
-                || shape.spotKind() != 3
-                || shape.objectState() != 1
-                || shape.operationKind() != 0) {
-            throw invalid();
-        }
-        Reader recovery = body.reader(Math.toIntExact(encodedSize));
-        recovery.text16();
-        if (recovery.u8() != 32) throw invalid();
-        recovery.skip(32);
-        long requestSize = recovery.u32Unsigned();
-        long inboxSequence = recovery.nonzeroU64();
-        long replayCursor = recovery.ordinalOrZero();
-        if (requestSize > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES
-                || Long.compareUnsigned(replayCursor, inboxSequence) > 0
-                || !recovery.end()) {
-            throw invalid();
-        }
     }
 
     public record Published(

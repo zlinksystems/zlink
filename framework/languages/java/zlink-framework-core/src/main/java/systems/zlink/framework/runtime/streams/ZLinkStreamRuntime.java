@@ -1474,7 +1474,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             receiveExecutor,
                             this::resumeTurn,
                             pendingAcquire,
-                            ZLinkApplicationJobQueue.Origin.REMOTE);
+                            ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
             if (permit == null) {
                 inStateLane(
                                 () -> {
@@ -1546,6 +1546,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkApplicationJobQueue.Permit permit,
                 ZLinkReceiveBatchBudget batch) {
             long messageBytes = received.header().size() + (long) received.body().size();
+            permit.setPayloadBytes(messageBytes);
             batch.record(messageBytes);
             RoutingId routingId = received.routingId().orElse(null);
             if (routingId == null) {

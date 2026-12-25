@@ -5,6 +5,7 @@ using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.Locations.Redis.Tests;
 
@@ -81,17 +82,16 @@ public sealed partial class ActorManagerProductionTests
 
                 try
                 {
-                    Task<bool>? first = null;
                     if (scenario == "self-turn-joins")
                     {
                         await entered.Task.WaitAsync(ct);
-                        first = actors.DestroyAsync(old, ct).AsTask();
+                        var first = actors.DestroyAsync(old, ct).AsTask();
                         await WaitUntilAsync(async () =>
                             await repository.ReadAuthorityAsync(key, ct)
                                 is ZLinkAuthorityReadResult.Found found
                             && ZLinkActorAuthorityPayloadCodec.IsClosing(found.Snapshot)
                         );
-                        Assert.False(first.IsCompleted);
+                        Assert.True(await first.WaitAsync(ct));
                     }
                     startSelf.SetResult();
                     await accepted.Task.WaitAsync(ct);
@@ -111,23 +111,23 @@ public sealed partial class ActorManagerProductionTests
                     Assert.False(store.DeleteStarted.Task.IsCompleted);
 
                     store.FailDelete = scenario == "self-turn-failure";
-                    var joined = actors.DestroyAsync(old, ct).AsTask();
+                    Assert.True(await actors.DestroyAsync(old, ct));
                     releaseTurn.SetResult();
                     await turn.WaitAsync(ct);
                     await store.DeleteStarted.Task.WaitAsync(ct);
-                    Assert.False(joined.IsCompleted);
                     store.ReleaseDelete.SetResult();
                     if (store.FailDelete)
                     {
                         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                            joined
+                            ActorDestroyTerminal.WaitAsync(state)
                         );
                         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
                         Assert.IsType<InvalidOperationException>(failure.InnerException);
+                        Assert.True(await actors.DestroyAsync(old, ct));
                         Assert.Same(
                             failure,
                             await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                                actors.DestroyAsync(old, ct).AsTask()
+                                ActorDestroyTerminal.WaitAsync(state)
                             )
                         );
                         var remaining = Assert
@@ -138,9 +138,12 @@ public sealed partial class ActorManagerProductionTests
                         Assert.Equal(closing.StoreVersion, remaining.StoreVersion);
                     }
                     else
-                        Assert.True(await joined.WaitAsync(ct));
-                    if (first is not null)
-                        Assert.True(await first.WaitAsync(ct));
+                    {
+                        await ActorDestroyTerminal.WaitAsync(state);
+                        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                            await repository.ReadAuthorityAsync(key, ct)
+                        );
+                    }
                 }
                 finally
                 {
@@ -160,15 +163,15 @@ public sealed partial class ActorManagerProductionTests
                 Assert.Equal(ZLinkFrameworkErrorKind.AlreadyExists, duplicate.Kind);
             }
 
-            var destroy = actors.DestroyAsync(old, ct).AsTask();
+            Assert.True(await actors.DestroyAsync(old, ct));
             await store.DeleteStarted.Task.WaitAsync(ct);
             switch (scenario)
             {
                 case "get-or-create":
                     var create = actors.GetOrCreate(actorId, "player").Async(ct).AsTask();
                     await store.AuthorityRead.Task.WaitAsync(ct);
+                    Assert.False(create.IsCompleted);
                     store.ReleaseDelete.SetResult();
-                    Assert.True(await destroy.WaitAsync(ct));
                     var created = Assert.IsType<ZLinkActorCreateResult.Created>(
                         await create.WaitAsync(ct)
                     );
@@ -181,7 +184,6 @@ public sealed partial class ActorManagerProductionTests
                         Assert.Fail($"Exclusive Create completed while Closing: {await exclusive}");
                     Assert.False(exclusive.IsCompleted);
                     store.ReleaseDelete.SetResult();
-                    Assert.True(await destroy.WaitAsync(ct));
                     var replacementActor = Assert
                         .IsType<ZLinkActorCreateResult.Created>(await exclusive.WaitAsync(ct))
                         .Actor;
@@ -191,22 +193,25 @@ public sealed partial class ActorManagerProductionTests
                 case "find":
                     Assert.Null(await actors.FindAsync(actorId, ct));
                     store.ReleaseDelete.SetResult();
-                    Assert.True(await destroy.WaitAsync(ct));
+                    await ActorDestroyTerminal.WaitAsync(runtime, actorId);
+                    Assert.Null(await actors.FindAsync(actorId, ct));
                     break;
                 case "join":
                 case "join-after-delete":
                     var second = actors.DestroyAsync(old, ct).AsTask();
                     await store.AuthorityRead.Task.WaitAsync(ct);
-                    Assert.False(second.IsCompleted);
+                    if (scenario == "join")
+                        Assert.True(await second.WaitAsync(ct));
+                    else
+                        Assert.False(second.IsCompleted);
                     store.ReleaseDelete.SetResult();
-                    Assert.True(await destroy.WaitAsync(ct));
+                    await ActorDestroyTerminal.WaitAsync(runtime, actorId);
                     store.ReleaseAuthorityRead.SetResult();
                     Assert.True(await second.WaitAsync(ct));
                     Assert.Equal(1, store.DeleteCalls);
                     break;
                 case "stale-ref":
                     store.ReleaseDelete.SetResult();
-                    Assert.True(await destroy.WaitAsync(ct));
                     var replacement = Assert
                         .IsType<ZLinkActorCreateResult.Created>(
                             await actors.GetOrCreate(actorId, "player").Async(ct)

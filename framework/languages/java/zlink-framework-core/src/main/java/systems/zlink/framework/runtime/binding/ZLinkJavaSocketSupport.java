@@ -4,6 +4,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ConnectResult;
 import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.contracts.errors.ZlinkRecvException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.PublishOperation;
 import systems.zlink.contracts.messaging.Received;
@@ -17,6 +18,7 @@ import systems.zlink.contracts.sockets.RecvResult;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
@@ -26,6 +28,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiConsumer;
@@ -138,18 +141,42 @@ final class ZLinkJavaSocketSupport {
         if (result == SubmitResult.OK) return ZLinkOneWayCalls.immediateAdmission();
         if (result == SubmitResult.BACKPRESSURED) return admitted.apply(owner);
         return ZLinkOneWayCalls.adaptOneWay(
-                CompletableFuture.failedFuture(
-                        new systems.zlink.contracts.errors.ZlinkSubmitException(result)),
-                true);
+                CompletableFuture.failedFuture(new ZlinkSubmitException(result)), true);
     }
 
-    static boolean submitSync(SendOperation operation, List<Message> parts) {
+    /**
+     * {@code NONE} waits in Core for admission. {@code DONT_WAIT} makes one admission attempt and
+     * returns {@code false} when it is backpressured.
+     */
+    static boolean submit(SendOperation operation, List<Message> parts, SendFlags flags) {
         var submit = operation.message(parts.get(0));
         for (int i = 1; i < parts.size(); i++) {
             submit.message(parts.get(i));
         }
-        submit.submit_sync();
-        return true;
+        if (flags != SendFlags.DONT_WAIT) {
+            submit.submit_sync();
+            return true;
+        }
+        try {
+            var submission = submit.submit();
+            if (submission.result() == SubmitResult.OK) {
+                return true;
+            }
+            // The binding keeps resubmitting a backpressured send until the caller cancels it.
+            // A resubmission already in Core decides the result.
+            var admitted = submission.admitted().toCompletableFuture();
+            admitted.cancel(false);
+            ZLinkCompletionBridge.await(admitted);
+            return true;
+        } catch (CancellationException withdrawn) {
+            return false;
+        } catch (ZlinkSubmitException refused) {
+            // Core has no slot left to report writability, so the binding kept nothing.
+            if (refused.getResult() == SubmitResult.BACKPRESSURED) {
+                return false;
+            }
+            throw refused;
+        }
     }
 
     static void submit(PublishOperation operation, List<Message> parts, SendFlags flags) {

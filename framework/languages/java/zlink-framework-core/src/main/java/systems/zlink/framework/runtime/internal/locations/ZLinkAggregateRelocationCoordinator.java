@@ -977,13 +977,19 @@ public final class ZLinkAggregateRelocationCoordinator {
                 .thenCompose(
                         read -> {
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)
-                                    || snapshot.relocation() == null
-                                    || !snapshot.relocation().relocationId().equals(relocationId)
                                     || snapshot.objectGeneration() != primary.objectGeneration()
                                     || snapshot.authorityOwnerGeneration()
                                             != primary.sourceAuthorityOwnerGeneration()
                                     || !snapshot.ownerId().equals(ownerId)
                                     || snapshot.ownerLeaseGeneration() != ownerLeaseGeneration) {
+                                // Only the owner may abort: success lets the caller resume its
+                                // retained work (relocation §4.4). Removal has nothing left to do.
+                                return phase == null
+                                        ? CompletableFuture.completedFuture(null)
+                                        : failed(new AuthorityConflictException(read));
+                            }
+                            if (snapshot.relocation() == null
+                                    || !snapshot.relocation().relocationId().equals(relocationId)) {
                                 return CompletableFuture.completedFuture(null);
                             }
                             if (phase != null && snapshot.relocation().aborted())
@@ -1000,8 +1006,37 @@ public final class ZLinkAggregateRelocationCoordinator {
                                                     ? null
                                                     : snapshot.relocation().phase(phase),
                                             cancellation)
-                                    .thenApply(done -> null);
+                                    .<Void>thenApply(done -> null)
+                                    .exceptionallyCompose(
+                                            failure -> {
+                                                Throwable cause = unwrap(failure);
+                                                if (cause
+                                                                instanceof
+                                                                AuthorityConflictException conflict
+                                                        && conflict.result()
+                                                                instanceof
+                                                                ZLinkAuthorityConflict rejected
+                                                        && !sameRecord(
+                                                                snapshot, rejected.current())) {
+                                                    return sourceTerminal(
+                                                            primary,
+                                                            relocationId,
+                                                            ownerId,
+                                                            ownerLeaseGeneration,
+                                                            phase,
+                                                            cancellation);
+                                                }
+                                                return failed(cause);
+                                            });
                         });
+    }
+
+    /** A prepared aggregate keeps its visible version while its relocation changes. */
+    private static boolean sameRecord(
+            ZLinkAuthoritySnapshot expected, ZLinkAuthorityReadResult current) {
+        return current instanceof ZLinkAuthoritySnapshot snapshot
+                && expected.storeVersion().equals(snapshot.storeVersion())
+                && Objects.equals(expected.relocation(), snapshot.relocation());
     }
 
     private CompletionStage<ZLinkAuthoritySnapshot> writePhase(
@@ -1204,8 +1239,7 @@ public final class ZLinkAggregateRelocationCoordinator {
                         targetOwner.leaseGeneration(),
                         targetDescriptor.meshName(),
                         targetDescriptor.rid(),
-                        targetGeneration,
-                        value.activationRecoveryState());
+                        targetGeneration);
     }
 
     private CompletionStage<Prepared> prepareAuthority(

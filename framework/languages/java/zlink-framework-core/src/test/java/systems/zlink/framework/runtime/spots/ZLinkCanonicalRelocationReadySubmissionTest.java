@@ -318,8 +318,17 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                         coordinator,
                         new CountingEndpoint());
         CompletableFuture<Void> failedStage =
-                failedSource
-                        .stage(targetRid, request, Duration.ofMillis(500), STAGE_DEADLINE)
+                ZLinkRelocationHandOff.relocate(
+                                failedSource,
+                                request,
+                                ignored -> CompletableFuture.completedFuture(null),
+                                Duration.ofMillis(500),
+                                STAGE_DEADLINE,
+                                new ZLinkRelocationMetricOperation(request, System.nanoTime()),
+                                () -> CompletableFuture.completedFuture(null),
+                                () -> CompletableFuture.completedFuture(null),
+                                () -> CompletableFuture.completedFuture(null),
+                                ignored -> CompletableFuture.completedFuture(null))
                         .toCompletableFuture();
         var failed =
                 ZLinkCanonicalRelocationProtocolTest.decodePrepare(

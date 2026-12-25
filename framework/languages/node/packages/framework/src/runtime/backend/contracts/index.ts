@@ -236,6 +236,8 @@ export interface ZLinkBackendMeshNode {
     readonly endpoint: string;
     readonly securityIdentity?: string;
     readonly lifecycleGeneration: bigint;
+    /** Location reports this lifecycle's host as relocating, relocated or draining. */
+    readonly hostDraining?: boolean;
   }): void;
   /**
    * Installs the source request owner check the first accepting owner runs on Actor and Spot
@@ -919,6 +921,7 @@ export interface ZLinkBackendSpot extends ZLinkBackendObject {
   status(): { readonly routingId: RoutingId; readonly lifecycleGeneration: bigint };
   close(): void;
   setSubscription(channelName: string, topic: string): void;
+  unsetSubscription(channelName: string, topic: string): void;
   subscribe(result: TopicMessage, flags: ZLinkBackendRecvFlags): boolean;
   recvActorLifecycle(flags: ZLinkBackendRecvFlags): unknown | null;
   drainReply(): number;

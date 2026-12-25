@@ -887,6 +887,58 @@ void test_single_lane_peer_keeps_a_waiting_set_of_the_same_rid ()
     test_context_socket_close_zero_linger (socket);
 }
 
+// Two lanes 0 of one set are refused together, and the first one ends late.
+// Lanes that arrive in between must not lose their registration to it.
+void check_refused_lanes_end_apart (int policy_)
+{
+    void *socket = test_context_socket (ZLINK_SOCKET_ROUTER);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (socket, ZLINK_OPT_RID_DUPLICATE_POLICY, &policy_, sizeof policy_));
+    const auto lanes = [&] (size_t count_) {
+        return zlink::session_termination_test_access_t::attached_pipe_connection_ids_are_live (
+          as_socket_handle (socket).socket, count_);
+    };
+    {
+        contract_zmp_engine_t first (socket), second (socket);
+        first.handshake (test_zmp_wire::socket_router, "same-rid", 2, 0);
+        TEST_ASSERT_TRUE (first.wait_applied ([&] { return lanes (1); }));
+        second.handshake (test_zmp_wire::socket_router, "same-rid", 2, 0);
+        // Only the second connection's thread runs until its pipe is gone.
+        TEST_ASSERT_TRUE (second.wait_applied ([&] { return !second.alive; }));
+        TEST_ASSERT_TRUE (first.alive);
+        {
+            contract_zmp_engine_t application (socket), completion (socket);
+            application.handshake (test_zmp_wire::socket_router, "same-rid", 2, 0);
+            completion.handshake (test_zmp_wire::socket_router, "same-rid", 2, 1);
+            TEST_ASSERT_TRUE (first.wait_applied ([&] { return !first.alive; }));
+        }
+    }
+    contract_socket_pair_t::pump_owner (as_socket_handle (socket).socket);
+    TEST_ASSERT_TRUE (lanes (0));
+    {
+        // The RID is free again and its next connection is received from.
+        contract_zmp_engine_t application (socket), completion (socket);
+        application.handshake (test_zmp_wire::socket_router, "same-rid", 2, 0);
+        completion.handshake (test_zmp_wire::socket_router, "same-rid", 2, 1);
+        TEST_ASSERT_TRUE (application.wait_applied ([&] {
+            completion.pump ();
+            return selected_route_count (socket) == 1;
+        }));
+    }
+    test_context_socket_close_zero_linger (socket);
+}
+
+void test_refused_lanes_that_end_apart_reject ()
+{
+    check_refused_lanes_end_apart (ZLINK_RID_DUPLICATE_REJECT);
+}
+
+void test_refused_lanes_that_end_apart_handover ()
+{
+    check_refused_lanes_end_apart (ZLINK_RID_DUPLICATE_HANDOVER);
+}
+
 void test_abandoned_attempts_leave_no_pipe ()
 {
     lane_links_t links;
@@ -946,6 +998,8 @@ int main ()
     RUN_SELECTED (test_accepted_lane_registered_after_its_set_ended_is_closed);
     RUN_SELECTED (test_late_duplicate_lane_of_a_ready_set_is_a_protocol_error);
     RUN_SELECTED (test_single_lane_peer_keeps_a_waiting_set_of_the_same_rid);
+    RUN_SELECTED (test_refused_lanes_that_end_apart_reject);
+    RUN_SELECTED (test_refused_lanes_that_end_apart_handover);
     RUN_SELECTED (test_abandoned_attempts_leave_no_pipe);
     RUN_SELECTED (test_removed_intent_is_not_retried);
 #undef RUN_SELECTED

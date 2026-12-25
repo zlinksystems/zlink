@@ -460,7 +460,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             repository,
                             actorStaging,
                             actorJoin,
-                            (request, generations) -> CompletableFuture.completedFuture(null));
+                            ignored -> ZLinkMovingSessions.NONE);
             sourceMachine.set(
                     new ZLinkCanonicalRelocationStateMachine(
                             sourceTransport,

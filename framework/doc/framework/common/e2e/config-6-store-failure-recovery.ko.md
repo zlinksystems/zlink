@@ -2,12 +2,10 @@
 [E2E 목차](README.ko.md) | [이전: Resilience](config-5-resilience-lifecycle.ko.md) | [다음: Monitoring](config-7-monitoring.ko.md)
 <!-- framework-adapter-nav:end -->
 
-# Config 6 — Location Store와 Relocation Store 장애
+# Config 6 — Location Store 장애
 
-Location Store는 service와 stateful object의 current 위치를 제공하고, Relocation Store는 Instance Spot
-cold activation 기록과 relocation 뒤 완료되는 pending request의 terminal 기록을 보존한다. Actor·Spot의
-state handoff payload는 source에서 target으로 직접 전송되며 Relocation Store를 경유하지 않는다. Store가
-잠시 응답하지 않아도 이미 ready인 transport connection을 즉시 끊지는 않는다. 반면 stateful owner는
+Location Store는 service와 stateful object의 current 위치를 제공한다. Actor·Spot의 state handoff payload는
+source에서 target으로 직접 전송되며 Store를 경유하지 않는다. Store가 잠시 응답하지 않아도 이미 ready인 transport connection을 즉시 끊지는 않는다. 반면 stateful owner는
 마지막으로 확인한 owner lease deadline을 넘긴 뒤 신규 message를 계속 받아서는 안 된다.
 
 이 config는 Store 중단·지연·복구와 provider crash를 실제 process로 만들고 public status, operation result와
@@ -21,7 +19,7 @@ chunk를 직접 읽거나 해석하지 않는다.
 - Owner lease 만료 뒤 stale provider 제외와 replacement
 - 짧고 긴 Store 장애의 복구
 - Store 응답 지연과 무관한 application 처리의 격리
-- Relocation Store 잔존 책임과 장애 경계, 장기 relocation과 owner replacement
+- 장기 relocation과 owner replacement
 - Public operational query pagination과 capacity 결과
 
 ## 2. 배포 구성
@@ -29,7 +27,6 @@ chunk를 직접 읽거나 해석하지 않는다.
 | 역할 | 수 | 하는 일과 분리 이유 |
 |---|---:|---|
 | Location Store | 1 | Automatic topology, object location과 owner lease를 제공한다. Harness가 이 Store만 중지·지연할 수 있다. |
-| Relocation Store | 1 | Instance Spot cold activation 기록과 relocation 뒤 pending request terminal 기록을 제공한다. State handoff payload는 저장하지 않는다. Location Store와 별도 instance·namespace로 장애를 제어한다. |
 | Provider | 2 | Channel handler, Actor·User Spot·Instance Spot factory와 relocation adapter를 제공한다. |
 | Consumer | 1 | Object Client와 Channel caller다. Public RouteMesh·Host status와 object operation endpoint를 제공한다. |
 | E2E client | 1 | 역할 server의 public application endpoint만 호출한다. |
@@ -341,29 +338,6 @@ Capture·restore가 오래 걸려도 current relocation operation의 absolute de
 - 검증: 첫 operation은 state를 보존하여 성공한다. Failed operation은 source location과 state를 유지하고
   새 operation ID의 call만 target에서 완료한다.
 - 세부 동작: [Actor와 Spot relocation 전체 흐름](../spec/server/05-location-relocation/04-relocation-flow.ko.md)을 검증한다.
-
-#### SF-F3 Relocation Store 장애가 막는 것과 막지 않는 것을 구분한다
-
-우선순위: `P1`
-
-State handoff payload는 source에서 target으로 직접 전송되므로 Relocation Store 장애는 Actor·Spot 이동
-자체를 막지 않는다. Store가 여전히 막는 것은 잔존 책임이다 — relocation 뒤 완료되는 pending request의
-terminal 기록과 Instance Spot cold activation 기록은 store를 요구하므로, 장애 구간에는 그 기록에 의존하는
-결과를 재구성할 수 없다.
-
-**검증 질문:** Store 장애 중에도 Relocate가 직접 전송으로 성공하고, pending request terminal 기록처럼
-store 잔존 책임이 필요한 결과만 복구 뒤 재구성되는가.
-
-- 시작 조건: Stateful object가 source에 ready이고 Location Store는 정상이다. Relocation 뒤 완료되는
-  pending request를 application gate로 만들 수 있다.
-- 절차: Relocation Store만 중지하고 public Relocate를 호출한다. Terminal 뒤 target request를 보낸다. 별도
-  variant에서 relocation을 넘겨 완료되는 pending request를 만들고 store 장애·복구 전후의 caller 결과를
-  수집한다.
-- 검증: Relocate는 store 장애와 무관하게 성공하고 state는 직접 전송으로 target에서 복원되어 target
-  request가 성공한다. Pending request variant의 caller는 terminal 하나를 받으며, store 기록에 의존하는
-  결과 재구성은 store 복구 뒤에만 성립한다. 어느 variant도 operation을 자동 재개하거나 중복 terminal을
-  만들지 않는다.
-- 세부 동작: [Relocation Store의 취소, 오류와 결과 재구성](../spec/server/05-location-relocation/03-relocation-store-redis.ko.md#5-취소-오류와-결과-재구성)을 검증한다.
 
 #### SF-F4 ObjectGeneration과 owner replacement를 public ref로 구분한다
 

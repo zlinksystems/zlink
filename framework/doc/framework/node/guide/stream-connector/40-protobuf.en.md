@@ -34,6 +34,8 @@ string, and `Pong`, which carries a number.
 
 Install the dependencies and run the generation command from `framework/languages/node/tutorial/StreamClient`.
 The `protobufjs-cli` static-module target generates a constructor for each message that exists at runtime.
+A React Native app installs protobufjs 7.6.x. The versions checked from 8.6.6 on create a `TextDecoder` at import
+and fail on Hermes.
 
 ```bash
 npm ci

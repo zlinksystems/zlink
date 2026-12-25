@@ -455,6 +455,10 @@ void validate_frozen_application_capture (const frozen_application_record_t &rec
                 return;
             }
             break;
+        case kind::spot_multicast:
+            if (std::holds_alternative<frozen_spot_multicast_body_t> (record.body))
+                return;
+            break;
         default:
             break;
     }
@@ -490,6 +494,9 @@ frozen_record_t summarize_frozen_application_record (frozen_application_record_t
           body->target.object_generation,      body->target.target_node_routing_id,
           body->target.target_node_generation, body->target.authority_owner_generation,
           body->target.owner_lease_generation};
+    } else if (auto *body = std::get_if<frozen_spot_multicast_body_t> (&record.body)) {
+        result.channel_name = std::move (body->channel_name);
+        result.topic = std::move (body->topic);
     } else {
         const auto &activation = std::get<frozen_instance_spot_application_body_t> (record.body);
         result.target = project_instance_target (activation.route.target);

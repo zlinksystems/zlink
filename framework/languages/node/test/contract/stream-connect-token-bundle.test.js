@@ -13,14 +13,22 @@ const {
 } = require('./helpers/stream-connect-token-fixture.cjs');
 
 // The opener resolves the bundled addon relative to its own file: <package>/dist/runtime/streams
-// -> <package>/native/lib (native/bin on Windows). Staging copies of the compiled opener and its
-// one dependency next to a native folder exercises that path without touching the package.
+// -> <package>/native/<platform>. Staging copies of the compiled opener and its one dependency
+// next to a native folder exercises that path without touching the package.
 const compiled = join(__dirname, '../../packages/framework/dist');
 const files = [
   'runtime/streams/connect-token-opener.js',
   'contracts/Configuration/ConfigurationException.js'
 ];
-const bundleFolder = process.platform === 'win32' ? 'bin' : 'lib';
+const system = { win32: 'win', darwin: 'macos' }[process.platform] ?? process.platform;
+const bundleFolder = `${system}-${process.arch}`;
+// The release builds and packs the native files of exactly these platforms.
+const releasedPlatforms = require('../../../../../scripts/ci/framework-udp-issuer-platforms.json')
+  .include.map(({ folder }) => folder)
+  .join(', ');
+const reportOpenError = `const { ConnectTokenOpener } = require(process.argv[1]);
+  try { new ConnectTokenOpener(1n, Buffer.alloc(32), undefined); console.log("no error"); }
+  catch (error) { console.log(JSON.stringify({ name: error.name, message: error.message })); }`;
 
 function stage(t, nativeFiles) {
   const root = mkdtempSync(join(tmpdir(), 'zlink-bundle-'));
@@ -50,25 +58,33 @@ function run(root, source, args = []) {
 }
 
 test('a missing bundled addon fails with a configuration error that names the folder and the override', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'zlink-bundle-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const file of files) {
-    mkdirSync(dirname(join(root, 'dist', file)), { recursive: true });
-    copyFileSync(join(compiled, file), join(root, 'dist', file));
-  }
-  const output = run(
-    root,
-    `const { ConnectTokenOpener } = require(process.argv[1]);
-     try { new ConnectTokenOpener(1n, Buffer.alloc(32), undefined); console.log("no error"); }
-     catch (error) { console.log(JSON.stringify({ name: error.name, message: error.message })); }`
-  );
-  const { name, message } = JSON.parse(output);
+  const root = stage(t, []);
+  const { name, message } = JSON.parse(run(root, reportOpenError));
   assert.equal(name, 'ZLinkConfigurationException');
   assert.ok(
     message.includes(join(root, 'native', bundleFolder, 'zlink_connect_token.node')),
     message
   );
+  assert.ok(message.includes(`(bundled platforms: ${releasedPlatforms})`), message);
   assert.ok(message.includes('not found'), message);
+  assert.ok(message.includes('ZLINK_UDP_NATIVE_DIR'), message);
+});
+
+test('a platform outside the bundle fails with a configuration error that lists the bundled platforms', (t) => {
+  const { name, message } = JSON.parse(
+    run(
+      stage(t, []),
+      `Object.defineProperty(process, 'arch', { value: 'riscv64' });\n${reportOpenError}`
+    )
+  );
+  assert.equal(name, 'ZLinkConfigurationException');
+  assert.ok(
+    message.includes(
+      `${process.platform}-riscv64 (bundled platforms: ${releasedPlatforms}), ` +
+        'but they could not be loaded: this platform has no bundled copy.'
+    ),
+    message
+  );
   assert.ok(message.includes('ZLINK_UDP_NATIVE_DIR'), message);
 });
 

@@ -33,6 +33,11 @@ find_package(Threads REQUIRED)
 
 option(ZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE "Build bindings/cpp from the workspace (explicit opt-in)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_TESTS "Build C++ framework tests" ON)
+set(ZLINK_FRAMEWORK_CPP_ONLY_TESTS "" CACHE STRING
+  "Regular expression of the tests that the target zlink_cpp_picked_tests builds (cmake/zlink-cpp-test-programs.cmake)")
+if(NOT "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" STREQUAL "" AND NOT ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
+  message(FATAL_ERROR "ZLINK_FRAMEWORK_CPP_ONLY_TESTS requires ZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON")
+endif()
 option(ZLINK_FRAMEWORK_CPP_WITH_ETCD "Build the etcd location store extension (requires gRPC)" OFF)
 option(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL "Build the PostgreSQL location store extension (requires libpq)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS "Build isolated C++ service foundation tests" ON)
@@ -100,9 +105,9 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.32.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.34.1" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.32.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.34.1" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -218,6 +223,14 @@ if(WIN32 AND EXISTS "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME}")
       "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME_STAGE_DIR}"
     COMMENT "Staging the Core runtime next to the build tree executables"
     VERBATIM)
+  # vcpkg's step after each link reads the DLLs next to the executable and fails on one that is still
+  # being written. So this target is the only other writer there, and whatever links Core waits for it.
+  get_target_property(_zlink_cpp_target zlink::cpp ALIASED_TARGET)
+  if(NOT _zlink_cpp_target)
+    set(_zlink_cpp_target zlink::cpp)
+  endif()
+  add_dependencies(${_zlink_cpp_target} zlink_framework_cpp_stage_native_runtime)
+  unset(_zlink_cpp_target)
 endif()
 
 
@@ -623,6 +636,12 @@ endif()
 if(TARGET zlink::udp_issuer)
   target_compile_definitions(zlink_framework PRIVATE ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER)
   target_link_libraries(zlink_framework PRIVATE zlink::udp_issuer)
+  if(TARGET zlink_framework_cpp_stage_native_runtime)
+    add_custom_command(TARGET zlink_framework_cpp_stage_native_runtime POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:zlink::udp_issuer>" "${ZLINK_FRAMEWORK_CPP_NATIVE_RUNTIME_STAGE_DIR}"
+      VERBATIM)
+  endif()
 else()
   string(CONCAT _zlink_udp_issuer_missing
     "STREAM connect token verification is unavailable: find_package(zlink_udp_issuer CONFIG) "
@@ -805,6 +824,9 @@ function(zlink_framework_cpp_add_test)
   endif()
   if(ZLINK_TEST_PROPERTIES)
     set_tests_properties("${ZLINK_TEST_NAME}" PROPERTIES ${ZLINK_TEST_PROPERTIES})
+  endif()
+  if(NOT "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" STREQUAL "")
+    set_property(GLOBAL APPEND PROPERTY ZLINK_TEST_COMMANDS "${ZLINK_TEST_NAME}|${command_target}")
   endif()
 endfunction()
 
@@ -1379,7 +1401,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-foundation" TIMEOUT 30)
 
   get_target_property(_typed_json_include nlohmann_json::nlohmann_json INTERFACE_INCLUDE_DIRECTORIES)
-  foreach(_case RANGE 0 11)
+  foreach(_case RANGE 0 17)
     add_test(NAME test_cpp_framework_typed_json_compile_fail_${_case}
       COMMAND ${CMAKE_COMMAND}
         -DCOMPILER=${CMAKE_CXX_COMPILER} -DMSVC=${MSVC} -DCASE=${_case}
@@ -2079,6 +2101,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     LABELS "framework-unit;framework-m6-runtime;relocation"
     TIMEOUT 30)
 
+  zlink_framework_cpp_add_test_program(test_cpp_framework_relocation_publish_receive
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_publish_receive.cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_relocation_publish_receive)
+  target_compile_features(test_cpp_framework_relocation_publish_receive PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_relocation_publish_receive PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_relocation_publish_receive zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_relocation_publish_receive PRIVATE
+    zlink_framework protobuf::libprotobuf opentelemetry-cpp::metrics Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_relocation_publish_receive
+    COMMAND test_cpp_framework_relocation_publish_receive
+    LABELS "framework-unit;framework-m6-runtime;spot;relocation"
+    TIER unit
+    TIMEOUT 60)
+
   zlink_framework_cpp_add_test_program(test_cpp_framework_instance_spot_request_identity
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_request_identity.cpp)
   target_compile_features(test_cpp_framework_instance_spot_request_identity PRIVATE cxx_std_20)
@@ -2653,9 +2694,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     -D ZLINK_FRAMEWORK_CPP_SOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}
     -D ZLINK_FRAMEWORK_CPP_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR})
   if(WIN32)
+    # The Windows smoke checks the solution of the vs2022 preset, whichever generator builds this tree.
     list(APPEND ZLINK_FRAMEWORK_CPP_TOOLING_CONTRACT_ARGS
-      -D ZLINK_FRAMEWORK_CPP_TOOLING_GENERATOR=${CMAKE_GENERATOR}
-      -D ZLINK_FRAMEWORK_CPP_TOOLING_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM})
+      -D "ZLINK_FRAMEWORK_CPP_TOOLING_GENERATOR=Visual Studio 17 2022"
+      -D ZLINK_FRAMEWORK_CPP_TOOLING_GENERATOR_PLATFORM=x64)
   endif()
   # Reuse this build's vcpkg packages so the configure smoke does not reinstall the manifest.
   if(VCPKG_INSTALLED_DIR)
@@ -4085,6 +4127,14 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_spot_subscribe PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_spot_subscribe)
+  add_zlink_framework_test(
+    test_cpp_framework_spot_handler_same_name
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_handler_same_name_first.cpp
+    "framework-unit;framework-contract;spot"
+    contract)
+  target_sources(test_cpp_framework_spot_handler_same_name PRIVATE
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_handler_same_name_second.cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_spot_handler_same_name)
   add_zlink_framework_test(
     test_cpp_framework_instance_spot_activation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_admission_join.cpp

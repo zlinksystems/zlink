@@ -329,7 +329,26 @@ Therefore, the maximum issued value is `2^63-2`.
 they are issued in the same batch as that ID's record. Counter logical keys remain outside the `authority\0` and descriptor
 scan-preimage prefixes.
 
-The Framework neither reads nor converts the Store format of an earlier version. A store used by an earlier version is emptied before use.
+The Framework neither reads nor converts the Store format of an earlier version. A store used by an earlier version is emptied before use ([§8.1](#81-store-format)).
+
+### 8.1 Store format
+
+Every node sharing one Location Store uses the same store format. Before any initialization that uses the Location
+Store, a node reads the `zlink:v12:format` key and decides by its value. Every write to this Store comes after that
+decision.
+
+| Value | Action |
+|---|---|
+| `single-store` | Start. |
+| Absent | Put `single-store` under a `Missing` condition, then start. On `Conflict` or a lost response, read the key again and decide by this table. |
+| `converted` | Framework 0.36 or earlier used this Store. Write nothing and stop with a startup configuration error. |
+| Any other value | Write nothing and stop with a startup configuration error. |
+
+The error for `converted` says what to do: `The Location Store was used by Framework 0.36 or earlier. Stop every
+server, empty the store, and start again.` Some records that 0.36 wrote are not read by this version
+([Location runtime §3.4](01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-record)), so the Store is emptied instead of
+converted. A node of 0.36 or earlier also stops at `single-store`, which it does not know, so the two versions
+never use one Store together.
 
 ## 9. Verification Requirements
 

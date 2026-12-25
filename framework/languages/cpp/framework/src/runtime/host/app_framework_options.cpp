@@ -4,6 +4,7 @@
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 
 #include <typeindex>
@@ -51,9 +52,8 @@ zlink_framework_options_t &app_t::add_zlink_framework ()
     _state->services.add_singleton<publisher_t> (
       std::make_unique<publisher_t> (_state->zlink.publisher ()));
     _state->services.add_factory<route_client_t> (
-      [this] (service_provider_t &) {
-          return std::make_unique<route_client_t> (
-            _state->zlink.route_client (_state->serializers));
+      [state = _state.get ()] (service_provider_t &) {
+          return std::make_unique<route_client_t> (state->zlink.route_client (state->serializers));
       },
       service_lifetime_t::singleton);
     if (!_state->services.contains (std::type_index (typeid (serializer_registry_t)))) {

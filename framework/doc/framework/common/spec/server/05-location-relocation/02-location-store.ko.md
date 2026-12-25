@@ -280,7 +280,24 @@ decimal이다. 행이 없으면 다음 값은 `owner-counter`는 `1`, ID별 coun
 같다 — 그 ID의 record와 같은 batch에서 발급한다. Counter logical key는 `authority\0` 및 descriptor scan-preimage prefix
 밖에 둔다.
 
-Framework는 옛 판의 Store 형식을 읽거나 변환하지 않는다. 옛 판이 쓰던 저장소는 비우고 시작한다.
+Framework는 옛 판의 Store 형식을 읽거나 변환하지 않는다. 옛 판이 쓰던 저장소는 비우고 시작한다([§8.1](#81-저장-형식)).
+
+### 8.1 저장 형식
+
+Location Store 하나를 함께 쓰는 node는 모두 같은 저장 형식을 쓴다. Node는 Location Store를 쓰는 초기화를 시작하기 전에
+`zlink:v12:format` key를 읽고 그 값으로 정한다. 이 Store에 무엇이든 쓰는 일은 모두 이 판정 뒤에 한다.
+
+| 값 | 할 일 |
+|---|---|
+| `single-store` | 그대로 시작한다. |
+| 없음 | `single-store`를 `Missing` 조건으로 Put한 뒤 시작한다. `Conflict`나 응답 유실이면 이 key를 다시 읽고 이 표로 정한다. |
+| `converted` | Framework 0.36 이하가 쓰던 Store다. 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
+| 그 밖의 값 | 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
+
+`converted`에서 멈출 때의 오류는 할 일을 말한다: `The Location Store was used by Framework 0.36 or earlier. Stop
+every server, empty the store, and start again.` 0.36이 쓰던 record에는 이 판이 읽지 않는 것이 있으므로
+([Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법)) 옮기지 않고 비우게 한다. 0.36 이하의 node도 `single-store`를 모르는
+값으로 보고 멈추므로, 두 판이 같은 Store를 함께 쓰지 못한다.
 
 ## 9. 검증 요구
 

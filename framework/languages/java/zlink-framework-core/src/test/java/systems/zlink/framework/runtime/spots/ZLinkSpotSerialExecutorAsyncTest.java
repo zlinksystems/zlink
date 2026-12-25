@@ -196,6 +196,34 @@ final class ZLinkSpotSerialExecutorAsyncTest {
     }
 
     @Test
+    void sharedSpotTurnYieldsToTheDisconnectItWaitsFor() throws Exception {
+        var serials =
+                new ZLinkSpotSerialExecutor(
+                        new ZLinkSerialExecutionQueue(
+                                Runnable::run, ZLinkExecutionLanePolicy.spot()),
+                        new ZLinkSerialExecutionQueue(
+                                Runnable::run, ZLinkExecutionLanePolicy.spot()),
+                        Runnable::run,
+                        ZLinkUserSpotExecutionMode.SPOT_WIDE,
+                        false);
+        var activation =
+                serials.claimActorQueue("actor").toCompletableFuture().get(5, TimeUnit.SECONDS);
+        var calls = new AtomicInteger();
+        serials.executeSpot(
+                        () ->
+                                serials.executeActorDisconnect(
+                                        activation,
+                                        () -> {
+                                            calls.incrementAndGet();
+                                            return CompletableFuture.completedFuture(null);
+                                        }))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        assertEquals(1, calls.get());
+        serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
     void awaitAllLanesReturnsStageWithoutWaitingForBusyStateLane() throws Exception {
         ZLinkStateLane owner = new ZLinkStateLane();
         var serials =

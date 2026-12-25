@@ -66,7 +66,10 @@ import type {
   ServiceMailboxDomain,
   ServiceMailboxRecord
 } from '../../foundation/service-mailbox';
-import { createServiceMetadata } from '../../foundation/service-metadata-codec';
+import {
+  createServiceMetadata,
+  type ServiceMetadataWire
+} from '../../foundation/service-metadata-codec';
 import {
   type MeshOperationId,
   type MeshPeerEntry,
@@ -657,7 +660,10 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   forgetPeer(nodeRoutingId: string, lifecycleGeneration: bigint): void {
     const runtime = this.requireRuntime();
     const endpoint = runtime.observePeerRoute(nodeRoutingId, lifecycleGeneration).endpoint;
-    if (this.hasPeerConnectionIntent(nodeRoutingId, endpoint)) return;
+    if (this.hasPeerConnectionIntent(nodeRoutingId, endpoint)) {
+      runtime.setPeerLocation(nodeRoutingId, undefined);
+      return;
+    }
     runtime.forgetPeerExpectation(nodeRoutingId, lifecycleGeneration);
   }
 
@@ -666,13 +672,19 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     readonly endpoint: string;
     readonly securityIdentity?: string;
     readonly lifecycleGeneration: bigint;
+    readonly hostDraining?: boolean;
   }): void {
-    this.requireRuntime().expectPeerByRoutingId(
+    const runtime = this.requireRuntime();
+    runtime.expectPeerByRoutingId(
       peer.endpoint,
       peer.nodeRoutingId,
       peer.securityIdentity,
       peer.lifecycleGeneration
     );
+    runtime.setPeerLocation(peer.nodeRoutingId, {
+      lifecycleGeneration: peer.lifecycleGeneration,
+      hostDraining: peer.hostDraining === true
+    });
     this.scheduleMaintenance();
   }
 
@@ -960,9 +972,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   }
 
   peers(): MeshPeerEntry[] {
+    return this.sortedPeerEntries(false);
+  }
+
+  private sortedPeerEntries(monitored: boolean): MeshPeerEntry[] {
     const rows: { entry: MeshPeerEntry; source: RouteMeshPeerSource }[] = [];
     const firstIntent = this.peerIntentLookup();
-    this.visitRouteMeshPeerRows(firstIntent, (rid, source, descriptor, intentId, endpoint) => {
+    const add: RouteMeshPeerRowVisitor = (rid, source, descriptor, intentId, endpoint) => {
       const known = descriptor ?? this.runtime?.topology.knownDescriptor(rid);
       const entry: MeshPeerEntry = {
         connectionIntentId:
@@ -979,7 +995,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       };
       rows.push({ entry, source });
       return true;
-    });
+    };
+    if (monitored) this.visitMonitoredRows(firstIntent, add);
+    else this.visitConnectionRows(firstIntent, add);
     return rows
       .sort((left, right) => {
         const leftRid = String(left.entry.routingId);
@@ -1005,7 +1023,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
   ): number {
     const topology = this.runtime?.topology;
     if (order === undefined) {
-      const peers = this.peers();
+      const peers = this.sortedPeerEntries(true);
       for (let index = 0; index < peers.length; index++) {
         const peer = peers[index]!;
         const rid = String(peer.routingId);
@@ -1013,7 +1031,7 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
           !visit(
             index,
             rid,
-            peer.state,
+            this.monitoredPeerState(rid, peer.state),
             topology?.peerDescriptorChannels(rid, peer.lifecycleGeneration)
           )
         ) {
@@ -1044,71 +1062,99 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
       )
         rank++;
     };
-    const disconnectedIntents: { rid: string; id: bigint }[] = [];
+    const unconnected: { rid: string; source: RouteMeshPeerSource; id: bigint }[] = [];
     this.peerIntents.forEach((intent, id) => {
       const rid = intent.nodeRoutingId;
       if (rid !== undefined && this.isDisconnectedIntent(rid, id, firstIntent)) {
-        disconnectedIntents.push({ rid, id });
+        unconnected.push({ rid, source: RouteMeshPeerSource.Disconnected, id });
       }
     });
-    disconnectedIntents.sort((left, right) => {
+    this.runtime?.expectedPeers.forEach((_expected, rid) => {
+      if (this.isLocationOnlyPeer(rid)) {
+        unconnected.push({ rid, source: RouteMeshPeerSource.LocationOnly, id: 0n });
+      }
+    });
+    unconnected.sort((left, right) => {
       const ridOrder = left.rid.localeCompare(right.rid);
-      return ridOrder !== 0 ? ridOrder : left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+      return ridOrder !== 0
+        ? ridOrder
+        : compareRouteMeshPeerOrder(
+            left.rid,
+            left.source,
+            left.id,
+            right.rid,
+            right.source,
+            right.id
+          );
     });
-    const disconnectedRanks = new Map<bigint, number>();
-    let previousDisconnectedRid: string | undefined;
-    let disconnectedRank = 0;
-    for (const intent of disconnectedIntents) {
+    // An intent row is named by its intent and a Location-only row by its RID.
+    const unconnectedRanks = new Map<bigint | string, number>();
+    let previousUnconnectedRid: string | undefined;
+    let unconnectedRank = 0;
+    for (const row of unconnected) {
       if (
-        previousDisconnectedRid === undefined ||
-        intent.rid.localeCompare(previousDisconnectedRid) !== 0
+        previousUnconnectedRid === undefined ||
+        row.rid.localeCompare(previousUnconnectedRid) !== 0
       )
-        disconnectedRank = 0;
-      disconnectedRanks.set(intent.id, disconnectedRank++);
-      previousDisconnectedRid = intent.rid;
+        unconnectedRank = 0;
+      unconnectedRanks.set(
+        row.source === RouteMeshPeerSource.Disconnected ? row.id : row.rid,
+        unconnectedRank++
+      );
+      previousUnconnectedRid = row.rid;
     }
-    const complete = this.visitRouteMeshPeerRows(
-      firstIntent,
-      (rid, source, descriptor, intentId) => {
-        count++;
-        const first = routeMeshPeerLowerBound(order, rid);
-        currentRid = rid;
-        currentSource = source;
-        currentIntent = intentId;
-        rank = 0;
-        let end = first;
-        for (; end < order.length && order[end]!.nodeRid.localeCompare(rid) === 0; end++) {
-          const candidate = order[end]!.nodeRid;
-          // Distinct public rows can have the same RID. Look up each RID once.
-          let earlier = first;
-          while (earlier < end && order[earlier]!.nodeRid !== candidate) earlier++;
-          if (earlier === end)
-            topology?.visitPeerDescriptorsByRid(candidate, countEarlierDescriptor);
-        }
-        if (source === RouteMeshPeerSource.Disconnected) {
-          rank += disconnectedRanks.get(intentId) ?? 0;
-        }
-        const position = first + rank < end ? first + rank : -1;
-        const state = this.routeMeshPeerState(rid, source, descriptor);
-        const channels =
-          state === MeshPeerRuntimeState.Serving && descriptor !== undefined
-            ? topology?.peerDescriptorChannels(rid, descriptor.lifecycleGeneration)
-            : undefined;
-        return visit(position, rid, state, channels);
+    const complete = this.visitMonitoredRows(firstIntent, (rid, source, descriptor, intentId) => {
+      count++;
+      const first = routeMeshPeerLowerBound(order, rid);
+      currentRid = rid;
+      currentSource = source;
+      currentIntent = intentId;
+      rank = 0;
+      let end = first;
+      for (; end < order.length && order[end]!.nodeRid.localeCompare(rid) === 0; end++) {
+        const candidate = order[end]!.nodeRid;
+        // Distinct public rows can have the same RID. Look up each RID once.
+        let earlier = first;
+        while (earlier < end && order[earlier]!.nodeRid !== candidate) earlier++;
+        if (earlier === end) topology?.visitPeerDescriptorsByRid(candidate, countEarlierDescriptor);
       }
-    );
+      if (source === RouteMeshPeerSource.Disconnected) {
+        rank += unconnectedRanks.get(intentId) ?? 0;
+      } else if (source === RouteMeshPeerSource.LocationOnly) {
+        rank += unconnectedRanks.get(rid) ?? 0;
+      }
+      const position = first + rank < end ? first + rank : -1;
+      const state = this.monitoredPeerState(rid, this.routeMeshPeerState(rid, source, descriptor));
+      const channels =
+        state === MeshPeerRuntimeState.Serving && descriptor !== undefined
+          ? topology?.peerDescriptorChannels(rid, descriptor.lifecycleGeneration)
+          : undefined;
+      return visit(position, rid, state, channels);
+    });
     return complete ? count : -1;
   }
 
-  private visitRouteMeshPeerRows(
+  /**
+   * The rows of RouteMesh monitoring: the connection rows and each peer that only Location lists,
+   * so a required peer is present whichever side connects.
+   */
+  private visitMonitoredRows(
     firstIntent: (rid: string, endpoint: string) => bigint,
-    visit: (
-      rid: string,
-      source: RouteMeshPeerSource,
-      descriptor: ServiceNodeDescriptor | undefined,
-      intentId: bigint,
-      endpoint: string
-    ) => boolean
+    visit: RouteMeshPeerRowVisitor
+  ): boolean {
+    let complete = this.visitConnectionRows(firstIntent, visit);
+    this.runtime?.expectedPeers.forEach((expected, rid) => {
+      if (complete && this.isLocationOnlyPeer(rid)) {
+        const endpoint = expected.endpoint ?? '';
+        complete = visit(rid, RouteMeshPeerSource.LocationOnly, undefined, 0n, endpoint);
+      }
+    });
+    return complete;
+  }
+
+  private visitConnectionRows(
+    firstIntent: (rid: string, endpoint: string) => bigint,
+    visit: RouteMeshPeerRowVisitor
   ): boolean {
     let complete = true;
     const topology = this.runtime?.topology;
@@ -1169,6 +1215,19 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
   }
 
+  private isLocationOnlyPeer(rid: string): boolean {
+    const runtime = this.runtime;
+    if (
+      runtime?.expectedPeers.get(rid)?.location === undefined ||
+      runtime.topology.routeAdmission(rid) !== undefined
+    )
+      return false;
+    for (const intent of this.peerIntents.values()) {
+      if (intent.nodeRoutingId === rid) return false;
+    }
+    return true;
+  }
+
   private routeMeshPeerState(
     rid: string,
     source: RouteMeshPeerSource,
@@ -1185,7 +1244,37 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
         return this.runtime?.topology.hasKnownPeerDescriptor(rid) === true
           ? 0
           : MeshPeerRuntimeState.Connecting;
+      case RouteMeshPeerSource.LocationOnly:
+        return 0;
     }
+  }
+
+  /**
+   * The peer state that RouteMesh monitoring shows (Runtime monitoring §5). A drain that the
+   * current lifecycle announced, on the wire or in Location, takes precedence over the connection.
+   * Target selection and peers() keep the connection state.
+   */
+  private monitoredPeerState(
+    rid: string,
+    connection: MeshPeerEntry['state']
+  ): MeshPeerEntry['state'] {
+    const runtime = this.runtime;
+    if (runtime === undefined || connection === MeshPeerRuntimeState.NotRequired) return connection;
+    const known = runtime.topology.knownPeerDescriptor(rid);
+    const expected = runtime.expectedPeers.get(rid);
+    // Discovery can name a newer lifecycle before that lifecycle is admitted.
+    const current =
+      runtime.topology.admittedPeer(rid)?.descriptor.lifecycleGeneration ??
+      expected?.lifecycleGeneration ??
+      expected?.location?.lifecycleGeneration ??
+      known?.lifecycleGeneration;
+    if (current === undefined) return connection;
+    const announcedOnWire =
+      known?.lifecycleGeneration === current &&
+      (known.state === 'retiring' || known.state === 'draining');
+    const announcedInLocation =
+      expected?.location?.lifecycleGeneration === current && expected.location.hostDraining;
+    return announcedOnWire || announcedInLocation ? MeshPeerRuntimeState.Draining : connection;
   }
 
   createPublisher(): MeshPublisher {
@@ -1193,20 +1282,23 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     const publish = async (
       channelName: string,
       topic: string,
-      parts: MessageLike | readonly MessageLike[]
+      parts: MessageLike | readonly MessageLike[],
+      options?: Parameters<MeshPublisher['publish']>[3]
     ): Promise<void> => {
       if (publisherClosed) throw new Error('Mesh publisher is closed.');
       await this.requireStateful().publishLogicalMulticast(
         channelName,
         topic,
-        encodeMultipart(parts)
+        encodeMultipart(parts),
+        undefined,
+        options?.applicationMetadata
       );
     };
     return {
       publish,
-      publishAsync: async (channelName, topic, parts, _options, signal) => {
+      publishAsync: async (channelName, topic, parts, options, signal) => {
         signal?.throwIfAborted();
-        await publish(channelName, topic, parts);
+        await publish(channelName, topic, parts, options);
       },
       close: () => {
         publisherClosed = true;
@@ -1894,13 +1986,15 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     state: ServiceSpotState,
     channelName: string,
     topic: string,
-    parts: MessageLike | readonly MessageLike[]
+    parts: MessageLike | readonly MessageLike[],
+    applicationMetadata?: ServiceMetadataWire
   ): Promise<void> {
     await this.requireStateful().publishLogicalMulticast(
       channelName,
       topic,
       encodeMultipart(parts),
-      state.ref.spotId
+      state.ref.spotId,
+      applicationMetadata
     );
   }
 
@@ -2388,11 +2482,16 @@ class RawServiceSpot implements ServiceSpot {
     channelName: string,
     topic: string,
     parts: MessageLike | readonly MessageLike[],
-    options?: { readonly flags?: number }
+    options?: Parameters<MeshPublisher['publish']>[3]
   ): Promise<void> {
     this.requireOpen();
-    void options;
-    await this.backend.publishFromSpot(this.state, channelName, topic, parts);
+    await this.backend.publishFromSpot(
+      this.state,
+      channelName,
+      topic,
+      parts,
+      options?.applicationMetadata
+    );
   }
 
   setSubscription(channelName: string, topicFilter: string, kind = 0): void {
@@ -2754,6 +2853,8 @@ class MailboxClaim implements RawClaim {
         decoded = decodeMultipartRecord(this.runtime, record);
       } catch (error) {
         record.applicationJob?.close();
+        // A publish that ends here is no longer the Spot's work, so no relocation takes it over.
+        (record.stateful as ServiceStatefulMailboxData | undefined)?.publishTurn?.take();
         if (error instanceof ServiceWireProtocolError) {
           this.runtime.mailbox.releaseClaimedPayload(record);
           continue;
@@ -2764,6 +2865,7 @@ class MailboxClaim implements RawClaim {
         // Earlier records therefore still belong to this failed batch.
         for (const decoded of records) {
           for (const part of decoded.parts) part.close();
+          decoded.publishTurn?.take();
           decoded.releaseRetainedIngress?.();
         }
         throw error;
@@ -2954,31 +3056,41 @@ function replyActorJoinNotSupported(): SubmitResultValue {
   return SubmitResult.NotSupported;
 }
 
-export function decodeRelocatedInstanceSpotRecord(
+export function decodeRelocatedSpotRecord(
   frozen: import('../../foundation/service-stateful-wire-codec').ServiceWireFrozenRecord,
+  spotId: string,
   reply: NonNullable<ServiceStatefulMailboxData['reply']>,
   spotTargetAdmission: NonNullable<ServiceStatefulMailboxData['spotTargetAdmission']>
 ): ReceiveRecord {
-  const record = frozen.instanceSpot!;
+  const { instanceSpot, publish, replyRouteId } = frozen;
   const payload = frozen.applicationPayload!;
   const mailbox: ServiceMailboxRecord = {
-    owner: `spot:${record.route.targetSpotId}`,
+    owner: `spot:${spotId}`,
     domain: 'application',
     parts: [],
     sourceRoutingId: frozen.source.nodeRid,
-    correlation: record.replyRouteId
+    correlation: replyRouteId
   };
+  const request = replyRouteId !== undefined;
   return {
     ...decodeStatefulRecord(
       mailbox,
       {
-        receiveKind: ReceiveKind.InstanceSpotActivation,
+        receiveKind:
+          instanceSpot !== undefined
+            ? ReceiveKind.InstanceSpotActivation
+            : publish !== undefined
+              ? ReceiveKind.SpotMulticast
+              : request
+                ? ReceiveKind.SpotRequest
+                : ReceiveKind.SpotSend,
         operationKind: frozen.operationKind,
-        sourceSpotId: record.sourceSpotId,
-        activationRecord: record,
+        sourceSpotId: frozen.sourceSpotId,
+        ...publish,
+        activationRecord: instanceSpot,
         spotTargetAdmission,
         applicationMetadata: frozen.metadataFrame,
-        ...(record.replyRouteId === undefined ? {} : { reply })
+        ...(request ? { reply } : {})
       },
       {
         packetName: payload.packetName,
@@ -3026,6 +3138,7 @@ function decodeStatefulRecord(
       : {
           spotTargetAdmission: stateful.spotTargetAdmission
         }),
+    ...(stateful.publishTurn === undefined ? {} : { publishTurn: stateful.publishTurn }),
     statefulMailboxRecord: record,
     commandId: record.ingress?.command,
     domain: readyDomain(record.domain),
@@ -3364,8 +3477,17 @@ function requirePublicWeight(value: number, name: string): number {
 enum RouteMeshPeerSource {
   Admitted,
   NotRequired,
-  Disconnected
+  Disconnected,
+  LocationOnly
 }
+
+type RouteMeshPeerRowVisitor = (
+  rid: string,
+  source: RouteMeshPeerSource,
+  descriptor: ServiceNodeDescriptor | undefined,
+  intentId: bigint,
+  endpoint: string
+) => boolean;
 
 function compareRouteMeshPeerOrder(
   leftRid: string,

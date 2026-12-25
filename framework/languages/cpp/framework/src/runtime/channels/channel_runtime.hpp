@@ -24,7 +24,6 @@
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
-#include "runtime/streams/stream_runtime.hpp"
 
 #include <cstdint>
 #include <deque>
@@ -366,14 +365,14 @@ struct request_instance_activation_t
 class zlink_builder_state_t
 {
   public:
+    zlink_builder_state_t ();
     ~zlink_builder_state_t ();
 
     std::string node_name;
     std::shared_ptr<channel_runtime_state_t> runtime = std::make_shared<channel_runtime_state_t> ();
     std::map<std::string, std::shared_ptr<mesh_node_builder_state_t>> mesh_nodes;
     std::map<std::string, std::shared_ptr<route_channel_builder_state_t>> route_channels;
-    std::shared_ptr<stream_runtime_state_t> stream_runtime =
-      std::make_shared<stream_runtime_state_t> ();
+    std::shared_ptr<stream_runtime_state_t> stream_runtime;
     std::shared_ptr<zlink::context_t> core_context;
 };
 

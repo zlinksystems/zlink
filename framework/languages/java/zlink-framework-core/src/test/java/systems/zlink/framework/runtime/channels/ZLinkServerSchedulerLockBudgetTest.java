@@ -179,6 +179,10 @@ public final class ZLinkServerSchedulerLockBudgetTest {
                     }
                 }
                 warmup.await(5, TimeUnit.SECONDS);
+                // Warm up ZLinkRuntimeMetrics.<clinit> before JFR recording: under spec 04 §6,
+                // crossing PAUSED runs inline inside offerClientServer() during the 1000-msg run.
+                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics
+                        .publishApplicationJobQueuePressure(queue.pressureMetrics());
 
                 // Pre-encode SAMPLES records so only enqueue/schedule allocations are counted.
                 var done = new CountDownLatch(SAMPLES);

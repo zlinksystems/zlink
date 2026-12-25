@@ -199,15 +199,19 @@ export class ZLinkSerialExecutionQueue {
     packetAdmission?: () => Promise<T> | T,
     preparation?: ZLinkSerialWorkPreparation
   ): Promise<T> {
-    return this.admit(
-      operation,
-      options,
-      context,
-      preparation,
-      false,
-      packetAdmission,
-      currentApplicationJobPermit()
-    );
+    const permit = currentApplicationJobPermit();
+    // A started handler has returned its permit. A turn it queues is not a durable
+    // record, so it must not make the records behind it give up their own permits.
+    if (permit?.isReleased === true)
+      return this.admit(
+        bindApplicationJobPermit(operation),
+        options,
+        context,
+        preparation,
+        false,
+        packetAdmission
+      );
+    return this.admit(operation, options, context, preparation, false, packetAdmission, permit);
   }
 
   /** Holds lifecycle FIFO through an operation result while its application turns can run. */
@@ -607,13 +611,9 @@ export class ZLinkSerialExecutionQueue {
         prepare: async (signal) => {
           if (initial.reacquire === undefined)
             throw new Error('Accepted ingress requires its host permit source.');
-          prepared = await initial.reacquire(signal);
+          signal.throwIfAborted();
+          prepared = initial.reacquire();
           record.applicationAdmission = prepared;
-          if (signal.aborted) {
-            prepared.releaseAfterInternalProcessing();
-            throw signal.reason;
-          }
-          prepared.markApplicationQueued();
         },
         cancel: () => prepared?.releaseAfterInternalProcessing()
       };

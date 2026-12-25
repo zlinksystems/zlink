@@ -2374,7 +2374,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     source.Runtime,
                     target,
                     new("stale"),
-                    instanceIntent
+                    instanceIntent ? string.Empty : null
                 )
                     .Async<SpotCloseInstanceReply>()
                     .AsTask()
@@ -2388,7 +2388,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                 source.Runtime,
                 target,
                 new("stale"),
-                instanceIntent
+                instanceIntent ? string.Empty : null
             ).Async();
             sendDiagnostic = await ObserveSendDiagnosticAsync(flow);
         }

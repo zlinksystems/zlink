@@ -26,6 +26,8 @@
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -350,6 +352,11 @@ void drain_zlink_builder_state_runtime (zlink_builder_state_t &state) noexcept
 }
 
 } // namespace
+
+zlink_builder_state_t::zlink_builder_state_t () :
+    stream_runtime (std::make_shared<stream_runtime_state_t> ())
+{
+}
 
 zlink_builder_state_t::~zlink_builder_state_t ()
 {

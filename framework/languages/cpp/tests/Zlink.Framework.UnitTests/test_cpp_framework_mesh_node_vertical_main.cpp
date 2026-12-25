@@ -69,6 +69,7 @@ int main (int argc, char **argv)
         verify_active_actor_inventory_filter ();
         verify_snapshot_peer_changes ();
         verify_snapshot_location_order ();
+        verify_snapshot_peer_host_state ();
         verify_snapshot_activation_counts ();
         return 0;
     }

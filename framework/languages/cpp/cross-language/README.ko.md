@@ -62,6 +62,17 @@ ZLINK_CPP_CROSS_LANGUAGE_STAGE=actor-destroy ./run_cross_language_smoke.sh
 `run_cross_language_smoke.sh`는 이것을 만들지 않으며, 없으면 단계가 시작할 때 실패한다. 해독하지 못한
 record가 있으면 그 시나리오는 실패한다.
 
+## Logical Multicast 셀 (`spot-publish`)
+
+```bash
+ZLINK_CPP_CROSS_LANGUAGE_STAGE=spot-publish ./run_cross_language_smoke.sh
+# 셀 하나: ZLINK_CPP_CROSS_LANGUAGE_STAGE=spot-publish-cpp-dotnet
+```
+
+네 언어의 모든 producer/consumer 조합 16개에서 한 node가 publish한 것을 다른 node의 User Spot이 구독해
+handler까지 받는지 본다. 아래 표의 flow-wire(fanout channel)와는 다른 경로다. Node → Node는 독립적인
+Spot send 결함 때문에 marker에 의존하지 않고 publish 결과만 확인한다.
+
 ## 검증하는 행
 
 | feature | producer | consumer | 확인 marker |

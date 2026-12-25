@@ -5,6 +5,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/../../.." && pwd)"
 prefix=""
 allow_version_mismatch=0
+skip_consumer=0
 
 macos_rpaths() {
   awk '
@@ -50,12 +51,14 @@ test_macos_rpath_parser() {
 
 usage() {
   cat <<'EOF'
-Usage: verify-package.sh --prefix ABSOLUTE_DIR [--allow-version-mismatch]
+Usage: verify-package.sh --prefix ABSOLUTE_DIR [--allow-version-mismatch] [--skip-consumer]
        verify-package.sh --test-macos-rpath-parser
 
 Checks the installed Core package version, public headers, exact runtime,
 runtime ABI identity, and a clean C consumer. Linux verifies the SONAME and
 provenance; macOS verifies the complete @loader_path closure and signatures.
+--skip-consumer leaves out the C consumer on Linux, for a package of another
+architecture.
 EOF
 }
 
@@ -63,6 +66,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix) prefix="${2:-}"; shift 2 ;;
     --allow-version-mismatch) allow_version_mismatch=1; shift ;;
+    --skip-consumer) skip_consumer=1; shift ;;
     --test-macos-rpath-parser) test_macos_rpath_parser; exit $? ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -197,10 +201,11 @@ runtime_sha="${metadata[2]}"
   exit 1
 }
 
-consumer_dir="$(mktemp -d)"
-cleanup() { rm -rf "$consumer_dir"; }
-trap cleanup EXIT
-cat >"$consumer_dir/main.c" <<'EOF'
+if [[ "$skip_consumer" -eq 0 ]]; then
+  consumer_dir="$(mktemp -d)"
+  cleanup() { rm -rf "$consumer_dir"; }
+  trap cleanup EXIT
+  cat >"$consumer_dir/main.c" <<'EOF'
 #include <stdio.h>
 #include <zlink.h>
 
@@ -213,13 +218,14 @@ int main(void) {
   return 0;
 }
 EOF
-cc -std=c11 -I"$prefix/include" "$consumer_dir/main.c" \
-  -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" -lzlink \
-  -o "$consumer_dir/consumer"
-[[ "$("$consumer_dir/consumer")" = "$core_version" ]] || {
-  echo "Core clean consumer reported an unexpected version" >&2
-  exit 1
-}
+  cc -std=c11 -I"$prefix/include" "$consumer_dir/main.c" \
+    -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" -lzlink \
+    -o "$consumer_dir/consumer"
+  [[ "$("$consumer_dir/consumer")" = "$core_version" ]] || {
+    echo "Core clean consumer reported an unexpected version" >&2
+    exit 1
+  }
+fi
 [[ "$(sha256sum "$runtime" | awk '{print $1}')" = "$runtime_sha" ]] || {
   echo "Core runtime changed after provenance validation" >&2
   exit 1

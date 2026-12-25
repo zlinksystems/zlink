@@ -1,4 +1,5 @@
 import { BOUNDS, COMMANDS } from '../protocol/generated/service_wire_validator.generated';
+import { awaitWithAbort } from '../abort';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -9,14 +10,17 @@ import {
 import type { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
 import { inspectRuntime } from '../internal-observation';
+import { readActorReply } from '../actors/actor-client';
 import { encodeActorReply } from '../actors/actor-reply';
-import { decodeActorRequestDeadlineUnixMs, ZLinkStreamMessageKind } from '../streams/protocol';
+import type { ZLinkDispatchErrorReporter } from '../channels';
+import { dispatchReasonFromError } from '../diagnostics/dispatch-error-details';
+import { boundSessionErrorPayload } from '../streams/bound-session-response-target';
 import {
-  decodeApplicationPayload,
-  encodeMultipartPayload,
-  decodeMultipartParts,
-  encodeMultipartApplicationPayload
-} from '../foundation/service-wire-m6a-codec';
+  decodeActorRequestDeadlineUnixMs,
+  decodeStreamHeader,
+  ZLinkStreamMessageKind
+} from '../streams/protocol';
+import { encodeMultipartPayload, decodeMultipartParts } from '../foundation/service-wire-m6a-codec';
 import {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
@@ -48,6 +52,7 @@ import {
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind,
+  ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 
@@ -57,6 +62,7 @@ import type { ZLinkActivationAdmission } from '../activation-admission';
 import type { DefaultZLinkActorManager } from '../actors';
 import { decodeActorAuthorityIdentity } from '../actors/actor-authority-publication';
 import {
+  handoffFailure,
   originalHandoffRequestSource,
   type ZLinkActorHandoffPacket,
   type ZLinkActorHandoffResult
@@ -68,7 +74,7 @@ import {
   type ZLinkActorRuntimeState,
   type ZLinkRemoteBoundSessionTarget
 } from '../actors/actor-runtime-state';
-import { decodeRelocatedInstanceSpotRecord } from '../backend/node/node-raw-mesh-backend';
+import { decodeRelocatedSpotRecord } from '../backend/node/node-raw-mesh-backend';
 import { ZLinkBufferMessage } from '../backend/runtime-message';
 import type { ZLinkBackendMeshNode, ZLinkMeshCompletionTable } from '../backend';
 import { RequestResult, SubmitResult, ZLinkBackendResultError } from '../backend/runtime-values';
@@ -302,6 +308,7 @@ interface ZLinkHostRelocationOptions {
   readonly requests: RequestRuntime;
   readonly flowCreationEnabled?: () => boolean;
   readonly messageFlow?: () => ZLinkMessageFlowTracer | undefined;
+  readonly dispatchErrors?: () => ZLinkDispatchErrorReporter;
   readonly registration: ZLinkFrameworkRegistration;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly shutdownSignal?: () => AbortSignal | undefined;
@@ -321,7 +328,9 @@ interface ZLinkHostRelocationOptions {
   readonly meshNode: (meshName: string) => ZLinkBackendMeshNode | undefined;
   readonly completions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
-  readonly acquireSpotReplayPermit?: ServiceSpotTargetAdmission['preparePermit'];
+  readonly acquireSpotReplayPermit?: (
+    payloadBytes: number
+  ) => ReturnType<NonNullable<ServiceSpotTargetAdmission['preparePermit']>>;
   readonly ensureEntryActivation?: (meshName: string) => Promise<void>;
   readonly actorManager: () => DefaultZLinkActorManager | undefined;
   readonly actorTransfer: ZLinkActorTransferRuntime;
@@ -374,6 +383,10 @@ interface LocalSpotHidden extends LocalHiddenBase {
   readonly actor?: undefined;
   readonly activation: ZLinkSpotActivation;
   readonly cancelIngress?: undefined;
+  /** Queues the inherited messages of a User Spot, then opens its subscriptions. */
+  readonly openIngress?: () => void;
+  /** Ends the wait of the inherited messages with the target commit or the discard. */
+  confirmReplay?: (committed: boolean) => void;
   replayCompletion?: Promise<void>;
   onReplayResult?: (
     record: ServiceWireFrozenRecord,
@@ -394,6 +407,8 @@ interface LocalStage {
   cutoverReceived: boolean;
   /** Boundary relay records buffered until cutover (or fallback) applies them. */
   readonly boundaryRelay: ServiceMaintenanceRelocationData[];
+  /** Set once cutover verified: the relay joined the saved work and direct ingress opened. */
+  ingress?: Promise<void>;
   fallback?: ReturnType<typeof scheduleDeadline>;
   finalize?: Promise<void>;
   terminal?: Promise<void>;
@@ -962,6 +977,18 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const shells: Array<Pick<ServiceRelocationUnit, 'id' | 'relocate'>> = [];
     const actors: typeof shells = [];
     const aggregates: typeof shells = [];
+    const addActor = (
+      state: ZLinkActorRuntimeState,
+      relocate: (relocationSignal?: AbortSignal) => Promise<void>
+    ): void => {
+      actors.push({
+        id: `actor:${state.actorId}`,
+        relocate: async (relocationSignal) => {
+          // An Actor that left this node by its own Join has nothing to relocate.
+          if (actorManager.getState(state.actorId) === state) await relocate(relocationSignal);
+        }
+      });
+    };
     for (const activation of spotManager.relocationActivations(meshName)) {
       const kind = this.spotKind(meshName, activation);
       if (kind === undefined) continue;
@@ -987,32 +1014,29 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
             )
         });
         for (const state of states) {
-          actors.push({
-            id: `actor:${state.actorId}`,
-            relocate: async (relocationSignal) => {
-              const spotAuthority = await requireAuthority(
-                this.requireLocationStore(),
-                encodeAuthorityKey('user_spot', String(activation.spotId)),
-                relocationSignal
-              );
-              await this.relocateStandaloneActor(
-                meshName,
-                state,
-                undefined,
-                targetApplicationVersion,
-                relocationSignal,
-                {
-                  ...committedSpotRoute(
-                    meshName,
-                    activation.spotId,
-                    ZLinkSpotKind.User,
-                    spotAuthority.allocation.descriptor.rid,
-                    spotAuthority
-                  ),
-                  spotObjectGeneration: spotAuthority.objectGeneration
-                }
-              );
-            }
+          addActor(state, async (relocationSignal) => {
+            const spotAuthority = await requireAuthority(
+              this.requireLocationStore(),
+              encodeAuthorityKey('user_spot', String(activation.spotId)),
+              relocationSignal
+            );
+            await this.relocateStandaloneActor(
+              meshName,
+              state,
+              undefined,
+              targetApplicationVersion,
+              relocationSignal,
+              {
+                ...committedSpotRoute(
+                  meshName,
+                  activation.spotId,
+                  ZLinkSpotKind.User,
+                  spotAuthority.allocation.descriptor.rid,
+                  spotAuthority
+                ),
+                spotObjectGeneration: spotAuthority.objectGeneration
+              }
+            );
           });
         }
         continue;
@@ -1035,17 +1059,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     for (const state of actorManager.snapshotStates()) {
       if (state.actor === undefined || groupedActorIds.has(state.actorId)) continue;
       if ((state.meshName ?? meshName) !== meshName) continue;
-      actors.push({
-        id: `actor:${state.actorId}`,
-        relocate: (relocationSignal) =>
-          this.relocateStandaloneActor(
-            meshName,
-            state,
-            undefined,
-            targetApplicationVersion,
-            relocationSignal
-          )
-      });
+      addActor(state, (relocationSignal) =>
+        this.relocateStandaloneActor(
+          meshName,
+          state,
+          undefined,
+          targetApplicationVersion,
+          relocationSignal
+        )
+      );
     }
     const unitCount = shells.length + actors.length + aggregates.length;
     if (unitCount === 0) return;
@@ -1917,10 +1939,6 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       signal
     );
     const aggregateId = this.reserveRelocationId();
-    const freezeIngress = () =>
-      spotMessageFollowSeal === undefined || kind !== 'instance_spot'
-        ? Promise.resolve([])
-        : this.freezeSpotRelocationIngress(meshName, spotMessageFollowSeal);
     const spotUnit: ServiceRelocationCaptureUnit = {
       authorityKey: spotKey.value,
       objectKind: kind,
@@ -1966,10 +1984,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         spotCapture = await spotCaptureOperation;
         return {
           boundSessionState: Buffer.alloc(0),
-          queuedMessages: (await freezeIngress()).map((record, index) => ({
-            sequence: BigInt(index + 1),
-            payload: record
-          })),
+          queuedMessages: await this.captureSpotIngress(meshName, spotMessageFollowSeal),
           timers: spotCapture!.timers.map(toServiceTimer)
         };
       },
@@ -2032,7 +2047,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           }
         }
         try {
-          await this.requireSpotManager().completeRelocationSource(activation);
+          this.requireSpotManager().completeRelocationSource(meshName, activation.spotId);
         } catch (error) {
           failures.push(error);
         }
@@ -2065,11 +2080,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         if (spotMessageFollowSeal !== undefined) {
           try {
-            const node = this.requireMeshNode(meshName);
-            const abort = node.abortSpotMessageFollowIngress;
-            if (abort === undefined || !abort.call(node, spotMessageFollowSeal)) {
-              throw new Error('Spot Message Follow abort fence became stale.');
-            }
+            this.restoreSpotIngress(meshName, activation, spotMessageFollowSeal);
           } catch (error) {
             cleanupFailures.push(error);
           }
@@ -2161,7 +2172,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           startedAt: interruptionStartedAt,
           executionMode: kind === 'user_spot' ? 'spot_wide' : undefined
         },
-        freezeIngress
+        () => this.freezeSpotBoundary(meshName, activation, spotMessageFollowSeal)
       );
     } catch (error) {
       if (
@@ -2222,7 +2233,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           count: 1
         }
       ],
-      signal
+      signal,
+      targetMembership?.targetNodeRid
     );
     const sessions: SourceActorSession[] = [];
     const membershipSpotId =
@@ -2351,20 +2363,35 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       'user_spot',
       spotAuthority.allocation.stableType
     );
-    target ??= await this.selectTarget(
-      meshName,
-      this.requireMeshNode(meshName).status().routingId,
-      targetApplicationVersion,
-      [
-        {
-          objectKind: 'user_spot',
-          stableType: spotAuthority.allocation.stableType,
-          policy: spotRegistration.relocation.kind,
+    if (target === undefined) {
+      const actors = this.requireActorManager();
+      const memberRequirements: RelocationTargetRequirement[] = [];
+      for (const actorId of activation.memberActorIds()) {
+        const stableType = actors.getState(actorId)?.actorType;
+        if (stableType === undefined) continue;
+        memberRequirements.push({
+          objectKind: 'actor',
+          stableType,
+          policy: this.actorRegistration(meshName, stableType).relocation.kind,
           count: 1
-        }
-      ],
-      signal
-    );
+        });
+      }
+      target = await this.selectTarget(
+        meshName,
+        this.requireMeshNode(meshName).status().routingId,
+        targetApplicationVersion,
+        relocationTargetRequirements([
+          {
+            objectKind: 'user_spot',
+            stableType: spotAuthority.allocation.stableType,
+            policy: spotRegistration.relocation.kind,
+            count: 1
+          },
+          ...memberRequirements
+        ]),
+        signal
+      );
+    }
     let spotCapture: Awaited<ReturnType<ZLinkSpotActivation['captureRelocation']>> | undefined;
     let spotMessageFollowSeal: ServiceSpotMessageFollowSeal | undefined;
     let interruptionStartedAt: number | undefined;
@@ -2387,7 +2414,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         spotCapture = await spotCaptureOperation;
         return {
           boundSessionState: Buffer.alloc(0),
-          queuedMessages: [],
+          queuedMessages: await this.captureSpotIngress(meshName, spotMessageFollowSeal),
           timers: []
         };
       },
@@ -2402,7 +2429,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           spotMessageFollowSeal,
           followAuthorities.get(spotKey.value)
         );
-        await this.requireSpotManager().completeRelocationSource(activation);
+        this.requireSpotManager().completeRelocationSource(meshName, activation.spotId);
       },
       abortSeal: async (onCleanupError) => {
         if (spotCapture !== undefined && !activation.abortRelocation(spotCapture)) {
@@ -2412,11 +2439,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         }
         if (spotMessageFollowSeal !== undefined) {
           try {
-            const node = this.requireMeshNode(meshName);
-            const abort = node.abortSpotMessageFollowIngress;
-            if (abort === undefined || !abort.call(node, spotMessageFollowSeal)) {
-              throw new Error('Spot Message Follow abort fence became stale.');
-            }
+            this.restoreSpotIngress(meshName, activation, spotMessageFollowSeal);
           } catch (error) {
             if (onCleanupError === undefined) throw error;
             onCleanupError(error);
@@ -2449,7 +2472,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         undefined,
         undefined,
         relocationMetric,
-        { startedAt: interruptionStartedAt, executionMode: 'per_actor' }
+        { startedAt: interruptionStartedAt, executionMode: 'per_actor' },
+        () => this.freezeSpotBoundary(meshName, activation, spotMessageFollowSeal)
       );
     } finally {
       this.completeSourceRelocationMetric(relocationMetric);
@@ -2475,6 +2499,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     // Spot capture owns its members' sessions. A root Actor owns its own
     // session, including when relocateActorJoin delegates to root Actor capture.
     let ownSession: SourceActorSession | undefined;
+    // Host relocation §10.2: the last Actor to leave a relocated Spot also ends its source Spot.
+    const retireSourceActor = async (sourceSpotId: RoutingId | undefined): Promise<void> => {
+      try {
+        await this.requireActorManager().completeRelocationSource(state);
+      } finally {
+        if (meshName !== undefined && sourceSpotId !== undefined)
+          this.requireSpotManager().completeRelocationSource(meshName, sourceSpotId);
+      }
+    };
     return {
       authorityKey: encodeAuthorityKey('actor', state.actorId).value,
       objectKind: 'actor',
@@ -2532,8 +2565,20 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         };
       },
       // The sealed Session identity is part of the canonical participant vector.
-      captureApplicationState: (signal) =>
-        this.captureApplication(registration.relocation, state.actor!, signal),
+      captureApplicationState: async (signal) => {
+        // Host relocation §7: an Actor unit moves after its current turn. A Join already runs
+        // behind that turn, and a Spot aggregate waits at the Spot's own seal.
+        if (prepareOwnSession && !retainSourceForActorJoin) {
+          const turnEnded = this.requireSpotManager().executeActorTurn(
+            state.meshName ?? meshName ?? '',
+            state.spotId,
+            state.actorId,
+            () => Promise.resolve()
+          );
+          await awaitWithAbort(turnEnded, signal);
+        }
+        return await this.captureApplication(registration.relocation, state.actor!, signal);
+      },
       commitSeal: async (followAuthorities) => {
         if (
           !prepareOwnSession ||
@@ -2542,6 +2587,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           meshName === undefined
         )
           return;
+        const sourceSpotId = state.spotId;
         const failures: unknown[] = [];
         try {
           const committedAuthority = followAuthorities.get(
@@ -2572,7 +2618,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           if (retainSourceForActorJoin) {
             this.requireActorManager().detachRelocationSource(state);
           } else {
-            await this.requireActorManager().completeRelocationSource(state);
+            await retireSourceActor(sourceSpotId);
           }
         } catch (error) {
           failures.push(error);
@@ -2590,9 +2636,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           await sessions.find((value) => value.state === state)?.prepared.discard(reason);
           return;
         }
-        await ownSession?.prepared.discard(reason, () =>
-          this.requireActorManager().completeRelocationSource(state)
-        );
+        const sourceSpotId = state.spotId;
+        await ownSession?.prepared.discard(reason, () => retireSourceActor(sourceSpotId));
       }
     };
   }
@@ -4105,6 +4150,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       if (this.targetStageSealed(stage)) return;
       this.reconcileBoundaryRelay(stage, request, stagingId);
       stage.cutoverReceived = true;
+      // The settlement reports a failure and discards the staging.
+      return this.openTargetIngress(stage, signal).catch(() => undefined);
     });
     await stage.lane;
     if (request.kind === 'data') return;
@@ -4126,6 +4173,18 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<void> {
     this.validateRelocationData(stage, request);
     stage.boundaryRelay.push(request);
+  }
+
+  /** Spec 28 §4.4, §4.6: inherited messages take their places before direct ingress opens. */
+  private openTargetIngress(stage: LocalStage, signal?: AbortSignal): Promise<void> {
+    return (stage.ingress ??= (async () => {
+      for (const relay of stage.boundaryRelay.splice(0)) {
+        await this.applyRelocationData(stage, relay, signal);
+      }
+      for (const hidden of stage.staging.hidden.values()) {
+        if (hidden.actor === undefined) hidden.openIngress?.();
+      }
+    })());
   }
 
   /**
@@ -4360,12 +4419,18 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       }
       return;
     }
+    if (request.object.kind === 'userSpot') {
+      // The staged Spot checks the record itself when the relay joins its queue.
+      if (!sameRelocationObject(request.object, stage.offer.prepare.object)) {
+        throw new Error('Relocation data does not target the prepared User Spot.');
+      }
+      return;
+    }
     const frozen = request.frozenRecord;
     const target = frozen.target;
     const payload = frozen.applicationPayload;
     const preparedTarget = stage.offer.prepare.target;
     if (
-      request.object.kind !== 'actor' ||
       target?.kind !== 'actor' ||
       payload === undefined ||
       payload.packetName !== '__zlink.actor.handoff.accepted' ||
@@ -4396,9 +4461,12 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<void> {
     const { object, frozenRecord } = request;
     const key =
-      object.kind === 'instanceSpot'
-        ? encodeAuthorityKey('instance_spot', object.spotId)
-        : encodeAuthorityKey('actor', (object as { actorId: string }).actorId);
+      object.kind === 'actor'
+        ? encodeAuthorityKey('actor', object.actorId)
+        : encodeAuthorityKey(
+            object.kind === 'userSpot' ? 'user_spot' : 'instance_spot',
+            object.spotId
+          );
     await stage.owner.replayRelayedMessage(
       stage.staging,
       key.value,
@@ -4812,20 +4880,54 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       result
     };
     const source = handoffSourceFence(packet.source);
-    const relay = maintenanceReplyRelay(
-      stage,
-      coordinator,
-      participantId,
-      completion,
-      packet,
-      this.options.registration.messageSerializers,
-      this.options.flowCreationEnabled?.() ?? false
-    );
+    const reply = result.ok ? this.encodeTerminalReply(packet, result.response) : undefined;
+    const relay = maintenanceReplyRelay(stage, coordinator, participantId, completion, reply);
     const participant = stage.staging.envelope.participants.find(
       (_value, index) => BigInt(index + 1) === participantId
     );
     if (participant === undefined) return relocationReplyDataLost('Reply participant is missing.');
     await this.publishReplayReply(meshName, stage, participant.key, source, relay);
+  }
+
+  /** A reply that cannot be encoded becomes the error reply of an Actor that did not move. */
+  private encodeTerminalReply(
+    packet: ZLinkActorHandoffPacket,
+    response: unknown
+  ): readonly Buffer[] {
+    const header = Buffer.from(packet.header, 'base64');
+    const flowEnabled = this.options.flowCreationEnabled?.() ?? false;
+    const encode = (
+      kind: ZLinkStreamMessageKind.Response | ZLinkStreamMessageKind.Error,
+      payload: unknown
+    ) =>
+      encodeActorReply(
+        header,
+        kind,
+        payload,
+        this.options.registration.messageSerializers,
+        flowEnabled
+      );
+    try {
+      return encode(ZLinkStreamMessageKind.Response, response);
+    } catch (error) {
+      const { name, correlationId, requestSeq, flowId, flowOrigin } = decodeStreamHeader(
+        header,
+        flowEnabled
+      );
+      this.options.dispatchErrors?.().report({
+        surface: ZLinkDispatchErrorSurface.SpotActor,
+        messageKind: ZLinkDispatchMessageKind.ActorRequest,
+        reason: dispatchReasonFromError(error),
+        action: ZLinkDispatchErrorAction.ReplyError,
+        packetName: name,
+        actorId: packet.fallbackActorRef?.actorId,
+        correlationId: correlationId ?? requestSeq?.toString(),
+        flowId,
+        flowOrigin,
+        error
+      });
+      return encode(ZLinkStreamMessageKind.Error, boundSessionErrorPayload(error));
+    }
   }
 
   private async publishReplayReply(
@@ -4979,7 +5081,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     localRid: string,
     targetApplicationVersion?: bigint,
     requirements: readonly RelocationTargetRequirement[] = [],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** The node that already took the PerActor Spot; its member Actors follow it. */
+    requiredRid?: RoutingId
   ): Promise<ZLinkMeshNodeDescriptor> {
     const descriptors = await this.options.liveDescriptors(meshName, signal);
     const local =
@@ -4991,6 +5095,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       .filter(
         (descriptor) =>
           !routingIdsEqual(descriptor.rid, localRid) &&
+          (requiredRid === undefined || routingIdsEqual(descriptor.rid, requiredRid)) &&
           descriptor.state === ZLinkFrameworkRuntimeState.Serving &&
           descriptor.objectRole === ZLinkObjectRole.Server &&
           descriptor.placementWeight > 0 &&
@@ -5551,9 +5656,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       let conflict = false;
       if (stage.cutoverReceived) {
         if (commit === undefined) {
-          for (const relay of stage.boundaryRelay.splice(0)) {
-            await this.applyRelocationData(stage, relay, signal);
-          }
+          await this.openTargetIngress(stage, signal);
           const relocationId = stage.staging.envelope.aggregateId;
           const capturedRequests = [...stage.staging.hidden].flatMap(([key, hidden]) =>
             hidden.actor === undefined
@@ -6038,13 +6141,50 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   private async freezeSpotRelocationIngress(
     meshName: string,
-    seal: ServiceSpotMessageFollowSeal
+    seal: ServiceSpotMessageFollowSeal | undefined
   ): Promise<readonly ServiceWireFrozenRecord[]> {
+    if (seal === undefined) return [];
     const node = this.requireMeshNode(meshName);
     if (node.freezeSpotRelocationIngress === undefined) {
       throw new Error('Spot relocation ingress capture is unavailable.');
     }
     return await node.freezeSpotRelocationIngress(seal);
+  }
+
+  /** The held work that belongs to the relocation payload. */
+  private async captureSpotIngress(
+    meshName: string,
+    seal: ServiceSpotMessageFollowSeal | undefined
+  ): Promise<readonly ServiceRelocationQueuedMessage[]> {
+    const records = await this.freezeSpotRelocationIngress(meshName, seal);
+    return records.map((payload, index) => ({ sequence: BigInt(index + 1), payload }));
+  }
+
+  /** §4.4: the turn that fixes the boundary also ends the source's subscriptions. */
+  private freezeSpotBoundary(
+    meshName: string,
+    activation: ZLinkSpotActivation,
+    seal: ServiceSpotMessageFollowSeal | undefined
+  ): Promise<readonly ServiceWireFrozenRecord[]> {
+    activation.actorDispatch?.closeSubscriptions();
+    return this.freezeSpotRelocationIngress(meshName, seal);
+  }
+
+  /** Returns the held work to the source queue, then matches publishes to the Spot again. */
+  private restoreSpotIngress(
+    meshName: string,
+    activation: ZLinkSpotActivation,
+    seal: ServiceSpotMessageFollowSeal
+  ): void {
+    const node = this.requireMeshNode(meshName);
+    const abort = node.abortSpotMessageFollowIngress;
+    try {
+      if (abort === undefined || !abort.call(node, seal)) {
+        throw new Error('Spot Message Follow abort fence became stale.');
+      }
+    } finally {
+      activation.actorDispatch?.openSubscriptions();
+    }
   }
 
   /**
@@ -6464,13 +6604,21 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
       })),
       signal
     );
-    return {
+    const hidden: LocalSpotHidden = {
       authorityKey: participant.key,
       participant,
       activation,
+      openIngress:
+        participant.objectKind === 'user_spot'
+          ? () => {
+              this.admitSpotReplay(hidden);
+              activation.actorDispatch?.openSubscriptions();
+            }
+          : undefined,
       initialized: false,
       replayPackets: []
     };
+    return hidden;
   }
 
   async restoreApplicationState(
@@ -6612,15 +6760,14 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
           deactivate: () => this.requireSpotManager().abortRelocationSpot(hidden.activation!)
         });
       }
+      if (hidden.replayCompletion === undefined && hidden.replayPackets.length !== 0)
+        this.admitSpotReplay(hidden);
+      hidden.confirmReplay?.(true);
+      hidden.replayPackets.length = 0;
       try {
         await this.requireSpotManager().publishRelocationSpot(
           hidden.activation,
-          applicationSignaled || hidden.replayPackets.length !== 0
-            ? async () => {
-                if (applicationSignaled) await hidden.activation.notifyRelocatedBoundary();
-                this.admitSpotReplay(hidden);
-              }
-            : undefined
+          applicationSignaled ? () => hidden.activation.notifyRelocatedBoundary() : undefined
         );
       } catch (error) {
         // The committed authority leaves with this owner; no local execution uses its record.
@@ -6663,25 +6810,20 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
     if (hidden.actor === undefined) {
       const frozen = message.payload;
       if (frozen instanceof Uint8Array) {
-        throw new ServiceWireProtocolError('Staged Instance Spot work requires a frozen record.');
+        throw new ServiceWireProtocolError('Staged Spot work requires a frozen record.');
       }
-      const route = frozen.instanceSpot?.route;
       const payload = frozen.applicationPayload;
-      if (
-        hidden.participant.objectKind !== 'instance_spot' ||
-        route === undefined ||
-        route.targetSpotId !== String(hidden.activation.spotId) ||
-        route.objectGeneration !== hidden.participant.objectGeneration ||
-        route.authorityOwnerGeneration !== hidden.participant.authorityOwnerGeneration
-      ) {
-        throw new Error('Frozen message does not target the staged Instance Spot.');
+      if (!frozenRecordTargetsSpot(frozen, hidden)) {
+        throw new Error('Frozen message does not target the staged Spot.');
       }
       if (
         payload?.packetName !== SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME ||
         payload.contentType !== SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
       ) {
-        throw new Error('Frozen Instance Spot application envelope is invalid.');
+        throw new Error('Frozen Spot application envelope is invalid.');
       }
+      // A payload that does not split into its parts is refused before the target commit.
+      decodeMultipartParts(payload.bytes, (part) => part);
       hidden.replayPackets.push(frozen);
       return;
     }
@@ -6713,9 +6855,13 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
     const manager = this.requireSpotManager();
     const admission = {
       activation: hidden.activation,
-      confirmed: Promise.resolve(true),
-      preparePermit: this.options.acquireSpotReplayPermit
+      confirmed: new Promise<boolean>((resolve) => (hidden.confirmReplay = resolve))
     };
+    const acquirePermit = this.options.acquireSpotReplayPermit;
+    const dispatch =
+      hidden.participant.objectKind === 'instance_spot'
+        ? manager.dispatchMeshInstance.bind(manager)
+        : manager.dispatchMeshSpot.bind(manager);
     const owner = {
       ownerKind: ReadyOwnerKind.Spot,
       domain: ReadyDomain.Application,
@@ -6725,22 +6871,31 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
     hidden.replayCompletion = Promise.all(
       hidden.replayPackets.map(async (record, index) => {
         let terminal: Promise<void> | undefined;
-        const replay = decodeRelocatedInstanceSpotRecord(
+        const replay = decodeRelocatedSpotRecord(
           record,
+          String(hidden.activation.spotId),
           (...result) => {
             if (terminal !== undefined || hidden.onReplayResult === undefined) return false;
             terminal = hidden.onReplayResult(record, BigInt(index + 1), result);
             void terminal.catch(() => undefined);
             return true;
           },
-          admission
+          {
+            ...admission,
+            preparePermit:
+              acquirePermit === undefined
+                ? undefined
+                : () =>
+                    acquirePermit(
+                      (record.recordBytes?.byteLength ?? 0) + (record.rawPayload?.byteLength ?? 0)
+                    )
+          }
         );
-        await manager.dispatchMeshInstance(this.meshName, owner, replay);
+        await dispatch(this.meshName, owner, replay);
         await terminal;
       })
     ).then(() => undefined);
     void hidden.replayCompletion.catch(() => undefined);
-    hidden.replayPackets.length = 0;
   }
 
   async openAdmission(hidden: LocalHidden): Promise<void> {
@@ -6775,6 +6930,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
       hidden.cancelIngress?.();
       await this.requireActorManager().abortRelocationActor(hidden.actor.context.actorId);
     } else {
+      hidden.confirmReplay?.(false);
       await this.requireSpotManager().abortRelocationSpot(hidden.activation);
     }
   }
@@ -6808,6 +6964,29 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
     if (manager === undefined) throw new Error('Relocation target Actor manager is unavailable.');
     return manager;
   }
+}
+
+/** A publish names no target Spot; its record belongs to the User Spot that received it. */
+function frozenRecordTargetsSpot(
+  { publish, target, instanceSpot }: ServiceWireFrozenRecord,
+  { participant, activation }: LocalSpotHidden
+): boolean {
+  const spotId = String(activation.spotId);
+  if (participant.objectKind === 'instance_spot') {
+    const route = instanceSpot?.route;
+    return (
+      route?.targetSpotId === spotId &&
+      route.objectGeneration === participant.objectGeneration &&
+      route.authorityOwnerGeneration === participant.authorityOwnerGeneration
+    );
+  }
+  return (
+    publish !== undefined ||
+    (target?.kind === 'spot' &&
+      target.spotId === spotId &&
+      target.generation === participant.objectGeneration &&
+      target.authorityOwnerGeneration === participant.authorityOwnerGeneration)
+  );
 }
 
 async function requireAuthority(
@@ -7426,33 +7605,13 @@ function maintenanceReplyRelay(
   coordinator: ServiceWireRelocationCoordinatorFence,
   participantId: bigint,
   completion: RelocationTerminalCompletion,
-  packet: ZLinkActorHandoffPacket,
-  serializers: Parameters<typeof encodeActorReply>[3],
-  flowEnabled: boolean
+  reply: readonly Buffer[] | undefined
 ): ServiceMaintenanceReplyRelay {
-  const value = completion.result.ok ? completion.result.response : undefined;
   const terminal = completion.result.ok
     ? { terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none }
     : internalFrameworkWireReply(
         completion.result.errorKind ?? ZLinkFrameworkInternalErrorKind.RequestFailed
       );
-  const direct = packet.messageFollowOrigin?.requestSource !== undefined;
-  const application =
-    direct && completion.result.ok
-      ? decodeApplicationPayload(
-          encodeMultipartApplicationPayload(
-            encodeActorReply(
-              Buffer.from(packet.header, 'base64'),
-              ZLinkStreamMessageKind.Response,
-              value,
-              serializers,
-              flowEnabled
-            ),
-            SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-            SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-          )
-        )
-      : undefined;
   return {
     relocation: relocationWireId(stage.staging.envelope.aggregateId),
     targetAttemptGeneration: stage.offer.prepare.targetAttemptGeneration,
@@ -7462,23 +7621,15 @@ function maintenanceReplyRelay(
     participantId,
     sequence: BigInt(completion.index + 1),
     ...terminal,
-    ...(application !== undefined
-      ? {
+    ...(reply === undefined
+      ? {}
+      : {
           payload: {
-            packetName: application.packetName,
-            contentType: application.contentType,
-            bytes: application.payload
+            packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+            contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+            bytes: encodeMultipartPayload(reply)
           }
-        }
-      : value === undefined
-        ? {}
-        : {
-            payload: {
-              packetName: SERVICE_RELOCATION_REPLY_PACKET_NAME,
-              contentType: ZlinkStreamContentType.Json,
-              bytes: Buffer.from(JSON.stringify(value), 'utf8')
-            }
-          })
+        })
   };
 }
 
@@ -7486,28 +7637,33 @@ function handoffResultFromRelay(relay: ServiceMaintenanceReplyRelay): ZLinkActor
   if (relay.sequence > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new TypeError('Relocation terminal sequence exceeds the Node index range.');
   }
-  let value: unknown;
-  if (relay.payload !== undefined) {
-    if (
-      relay.terminalResult !== RequestResult.Ok ||
-      relay.payload.packetName !== SERVICE_RELOCATION_REPLY_PACKET_NAME ||
-      relay.payload.contentType !== ZlinkStreamContentType.Json
-    ) {
+  const { payload, terminalResult, failureCode } = relay;
+  const index = Number(relay.sequence - 1n);
+  if (terminalResult !== RequestResult.Ok) {
+    if (payload !== undefined) {
       throw new TypeError('Relocation terminal payload boundary is invalid.');
     }
-    value = JSON.parse(Buffer.from(relay.payload.bytes).toString('utf8')) as unknown;
+    return {
+      index,
+      ok: false,
+      error: `Actor handoff failed with framework code ${failureCode}.`,
+      errorKind:
+        internalFrameworkErrorKindFromWireFailureCode(failureCode) ??
+        requestResultToPublicErrorKind(terminalResult)
+    };
   }
-  const index = Number(relay.sequence - 1n);
-  return relay.terminalResult === RequestResult.Ok
-    ? { index, ok: true, ...(value === undefined ? {} : { response: value }) }
-    : {
-        index,
-        ok: false,
-        error: `Actor handoff failed with framework code ${relay.failureCode}.`,
-        errorKind:
-          internalFrameworkErrorKindFromWireFailureCode(relay.failureCode) ??
-          requestResultToPublicErrorKind(relay.terminalResult)
-      };
+  if (
+    payload?.packetName !== SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME ||
+    payload.contentType !== SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+  ) {
+    throw new TypeError('Relocation terminal payload boundary is invalid.');
+  }
+  try {
+    const parts = decodeMultipartParts(payload.bytes, ZLinkBufferMessage.fromOwned);
+    return { index, ok: true, response: readActorReply(parts) };
+  } catch (error) {
+    return handoffFailure(index, error);
+  }
 }
 
 function wireIdText(value: { readonly high: bigint; readonly low: bigint }): string {
@@ -8023,7 +8179,6 @@ function toServiceTimer(
 }
 
 const ACTOR_SESSION_JOURNAL_VERSION = 1;
-const SERVICE_RELOCATION_REPLY_PACKET_NAME = 'zlink.relocation.reply';
 
 function attachCanonicalBoundSessions(
   envelope: ServiceRelocationEnvelope,

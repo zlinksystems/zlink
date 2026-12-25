@@ -39,6 +39,8 @@ export interface OperationHandle<T> extends NodeRequestProgress {
   readonly deadlineMs: number | undefined;
   readonly signal: AbortSignal;
   readonly promise?: Promise<T>;
+  /** Takes back a request that waits for room; one that was sent is left alone. */
+  withdraw?: () => boolean;
   complete(value: T): boolean;
   fail(reason: unknown): boolean;
   takeFailure(reason: unknown): boolean;
@@ -82,6 +84,7 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   declare bindingAdmittedMs?: number;
   declare replyReceivedMs?: number;
   declare localDispatchMs?: number;
+  declare withdraw?: () => boolean;
   promise?: Promise<T>;
   resolve?: (value: T | PromiseLike<T>) => void;
   reject?: (reason: unknown) => void;
@@ -130,6 +133,8 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
     this.fail((event.target as AbortSignal).reason ?? createAbortError());
   }
   endAdmission(): void {
+    // Spec 01 §9: the caller has its result only after its request can no longer be sent.
+    this.withdraw?.();
     this.stop?.abort(NORMAL_COMPLETION);
   }
   mapCaller(onValue: (value: unknown) => unknown, onFailure: (error: unknown) => unknown): boolean {

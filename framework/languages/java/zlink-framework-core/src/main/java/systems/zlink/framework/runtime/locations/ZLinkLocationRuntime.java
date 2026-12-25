@@ -640,7 +640,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         });
         }
 
-        private boolean discarded() {
+        /** Set before the local cleanup starts. */
+        public boolean discarded() {
             return localCompletion.get() != null;
         }
 
