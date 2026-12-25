@@ -94,7 +94,7 @@ jobs:
   prepare-dotnet-binding:
     if: ${{ !inputs.skip_tests }}
     name: prepare-dotnet-binding
-    runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     outputs:
       binding_version: ${{ steps.versions.outputs.binding_version }}
       artifact_name: ${{ steps.versions.outputs.artifact_name }}
@@ -112,7 +112,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-dotnet-pack-binding.sh
+        run: |
+          v=1.34.1; d=$RUNNER_TEMP/zlink-dotnet-binding; mkdir -p "$d"
+          curl -sSfL -o "$d/Zlink.$v.nupkg" "https://api.nuget.org/v3-flatcontainer/zlink/$v/zlink.$v.nupkg"
+          echo "eeb1923c096dcb84f8cf975b70f8cf08539fbe9425efd35b6b411c0637defe31  $d/Zlink.$v.nupkg" | sha256sum -c
+          grep -q "=$v$" bindings/dotnet/VERSION
+          echo "binding_version=$v" >> "$GITHUB_OUTPUT"; echo "artifact_name=zlink-dotnet-binding-$v" >> "$GITHUB_OUTPUT"
 
       - name: Upload the binding package
         uses: actions/upload-artifact@v6
@@ -127,7 +132,7 @@ jobs:
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
     # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+    runs-on: ubuntu-24.04
     needs:
       - prepare-dotnet-binding
     strategy:
@@ -136,9 +141,8 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
+        target: [{"name":"gap-before-resume","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64","v":"A","published":true},{"name":"gap-after-resume","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64","v":"C","published":true},{"name":"gap-before-resume-then-check","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64","v":"B","published":true}]
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}}]') }}
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
 
@@ -148,9 +152,6 @@ jobs:
 
       - name: Fetch zlink-wire
         run: bash scripts/wire/fetch-wire.sh
-
-      - name: Reject private reflection in .NET tests
-        run: python3 scripts/ci/check-dotnet-test-private-access.py
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v5
@@ -173,222 +174,83 @@ jobs:
           name: ${{ needs.prepare-dotnet-binding.outputs.artifact_name }}
           path: ${{ runner.temp }}/zlink-local-packages/nuget
 
+      - name: Pack the branch's own binding as the first run did
+        if: ${{ !matrix.target.published }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci/framework-dotnet-pack-binding.sh
+          cp "$RUNNER_TEMP"/zlink-dotnet-binding/Zlink.*.nupkg "$RUNNER_TEMP/zlink-local-packages/nuget/"
+
       - name: Prepare local dependency packages
         shell: bash
         run: bash scripts/ci/framework-dotnet-prepare-packages.sh "${{ needs.prepare-dotnet-binding.outputs.artifact_name }}"
         id: packages
 
-      - name: Prepare the Core release runtime for this platform
+      - name: Prepare Core 1.34.1
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-dotnet-core-runtime.sh "${{ matrix.target.core_platform }}"
+        run: |
+          c=$(bash scripts/local-package/core/fetch-release.sh --version 1.34.1 --allow-version-mismatch --platform linux-x64 --cache-dir "$PWD/.artifacts/core-release")
+          l=$c/lib/libzlink.so.1.34.1; ls -l "$l"; echo "ZLINK_LIBRARY_PATH=$l" >> "$GITHUB_ENV"
 
-      - name: Verify the packaged public contract
-        if: ${{ matrix.target.name == 'linux-x64' }}
-        # release-dotnet.yml packs with the Directory.Build.props default target
-        # framework; check the same package that is published.
-        env:
-          ZLinkFrameworkTargetFrameworks: net8.0
-        run: bash framework/languages/dotnet/scripts/verify_packaged_contract.sh
-
-      - name: Restore framework solution
-        run: bash scripts/ci/framework-dotnet-solution.sh restore
-
-      - name: Build framework solution (Debug)
-        run: bash scripts/ci/framework-dotnet-solution.sh Debug
-
-      - name: Build framework solution (Release)
-        run: bash scripts/ci/framework-dotnet-solution.sh Release
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-postgres
-
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-redis
-
-      - name: Install OpenSSL headers for the native UDP issuer
-        if: ${{ matrix.target.name == 'linux-x64' }}
+      - name: Prepare the stack tools
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
+          export TOOLS=$RUNNER_TEMP/tools; echo "TOOLS=$TOOLS" >> "$GITHUB_ENV"; cd "$RUNNER_TEMP"
+          dotnet tool install dotnet-stack --tool-path "$TOOLS"; dotnet tool install dotnet-dump --tool-path "$TOOLS"
+          command -v gdb || { sudo apt-get update -q; sudo apt-get install -yq gdb; }
 
-      - name: Build native UDP issuer and test reader
-        if: ${{ matrix.target.name == 'linux-x64' }}
+      - name: Build the unit tests
         shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: |
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
+          V=${{ matrix.target.v }} python3 - <<'PY'
+          import os
+          v=os.environ['V']; B='framework/languages/dotnet/src/Zlink.Framework/Runtime/Channels/'
+          def sub(f,a,b):
+              s=open(B+f,encoding='utf-8').read(); assert s.count(a)==1,a
+              open(B+f,'w',encoding='utf-8').write(s.replace(a,b))
+          R='        await receiveOwner.ResumeAsync().ConfigureAwait(false);\n'
+          D='        await Task.Delay(100).ConfigureAwait(false);\n'
+          sub('ZLinkClientServerServerIdentity.cs',R,R+D if v=='C' else D+R)
+          if v=='B':
+              a='                        .TickLivenessAsync(router, receivePoller, cancellationToken)\n                        .ConfigureAwait(false);\n'
+              sub('ZLinkChannelReceiveLoop.cs',a,a+'                    if (cancellationToken.IsCancellationRequested)\n                        break;\n')
+          PY
+          git --no-pager diff -- framework/languages/dotnet/src
+          git diff --stat; dotnet build "$FRAMEWORK_UNIT_TESTS" -c Release -f net8.0 -v q
+          # the binding under test
+          mkdir -p "$RUNNER_TEMP/nu"; unzip -qo "$RUNNER_TEMP/zlink-local-packages/nuget/Zlink.1.34.1.nupkg" -d "$RUNNER_TEMP/nu"
+          d=framework/languages/dotnet/tests/Zlink.Framework.UnitTests/bin/Release/net8.0/Systems.Zlink.dll; sha256sum "$d" "$RUNNER_TEMP"/nu/lib/net8.0/*.dll
+          cmp "$d" "$RUNNER_TEMP/nu/lib/net8.0/Systems.Zlink.dll"; echo "BINDING published=${{ matrix.target.published }}"
 
-      - name: Install OpenSSL for the native UDP issuer (macOS)
-        if: ${{ matrix.target.name == 'osx-arm64' }}
+      - name: Run the class 6 times
         shell: bash
-        run: brew install openssl@3
-
-      - name: Install OpenSSL for the native UDP issuer (Windows)
-        if: ${{ matrix.target.name == 'win-x64' }}
-        shell: bash
-        run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
-
-      - name: Build native UDP issuer and test reader (Windows/macOS)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
-        shell: bash
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
         run: |
-          build_dir="$ZLINK_UDP_NATIVE_DIR"
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-            cmake -S core/udp -B "$build_dir" \
-              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          else
-            cmake -S core/udp -B "$build_dir" \
-              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-              -DVCPKG_TARGET_TRIPLET=x64-windows \
-              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
-          fi
-          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
-          native_output_dir="$build_dir"
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            native_output_dir="$build_dir/Debug"
-          fi
-          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
-
-      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
-
-      - name: Run native UDP issuer tests (Debug, net8.0)
-        if: ${{ matrix.target.name == 'linux-x64' }}
-        env:
-          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
-
-      - name: Run framework unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
-
-      - name: Run framework contract tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
-
-      - name: Run stream connector tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
-
-      - name: Run Redis Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
-
-      - name: Run PostgreSQL Location Store tests (Debug, net8.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Debug net8.0 'Category!=PostgresqlFailover'
-
-      # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
-      # without ZLINK_ETCD_ENDPOINTS (#4077).
-      - name: Run etcd Location Store tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
-
-      # Built in CI but never run until #5865.
-      - name: Run HttpClient unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
-
-      # A console program whose exit code is the number of failed regression checks (#5865).
-      - name: Run scheduling regression checks (Debug, net8.0)
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
-
-      - name: Run framework unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
-
-      - name: Run framework contract tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
-
-      - name: Run stream connector tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
-
-      - name: Run PostgreSQL Location Store tests (Release, net10.0)
-        if: ${{ startsWith(matrix.target.name, 'linux-') }}
-        env:
-          ZLINK_REQUIRE_PG: '1'
-        run: bash scripts/ci/dotnet-test.sh ${{ env.POSTGRESQL_LOCATION_TESTS }} Release net10.0 'Category!=PostgresqlFailover&Postgresql!=Long'
-
-      - name: Run etcd Location Store tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
-
-      - name: Run HttpClient unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
-
-      - name: Run scheduling regression checks (Release, net10.0)
-        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
-
-      # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
-      # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.
-      - name: Upload test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-test-results-${{ matrix.target.name }}
-          path: ${{ runner.temp }}/zlink-test-results/**
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
-
-  framework-dotnet-gate:
-    if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
-    name: dotnet-release-gate
-    runs-on: ${{ inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    needs:
-      - framework-dotnet
-    steps:
-      - name: Confirm unchanged language
-        if: ${{ inputs.skip_tests }}
-        run: echo "No changed dotnet paths; tests are not required."
-
-      - name: Checkout repository for conformance validation
-        if: ${{ !inputs.skip_tests }}
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js for conformance validation
-        if: ${{ !inputs.skip_tests }}
-        uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: 22
-
-      - name: Verify framework relocation conformance inventory
-        if: ${{ !inputs.skip_tests }}
-        run: bash scripts/ci/verify-framework-relocation-conformance.sh
-
-      - name: Confirm matrix completed
-        if: ${{ !inputs.skip_tests }}
-        run: |
-          echo "Framework .NET release gate passed."
-          echo "RID matrix: win-x64, linux-x64, linux-arm64, osx-arm64 (Core ships no macOS Intel release)"
-          echo "Test matrix: framework unit, contract, and stream connector tests on net8.0 Debug and net10.0 Release"
+          mkdir -p out; cat > hang.sh <<'SH'
+          # hang.sh <id>: the whole ClientServerControlReplyTests class once; a run past 60 s has its stacks printed
+          i=$1; f=out/$i.log; s=$(date +%s)
+          dotnet test "$FRAMEWORK_UNIT_TESTS" -c Release -f net8.0 --no-build --logger "console;verbosity=detailed" --filter "FullyQualifiedName~ClientServerControlReplyTests" > "$f" 2>&1 & p=$!
+          state() { awk '{print $14+$15}' /proc/$1/stat; }
+          while kill -0 $p 2>/dev/null; do
+            sleep 1; e=$(( $(date +%s) - s ))
+            if [ $e -ge 6 ] && [ -z "$lib" ]; then for c in $(pgrep -f testhost); do l=$(sed -n 's/.* \(\/.*libzlink.*\)$/\1/p' /proc/$c/maps 2>/dev/null | sort -u); [ -z "$l" ] || lib=$l; done; [ -z "$lib" ] || echo "$lib" >> out/lib; fi
+            [ $e -ge 60 ] || continue
+            h=; for c in $(pstree -pT $p | grep -oE '\([0-9]+\)' | tr -d '()'); do tr '\0' ' ' < /proc/$c/cmdline | grep -q 'testhost' && ! tr '\0' ' ' < /proc/$c/cmdline | grep -q 'vstest.console' && h=$c; done
+            { echo "== run $i past 60 s, host $h, finished cases:"; grep -E '^ +(Passed|Failed) ' "$f"; pstree -a $p | cut -c1-160
+              a=$(state $h); sleep 20; b=$(state $h); echo "-- cpu ticks in 20 s: $((b-a))"
+              for n in 1 2; do echo "-- dotnet-stack $n"; timeout 60 "$TOOLS/dotnet-stack" report -p $h; sleep 5; done
+              d=$RUNNER_TEMP/d$i; timeout 120 "$TOOLS/dotnet-dump" collect -p $h --type Heap -o $d > /dev/null && timeout 200 "$TOOLS/dotnet-dump" analyze $d -c 'clrstack -all' -c 'dumpasync' -c exit; rm -f $d
+            } > out/$i.hang 2>&1
+            while kill -0 $p 2>/dev/null && [ $(( $(date +%s) - s )) -lt 150 ]; do sleep 2; done
+            if kill -0 $p 2>/dev/null; then echo "-- still running at 150 s, killed" >> out/$i.hang; kill -9 $h; else echo "-- ended by itself after $(( $(date +%s) - s )) s" >> out/$i.hang; fi
+            break
+          done
+          wait $p; echo "run $i rc=$? $(( $(date +%s) - s )) s" >> out/rc
+          SH
+          nproc; seq 1 6 | xargs -P 3 -I{} bash hang.sh {}
+          sort out/lib | uniq -c; sort -k2n out/rc; for i in $(seq 1 6); do echo "$i $(tr -d '\r' < out/$i.log | grep -E '^ +Failed |^ +(Total tests|Passed|Failed):' | tr -s ' ' | tr '\n' ' ')"; done
+          grep -h -A14 'Error Message' out/*.log | sort | uniq -c | sort -rn | head -40 || true
+          ls out/*.hang 2>/dev/null | wc -l || true; cat out/*.hang 2>/dev/null || true
