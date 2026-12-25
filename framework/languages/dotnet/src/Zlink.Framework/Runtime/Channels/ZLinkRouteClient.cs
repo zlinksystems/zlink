@@ -313,16 +313,27 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
             else
             {
                 var parts = runtime.EncodeChannelCall(header, request);
-                var reply = await runtime
-                    .RequestToChannelAsync(
-                        channelName,
-                        parts,
-                        timeout,
-                        cancellationToken,
-                        metadata,
-                        requestAdmission: requestAdmission
-                    )
-                    .ConfigureAwait(false);
+                requestAdmission?.CountIn(runtime.SentMeshRequests);
+                ZLinkBackendRouteReceived reply;
+                try
+                {
+                    reply = await runtime
+                        .RequestToChannelAsync(
+                            channelName,
+                            parts,
+                            timeout,
+                            cancellationToken,
+                            metadata,
+                            requestAdmission: requestAdmission
+                        )
+                        .ConfigureAwait(false);
+                }
+                catch (Exception failure)
+                {
+                    requestAdmission?.End(runtime.SentMeshRequests, failure);
+                    throw;
+                }
+                requestAdmission?.End(runtime.SentMeshRequests, null);
                 decoded = ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<TReply>(
                     reply,
                     "Channel request reply is empty.",
@@ -443,7 +454,6 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
 ) : IZLinkRequestCall
 {
     private ZLinkCallMetadata? _metadata;
-    private readonly ZLinkSerialTurn? _turn = ZLinkSerialTurn.Current;
     private TimeSpan? _timeout;
     private ZLinkCallSubmissionGate _submission = new("MeshNode request");
 
@@ -539,6 +549,7 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
                         TargetRid: targetNodeRid.ToString()
                     )
                 );
+            requestAdmission?.CountIn(runtime.SentMeshRequests);
             return nodeRuntime.RequestToNodeDirectAsync(
                 targetNodeRid,
                 parts,
@@ -569,6 +580,7 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
 
         Exception? Complete(Exception? failure)
         {
+            requestAdmission?.End(runtime.SentMeshRequests, failure);
             try
             {
                 if (failure is null)
