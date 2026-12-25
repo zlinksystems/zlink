@@ -537,48 +537,6 @@ bool spot_context_state_t::try_post_serial (std::string name,
     return queue->try_post (std::move (name), std::move (work), std::move (options));
 }
 
-bool spot_context_state_t::try_post_serial_after_current_turn (
-  std::string name, std::function<void ()> work, runtime::serial_work_options_t options)
-{
-    return try_post_serial_task_after_current_turn (
-      std::move (name),
-      [work = std::move (work)] () mutable {
-          work ();
-          return task_t<void> (result_t<void>::success ());
-      },
-      std::move (options));
-}
-
-bool spot_context_state_t::try_post_serial_task_after_current_turn (
-  std::string name, std::function<task_t<void> ()> work, runtime::serial_work_options_t options)
-{
-    if (!admit ())
-        return false;
-    const auto queue = serial_queue;
-    if (!queue) {
-        runtime::start_owned_task_continuation<void> (
-          std::make_shared<std::function<task_t<void> ()>> (std::move (work)),
-          [owner = node, id = spot_id] (const result_t<void> &terminal) {
-              report_actor_control_terminal (owner, terminal, id);
-          });
-        return true;
-    }
-    const auto current_turn = detail::capture_current_serial_turn ();
-    if (owns_current_serial_turn () && current_turn && !current_turn->is_after_active_phase ())
-        return queue->try_post_deferred_task (std::move (name), std::move (work));
-    return queue->try_post_async (
-      std::move (name),
-      [work = std::make_shared<std::function<task_t<void> ()>> (std::move (work))] (
-        auto resume) mutable {
-          runtime::start_owned_task_continuation<void> (
-            std::move (work),
-            [resume = std::move (resume)] (const result_t<void> &terminal) mutable {
-                resume ([terminal] { terminal.value (); });
-            });
-      },
-      std::move (options));
-}
-
 bool spot_context_state_t::try_post_serial_async (
   std::string name,
   runtime::serial_execution_queue_t::async_work_t work,
@@ -640,9 +598,7 @@ void spot_context_state_t::run_serial_task_async (
               std::make_shared<std::function<task_t<void> ()>> (std::move (work)),
               [completion, node = node] (const result_t<void> &value) {
                   try {
-                      completion (value ? result_t<void>::success ()
-                                        : detail::propagate_failure<void> (
-                                            value, "spot lifecycle callback failed"));
+                      completion (value);
                   }
                   catch (...) {
                       // This callback is noexcept, and the lane that the completion uses can be
@@ -809,6 +765,16 @@ void spot_context_state_t::run_serial_task_async (
     }
 }
 
+void spot_context_state_t::continue_serial_task_async (
+  std::string name,
+  std::function<task_t<void> ()> work,
+  std::function<void (result_t<void>)> completion,
+  std::shared_ptr<serial_turn_t> accepted_turn)
+{
+    run_serial_task_async (std::move (name), std::move (work), std::move (completion), {}, {}, {},
+                           {}, 0, std::move (accepted_turn));
+}
+
 task_t<void> spot_context_state_t::run_serial_task (std::string name,
                                                     std::function<task_t<void> ()> work)
 {
@@ -914,6 +880,8 @@ void spot_context_state_t::defer_relocation_ready ()
           return owner->lane.run_task ([self, owner] {
               queues_t queues;
               const auto coordinator = self->ensure_spot_serial_executor ();
+              if (!coordinator)
+                  return queues;
               for (const auto &[key, membership] : owner->actor_spot_ids) {
                   if (membership == self->spot_id)
                       queues.push_back (coordinator->actor_executor (key)->queue ());
@@ -930,6 +898,8 @@ void spot_context_state_t::defer_relocation_ready ()
     // capture, a closed boundary takes the completion at once and never reads as ready.
     const auto completion_barrier =
       state_sync ([this, barrier = reserved.value (), registering_turn] {
+          if (closed)
+              return std::pair{false, barrier};
           relocation_ready.turn = registering_turn;
           if (relocation_boundary_active) {
               relocation_ready.phase = relocation_ready_phase_t::source_registered;
@@ -939,9 +909,12 @@ void spot_context_state_t::defer_relocation_ready ()
           relocation_ready.phase = relocation_ready_phase_t::completing;
           return std::pair{true, barrier};
       });
-    if (completion_barrier.first)
+    if (completion_barrier.first) {
         run_relocation_ready_completion (completion_barrier.second,
                                          spot_relocation_ready_outcome_t::continued);
+    } else if (completion_barrier.second) {
+        completion_barrier.second->cancel ();
+    }
 }
 
 void spot_context_state_t::ensure_relocation_turn_open () const
@@ -992,12 +965,13 @@ void spot_context_state_t::end_relocation_ready ()
 void spot_context_state_t::run_relocation_ready_completion (
   std::shared_ptr<deferred_barrier_t> barrier, spot_relocation_ready_outcome_t outcome)
 {
-    const auto complete = [this, outcome] {
+    const auto complete = [self = shared_from_this (), outcome] {
         std::shared_ptr<void> instance;
         std::function<void (void *, const spot_relocation_ready_completion_t &)> callback;
-        std::tie (instance, callback) = state_sync ([this] {
-            relocation_ready = {};
-            return std::make_pair (spot_instance, lifecycle.on_relocation_ready_completed);
+        std::tie (instance, callback) = self->state_sync ([self] {
+            self->relocation_ready = {};
+            return std::make_pair (self->spot_instance,
+                                   self->lifecycle.on_relocation_ready_completed);
         });
         if (instance && callback)
             callback (instance.get (), spot_relocation_ready_completion_t{outcome});

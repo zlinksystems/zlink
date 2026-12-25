@@ -316,7 +316,14 @@ class planned_relocation_workflow_spot_t final : public spot_t<actor_t>
             schedule_readiness_check ();
             return;
         }
+        (void) _readiness_timer.cancel ();
         _context.relocation_ready ().defer ();
+    }
+
+    task_t<void> on_closing (const spot_closing_context_t &, std::stop_token) override
+    {
+        (void) _readiness_timer.cancel ();
+        co_return;
     }
 
     task_t<spot_create_response_t> on_create (const zlink::framework::message_t &) override

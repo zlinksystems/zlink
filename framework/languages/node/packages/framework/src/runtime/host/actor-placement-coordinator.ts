@@ -418,6 +418,54 @@ export class ZLinkActorPlacementCoordinator {
     }
   }
 
+  async handleNonServingRemoteCreate(
+    record: ServiceActorCreateRecord,
+    signal: AbortSignal,
+    refusalKind: ZLinkFrameworkInternalErrorKind = ZLinkFrameworkInternalErrorKind.RouteNotConnected
+  ): Promise<ServiceUserSpotOperationResult> {
+    const key = { kind: 'actor' as const, globalId: record.actorId };
+    const current = await readCreationAuthority(
+      this.options.store,
+      encodeAuthorityKey('actor', record.actorId),
+      'Actor creation',
+      signal
+    );
+    const retained = await this.options.store.readCreationTerminal(
+      terminalPublicationIdentity(record),
+      signal
+    );
+    if (retained.kind === 'found') {
+      return remoteActorCreateResult(retained.terminalEnvelope, record.reservation.targetNodeRid);
+    }
+    if (current.kind === 'snapshot' && matchesReservation(current, record)) {
+      const cleanup = createObjectOperationDeadline(
+        DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+        'Actor creation'
+      );
+      try {
+        await this.options.store.abort(
+          {
+            key,
+            reservationId: record.reservation.reservationId,
+            expectedStoreVersion: current.storeVersion.value,
+            target: creationTarget(current)
+          },
+          cleanup.signal
+        );
+      } finally {
+        cleanup.close();
+      }
+    }
+    const isShutdown = refusalKind === ZLinkFrameworkInternalErrorKind.RuntimeShutdown;
+    throw createInternalFrameworkException(
+      isShutdown
+        ? ZLinkFrameworkInternalErrorKind.RuntimeShutdown
+        : ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+      `Actor '${record.actorId}' creation target is not accepting new assignments.`,
+      !isShutdown
+    );
+  }
+
   async handleRemoteCreate(
     record: ServiceActorCreateRecord,
     materialize: (

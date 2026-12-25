@@ -334,9 +334,9 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
           callback_context ? callback_context->ensure_spot_serial_executor () : nullptr;
         if (callback_executor && callback_executor->uses_spot_execution_gate ()) {
             const auto turn = detail::capture_current_serial_turn ();
-            callback_context->run_serial_task_async (
-              "actor-join-completion", std::move (invoke_callback), std::move (finish_callback), {},
-              {}, {}, {}, 0, turn);
+            callback_context->continue_serial_task_async ("actor-join-completion",
+                                                          std::move (invoke_callback),
+                                                          std::move (finish_callback), turn);
             return;
         }
         auto observed = [&] {

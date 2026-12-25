@@ -589,10 +589,13 @@ class mesh_node_runtime_t
     task_t<void>
     finalize_remote_application_actor_join (std::shared_ptr<remote_actor_join_state_t> state,
                                             actor_ref_t target_actor);
+    // `reply` is the application reply the target carried, or nullopt when it carried none. A
+    // reply may have 0 bytes, so `joined.reply` alone cannot tell the two apart.
     task_t<result_t<void>> deliver_actor_join (actor_ref_t actor,
                                                std::uint64_t operation_high,
                                                std::uint64_t operation_low,
-                                               const result_t<actor_join_reply_t> &joined);
+                                               const result_t<actor_join_reply_t> &joined,
+                                               std::optional<zlink::message_t> reply);
     void assign_remote_actor_join_operation_id (remote_actor_join_state_t &state);
     task_t<actor_join_reply_t> fail_remote_actor_join (const remote_actor_join_state_t &state,
                                                        const result_t<actor_join_reply_t> &failed,
