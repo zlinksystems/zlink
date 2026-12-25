@@ -17,12 +17,7 @@ const {
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const {
-  encodeApplicationPayload,
-  M6aServiceWireCommand
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-const { decodeRouteMeshIngress, serviceRecordCommand } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
-const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const {
   createServiceMetadata
 } = require('../../packages/framework/dist/runtime/foundation/service-metadata-codec');
@@ -45,7 +40,6 @@ function ingressOwner() {
 // Core Request supplies the inbound request sequence and opaque reply capability.
 function pair() {
   const nodes = new Map();
-  const events = [];
   function node(rid, generation) {
     const queued = [];
     const sent = [];
@@ -80,7 +74,6 @@ function pair() {
         ingress = handler;
       },
       reserveLocalIngress: async () => ingressOwner(),
-      takeResidentIngress: () => ingressOwner(),
       mailbox: {
         tryEnqueue(record) {
           queued.push(record);
@@ -89,7 +82,6 @@ function pair() {
       },
       async sendService(target, parts) {
         sent.push({ target, parts });
-        events.push(`send:${rid}:${serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]))}`);
         const destination = nodes.get(target);
         const received = { sourceRoutingId: rid, sourceNodeGeneration: generation, parts };
         const permit = await destination.applicationJobQueue.acquire(undefined, 'remote');
@@ -102,7 +94,6 @@ function pair() {
       },
       requestService(target, parts, timeoutMs) {
         requests.push({ target, parts, timeoutMs });
-        events.push(`request:${rid}:${serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]))}`);
         const destination = nodes.get(target);
         return new Promise((resolve, reject) => {
           let settled = false;
@@ -155,7 +146,6 @@ function pair() {
       replyService(record, parts) {
         if (record.requestSequence === undefined || record.reply === undefined)
           throw new Error('Native reply requires the original request capability.');
-        events.push(`reply:${rid}:${serviceRecordCommand(parseServiceWireMessage('ServiceRecord', parts[0]))}`);
         record.reply(parts);
       }
     };
@@ -206,7 +196,7 @@ function pair() {
     return value;
   }
   const source = node('source', 5n);
-  let target = node('target', 7n);
+  const target = node('target', 7n);
   const placement = {
     targetNodeRid: 'target',
     targetNodeGeneration: 7n,
@@ -230,10 +220,6 @@ function pair() {
       reservation: { attempt: 3n, authorityOwnerGeneration: 4n, token: 'reservation' }
     }),
     commit: async () => ({ kind: 'committed', route }),
-    complete: async () => {
-      events.push('durable:complete');
-      return route;
-    },
     abort: async () => assert.fail('Successful activation must not abort')
   };
   target.runtime.registerAsyncInstanceActivationAuthority(authority);
@@ -244,19 +230,9 @@ function pair() {
   };
   return {
     source,
-    get target() {
-      return target;
-    },
+    target,
     placement,
-    route,
     payload,
-    events,
-    restartTarget() {
-      source.disconnect('target');
-      target.runtime.close();
-      target = node('target', 7n);
-      target.runtime.registerAsyncInstanceActivationAuthority(authority);
-    },
     close() {
       source.runtime.close();
       target.runtime.close();
@@ -264,79 +240,40 @@ function pair() {
   };
 }
 
-for (const recovery of [false, true]) {
-  for (const terminal of [RequestResult.Ok, RequestResult.Busy]) {
-    test(`cold ${recovery ? 'recovered activation survives caller disconnect' : 'request uses the Core reply capability'} (terminal=${terminal})`, async (t) => {
-      const p = pair();
-      t.after(() => p.close());
-      const metadataFrame = createServiceMetadata(new Map([['test', 'first']]));
-      const pending = p.source.runtime.requestToMissingInstanceSpot(
-        p.placement,
-        p.payload,
-        10000,
-        'origin',
-        metadataFrame
-      );
-      pending.promise.catch(() => {});
-      await new Promise((resolve) => setImmediate(resolve));
-      assert.equal(p.source.requests.length, 1);
-      const request = wire.decodeStatefulHeader(decodeRouteMeshIngress(p.source.requests[0].parts, true).wire);
-      assert.equal(request.kind, 'instanceSpot');
-      assert.equal(p.target.queued.length, 1);
-      if (recovery) {
-        p.target.queued.pop().applicationJob.close();
-        // Target recovery carries a logical route distinct from OperationId.low.
-        const envelope = {
-          targetMeshName: 'play',
-          target: p.placement,
-          sourceNodeRid: 'source',
-          sourceNodeGeneration: 5n,
-          sourceSpotId: 'origin',
-          operationKind: 'request',
-          operation: request.operation,
-          replyRouteId: pending.id,
-          deadlineUnixMs: request.deadlineUnixMs,
-          applicationPayloadFrame: encodeApplicationPayload(p.payload),
-          metadataFrame
-        };
-        const callerFailure = assert.rejects(pending.promise, /disconnected/);
-        // A new runtime has no live Core request capability or admitted-operation memory.
-        p.restartTarget();
-        p.target.raw.reserveLocalIngress = () => assert.fail('a recovered request never waits');
-        await callerFailure;
-        await p.target.runtime.recoverInstanceActivation(envelope, p.route);
-      }
-      const mailbox = p.target.queued.shift();
-      assert.equal(mailbox.stateful.sourceSpotId, 'origin');
-      assert.deepEqual(mailbox.stateful.applicationMetadata, metadataFrame);
-      assert.equal(mailbox.stateful.deadlineUnixMs, request.deadlineUnixMs);
-      assert.deepEqual(mailbox.parts[1], p.payload.payload);
-      assert.deepEqual(mailbox.stateful.payloadDescriptor, { packetName: p.payload.packetName, contentType: p.payload.contentType });
-      mailbox.stateful.onHandlerTurnStarted?.();
-      if (recovery) {
-        assert.equal(mailbox.stateful.reply, undefined);
-      } else {
-        mailbox.stateful.reply(terminal, 0, terminal === RequestResult.Ok ? p.payload : undefined);
-      }
-      await mailbox.stateful.onTerminalCompletion();
-      mailbox.applicationJob.close();
-      assert.equal(p.source.runtime.pendingOperationCount, 0);
-      assert.equal(p.target.sent.length, 0);
-      if (recovery) {
-        assert.equal(mailbox.stateful.activationRecord.replyRouteId, pending.id);
-      } else {
-        const result = await pending.promise;
-        assert.equal(result.terminalResult, terminal);
-        if (terminal === RequestResult.Ok)
-          assert.deepEqual(result.payload.payload, p.payload.payload);
-        assert.equal(p.source.sent.length, 0);
-        assert.ok(
-          p.events.indexOf('durable:complete') <
-            p.events.indexOf(`reply:target:${M6aServiceWireCommand.reply}`)
-        );
-      }
-    });
-  }
+for (const terminal of [RequestResult.Ok, RequestResult.Busy]) {
+  test(`cold request uses the Core reply capability (terminal=${terminal})`, async (t) => {
+    const p = pair();
+    t.after(() => p.close());
+    const metadataFrame = createServiceMetadata(new Map([['test', 'first']]));
+    const pending = p.source.runtime.requestToMissingInstanceSpot(
+      p.placement,
+      p.payload,
+      10000,
+      'origin',
+      metadataFrame
+    );
+    pending.promise.catch(() => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(p.source.requests.length, 1);
+    const request = wire.decodeStatefulHeader(decodeRouteMeshIngress(p.source.requests[0].parts, true).wire);
+    assert.equal(request.kind, 'instanceSpot');
+    assert.equal(p.target.queued.length, 1);
+    const mailbox = p.target.queued.shift();
+    assert.equal(mailbox.stateful.sourceSpotId, 'origin');
+    assert.deepEqual(mailbox.stateful.applicationMetadata, metadataFrame);
+    assert.equal(mailbox.stateful.deadlineUnixMs, request.deadlineUnixMs);
+    assert.deepEqual(mailbox.parts[1], p.payload.payload);
+    assert.deepEqual(mailbox.stateful.payloadDescriptor, { packetName: p.payload.packetName, contentType: p.payload.contentType });
+    mailbox.stateful.reply(terminal, 0, terminal === RequestResult.Ok ? p.payload : undefined);
+    mailbox.applicationJob.close();
+    assert.equal(p.source.runtime.pendingOperationCount, 0);
+    assert.equal(p.target.sent.length, 0);
+    const result = await pending.promise;
+    assert.equal(result.terminalResult, terminal);
+    if (terminal === RequestResult.Ok)
+      assert.deepEqual(result.payload.payload, p.payload.payload);
+    assert.equal(p.source.sent.length, 0);
+  });
 }
 
 test('cold Core reply completes while source application permits are full', async (t) => {
@@ -359,7 +296,6 @@ test('cold Core reply completes while source application permits are full', asyn
   try {
     const mailbox = p.target.queued.shift();
     mailbox.stateful.reply(RequestResult.Ok, 0, p.payload);
-    await mailbox.stateful.onTerminalCompletion();
     mailbox.applicationJob.close();
     await Promise.all(p.source.replyDeliveries);
 
@@ -372,10 +308,6 @@ test('cold Core reply completes while source application permits are full', asyn
     assert.equal(p.source.runtime.pendingOperationCount, 0);
     assert.equal(p.source.applicationJobQueue.snapshot().permitsInUse, full.permitsInUse);
     assert.equal(p.target.sent.length, 0);
-    assert.ok(
-      p.events.indexOf('durable:complete') <
-        p.events.indexOf(`reply:target:${M6aServiceWireCommand.reply}`)
-    );
   } finally {
     releasePermits();
     await new Promise((resolve) => setImmediate(resolve));
@@ -394,7 +326,6 @@ test('target disconnect fails the cold Core request and suppresses a late reply'
   assert.equal(p.source.runtime.pendingOperationCount, 0);
   const mailbox = p.target.queued.shift();
   mailbox.stateful.reply(RequestResult.Ok, 0, p.payload);
-  await mailbox.stateful.onTerminalCompletion();
   mailbox.applicationJob.close();
   assert.equal(p.target.sent.length, 0);
   assert.equal(p.source.runtime.pendingOperationCount, 0);
@@ -417,7 +348,6 @@ for (const winner of ['timeout', 'cancellation', 'disconnect', 'close']) {
     await rejected;
     const mailbox = p.target.queued.shift();
     mailbox.stateful.reply(RequestResult.Ok, 0, p.payload);
-    await mailbox.stateful.onTerminalCompletion();
     mailbox.applicationJob.close();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(completions, 1);
@@ -441,7 +371,6 @@ test('cold Core reply with a mismatched logical correlation fails the pending re
   };
   const mailbox = p.target.queued.shift();
   mailbox.stateful.reply(RequestResult.Ok, 0, p.payload);
-  await mailbox.stateful.onTerminalCompletion();
   mailbox.applicationJob.close();
   await rejected;
   assert.equal(p.source.runtime.pendingOperationCount, 0);
@@ -477,34 +406,6 @@ test('cold pending requests use Core disconnect completion without Framework obs
   for (const mailbox of p.target.queued) mailbox.applicationJob.close();
 });
 
-test('recovered cold activation preserves its reply correlation without a live Core token', async (t) => {
-  const p = pair();
-  t.after(() => p.close());
-  const replyRouteId = 23n;
-  const envelope = {
-    targetMeshName: 'play',
-    target: p.placement,
-    sourceNodeRid: 'source',
-    sourceNodeGeneration: 5n,
-    sourceSpotId: 'origin',
-    operationKind: 'request',
-    operation: { high: 5n, low: 9n },
-    replyRouteId,
-    deadlineUnixMs: BigInt(Date.now() + 10000),
-    applicationPayloadFrame: encodeApplicationPayload(p.payload)
-  };
-  assert.notEqual(envelope.operation.low, replyRouteId);
-  await p.target.runtime.recoverInstanceActivation(envelope, p.route);
-  const mailbox = p.target.queued.shift();
-  assert.deepEqual(mailbox.stateful.activationRecord.operation, envelope.operation);
-  assert.equal(mailbox.stateful.activationRecord.replyRouteId, replyRouteId);
-  assert.equal(mailbox.stateful.reply, undefined);
-  mailbox.stateful.onHandlerTurnStarted?.();
-  await mailbox.stateful.onTerminalCompletion();
-  mailbox.applicationJob.close();
-  assert.equal(p.target.sent.length, 0);
-});
-
 test('source-local cold request uses the same logical pending completion without a native reply token', async (t) => {
   const p = pair();
   t.after(() => p.close());
@@ -512,7 +413,6 @@ test('source-local cold request uses the same logical pending completion without
   await new Promise((resolve) => setImmediate(resolve));
   const mailbox = p.target.queued.shift();
   mailbox.stateful.reply(RequestResult.Ok, 0, p.payload);
-  await mailbox.stateful.onTerminalCompletion();
   mailbox.applicationJob.close();
   assert.equal((await pending.promise).terminalResult, RequestResult.Ok);
   assert.equal(p.target.runtime.pendingOperationCount, 0);

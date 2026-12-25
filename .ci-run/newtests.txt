@@ -1,0 +1,5 @@
+test/contract/unfinished-first-message.test.js
+test/contract/instance-reservation-outcome.test.js
+test/contract/instance-reservation-record.test.js
+test/contract/instance-message-order.test.js
+test/contract/fixtures/instance-activation-host.js
