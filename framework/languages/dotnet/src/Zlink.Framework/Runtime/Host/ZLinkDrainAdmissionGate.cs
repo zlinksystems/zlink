@@ -386,13 +386,12 @@ internal sealed class ZLinkDrainAdmissionGate
         string objectKind
     )
     {
-        var kind =
-            owner
-                is ZLinkDrainOwner.Relocation
-                    or ZLinkDrainOwner.RelocationRollback
-                    or ZLinkDrainOwner.Relocated
-                ? ZLinkFrameworkErrorKind.Unavailable
-                : ZLinkFrameworkErrorKind.ShuttingDown;
+        var kind = owner
+            is ZLinkDrainOwner.Relocation
+                or ZLinkDrainOwner.RelocationRollback
+                or ZLinkDrainOwner.Relocated
+            ? ZLinkFrameworkErrorKind.Unavailable
+            : ZLinkFrameworkErrorKind.ShuttingDown;
         var message =
             kind == ZLinkFrameworkErrorKind.Unavailable
                 ? $"The framework runtime is relocating and does not accept new {objectKind} assignments."
