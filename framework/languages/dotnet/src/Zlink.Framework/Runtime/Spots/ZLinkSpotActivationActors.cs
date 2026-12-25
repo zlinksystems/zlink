@@ -31,8 +31,7 @@ internal abstract partial class ZLinkSpotActivation
                     "The Spot execution right is closed."
                 );
         ArgumentNullException.ThrowIfNull(actor);
-        if (!_runtime.DrainAdmission.TryEnterActorAdmission(out var leaveLease))
-            _runtime.DrainAdmission.RequireSpotAdmission();
+        var leaveLease = _runtime.DrainAdmission.EnterSpotAdmission();
         try
         {
             var scopeEnd = ZLinkBoundSessionDispatchScope.CurrentEnd(actor.Context.ActorId);

@@ -375,9 +375,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         CancellationToken cancellationToken
     )
     {
-        if (!runtime.DrainAdmission.TryEnterActorAdmission(out var createLease))
-            runtime.DrainAdmission.RequireActorAdmission();
-        using var lease = createLease;
+        using var lease = runtime.DrainAdmission.EnterActorAdmission();
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
         var source = runtime.ResolveActorCreationSource(meshName);
         var store =

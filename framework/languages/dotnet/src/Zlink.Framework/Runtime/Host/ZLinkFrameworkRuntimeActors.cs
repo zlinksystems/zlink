@@ -169,8 +169,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         DateTimeOffset? absoluteDeadline = null
     )
     {
-        if (!_drainAdmission.TryEnterActorAdmission(out var joinLease))
-            _drainAdmission.RequireSpotAdmission();
+        var joinLease = _drainAdmission.EnterSpotAdmission();
         var transferred = false;
         try
         {
@@ -227,8 +226,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         DateTimeOffset? absoluteDeadline = null
     )
     {
-        if (!_drainAdmission.TryEnterActorAdmission(out var joinLease))
-            _drainAdmission.RequireSpotAdmission();
+        var joinLease = _drainAdmission.EnterSpotAdmission();
         var transferred = false;
         try
         {
@@ -272,8 +270,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken = default
     )
     {
-        if (!_drainAdmission.TryEnterActorAdmission(out var joinLease))
-            _drainAdmission.RequireSpotAdmission();
+        var joinLease = _drainAdmission.EnterSpotAdmission();
         var transferred = false;
         try
         {
@@ -2215,10 +2212,10 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"admit_entry actor={request.ActorId} spot={spotId} draining={_drainAdmission.IsDraining}"
         );
-        if (!_drainAdmission.TryEnterActorAdmission(out var admissionLease))
+        if (!_drainAdmission.TryEnterActorAdmission(out var admissionLease, out var rejectedBy))
         {
             if (request.Canonical is not null)
-                _drainAdmission.RequireActorAdmission();
+                throw ZLinkDrainAdmissionGate.CreateRejectionException(rejectedBy, "actor");
             return ZLinkRemoteActorJoinPackets.CreateAdmissionReply(
                 false,
                 ZLinkMessage.Empty,

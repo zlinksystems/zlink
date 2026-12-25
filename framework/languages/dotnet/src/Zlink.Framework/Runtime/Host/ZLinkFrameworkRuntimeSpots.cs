@@ -89,9 +89,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken
     )
     {
-        if (!_drainAdmission.TryEnterActorAdmission(out var createLease))
-            _drainAdmission.RequireSpotAdmission();
-        using var lease = createLease;
+        using var lease = _drainAdmission.EnterSpotAdmission();
         using var operation = (await AdmitOperationAsync().ConfigureAwait(false)).Enter();
         return await _spots
             .CreateByStableTypeAsync(
@@ -127,9 +125,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
         where TSpot : IZLinkSpot
     {
-        if (!_drainAdmission.TryEnterActorAdmission(out var createLease))
-            _drainAdmission.RequireSpotAdmission();
-        using var lease = createLease;
+        using var lease = _drainAdmission.EnterSpotAdmission();
         using var operation = (await AdmitOperationAsync().ConfigureAwait(false)).Enter();
         return await _spots
             .CreateAsync(GetOrStartState(), typeof(TSpot), request, cancellationToken)
@@ -144,9 +140,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         where TSpot : IZLinkSpot
     {
         ZLinkSpotId.RequireCallerProvided(spotId, nameof(spotId));
-        if (!_drainAdmission.TryEnterActorAdmission(out var createLease))
-            _drainAdmission.RequireSpotAdmission();
-        using var lease = createLease;
+        using var lease = _drainAdmission.EnterSpotAdmission();
         using var operation = (await AdmitOperationAsync().ConfigureAwait(false)).Enter();
         return await _spots
             .GetOrCreateAsync(GetOrStartState(), typeof(TSpot), spotId, request, cancellationToken)

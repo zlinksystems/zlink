@@ -21,7 +21,8 @@ internal readonly record struct ZLinkRelocationRollbackLeaseAcquisition(
 
 internal readonly record struct ZLinkActorAdmissionResult(
     bool Accepted,
-    ZLinkDrainAdmissionGate.ActorAdmissionLease Lease
+    ZLinkDrainAdmissionGate.ActorAdmissionLease Lease,
+    ZLinkDrainOwner RejectedBy = ZLinkDrainOwner.None
 );
 
 internal sealed class ZLinkRelocationRollbackLease : IDisposable
@@ -309,7 +310,7 @@ internal sealed class ZLinkDrainAdmissionGate
         return RunState(() =>
         {
             if (_draining != 0)
-                return new ZLinkActorAdmissionResult(false, new ActorAdmissionLease(null));
+                return new ZLinkActorAdmissionResult(false, new ActorAdmissionLease(null), Owner);
             _acceptedActorAdmissions++;
             _actorAdmissionEpoch++;
             return new ZLinkActorAdmissionResult(true, new ActorAdmissionLease(this));
@@ -321,6 +322,33 @@ internal sealed class ZLinkDrainAdmissionGate
         var result = TryEnterActorAdmission();
         lease = result.Lease;
         return result.Accepted;
+    }
+
+    internal bool TryEnterActorAdmission(
+        out ActorAdmissionLease lease,
+        out ZLinkDrainOwner rejectedBy
+    )
+    {
+        var result = TryEnterActorAdmission();
+        lease = result.Lease;
+        rejectedBy = result.RejectedBy;
+        return result.Accepted;
+    }
+
+    internal ActorAdmissionLease EnterSpotAdmission()
+    {
+        var result = TryEnterActorAdmission();
+        if (result.Accepted)
+            return result.Lease;
+        throw CreateRejectionException(result.RejectedBy, "SPOT");
+    }
+
+    internal ActorAdmissionLease EnterActorAdmission()
+    {
+        var result = TryEnterActorAdmission();
+        if (result.Accepted)
+            return result.Lease;
+        throw CreateRejectionException(result.RejectedBy, "actor");
     }
 
     internal ZLinkActorAdmissionSnapshot SnapshotActorAdmissions() =>
@@ -341,41 +369,40 @@ internal sealed class ZLinkDrainAdmissionGate
 
     public void RequireSpotAdmission()
     {
-        if (IsDraining)
-            throw new ZLinkFrameworkException(
-                RejectionKind(),
-                RejectionMessage("SPOT"),
-                RejectionAdvice()
-            );
+        var (draining, owner) = RunState(() => (_draining != 0, Owner));
+        if (draining)
+            throw CreateRejectionException(owner, "SPOT");
     }
 
     public void RequireActorAdmission()
     {
-        if (IsDraining)
-            throw new ZLinkFrameworkException(
-                RejectionKind(),
-                RejectionMessage("actor"),
-                RejectionAdvice()
-            );
+        var (draining, owner) = RunState(() => (_draining != 0, Owner));
+        if (draining)
+            throw CreateRejectionException(owner, "actor");
     }
 
-    private ZLinkFrameworkErrorKind RejectionKind() =>
-        DrainOwner
-            is ZLinkDrainOwner.Relocation
-                or ZLinkDrainOwner.RelocationRollback
-                or ZLinkDrainOwner.Relocated
-            ? ZLinkFrameworkErrorKind.Unavailable
-            : ZLinkFrameworkErrorKind.ShuttingDown;
-
-    private string RejectionMessage(string objectKind) =>
-        RejectionKind() == ZLinkFrameworkErrorKind.Unavailable
-            ? $"The framework runtime is relocating and does not accept new {objectKind} assignments."
-            : $"The framework runtime is draining and does not accept new {objectKind} assignments.";
-
-    private ZLinkRetryAdvice RejectionAdvice() =>
-        RejectionKind() == ZLinkFrameworkErrorKind.Unavailable
-            ? ZLinkRetryAdvice.RetryAfterBackoff
-            : ZLinkRetryAdvice.DoNotRetry;
+    internal static ZLinkFrameworkException CreateRejectionException(
+        ZLinkDrainOwner owner,
+        string objectKind
+    )
+    {
+        var kind =
+            owner
+                is ZLinkDrainOwner.Relocation
+                    or ZLinkDrainOwner.RelocationRollback
+                    or ZLinkDrainOwner.Relocated
+                ? ZLinkFrameworkErrorKind.Unavailable
+                : ZLinkFrameworkErrorKind.ShuttingDown;
+        var message =
+            kind == ZLinkFrameworkErrorKind.Unavailable
+                ? $"The framework runtime is relocating and does not accept new {objectKind} assignments."
+                : $"The framework runtime is draining and does not accept new {objectKind} assignments.";
+        var advice =
+            kind == ZLinkFrameworkErrorKind.Unavailable
+                ? ZLinkRetryAdvice.RetryAfterBackoff
+                : ZLinkRetryAdvice.DoNotRetry;
+        return new ZLinkFrameworkException(kind, message, advice);
+    }
 
     private void ExitActorAdmission()
     {
