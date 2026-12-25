@@ -12,7 +12,7 @@ flowchart LR
   players -->|STREAM| session["Session node"]
   session -->|relay| regionA
   regionA -->|GetOrCreate| instance
-  regionA -->|Location / lease| location[(Redis)]
+  regionA -->|Location / lease| location[(Location server)]
   regionB
 ```
 
@@ -40,7 +40,7 @@ On Windows:
 
 ## Local server and e2e
 
-Run the first command from this directory to build and start Redis and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and Redis. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
+Run the first command from this directory to build and start the Location server and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and the Location server. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
 
 ```bash
 ./run-server.sh
@@ -62,7 +62,7 @@ The server publishes its endpoints in `.logs/server.json`. Each run keeps node s
 
 The Session client STREAM listener defaults to `ws://127.0.0.1:0` in `server/config/session.json`. Port `0` asks the OS for a free port; use the actual `streamEndpoint` in the process line `READY <json>`, which also contains `id` and `meshEndpoint`. Use the WebSocket address printed by `run-server` for browser clients.
 
-Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and Redis are not game-client endpoints.
+Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and the Location server are not game-client endpoints.
 
 Send `EnterRegionRequest(playerId, region)` first. The server selects the region instance and pushes `RegionView`; `ActionRejected` reports rejection. Use a region accepted by the template, such as `forest`.
 
@@ -146,7 +146,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 
 Docker builds a shared node image for all roles and a runner image. The pinned Eclipse Temurin JDK/JRE bases are defined by the Dockerfile ARGs. The runner uses the Docker socket to create sibling nodes sharing its network namespace, preserving loopback listeners and stdin/stdout control. Each invocation removes its containers, network and image tags; cleanup errors return exit 1. Logs remain in `.logs/`.
 
-For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and Compose Redis. Scenario and structure options work in both modes.
+For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and runs the Location server with Compose. Scenario and structure options work in both modes.
 
 ```sh
 ./run-e2e.sh
@@ -160,7 +160,7 @@ For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner checks `zlink.structure.json`, creates its own Redis Compose project and key prefix, starts each role, executes the selected scenarios, and removes only its processes and project. Logs and generated configuration are retained in `.logs/run-<id>/`.
+The runner checks `zlink.structure.json`, starts its own Location server, starts each role, executes the selected scenarios, and removes only its processes and project. Logs and generated configuration are retained in `.logs/run-<id>/`.
 
 | Scenario | Assertions |
 | --- | --- |
@@ -190,7 +190,7 @@ Validated against the published Framework 0.34.2 packages.
 
 ## Deployment sequence
 
-Start Redis, both Region processes, the play node (dungeon), and the Session node. Their entry points are `MyGame.region.ProgramKt`, `MyGame.instance.ProgramKt`, and `MyGame.session.ProgramKt`; supply the corresponding `server/config/<id>.json` path. Configure Redis, unique node IDs, a common key prefix, and listener endpoints before deployment. The supplied loopback port-zero settings are for local e2e; READY reports the Framework-published bound endpoints.
+Start the Location server, both Region processes, the play node (dungeon), and the Session node. Their entry points are `MyGame.region.ProgramKt`, `MyGame.instance.ProgramKt`, and `MyGame.session.ProgramKt`; supply the corresponding `server/config/<id>.json` path. Configure `locationEndpoint`, `locationNamespace`, unique node IDs, and listener endpoints before deployment. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. The supplied loopback port-zero settings are for local e2e; READY reports the Framework-published bound endpoints.
 
 Send `drain` to a play node (region). Wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Send `shutdown`, wait for `STOPPED` and process exit, then start the replacement with the same configuration. Region relocation stores only player IDs and position/sequence values; Framework preserves routes, membership, leases, and Session binding.
 

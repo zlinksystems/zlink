@@ -22,7 +22,8 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
         CancellationToken cancellationToken = default
     )
     {
-        runtime.EnsureOwnerAdmissionOpen();
+        if (!runtime.HasOwnerLease)
+            throw runtime.OwnerAdmissionClosed();
         var lifecycleKind = ZLinkSpotLifecycleKind.FromBoundary(spotKind);
         if (lifecycleKind is ZLinkSpotLifecycleKind.Entry)
         {
@@ -123,7 +124,8 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
         CancellationToken cancellationToken
     )
     {
-        runtime.EnsureOwnerAdmissionOpen();
+        if (!runtime.HasOwnerLease)
+            throw runtime.OwnerAdmissionClosed();
         var lifecycleKind = ZLinkSpotLifecycleKind.RelocatableFromBoundary(spotKind);
         var read = await runtime
             .Store.ReadAuthorityAsync(

@@ -6875,14 +6875,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             userSpotType: typeof(EmptyUserSpot),
             defaultRequestTimeout: TimeSpan.FromMilliseconds(250),
             joinTimeProvider: new ControllableTimeProvider(),
-            locationStoreWrapper: store =>
-            {
-                authorityStore = new ZLinkProviderLocationRepository(store);
-                return store;
-            },
             retireTarget: target,
             relocationStore: relocationStore
         );
+        authorityStore = RequireLocationStore(runtime);
         try
         {
             await runtime.GetOrCreateAsync<EmptyUserSpot>("scheduler-probe");
@@ -14043,13 +14039,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var locationStore = new ZLinkProviderLocationRepository(
             locationProvider,
             locationTime,
-            locationOptions.OwnerLeaseFencingMargin
+            locationOptions.OwnerLeaseFencingMargin * 3
         );
         locationStoreCapture?.Invoke(locationStore);
+        // One host shares one repository, which holds the owner lease of the host.
         var runtimeLocationStore = new ZLinkProviderLocationRepository(
             runtimeLocationProvider,
-            locationTime,
-            locationOptions.OwnerLeaseFencingMargin
+            locationTime
         );
         await locationStore.ClaimLiveOwnerAsync(locationOwnerId, TimeSpan.FromMinutes(5));
         var leaseTracker = new ZLinkOwnerLeaseTracker(
@@ -14142,6 +14138,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ImplicitHandlerAutoRegistrationEnabled = false,
         };
         registration.Locations.StoreInstance = runtimeLocationProvider;
+        registration.Locations._repository = runtimeLocationStore;
         if (relocationStore is not null || actorRelocationEnabled)
             registration.Locations.RelocationStoreInstance =
                 relocationStore ?? new InMemoryRelocationStore();
@@ -14191,7 +14188,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         }
         if (objectClient)
         {
-            registration.Locations._repository = runtimeLocationStore;
             new ZLinkMeshNodeBuilder(registration.SpotNodes["entry"]).Objects().Client();
         }
         if (includeActorFactory)
@@ -14286,15 +14282,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var preparingDescriptor = (
             await locationStore.ListMeshNodesAsync("entry", default)
         ).Items.SingleOrDefault(item => item.Rid == RoutingId.From("entry-node"));
-        if (preparingDescriptor is null)
-        {
-            locationTime.Advance(locationOptions.OwnerLeaseFencingMargin * 3);
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            Assert.True(await runtime.GetMeshNodeRuntime("entry").StartOwnerBoundAsync());
-            preparingDescriptor = (
-                await locationStore.ListMeshNodesAsync("entry", default)
-            ).Items.SingleOrDefault(item => item.Rid == RoutingId.From("entry-node"));
-        }
         Assert.NotNull(preparingDescriptor);
         if (preparingDescriptor is not null)
         {

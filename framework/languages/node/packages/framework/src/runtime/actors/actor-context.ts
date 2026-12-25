@@ -31,7 +31,10 @@ import { ZLinkConfigurationException } from '../configuration';
 import { dispatchErrorDetails } from '../diagnostics/dispatch-error-details';
 import { captureZLinkSpotSerialTurn, type ZLinkSpotSerialTurn } from '../execution';
 import { createRandomOperationIdentity } from '../foundation/operation-identity';
-import { ServiceRelocationAuthorityUnsettledAtStopError } from '../foundation/service-relocation-coordinator';
+import {
+  isActorJoinSourcePreserved,
+  ServiceRelocationAuthorityUnsettledAtStopError
+} from '../foundation/service-relocation-coordinator';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -716,6 +719,9 @@ async function completeRelayedJoin(
     const cleanup = sourceCleanup();
     await (turn === undefined ? cleanup : turn.yieldFrameworkPromise(cleanup));
   } catch (error) {
+    if (isActorJoinSourcePreserved(error)) {
+      return;
+    }
     if (error instanceof ServiceRelocationAuthorityUnsettledAtStopError) {
       await notifyJoinFailure(actor, operationId, error, coordinator);
       return;

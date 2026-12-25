@@ -2,23 +2,23 @@
 
 [한국어](README.ko.md)
 
-This setup runs one Session node that accepts STREAM connections, with Redis for the Location Store and relocation storage. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
+This setup runs one Session node that accepts STREAM connections, with a Location server for the Location Store. It provides hosting, diagnostics, process control, and an e2e starting point. It contains no application Spot, Actor, Entry, authentication, subscriptions, or game packets.
 
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|STREAM| Session["Session node"]
-    Session -->|Location / relocation store| Redis
+    Session -->|Location / lease| Location[(Location server)]
 ```
 
 ## Prerequisites
 
-Install Docker with Compose v2 and access to a Linux container daemon. Bash or PowerShell 7 runs the scripts. Docker builds use Eclipse Temurin JDK and JRE `25.0.2+10` and Docker CLI `28.5.1`; the image references are at the top of `Dockerfile`. Network access to Maven Central and the Redis container registry is required. Host debugging also requires JDK 25.
+Install Docker with Compose v2 and access to a Linux container daemon. Bash or PowerShell 7 runs the scripts. Docker builds use Eclipse Temurin JDK and JRE `25.0.2+10` and Docker CLI `28.5.1`; the image references are at the top of `Dockerfile`. Network access to Maven Central and the container registries of the images is required. Host debugging also requires JDK 25.
 
 `build.gradle.kts` pins Framework `0.34.2` and binding `1.26.0`. Gradle resolves them from Maven Central only. Do not add repository source references or a private repository.
 
 The Gradle wrapper and both server modules are included. Copy this directory to build it independently.
 
-`Hosting.configure` registers the Redis Location Store explicitly with `options.addLocationStore` once per node. A Spring Store bean alone does not register it with Framework. Keep this single call when adding application registrations.
+`Hosting.configure` registers the Location Store explicitly with `options.addLocationStore` once per node. A Spring Store bean alone does not register it with Framework. Keep this single call when adding application registrations.
 
 ## Build
 
@@ -38,7 +38,7 @@ Both commands build the modules listed in `settings.gradle.kts`.
 
 ## Local server
 
-Install JDK 25 and keep Docker with Compose v2 running for Redis. Run the command from this project directory.
+Install JDK 25 and keep Docker with Compose v2 running for the Location server. Run the command from this project directory.
 
 ```sh
 ./run-server.sh
@@ -50,7 +50,7 @@ On Windows, install PowerShell 7 and run the CMD wrapper.
 .\run-server.cmd
 ```
 
-The server builds the Java distributions, starts the nodes and Redis, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and Redis. A second server invocation is refused.
+The server builds the Java distributions, starts the nodes and the Location server, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and the Location server. A second server invocation is refused.
 
 Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to use the running server. The runner detects `.logs/server.json` and prints `Using the running server`. With the server stopped, the default runner starts an isolated Docker stack. In attached mode, `connect` tests the WebSocket connection and skips the drain step so the Session node stays available.
 
@@ -60,7 +60,7 @@ Each run keeps effective node settings, node stdout and stderr, Framework messag
 
 ### Endpoint and first packet
 
-Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Redis endpoints are not client endpoints.
+Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Location server endpoints are not client endpoints.
 
 The default WebSocket endpoint uses the root path (`/`) and supports browsers, Unity WebGL and Cocos Creator web. An HTTPS page needs a reachable `wss://` endpoint. Loopback is reachable only from the same host/network namespace. The Docker e2e runner owns and removes its temporary deployment. For an external client, keep a deployment running, bind a reachable interface and port, expose the container port, and use the server's reachable host.
 
@@ -134,9 +134,9 @@ The `connect` scenario waits for node READY, connects and closes one public STRE
 
 A successful run prints `✓ connect` and `Scenarios: 1/1 passed`. Cleanup failures return a nonzero exit code.
 
-For host debugging, add `--local` or `-Local`; Redis still runs in Docker. Add `--no-build` or `-NoBuild` to reuse a local build. The runner assigns unique Redis keys and Compose names, binds listeners to port zero, and reads published endpoints from READY. Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
+For host debugging, add `--local` or `-Local`; the Location server still runs in Docker. Add `--no-build` or `-NoBuild` to reuse a local build. The runner starts its own Location server under a unique Compose name, binds listeners to port zero, and reads published endpoints from READY. Logs and generated run settings are in `.logs/run-<id>/`; Docker build and cleanup logs are in `.logs/docker-<project>/`.
 
-Validate the structure without starting Redis or the node.
+Validate the structure without starting the Location server or the node.
 
 ```sh
 ./run-e2e.sh --check-structure
@@ -164,7 +164,7 @@ Validated against the published Framework 0.34.2 packages.
 
 ## Deployment sequence
 
-Start Redis, set `redisEndpoint` and a deployment-specific `keyPrefix` in `server/config/session.json`, then start `server/session/build/install/session/bin/session server/config/session.json` (`session.bat` on Windows). Keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
+Start the Location server, set `locationEndpoint` and `locationNamespace` in `server/config/session.json`, then start `server/session/build/install/session/bin/session server/config/session.json` (`session.bat` on Windows). Keep stdin open. Publish STREAM on a reachable interface when clients run outside the node's network namespace.
 
 Wait for `READY <json>` before admitting clients. It contains the node ID and the mesh and STREAM endpoints actually bound by Framework. This starter registers a RouteMesh listener for future node composition but registers no object server or game Entry. Add gameplay from a separately downloaded sample before deploying a play node.
 

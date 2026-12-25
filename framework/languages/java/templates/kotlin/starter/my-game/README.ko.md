@@ -10,12 +10,12 @@
 
 [English](README.md)
 
-Session node가 클라이언트 STREAM 연결을 받고 Redis를 Location Store와 relocation 저장소로 사용합니다. 서버 구동, 진단, 프로세스 제어와 e2e 예제를 제공합니다. 게임 Spot, Actor, Entry, 인증, 구독과 게임 패킷은 프로젝트에서 추가합니다.
+Session node가 클라이언트 STREAM 연결을 받고 Location 서버를 Location Store로 사용합니다. 서버 구동, 진단, 프로세스 제어와 e2e 예제를 제공합니다. 게임 Spot, Actor, Entry, 인증, 구독과 게임 패킷은 프로젝트에서 추가합니다.
 
 ```mermaid
 flowchart LR
     Client["STREAM client"] -->|STREAM| Session["Session node"]
-    Session -->|Location / relocation store| Redis
+    Session -->|Location / lease| Location[(Location server)]
 ```
 
 이 템플릿은 참고용입니다. 새 게임은 새 프로젝트를 만든 뒤 그 게임에 맞는 노드, Spot, Actor와 메시지를 설계합니다. 이 템플릿의 구조와 규칙을 참고하고, 템플릿 자체의 이름을 바꾸거나 제자리에서 수정해 게임 프로젝트로 전환하지 않습니다.
@@ -28,7 +28,7 @@ Docker 이미지 빌드에는 `./run-e2e.sh --build-only` 또는 `.\run-e2e.cmd 
 
 ## 로컬 서버와 e2e 실행
 
-이 디렉터리에서 첫 번째 명령을 실행하면 빌드 후 Redis와 노드가 시작됩니다. `Server ready`에 표시된 WebSocket 주소로 클라이언트를 연결합니다. 두 번째 명령은 별도 터미널에서 실행합니다. 서버를 종료하려면 서버 터미널에서 Ctrl+C를 누릅니다.
+이 디렉터리에서 첫 번째 명령을 실행하면 빌드 후 Location 서버와 노드가 시작됩니다. `Server ready`에 표시된 WebSocket 주소로 클라이언트를 연결합니다. 두 번째 명령은 별도 터미널에서 실행합니다. 서버를 종료하려면 서버 터미널에서 Ctrl+C를 누릅니다.
 
 ```bash
 ./run-server.sh
@@ -133,7 +133,7 @@ suspend fun connectOnce(endpoint: String) {
 
 ## 배포 순서
 
-Redis를 시작하고 `server/config/`에서 노드별 Redis 주소, 배포 전용 key prefix와 listener 설정을 지정합니다. 템플릿의 `zlink.structure.json`과 `e2e/src/main/kotlin/MyGame/e2e/Nodes.kt`에서 노드 구성과 시작 순서를 확인합니다. 노드의 표준 입력을 열어 두고 각 노드의 `READY`를 확인한 뒤 클라이언트 트래픽을 받습니다.
+Location 서버를 시작하고 `server/config/`에서 노드별 `locationEndpoint`, `locationNamespace`와 listener 설정을 지정합니다. `locationNamespace`는 서버의 namespace와 같아야 하며, 서버의 기본값은 `zlink`입니다. 템플릿의 `zlink.structure.json`과 `e2e/src/main/kotlin/MyGame/e2e/Nodes.kt`에서 노드 구성과 시작 순서를 확인합니다. 노드의 표준 입력을 열어 두고 각 노드의 `READY`를 확인한 뒤 클라이언트 트래픽을 받습니다.
 
 계획된 종료에는 표준 입력으로 `drain`을 보내고 `RELOCATION_REQUESTED`, `RELOCATED`, `SAFE_TO_SHUTDOWN`을 확인합니다. 이후 `shutdown`을 보내고 `STOPPED`와 종료 코드 0을 확인합니다. 등록, 설정, 구조 검사와 시나리오를 함께 수정하는 절차는 [개발 가이드](AGENTS.md)를 참고합니다.
 

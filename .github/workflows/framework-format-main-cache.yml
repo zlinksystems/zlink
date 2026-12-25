@@ -4,8 +4,11 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   warm-cache:
     uses: ./.github/workflows/framework-format.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}

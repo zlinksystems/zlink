@@ -21,23 +21,11 @@ public sealed class ZLinkLocationOptions
     /// as stale everywhere.</summary>
     public TimeSpan OwnerLeaseTtl { get; set; } = ZLinkServiceRuntimeRules.OwnerLeaseTtl;
 
-    private bool _storeOutageRetention;
-    private bool _storeOutageRetentionFrozen;
-
-    /// <summary>Retain eligible execution through the derived store-outage cutoff.
-    /// Defaults to false and cannot change after Location startup.</summary>
-    public bool StoreOutageRetention
-    {
-        get => _storeOutageRetention;
-        set
-        {
-            if (_storeOutageRetentionFrozen)
-                throw new InvalidOperationException("StoreOutageRetention is startup-only.");
-            _storeOutageRetention = value;
-        }
-    }
-
-    internal void FreezeStoreOutageRetention() => _storeOutageRetentionFrozen = true;
+    /// <summary>
+    /// Time after which a host that reaches neither the store nor another host
+    /// closes new work. When null, it is <see cref="OwnerLeaseTtl"/> plus 30 seconds.
+    /// </summary>
+    public TimeSpan? OwnerIsolationTimeout { get; set; }
 
     /// <summary>Store re-read period when the store has no watch support.
     /// Also bounds the staleness of the local owner lease snapshot.</summary>

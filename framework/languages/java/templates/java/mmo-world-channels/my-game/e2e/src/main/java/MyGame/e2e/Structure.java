@@ -206,7 +206,11 @@ public final class Structure {
                         new Edge("sessionB", "channelB", "relay", ""),
                         new Edge("channelA1", "channelA2", "relocation", ""),
                         new Edge("channelA2", "dbA", "game data", ""),
-                        new Edge("channelB", "dbB", "game data", "")))
+                        new Edge("channelB", "dbB", "game data", ""),
+                        new Edge(
+                                "channelA2", "locationA", "Location / lease", "location-authority"),
+                        new Edge(
+                                "channelB", "locationB", "Location / lease", "location-authority")))
             require(declaredEdges.contains(required), "Missing required edge: " + required);
         System.out.println("Structure: valid");
     }

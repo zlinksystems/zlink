@@ -4799,8 +4799,6 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     .SetHeartbeat(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60))
                     .EnableActorDispatch()
                     .AddSession<SealStageSession>();
-            if (manualPeer is not null)
-                options.ConfigureLocations().OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(1);
             options.ConfigureLocations().PollingInterval =
                 pollingInterval ?? TimeSpan.FromMilliseconds(10);
             var mesh = options

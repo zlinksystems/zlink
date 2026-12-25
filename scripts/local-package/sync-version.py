@@ -965,6 +965,15 @@ TEMPLATE_DOTNET_NETWORK_SYNC_KEYS = {
     "ZLINK_TEMPLATE_NETWORK_SYNC_VERSION": "network_sync",
     "ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION": "network_sync_binding",
 }
+# The Location server image is released separately. docker-compose.yml of each Java and Kotlin
+# template is the only file that names it, so documents mention no image version.
+TEMPLATE_JAVA_LOCATION_SERVER_KEYS = {
+    "ZLINK_TEMPLATE_LOCATION_SERVER_VERSION": "location_server",
+}
+TEMPLATE_EXTRA_KEYS = {
+    "dotnet": TEMPLATE_DOTNET_NETWORK_SYNC_KEYS,
+    "java": TEMPLATE_JAVA_LOCATION_SERVER_KEYS,
+}
 # C++ templates take the binding from the Framework prebuilt, so they pin no binding.
 TEMPLATE_BINDING_LANGUAGES = ("dotnet", "java", "node")
 
@@ -1007,7 +1016,7 @@ def template_versions() -> dict[str, dict[str, str]]:
         language: read_template_versions(
             template_versions_path(language),
             language in TEMPLATE_BINDING_LANGUAGES,
-            TEMPLATE_DOTNET_NETWORK_SYNC_KEYS if language == "dotnet" else None,
+            TEMPLATE_EXTRA_KEYS.get(language),
         )
         for language in FRAMEWORK_LANGUAGES
     }
@@ -1054,6 +1063,11 @@ TEMPLATE_CONFIG_FIELDS = {
             "build.gradle.kts",
             "binding",
             rf'(extra\["bindingVersion"\] = ")(?P<version>{SEMVER})(")',
+        ),
+        TemplateField(
+            "docker-compose.yml",
+            "location_server",
+            rf'(ghcr\.io/zlinksystems/zlink-location:)(?P<version>{SEMVER})',
         ),
     ),
     "node": (
@@ -1256,6 +1270,8 @@ def synchronize_templates(sync: Synchronizer, pins: dict[str, dict[str, str]]) -
         previous: dict[str, set[str]] = {"framework": set(), "binding": set()}
         for template in templates:
             for field in fields:
+                if field.kind not in previous:
+                    continue
                 source = (REPO_ROOT / template / "my-game" / field.relative).read_text(
                     encoding="utf-8"
                 )
