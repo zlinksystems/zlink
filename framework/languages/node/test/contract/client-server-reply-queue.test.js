@@ -227,6 +227,22 @@ test('A reply past its request deadline becomes a DeadlineExceeded reply in its 
   assert.equal(fake.reports().length, 3);
 });
 
+test('A reply whose request deadline passes while the one before it leaves is replaced', (t) => {
+  let full = true;
+  const fake = fakeQueue(t, (_rid, token) => {
+    if (full) return FULL;
+    if (token === 1) fake.advance(3_000);
+    return ACCEPT;
+  });
+  fake.submit(1);
+  fake.submit(2, { deadline: '2026-01-01T00:00:01Z' });
+  full = false;
+  fake.writable();
+  assert.deepEqual(fake.tokens(), [1, 2]);
+  assert.equal(fake.errorKind(2), framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
+  assert.deepEqual(fake.reports(), [[id(2), 'backpressure', 'reply_error']]);
+});
+
 test('A reply that has room leaves unchanged after its request deadline', (t) => {
   const fake = fakeQueue(t, () => ACCEPT);
   fake.advance(60_000);
@@ -338,6 +354,9 @@ test('The 60 seconds count from the first waiting reply or the last one that lef
   fake.submit(5);
   await fake.rounds();
   assert.equal(fake.disconnected.length, 1);
+  fake.advance(60_000);
+  await fake.queue.whenEmpty();
+  assert.equal(fake.disconnected.length, 2);
 });
 
 test('A stalled connection whose Client has already connected again ends without an error log', async (t) => {
@@ -349,6 +368,65 @@ test('A stalled connection whose Client has already connected again ends without
   await fake.queue.whenEmpty();
   assert.deepEqual(fake.reports(), [[id(1), 'stale_target', 'drop']]);
   assert.deepEqual(emitted, []);
+});
+
+test('The 60 seconds after a reply that left count from when Core took it', async (t) => {
+  let full = true;
+  const fake = fakeQueue(t, (_rid, token) => {
+    if (full || token === 3) return FULL;
+    if (token === 1) fake.advance(40_000);
+    return ACCEPT;
+  });
+  fake.submit(1);
+  fake.submit(2, { routingId: 'b' });
+  fake.submit(3, { routingId: 'b' });
+  full = false;
+  fake.writable();
+  assert.deepEqual(fake.tokens(), [1, 2]);
+  fake.advance(59_999);
+  await fake.rounds();
+  assert.deepEqual(fake.disconnected, []);
+  fake.advance(1);
+  await fake.queue.whenEmpty();
+  assert.deepEqual(fake.disconnected, [['b', 1n]]);
+});
+
+test('Replies stay until their stalled connection has really been ended', async (t) => {
+  const emitted = [];
+  t.mock.method(logs, 'getLogger', () => ({ emit: (record) => emitted.push(record) }));
+  const fake = fakeQueue(t, () => FULL);
+  const disconnect = t.mock.method(fake.router, 'disconnectRoute', () => {
+    throw new Error('busy');
+  });
+  fake.submit(1);
+  fake.advance(60_000);
+  while (disconnect.mock.callCount() < 2) await fake.rounds();
+  assert.deepEqual(fake.reports(), []);
+  assert.deepEqual(emitted, []);
+  disconnect.mock.restore();
+  await fake.queue.whenEmpty();
+  assert.deepEqual(fake.disconnected, [['a', 1n]]);
+  assert.deepEqual(fake.reports(), [[id(1), 'stale_target', 'drop']]);
+  assert.equal(emitted.length, 1);
+});
+
+test('Every stalled connection is ended whatever the log provider does', async (t) => {
+  t.mock.method(logs, 'getLogger', () => ({
+    emit() {
+      throw new Error('provider');
+    }
+  }));
+  const fake = fakeQueue(t, () => FULL);
+  fake.submit(1);
+  fake.submit(2, { routingId: 'b' });
+  fake.advance(60_000);
+  assert.doesNotThrow(fake.writable);
+  await fake.queue.whenEmpty(AbortSignal.timeout(1_000));
+  assert.deepEqual(fake.disconnected, [
+    ['a', 1n],
+    ['b', 1n]
+  ]);
+  assert.equal(fake.reports().length, 2);
 });
 
 test('A ROUTER ends only the connection with the given route generation', async (t) => {

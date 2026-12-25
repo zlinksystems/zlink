@@ -217,11 +217,12 @@ export class ClientServerReplyQueue {
       // Replies that arrive during this round wait for the next one.
       for (let left = connection.count; left > 0; left -= 1) {
         const reply = connection.head!;
+        if (!reply.replaced && performance.now() >= reply.expiresAtMs) this.replaceExpired(reply);
         if (!this.settle(reply)) break;
         connection.head = reply.next;
         connection.count -= 1;
         this.countBytes(reply, undefined);
-        connection.stalledSinceMs = nowMs;
+        connection.stalledSinceMs = performance.now();
         this.progressed = true;
       }
       if (
@@ -279,14 +280,19 @@ export class ClientServerReplyQueue {
   /** Core ends the reply tokens of a connection only together with the connection. */
   private endStalled(connection: WaitingConnection): void {
     const { router, routingId, routeGeneration } = connection;
-    let ended = true;
-    let failure: unknown;
+    let ended: boolean;
     try {
       ended = router.disconnectRoute?.(routingId, routeGeneration) ?? false;
-    } catch (error) {
-      failure = error;
+    } catch {
+      // The connection may still be there. Its replies stay, and the next round tries again.
+      return;
     }
-    if (ended) {
+    if (ended) this.logStalled(connection);
+    this.dropAll(connection, ZLinkRuntimeDispatchErrorReason.StaleTarget);
+  }
+
+  private logStalled(connection: WaitingConnection): void {
+    try {
       logs.getLogger(TELEMETRY_INSTRUMENTATION_NAME).emit({
         eventName: 'zlink.runtime.client_server.reply_wait_stalled',
         timestamp: new Date(),
@@ -295,13 +301,13 @@ export class ClientServerReplyQueue {
         body: `ClientServer server '${this.channelName}' ended a client connection that took no reply for ${STALLED_CONNECTION_MS / 1000} seconds.`,
         attributes: {
           server_channel: this.channelName,
-          client_rid: String(routingId),
-          waiting_replies: connection.count,
-          ...(failure === undefined ? undefined : { disconnect_error: String(failure) })
+          client_rid: String(connection.routingId),
+          waiting_replies: connection.count
         }
       });
+    } catch {
+      // A log provider that throws must not keep the replies from being settled.
     }
-    this.dropAll(connection, ZLinkRuntimeDispatchErrorReason.StaleTarget);
   }
 
   private dropAll(connection: WaitingConnection, reason: ZLinkRuntimeDispatchErrorReason): void {

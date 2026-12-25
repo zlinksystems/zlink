@@ -7,6 +7,8 @@ const path = require('node:path');
 const test = require('node:test');
 const { Worker } = require('node:worker_threads');
 
+const { RequestResult } = require('@zlink-systems/zlink');
+
 const framework = require('../../packages/framework/dist/internal');
 const {
   ZLinkDispatchErrorReporter
@@ -151,7 +153,25 @@ async function startWaitingReplies(t, count, options) {
   release();
   assert.deepEqual(await ask(-1), { id: -1 });
   assert.deepEqual(reader.replies, []);
+  assert.ok(waitingReplies(host) > 0);
   return { host, reader, ask, order };
+}
+
+/** Counts from job memory, which holds twice the bytes of each waiting reply. */
+function waitingReplies(host) {
+  return Math.round(host.applicationJobQueue.jobMemoryBytes / (2 * REPLY_BYTES));
+}
+
+/** Keeps every later record, and how many replies waited when the first one came. */
+function watchRecords(t, host) {
+  const watch = { waiting: undefined, outcomes: [] };
+  const { report } = ZLinkDispatchErrorReporter.prototype;
+  t.mock.method(ZLinkDispatchErrorReporter.prototype, 'report', function (event) {
+    watch.waiting ??= waitingReplies(host);
+    watch.outcomes.push([event.reason, event.action]);
+    report.call(this, event);
+  });
+  return watch;
 }
 
 /** The replies leave in the order in which the Server took the requests. */
@@ -166,32 +186,32 @@ test('A Client that does not read keeps its replies waiting while the Server ans
 
 test('Shutdown sends the waiting replies and does not wait for its deadline', async (t) => {
   const { host, reader, order } = await startWaitingReplies(t, 16);
+  const startedAt = performance.now();
   const shutdown = host.shutdown({ deadlineMs: UNREACHED_TIMEOUT_MS });
   reader.resume();
   await reader.done;
   await shutdown;
+  assert.ok(performance.now() - startedAt < UNREACHED_TIMEOUT_MS / 2);
   assert.deepEqual(reader.replies, allReplies(order));
 });
 
 test('Shutdown drops the replies that still wait at its deadline and records each one', async (t) => {
-  const report = t.mock.method(ZLinkDispatchErrorReporter.prototype, 'report');
   const { host } = await startWaitingReplies(t, 16);
+  const records = watchRecords(t, host);
   await host.shutdown({ deadlineMs: 300 });
-  const records = report.mock.calls.map((call) => call.arguments[0]);
-  assert.ok(records.length > 0 && records.length <= 16);
+  assert.ok(records.waiting > 0);
+  assert.deepEqual(records.outcomes, Array(records.waiting).fill(['shutdown', 'drop']));
   assert.equal(host.applicationJobQueue.jobMemoryBytes, 0);
-  for (const { reason, action } of records)
-    assert.deepEqual([reason, action], ['shutdown', 'drop']);
 });
 
 test('Waiting replies of a Client that disconnects are dropped and each one is recorded', async (t) => {
-  const report = t.mock.method(ZLinkDispatchErrorReporter.prototype, 'report');
   const { host, reader } = await startWaitingReplies(t, 16);
+  const records = watchRecords(t, host);
   reader.disconnect();
-  while (report.mock.callCount() === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  await until(() => host.applicationJobQueue.jobMemoryBytes === 0);
   await host.shutdown({ deadlineMs: UNREACHED_TIMEOUT_MS });
-  for (const { arguments: [record] } of report.mock.calls)
-    assert.deepEqual([record.reason, record.action], ['stale_target', 'drop']);
+  assert.ok(records.waiting > 0);
+  assert.deepEqual(records.outcomes, Array(records.waiting).fill(['stale_target', 'drop']));
 });
 
 test('Replies that wait past the request deadline arrive as DeadlineExceeded', async (t) => {
@@ -199,22 +219,24 @@ test('Replies that wait past the request deadline arrive as DeadlineExceeded', a
   let passedMs = 0;
   t.mock.method(performance, 'now', () => realNow() + passedMs);
   const report = t.mock.method(ZLinkDispatchErrorReporter.prototype, 'report');
-  const { reader, order } = await startWaitingReplies(t, 16, {
+  const { host, reader, order } = await startWaitingReplies(t, 16, {
     deadlineUnixMs: Date.now() + 30_000
   });
+  // The next round replaces every reply that waits now.
+  const waiting = waitingReplies(host);
   passedMs = 32_000;
-  while (report.mock.callCount() === 0) await new Promise((resolve) => setTimeout(resolve, 5));
-  const replaced = report.mock.callCount();
+  await until(() => report.mock.callCount() > 0);
+  assert.equal(report.mock.callCount(), waiting);
   reader.resume();
   await reader.done;
   const { DeadlineExceeded } = framework.ZLinkFrameworkErrorKind;
   assert.deepEqual(
     reader.replies,
     allReplies(order).map((reply, index) =>
-      index < 16 - replaced ? reply : { id: reply.id, failed: DeadlineExceeded }
+      index < 16 - waiting ? reply : { id: reply.id, failed: DeadlineExceeded }
     )
   );
-  assert.equal(report.mock.callCount(), replaced);
+  assert.equal(report.mock.callCount(), waiting);
 });
 
 test('A connection that takes no reply for 60 seconds is ended and its Client connects again', async (t) => {
@@ -232,8 +254,13 @@ test('A connection that takes no reply for 60 seconds is ended and its Client co
     assert.deepEqual([record.reason, record.action], ['stale_target', 'drop']);
   assert.equal(host.applicationJobQueue.jobMemoryBytes, 0);
   assert.deepEqual(await ask(-2), { id: -2 });
+  const dropped = report.mock.callCount();
   reader.resume();
   await reader.done;
+  const failures = reader.replies.flatMap(({ failed }) => (failed === undefined ? [] : [failed]));
+  assert.ok(failures.length >= dropped);
+  for (const failed of failures)
+    assert.ok(failed.startsWith(`RequestError ${RequestResult.NotConnected} `), failed);
   assert.equal((await reader.ask()).failed, undefined);
 });
 
