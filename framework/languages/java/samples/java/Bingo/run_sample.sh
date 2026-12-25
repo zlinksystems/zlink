@@ -17,6 +17,7 @@ if grep -rEn '\.enableClient\([[:space:]]*[^)[:space:]]|\.connect(?:Router|PeerP
 fi
 
 pids=()
+location_container_id=""
 redis_container_id=""
 log_dir="build/sample-logs"
 ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="session-a.log session-b.log matchmaking.log api-a.log api-b.log play-a.log play-b.log"
@@ -96,7 +97,7 @@ build_framework_jars() {
     --no-daemon --no-parallel --max-workers=1 \
     :zlink-framework-core:jar \
     :zlink-framework-spring-boot-starter:jar \
-    :zlink-framework-locations-redis:jar \
+    :zlink-framework-locations-etcd:jar \
     :zlink-framework-codec-protobuf:jar \
     :zlink-stream-connector:jar \
     --quiet
@@ -127,6 +128,7 @@ api_b_matchmaking_port="${api_b_matchmaking##*:}"
 matchmaking_router_host="${matchmaking_router%:*}"
 matchmaking_router_port="${matchmaking_router##*:}"
 bingo_redis_key_prefix="bingo:java:${RANDOM}:$$:"
+zlink_sample_start_location "zlink-location-java-sample-bingo"
 zlink_redis_start_scoped_assign redis_container_id redis_port \
   "zlink-redis-java-sample-bingo" "redis:7.2-alpine"
 redis_endpoint="127.0.0.1:${redis_port}"
@@ -144,6 +146,8 @@ EOF
     return
   fi
   cat >"$path" <<EOF
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.redisEndpoint=${redis_endpoint}
 sample.redisKeyPrefix=${bingo_redis_key_prefix}
 sample.logDirectory=${flow_log_dir}

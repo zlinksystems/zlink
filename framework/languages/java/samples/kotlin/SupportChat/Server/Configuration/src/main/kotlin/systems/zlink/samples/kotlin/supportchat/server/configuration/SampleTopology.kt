@@ -4,8 +4,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties
 
 @ConfigurationProperties("sample")
 data class SampleTopology(
-    val redisEndpoint: String?,
-    val redisKeyPrefix: String?,
+    val locationEndpoint: String?,
+    val locationNamespace: String?,
     val logDirectory: String?,
     val apiChannelEndpoint: String?,
     val apiSpotRouterEndpoint: String?,
@@ -17,8 +17,8 @@ data class SampleTopology(
 ) {
     fun location(): SampleLocation =
         SampleLocation(
-            redisEndpoint = required(redisEndpoint, "redisEndpoint"),
-            redisKeyPrefix = required(redisKeyPrefix, "redisKeyPrefix"),
+            endpoint = required(locationEndpoint, "locationEndpoint"),
+            namespace = required(locationNamespace, "locationNamespace"),
         )
 
     fun logDirectory(): String = required(logDirectory, "logDirectory")
@@ -55,7 +55,7 @@ data class SampleTopology(
     }
 }
 
-data class SampleLocation(val redisEndpoint: String, val redisKeyPrefix: String)
+data class SampleLocation(val endpoint: String, val namespace: String)
 
 data class ApiTopology(
     val channelEndpoint: String,
