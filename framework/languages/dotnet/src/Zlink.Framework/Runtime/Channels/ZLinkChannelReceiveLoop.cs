@@ -91,7 +91,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                     // Readiness belongs to the source lifetime. Only a received
                     // record enters the recoverable dispatch boundary below.
                     waitingReplies.Watch(readable: true);
-                    var (routerReady, routerWritable, monitorReady) = await receivePoller
+                    var (routerReady, routerWritable, monitorReady, timedOut) = await receivePoller
                         .WaitPairAsync(waitingReplies.Delay, cancellationToken)
                         .ConfigureAwait(false);
                     // Drain monitor events before reading application messages so
@@ -99,7 +99,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                     if (monitorReady || routerReady)
                         DrainServerMonitor(monitor, peerAddresses);
                     // The waiting replies leave before the next records are received.
-                    waitingReplies.Send(routerWritable);
+                    waitingReplies.Send(routerWritable || timedOut);
                     if (!routerReady)
                         continue;
                     var reservation = default(ZLinkApplicationJobQueueReservation);
@@ -479,12 +479,12 @@ internal sealed class ZLinkChannelReceiveLoop(
         private async ValueTask TurnAsync(TimeSpan delay, CancellationToken cancellationToken)
         {
             Watch(readable: false);
-            var (_, routerWritable, monitorReady) = await receivePoller
+            var (_, routerWritable, monitorReady, timedOut) = await receivePoller
                 .WaitPairAsync(delay, cancellationToken)
                 .ConfigureAwait(false);
             if (monitorReady)
                 DrainServerMonitor(monitor, peerAddresses);
-            Send(routerWritable);
+            Send(routerWritable || timedOut);
         }
     }
 
@@ -522,10 +522,12 @@ internal sealed class ZLinkChannelReceiveLoop(
             _source.Modify(_router, events);
         }
 
-        internal async ValueTask<(bool RouterReady, bool RouterWritable, bool MonitorReady)> WaitPairAsync(
-            TimeSpan timeout,
-            CancellationToken cancellationToken
-        )
+        internal async ValueTask<(
+            bool RouterReady,
+            bool RouterWritable,
+            bool MonitorReady,
+            bool TimedOut
+        )> WaitPairAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
             _source.SetCancellationToken(cancellationToken);
             var count = await _source.WaitAsync(_events, timeout).ConfigureAwait(false);
@@ -545,7 +547,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                 else if (item.Slot == MonitorSlot && (item.Revents & PollEventFlags.PollIn) != 0)
                     monitorReady = true;
             }
-            return (routerReady, routerWritable, monitorReady);
+            return (routerReady, routerWritable, monitorReady, count == 0);
         }
 
         public async ValueTask<ZLinkBackendSocketReadiness> WaitAsync(
@@ -553,7 +555,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             CancellationToken cancellationToken
         )
         {
-            var (routerReady, _, _) = await WaitPairAsync(timeout, cancellationToken)
+            var (routerReady, _, _, _) = await WaitPairAsync(timeout, cancellationToken)
                 .ConfigureAwait(false);
             return routerReady
                 ? ZLinkBackendSocketReadiness.Readable
