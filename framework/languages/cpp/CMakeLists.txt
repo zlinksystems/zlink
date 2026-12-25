@@ -3481,6 +3481,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER unit
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_readiness_completion_lifetime
+    COMMAND test_cpp_framework_execution --readiness-completion-lifetime
+    LABELS "framework-unit;framework-contract;execution;spot;relocation"
+    TIER unit
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_deferred_coroutine_gate
     COMMAND test_cpp_framework_execution --deferred-coroutine-gate
     LABELS "framework-unit;framework-contract;execution;spot"

@@ -1097,6 +1097,14 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     /* Local steps of an idle Close whose authority is Closing. */
     void commit_idle_close (std::uint64_t reservation);
 
+    std::shared_ptr<spot_node_builder_state_t> state_lane_owner () const
+    {
+        if (auto owner = lane_owner.lock ())
+            return owner;
+        // Tests and contexts created before lane_owner wiring set node directly.
+        return node;
+    }
+
   private:
     enum class close_path_t
     {
@@ -1137,14 +1145,6 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
         std::function<task_t<void> (void *, const spot_closing_context_t &, std::stop_token)>
           on_closing;
     };
-
-    std::shared_ptr<spot_node_builder_state_t> state_lane_owner () const
-    {
-        if (auto owner = lane_owner.lock ())
-            return owner;
-        // Tests and contexts created before lane_owner wiring set node directly.
-        return node;
-    }
 
     std::uint64_t reserve_close_core (spot_node_builder_state_t &owner,
                                       close_reservation_kind_t kind);
