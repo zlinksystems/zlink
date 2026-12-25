@@ -367,6 +367,10 @@ export interface ZLinkBackendMeshNode {
     membershipEpoch: bigint
   ): ZLinkBackendActorRef;
   discardRelocatedActor?(actor: ZLinkBackendActorRef): void;
+  rememberRelocatedOwner?(
+    owner: import('../../foundation/service-stateful-runtime').ServiceRelocatedOwner,
+    durationMs: number
+  ): void;
   setActorJoinIngressRouter?(
     route: import('../../foundation/service-stateful-runtime').ZLinkActorJoinIngressRouter
   ): void;
