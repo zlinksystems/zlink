@@ -24,6 +24,12 @@ TRACKED = set(subprocess.run(["git", "ls-files", "-z"], cwd=REPO, check=True, ca
 NOT_CALLED = {
     # local_core_runtime.sh calls this only for ZLINK_CORE_SOURCE=release; the jobs use the Core they build.
     "scripts/local-package/core/fetch-release.sh",
+    # framework-node-install.sh names this only in the message for a missing package.
+    "scripts/local-package/build-wsl.sh",
+    # http-client/build-wsl.sh packs these for .NET; the job calls it for Node.
+    "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj",
+    "framework/languages/dotnet/src/Zlink.Framework.Contracts/Zlink.Framework.Contracts.csproj",
+    "framework/languages/dotnet/src/Zlink.HttpClient/Zlink.HttpClient.csproj",
     # The license check names this file as an exception; the scripts job runs that check on every change.
     "framework/languages/cpp/cmake/typed-json-allocations.cmake",
 }
@@ -149,6 +155,8 @@ class SelectTest(unittest.TestCase):
     def test_a_change_selects_the_jobs_that_use_it(self):
         java = "framework/languages/java/zlink-framework-core/src/test/java/ATest.java"
         inventory = "framework/doc/contract-inventory/terminators.json"
+        node = "framework/languages/node/packages/framework/src/new.ts"
+        dotnet = "framework/languages/dotnet/src/Zlink.Framework/New.cs"
         for path, expected in {
             java: {"framework-java", "framework-format"},
             "core/src/new.cpp": CORE | {"framework-java"},
@@ -156,6 +164,10 @@ class SelectTest(unittest.TestCase):
             "core/tests/한글.cpp": {"core"},
             "doc/new.md": set(),
             inventory: {"framework-java"},
+            node: {"framework-node-build", "framework-format"},
+            dotnet: {"framework-dotnet-build", "framework-format"},
+            "bindings/node/src/new.ts": {"framework-node-build"},
+            "bindings/dotnet/src/Zlink/New.cs": {"framework-dotnet-build"},
             WORKFLOW: set(selection.JOBS),
         }.items():
             with self.subTest(path):
