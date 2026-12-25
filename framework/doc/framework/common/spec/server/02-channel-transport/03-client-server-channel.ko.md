@@ -531,8 +531,8 @@ reply는 Framework의 대기열로 가고, 부른 스레드는 바로 돌아온�
 | 일어난 일 | 바꾼 reply | 기록 |
 |---|---|---|
 | Request의 기한이 지나고 2초가 더 지났다. 맨 앞이 아니어도 바꾼다 | `DeadlineExceeded` | `zlink.dispatch_error`, `reason=backpressure`, `action=reply_error` |
-| Client의 최대 message 크기를 넘어 Core가 거절했다([wire protocol §2](06-wire-protocol.ko.md#decode-검증과-크기-상한)) | `Rejected` | 대기열을 거치지 않은 reply와 같다 |
-| Core가 두 표에 없는 오류로 거절했다. 메모리를 얻지 못한 것이 그 예다 | `InternalFailure` | 대기열을 거치지 않은 reply가 같은 오류로 실패했을 때와 같다 |
+| Client의 최대 message 크기를 넘어 Core가 거절했다([wire protocol §2](06-wire-protocol.ko.md#decode-검증과-크기-상한)) | `Rejected` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
+| Core가 두 표에 없는 오류로 거절했다. 메모리를 얻지 못한 것이 그 예다 | `InternalFailure` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
 
 **기한은 대기열에 들 때와 다시 내기 직전에 확인하고, 한 번 돌 때마다 나머지도 확인한다.** 제출하고 있는 reply는
 바꾸지 않는다. 제출의 결과가 언제나 먼저이며, 자리가 없다는 결과일 때만 기한을 본다. 그래서 2초가 이미 지난 reply도 먼저 한 번 내고,
@@ -545,7 +545,7 @@ reply는 Framework의 대기열로 가고, 부른 스레드는 바로 돌아온�
 <a id="reply-wait-stall"></a>
 **60초 동안 하나도 나가지 못하면 연결을 끊는다.** 나갔다는 것은 Core가 reply를 받았다는 뜻이다. 빈 대기열에 첫 reply가
 든 때부터 monotonic clock으로 재고, 하나가 나간 뒤에도 남은 reply가 있으면 그때부터 다시 잰다. 대기열이 비면 재지 않는다. Reply가
-더 들어오거나 작은 reply로 바뀐 것은 시간을 되돌리지 않는다. 60초가 지나면 Server가 그 연결을 끊고 까닭을 오류 로그에 한 번 남긴다. 기다리던 reply는 연결이 끝난 것으로 처리한다. 기한이
+더 들어오거나 작은 reply로 바뀐 것은 시간을 되돌리지 않는다. 60초가 지나면 Server가 그 연결을 끊고 `zlink.runtime.client_server.reply_wait_stalled`를 오류 수준으로 한 번 남긴다. 기다리던 reply는 연결이 끝난 것으로 처리한다. 기한이
 없는 request의 reply와 바뀐 작은 reply도 이 규칙으로 끝난다. 그래서 reply를 꺼내지 않는 Client 하나가 job memory나 reply token을
 끝없이 붙잡지 못한다. 같은 RID에 새 연결이 이미 섰으면 끊지 않는다. 옛 연결은 Core가 이미 끝내고 있기 때문이다. Core는 RID로
 끊으므로, 확인한 바로 다음에 새 연결이 서면 그 연결이 끊길 수 있다. 이때도 Core가 다시 연결한다.

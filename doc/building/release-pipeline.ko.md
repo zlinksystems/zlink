@@ -37,7 +37,7 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
 | Bindings 7언어 | `scripts/local-package/build-wsl.sh [cpp\|node\|java\|dotnet\|python\|go\|rust\|c]` (Windows `build-windows.ps1`); 언어별 테스트 `bindings/<lang>/tests/run_tests.sh` | `bindings-release.yml`·`release-dotnet.yml` 각 job의 "Build and test" 단계 | `.artifacts/wsl/{npm,nuget,maven,install}/` |
 | Framework C++ | `framework/languages/cpp/CMakePresets.json` preset, Windows `build-windows.ps1`(Ninja와 Visual Studio 2022의 컴파일러·vcpkg. `VCPKG_ROOT`가 없으면 개발자 셸의 설치 또는 `vswhere`가 찾은 설치를 사용한다); 샘플 `samples/<name>/run_sample.sh` | `framework-release.yml`이 source archive와 linux-x64·linux-arm64·macos-arm64·windows-x64 shared prebuilt archive를 만든다 | GitHub Release `framework-cpp/vA.B.C` |
 | Framework .NET | `dotnet build framework/languages/dotnet/Zlink.Framework.sln` (`ZLINK_LOCAL_PACKAGE_ROOT` 필요); 샘플 `samples/<name>/<name>.sln` | `framework-dotnet.yml`(검증), `release-dotnet.yml` target `framework`(pack·push) | nuget.org |
-| Framework JVM | `framework/languages/java/gradlew assemble` (테스트는 `test`); Central bundle `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java`(만들기), `publish-java`(서명·업로드) | Maven Central |
+| Framework JVM | `framework/languages/java/gradlew assemble` (테스트는 `test`); Central bundle `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java-udp-issuer`(`zlink-framework-core` JAR에 넣는 UDP issuer. linux-x64·linux-arm64·macos-arm64·windows-x64), `build-java`(만들기), `check-java-native`(그 JAR로 네 플랫폼에서 connect token 열기), `publish-java`(서명·업로드) | Maven Central |
 | Framework Node | `framework/languages/node`에서 `npm ci && npm run build`; http-client 로컬 tgz는 `scripts/local-package/http-client/build-wsl.sh node`; 게이트 `npm run verify:ci`, 릴리스 게이트 `verify:release` | `framework-node.yml`(검증), `framework-release.yml` `build-node`(pack), `publish-node`(publish) | npm |
 | 버전 동기화 | `scripts/local-package/sync-version.py --write` 또는 `build-wsl.sh --sync-versions` / `--verify-versions` | 각 릴리스 job이 태그·`VERSION`·manifest 일치를 검증 | — |
 | 통합 게이트 | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([설명](../../scripts/gate/README.md)) | CI 워크플로우는 이 가운데 일부만 플랫폼 matrix로 수행. C++의 언어 사이 시험(`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), 예제 프로젝트 안의 시험, .NET `SampleRegressionTests`는 로컬 게이트에만 있다 | `zlink-work/gates/<tag>/` |
@@ -151,6 +151,8 @@ C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만�
   `publish-java`가 그 jar를 다시 만들지 않고 게시한다. 한 플랫폼이라도 실패하면 게시하지 않는다.
   검증을 통과하면 사람 클릭 없이 공개된다. 상태는
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`로 조회한다.
+  framework는 `publish-java` 전에 `check-java-native`가 만들어진 `zlink-framework-core` JAR로 네 플랫폼에서 connect
+  token을 연다. 한 플랫폼이라도 실패하면 게시하지 않는다.
 - **nuget.org**: `NuGet/login@v1`이 발급한 단기 토큰으로 push한다. 정책 `zlink-dotnet-release`는
   워크플로우 파일명 `release-dotnet.yml`에 묶여 있어 다른 워크플로우에서는 push할 수 없다.
   패키지 ID는 `Zlink`·`Zlink.*`다(`Systems.` 접두어는 nuget.org에서 타인에게 예약돼 있다).

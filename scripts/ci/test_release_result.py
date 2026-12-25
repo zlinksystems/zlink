@@ -191,6 +191,8 @@ class WorkflowTest(unittest.TestCase):
                 ("framework-release", "publish-node",
                  ["check-mirror-access", "test-node", "build-node", "check-node-native",
                   "examples-node"]),
+                ("framework-release", "publish-java",
+                 ["check-mirror-access", "test-java", "build-java", "check-java-native", "examples-java"]),
                 ("release-dotnet", "publish-framework-dotnet", ["check-mirror-access", *DOTNET_BUILD]),
                 # The binding has no examples repository to write to.
                 ("release-dotnet", "publish-dotnet-binding", BINDING_BUILD)):
@@ -247,6 +249,7 @@ class WorkflowTest(unittest.TestCase):
                 "Add the Node binding of this commit to the examples packages": False,
                 "Materialize the published Java binding": True,
                 "Build the Java binding of this commit": False,
+                "Add the Java binding of this commit to the packages": False,
             },
             "release-dotnet": {
                 "Download the published .NET binding": True,
