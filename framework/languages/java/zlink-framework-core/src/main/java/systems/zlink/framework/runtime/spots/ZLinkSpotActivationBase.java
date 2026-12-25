@@ -148,6 +148,12 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         return closeCoordinator;
     }
 
+    /** The Close that runs now, or {@code null}. */
+    final CompletableFuture<Boolean> runningClose() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null ? null : coordinator.joinRunningClose();
+    }
+
     final synchronized void clearUncommittedClose(ZLinkSpotCloseCoordinator candidate) {
         if (closeCoordinator == candidate && !candidate.committed()) {
             closeCoordinator = null;

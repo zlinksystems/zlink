@@ -161,11 +161,11 @@ export class ServiceTopologyRegistry {
       if (
         descriptor.descriptorRevision < existing.descriptorRevision ||
         (descriptor.descriptorRevision === existing.descriptorRevision &&
-          !sameServiceNodeDescriptor(existing, descriptor)) ||
-        (descriptor.descriptorRevision > existing.descriptorRevision &&
-          command !== ServiceWireCommand.update)
+          !sameServiceNodeDescriptor(existing, descriptor))
       )
         return 'staleDescriptor';
+      // The response to a late HELLO carries the sender's current descriptor
+      // and can arrive before the UPDATE of the same revision.
       if (
         descriptor.descriptorRevision > existing.descriptorRevision &&
         !sameImmutableDescriptor(existing, descriptor)

@@ -1,6 +1,5 @@
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
-import { SHA256_DIGEST_BYTES } from './actor-join-recovery-codec';
 import { crc32c } from './service-relocation-runtime';
 import { SERVICE_WIRE_TEXT8_MAX_BYTES } from './service-wire-binary-primitives';
 import { BOUNDS } from '../protocol/generated/service_wire_validator.generated';
@@ -16,7 +15,6 @@ const {
 const authorityOperations: readonly number[] = Object.values(AuthorityOperation);
 const instanceAuthorityStates: readonly number[] = Object.values(InstanceAuthorityState);
 const userSpotAuthorityStates: readonly number[] = Object.values(UserSpotAuthorityState);
-const AUTHORITY_TEXT16_MAX_BYTES = 0xffff;
 
 const AUTHORITY_MAGIC = Buffer.from([0x5a, 0x4c, 0x41, 0x55]);
 const AUTHORITY_FORMAT_VERSION = 1;
@@ -32,20 +30,11 @@ export interface ServiceReadySpotAuthority {
   readonly ownerMeshName: string;
   readonly ownerNodeRid: string;
   readonly ownerNodeGeneration: bigint;
-  readonly activationRecovery?: ServiceActivationRecoveryState;
 }
 
 export interface ServiceDecodedInstanceAuthority extends ServiceReadySpotAuthority {
   readonly kind: 'instance_spot';
   readonly state: 'coldActivating' | 'ready' | 'closing';
-}
-
-export interface ServiceActivationRecoveryState {
-  readonly reference: string;
-  readonly sha256: Uint8Array;
-  readonly encodedSize: number;
-  readonly inboxSequence: bigint;
-  readonly replayCursor: bigint;
 }
 
 export interface ServiceInstanceAuthorityPayload {
@@ -57,7 +46,6 @@ export interface ServiceInstanceAuthorityPayload {
   readonly ownerMeshName: string;
   readonly ownerNodeRid: string;
   readonly ownerNodeGeneration: bigint;
-  readonly activationRecovery?: ServiceActivationRecoveryState;
 }
 
 export interface ServiceUserSpotAuthorityPayload {
@@ -113,32 +101,10 @@ export function encodeServiceUserSpotAuthorityPayload(
 export function encodeServiceInstanceAuthorityPayload(
   value: ServiceInstanceAuthorityPayload
 ): Buffer {
-  if (value.activationRecovery !== undefined && value.state !== 'ready') {
-    throw new RangeError('activationRecovery is allowed only on a Ready Instance Spot authority.');
-  }
   const instanceBody = concat(text8(value.stableType, 'stableType'), rid(value.spotId, 'spotId'));
   const instance = conditional(InstanceAuthorityState[value.state], instanceBody);
   const spot = conditional(SpotKind.instance, instance);
   const object = conditional(AuthorityObjectKind.spot, spot);
-  const activationRecovery =
-    value.activationRecovery === undefined
-      ? conditional32(0, Buffer.alloc(0))
-      : conditional32(
-          1,
-          concat(
-            text16(value.activationRecovery.reference, 'activationRecovery.reference'),
-            sha256(value.activationRecovery.sha256),
-            boundedU32(value.activationRecovery.encodedSize, 'activationRecovery.encodedSize'),
-            u64(value.activationRecovery.inboxSequence, 'activationRecovery.inboxSequence'),
-            ordinalU64(value.activationRecovery.replayCursor, 'activationRecovery.replayCursor')
-          )
-        );
-  if (
-    value.activationRecovery !== undefined &&
-    value.activationRecovery.replayCursor > value.activationRecovery.inboxSequence
-  ) {
-    throw new RangeError('activationRecovery.replayCursor must not exceed inboxSequence.');
-  }
   const body = concat(
     Buffer.of(
       value.state === 'coldActivating'
@@ -154,7 +120,7 @@ export function encodeServiceInstanceAuthorityPayload(
     rid(value.ownerNodeRid, 'ownerNodeRid'),
     u64(value.ownerNodeGeneration, 'ownerNodeGeneration'),
     conditional32(0, Buffer.alloc(0)),
-    activationRecovery
+    conditional32(0, Buffer.alloc(0))
   );
   const envelope = concat(
     AUTHORITY_MAGIC,
@@ -269,10 +235,7 @@ function encodeRewrittenServiceAuthority(
   if (decoded.state === 'other') return undefined;
   return encodeServiceInstanceAuthorityPayload({
     ...common,
-    state: decoded.state,
-    ...(decoded.activationRecovery === undefined
-      ? {}
-      : { activationRecovery: decoded.activationRecovery })
+    state: decoded.state
   });
 }
 
@@ -331,37 +294,9 @@ export function decodeSpotAuthority(payload: Uint8Array):
     const ownerMeshName = body.text8();
     const ownerNodeRid = body.rid();
     const ownerNodeGeneration = body.nonZeroU64();
-    const hasRelocation = body.bool8();
-    const relocationLength = body.u32();
-    if (hasRelocation || relocationLength !== 0) return undefined;
-    const hasActivationRecovery = body.bool8();
-    const activationRecoveryBody = body.takeReader(body.u32());
-    let activationRecovery: ServiceActivationRecoveryState | undefined;
-    if (hasActivationRecovery) {
-      const reference = activationRecoveryBody.text16();
-      const sha256 = activationRecoveryBody.sizedBytes8(32);
-      const encodedSize = activationRecoveryBody.u32();
-      if (encodedSize > 1024 * 1024) return undefined;
-      const inboxSequence = activationRecoveryBody.nonZeroU64();
-      const replayCursor = activationRecoveryBody.u64();
-      if (replayCursor > inboxSequence) return undefined;
-      activationRecovery = {
-        reference,
-        sha256,
-        encodedSize,
-        inboxSequence,
-        replayCursor
-      };
-    }
-    if (
-      activationRecovery !== undefined &&
-      (kind !== 'instance_spot' ||
-        state !== InstanceAuthorityState.ready ||
-        operationKind !== AuthorityOperation.steady)
-    ) {
-      return undefined;
-    }
-    if (!activationRecoveryBody.done || !body.done) return undefined;
+    // The relocation and activation recovery sections are empty in every record of this format.
+    if (body.bool8() || body.u32() !== 0 || body.bool8() || body.u32() !== 0) return undefined;
+    if (!body.done) return undefined;
     return {
       kind,
       state:
@@ -383,8 +318,7 @@ export function decodeSpotAuthority(payload: Uint8Array):
       ownerLeaseGeneration,
       ownerMeshName,
       ownerNodeRid,
-      ownerNodeGeneration,
-      ...(activationRecovery === undefined ? {} : { activationRecovery })
+      ownerNodeGeneration
     };
   } catch {
     return undefined;
@@ -409,25 +343,6 @@ function rid(value: string, name: string): Buffer {
     throw new RangeError(`${name} must contain 1..${BOUNDS.ridBytes} bytes.`);
   }
   return concat(Buffer.of(bytes.byteLength), bytes);
-}
-
-function text16(value: string, name: string): Buffer {
-  const bytes = Buffer.from(value);
-  if (bytes.byteLength < 1 || bytes.byteLength > AUTHORITY_TEXT16_MAX_BYTES || bytes.includes(0)) {
-    throw new RangeError(
-      `${name} must contain 1..${AUTHORITY_TEXT16_MAX_BYTES} UTF-8 bytes without NUL.`
-    );
-  }
-  return concat(u16(bytes.byteLength), bytes);
-}
-
-function sha256(value: Uint8Array): Buffer {
-  if (value.byteLength !== SHA256_DIGEST_BYTES) {
-    throw new RangeError(
-      `activationRecovery.sha256 must contain exactly ${SHA256_DIGEST_BYTES} bytes.`
-    );
-  }
-  return concat(Buffer.of(SHA256_DIGEST_BYTES), value);
 }
 
 function sized8(value: string, name: string): Buffer {
@@ -456,25 +371,9 @@ function u32(value: number): Buffer {
   return result;
 }
 
-function boundedU32(value: number, name: string): Buffer {
-  if (!Number.isInteger(value) || value < 0 || value > 1024 * 1024) {
-    throw new RangeError(`${name} must be an integer in the range 0..1048576.`);
-  }
-  return u32(value);
-}
-
 function u64(value: bigint, name: string): Buffer {
   if (value <= 0n || value > UINT64_MAX) {
     throw new RangeError(`${name} must be a non-zero u64.`);
-  }
-  const result = Buffer.alloc(8);
-  result.writeBigUInt64BE(value);
-  return result;
-}
-
-function ordinalU64(value: bigint, name: string): Buffer {
-  if (value < 0n || value > UINT64_MAX) {
-    throw new RangeError(`${name} must be a u64.`);
   }
   const result = Buffer.alloc(8);
   result.writeBigUInt64BE(value);
@@ -526,10 +425,6 @@ class AuthorityReader {
     return value;
   }
 
-  u64(): bigint {
-    return this.take(8).readBigUInt64BE(0);
-  }
-
   text8(): string {
     return this.sized8();
   }
@@ -538,20 +433,6 @@ class AuthorityReader {
     const length = this.u8();
     if (length === 0) throw new Error('Authority RoutingId is empty.');
     return decodeRoutingId('', this.take(length).toString('hex'));
-  }
-
-  text16(): string {
-    const length = this.u16();
-    if (length === 0) throw new Error('Authority text is empty.');
-    const value = this.take(length);
-    if (value.includes(0)) throw new Error('Authority text contains NUL.');
-    return FATAL_UTF8.decode(value);
-  }
-
-  sizedBytes8(expectedLength: number): Buffer {
-    const length = this.u8();
-    if (length !== expectedLength) throw new Error('Authority byte field length is invalid.');
-    return Buffer.from(this.take(length));
   }
 
   takeReader(length: number): AuthorityReader {

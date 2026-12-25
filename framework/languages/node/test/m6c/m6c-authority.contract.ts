@@ -90,15 +90,6 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new AbortController().signal
 );
 
-function instanceReservationIntent(spotId: string) {
-  return {
-    stableType: 'room',
-    requestContentReference: `request:${spotId}`,
-    requestSha256: Buffer.alloc(32, 1),
-    requestEncodedSize: 10n
-  };
-}
-
 for (const backend of ['provider', 'memory'] as const) {
   for (const kind of ['user_spot', 'instance_spot'] as const) {
     for (const scenario of [
@@ -113,9 +104,7 @@ for (const backend of ['provider', 'memory'] as const) {
       'relocation',
       'typeMismatch',
       'kindMismatch',
-      ...(kind === 'user_spot'
-        ? (['member', 'lateJoin', 'factory'] as const)
-        : (['recovery'] as const)),
+      ...(kind === 'user_spot' ? (['member', 'lateJoin', 'factory'] as const) : []),
       ...(backend === 'provider' && kind === 'user_spot'
         ? (['laterPageMember', 'scanExpired', 'scanExpiredClearsMember', 'storeFailure'] as const)
         : [])
@@ -184,7 +173,7 @@ for (const backend of ['provider', 'memory'] as const) {
         const request = {
           ...base,
           key: { kind, globalId: spotId },
-          intent: kind === 'instance_spot' ? instanceReservationIntent(spotId) : base.intent,
+          intent: kind === 'instance_spot' ? { stableType: 'room' } : base.intent,
           creatingPayload:
             kind === 'instance_spot'
               ? encodeServiceInstanceAuthorityPayload({
@@ -219,18 +208,7 @@ for (const backend of ['provider', 'memory'] as const) {
           ownerLeaseGeneration: old.leaseGeneration,
           ownerMeshName: 'mesh',
           ownerNodeRid: 'node-a',
-          ownerNodeGeneration: 1n,
-          ...(scenario === 'recovery'
-            ? {
-                activationRecovery: {
-                  reference: 'old-recovery',
-                  sha256: Buffer.alloc(32, 1),
-                  encodedSize: 1,
-                  inboxSequence: 1n,
-                  replayCursor: 0n
-                }
-              }
-            : {})
+          ownerNodeGeneration: 1n
         });
         const committed = await store.commit({
           key: request.key,
@@ -350,7 +328,7 @@ for (const backend of ['provider', 'memory'] as const) {
                     ...next.key,
                     kind: kind === 'user_spot' ? ('instance_spot' as const) : ('user_spot' as const)
                   },
-                  intent: kind === 'user_spot' ? instanceReservationIntent(spotId) : base.intent
+                  intent: kind === 'user_spot' ? { stableType: 'room' } : base.intent
                 };
           assert.equal((await store.reserve(mismatched)).kind, 'typeMismatch');
           assert.deepEqual(
@@ -397,7 +375,6 @@ for (const backend of ['provider', 'memory'] as const) {
             'closing',
             'race',
             'snapshot',
-            'recovery',
             'member',
             'lateJoin',
             'factory',
@@ -423,7 +400,6 @@ for (const backend of ['provider', 'memory'] as const) {
               'recreate',
               'unregistered',
               'snapshot',
-              'recovery',
               'member',
               'laterPageMember',
               'scanExpired'
@@ -471,6 +447,7 @@ for (const backend of ['provider', 'memory'] as const) {
                 meshName: 'mesh',
                 nodeRid: 'node-b',
                 nodeGeneration: 1n,
+                descriptorRevision: 1n,
                 owner: next.target.owner,
                 isLocal: true
               };
@@ -2077,7 +2054,7 @@ async function seedStaleInstanceActivation() {
   const request = {
     ...reserveRequest('startup-root', target('node-a', 'owner-a')),
     key: { kind: 'instance_spot' as const, globalId: 'startup-root' },
-    intent: instanceReservationIntent('startup-root'),
+    intent: { stableType: 'room' },
     capacity: {
       actors: 0,
       spots: 1,
@@ -2105,50 +2082,13 @@ async function seedStaleInstanceActivation() {
     rememberSpotRoute() {},
     forgetSpotRoute() {},
     registerInstanceIntent() {},
-    forgetInstanceIntent() {},
-    async recoverInstanceActivation() {
-      throw new Error('old root was replayed');
-    },
-    async recoverPendingInstanceActivation() {
-      throw new Error('old creation was resumed');
-    },
-    async completeRecoveredInstanceActivation() {
-      throw new Error('old creation was completed');
-    }
+    forgetInstanceIntent() {}
   };
   return { provider, store, sink };
 }
 
-test('startup releases previous lifecycle Creating and capacity before deleting its root', async () => {
+test('startup releases previous lifecycle Creating and its capacity without a Relocation Store', async () => {
   const { provider, store, sink } = await seedStaleInstanceActivation();
-  let rootExists = true;
-  const runtime = new ZLinkStatefulAuthorityRouteRuntime({
-    store,
-    creationStore: store,
-    relocationStore: {
-      async delete() {
-        assert.equal(
-          (await store.readAuthority(encodeAuthorityKey('instance_spot', 'startup-root'))).kind,
-          'missing'
-        );
-        const capacity = await provider.read(capacityCounterKey('node-a', 'spots', 'pending'));
-        if (capacity.kind !== 'found') throw new Error('capacity missing');
-        assert.equal(Buffer.from(capacity.value.bytes).toString(), '0');
-        rootExists = false;
-      }
-    } as never,
-    meshNodes: new Map([['mesh', sink as never]]),
-    pageSize: 100,
-    reportError(error) {
-      throw error;
-    }
-  });
-  await runtime.start();
-  assert.equal(rootExists, false);
-});
-
-test('startup without a Relocation Store skips Instance activation recovery', async () => {
-  const { store, sink } = await seedStaleInstanceActivation();
   const runtime = new ZLinkStatefulAuthorityRouteRuntime({
     store,
     creationStore: store,
@@ -2161,8 +2101,11 @@ test('startup without a Relocation Store skips Instance activation recovery', as
   await runtime.start();
   assert.equal(
     (await store.readAuthority(encodeAuthorityKey('instance_spot', 'startup-root'))).kind,
-    'snapshot'
+    'missing'
   );
+  const capacity = await provider.read(capacityCounterKey('node-a', 'spots', 'pending'));
+  if (capacity.kind !== 'found') throw new Error('capacity missing');
+  assert.equal(Buffer.from(capacity.value.bytes).toString(), '0');
 });
 
 test('provider reclaims Reserved after descriptor lifecycle replacement with a live lease', async () => {
@@ -3154,6 +3097,7 @@ test('public User Spot coordinator hides Pending, runs one factory, then publish
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3237,6 +3181,7 @@ test('User Spot rejection is terminal and aborts the Location reservation withou
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3269,6 +3214,7 @@ test('User Spot creation applies one deadline signal through factory and abort c
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3307,6 +3253,7 @@ test('User Spot reconciliation and abort cleanup stop at their bounded cleanup d
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3345,6 +3292,7 @@ test('User Spot reservation maps capacity exhaustion and Pending expiry to exact
     meshName: 'mesh',
     nodeRid: 'node-a',
     nodeGeneration: 1n,
+    descriptorRevision: 1n,
     owner: owner('owner-a', 1n),
     isLocal: true
   } as const;
@@ -3421,6 +3369,7 @@ test('User Spot placement refreshes capacity after a race and reserves the next 
         meshName: 'mesh',
         nodeRid: node,
         nodeGeneration: 1n,
+        descriptorRevision: 1n,
         owner: owner(node === 'node-a' ? 'owner-a' : 'owner-b', 1n),
         isLocal: true
       };
@@ -3504,6 +3453,7 @@ test('User Spot production placement maps no target to retriable capacity exhaus
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3541,6 +3491,7 @@ test('User Spot creation reserves at the source and materializes exact Pending c
       meshName: 'mesh',
       nodeRid: 'node-b',
       nodeGeneration: 2n,
+      descriptorRevision: 1n,
       owner: owner('owner-b', 2n),
       isLocal: false
     }),
@@ -3625,6 +3576,7 @@ test('remote User Spot target records Failed and releases the exact reservation 
       meshName: 'mesh',
       nodeRid: 'node-b',
       nodeGeneration: 2n,
+      descriptorRevision: 1n,
       owner: owner('owner-b', 2n),
       isLocal: false
     }),
@@ -3692,6 +3644,7 @@ test('User Spot Ready commit Store rejection is exposed as RequestFailed with th
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3730,6 +3683,7 @@ test('User Spot get-or-create returns an existing Ready remote incarnation witho
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3766,6 +3720,7 @@ test('User Spot close fences the exact generation and deletes authority only aft
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3894,6 +3849,7 @@ test('exact User Spot manager call is single-use and returns the committed SpotR
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -4022,6 +3978,7 @@ test('User Spot create reports its first generated SpotId collision without anot
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -4074,6 +4031,7 @@ test('User Spot create rejects its first remote SpotId collision while getOrCrea
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -4637,6 +4595,7 @@ async function createThroughLiveDescriptor(
             meshName: descriptor.meshName,
             nodeRid: descriptor.rid,
             nodeGeneration: descriptor.lifecycleGeneration,
+            descriptorRevision: descriptor.descriptorRevision,
             owner: owner(descriptor.ownerId, descriptor.leaseGeneration),
             isLocal: true
           };
