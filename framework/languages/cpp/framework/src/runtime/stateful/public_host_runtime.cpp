@@ -1643,6 +1643,11 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
     // waiting, when the record becomes the head.
     accepted->admission.jobs = _options.mesh.application_jobs;
     accepted->payload ().emplace ().application_record = std::move (frozen);
+    const auto failure_terminal = [transport = _transport, reply_target] (
+                                    std::uint32_t terminal_result, std::uint32_t failure_code) {
+        return transport->reply_instance_spot_activation (*reply_target, terminal_result,
+                                                          failure_code, std::nullopt);
+    };
     const auto terminal = [transport = _transport, reply_target = std::move (reply_target)] (
                             const std::optional<protocol::application_payload_t> &reply) {
         const auto failure = reply ? messaging::instance_spot_reply_failure (*reply)
@@ -1679,7 +1684,10 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
       *object, std::move (accepted), slot, taken,
       activation.request
         ? terminal
-        : std::function<bool (const std::optional<protocol::application_payload_t> &)>{});
+        : std::function<bool (const std::optional<protocol::application_payload_t> &)>{},
+      nullptr,
+      activation.request ? failure_terminal
+                         : stateful::raw_stateful_dispatch_t::relocated_failure_t{});
     if (result == error_t::none)
         (void) co_await dispatch_stateful_owner (*object, _relocation_resume);
     co_return result;
@@ -2381,22 +2389,27 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
       },
       header);
     std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal;
+    stateful::raw_stateful_dispatch_t::relocated_failure_t failure_terminal;
     if (application->record.reply_token.local_reply) {
         // The original application keeps its local reply route until the terminal.
-        terminal = [weak = weak_from_this (), source = dispatch.record.source_node_rid.to_bytes (),
-                    correlation = dispatch.record.reply_route_id,
-                    application] (const std::optional<protocol::application_payload_t> &reply) {
-            if (reply)
-                return application->record.reply_token.local_reply (
-                  protocol::decode_application_parts (*reply));
+        failure_terminal = [weak = weak_from_this (),
+                            source = dispatch.record.source_node_rid.to_bytes (),
+                            correlation = dispatch.record.reply_route_id] (
+                             std::uint32_t terminal_result, std::uint32_t failure_code) {
             const auto host = weak.lock ();
             if (!host)
                 return false;
             mesh::service_mailbox_record_t request;
             request.source_routing_id = source;
             request.correlation = correlation;
-            return host->_transport->reply_failure (
-              request,
+            return host->_transport->reply_failure (request, terminal_result, failure_code);
+        };
+        terminal = [failure_terminal,
+                    application] (const std::optional<protocol::application_payload_t> &reply) {
+            if (reply)
+                return application->record.reply_token.local_reply (
+                  protocol::decode_application_parts (*reply));
+            return failure_terminal (
               static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
               static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
         };
@@ -2407,7 +2420,7 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
     }
     const auto accepted = co_await _stateful_dispatch->accept_local (
       *owner, std::move (accepted_record), std::move (ingress), original, std::move (terminal),
-      authority->committed_target.get ());
+      authority->committed_target.get (), std::move (failure_terminal));
     if (!original)
         co_return std::nullopt;
     if (accepted != stateful::stateful_error_t::none)

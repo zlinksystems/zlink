@@ -568,9 +568,10 @@ void settlement_after_target_destroy (bool drain)
                             .async<probe_t> ()
                             .result ();
         const auto late_elapsed = std::chrono::steady_clock::now () - late_started;
-        EXPECT_FALSE (late);
+        ASSERT_FALSE (late);
         EXPECT_LT (late_elapsed, 2s);
-        EXPECT_NE (late.error_kind (), fw::framework_error_kind_t::deadline_exceeded);
+        EXPECT_EQ (late.error_kind (), fw::framework_error_kind_t::unavailable)
+          << (late.error () ? late.error ()->what () : "");
     }
     evidence.release_leave.complete (fw::result_t<void>::success ());
     if (drain) {
@@ -588,8 +589,11 @@ void settlement_after_target_destroy (bool drain)
                                                : fw::termination_outcome_t::stopped);
     EXPECT_EQ (stopped.value ().reason, drain ? fw::termination_reason_t::deadline_exceeded
                                               : fw::termination_reason_t::none);
-    if (!drain)
+    if (!drain) {
         EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        std::lock_guard lock (evidence.mutex);
+        EXPECT_EQ (evidence.entry_left, 1);
+    }
     const fw::log_record_t *drain_log = nullptr;
     if (drain) {
         source.thread.join ();
