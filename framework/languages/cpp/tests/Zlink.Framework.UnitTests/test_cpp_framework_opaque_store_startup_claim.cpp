@@ -224,9 +224,15 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidCompetingStartupRejectsLoserAfter
                    std::make_shared<provider_location_repository_t> (*store))
                : std::static_pointer_cast<location_repository_t> (
                    std::make_shared<in_memory_location_repository_t> ());
+        std::array<std::shared_ptr<location_repository_t>, 2> repositories{
+          repository,
+          mode ? std::static_pointer_cast<location_repository_t> (
+                   std::make_shared<provider_location_repository_t> (*store))
+               : repository};
         location_reclaim_test_access_t clock;
         clock.bind (store->inner);
-        clock.bind (*repository, [&] { wait_observed.complete (result_t<void>::success ()); });
+        for (auto &repo : repositories)
+            clock.bind (*repo, [&] { wait_observed.complete (result_t<void>::success ()); });
         leave_ended_review_descriptor (*repository);
         store->hold_claims = mode == 2;
         auto first = app_t::create ();
@@ -256,7 +262,7 @@ TEST (CppFrameworkOpaqueLocationStore, FixedRidCompetingStartupRejectsLoserAfter
             }
         } stop{apps, *store, running};
         for (unsigned index = 0; index < apps.size (); ++index) {
-            configure_review_host (*apps[index], store, repository);
+            configure_review_host (*apps[index], store, repositories[index]);
             auto probe = std::make_unique<fixed_rid_startup_probe_t> ();
             probes[index] = probe.get ();
             probe->status_changed = [&, index] (auto state) {
@@ -354,10 +360,15 @@ void verify_startup_failure_joins_shutdown (bool handoff_before_run_check)
 {
     auto store = std::make_shared<startup_review_store_t> ();
     auto repository = std::make_shared<provider_location_repository_t> (*store);
+    std::array<std::shared_ptr<location_repository_t>, 2> repositories{
+      std::make_shared<provider_location_repository_t> (*store),
+      std::make_shared<provider_location_repository_t> (*store)};
     task_completion_source_t<void> wait_observed;
     location_reclaim_test_access_t clock;
     clock.bind (store->inner);
     clock.bind (*repository, [&] { wait_observed.complete (result_t<void>::success ()); });
+    for (auto &repo : repositories)
+        clock.bind (*repo, [&] { wait_observed.complete (result_t<void>::success ()); });
     leave_ended_review_descriptor (*repository);
     auto first = app_t::create ();
     auto second = app_t::create ();
@@ -433,7 +444,7 @@ void verify_startup_failure_joins_shutdown (bool handoff_before_run_check)
         }
     };
     for (unsigned index = 0; index < apps.size (); ++index) {
-        configure_review_host (*apps[index], store, repository);
+        configure_review_host (*apps[index], store, repositories[index]);
         auto probe = std::make_unique<startup_shutdown_probe_t> ();
         probes[index] = probe.get ();
         probe->on_seal = [&] {

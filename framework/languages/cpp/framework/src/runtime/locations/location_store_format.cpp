@@ -157,6 +157,8 @@ class provider_location_repository_t::store_format_t
 
     bool store_changed () const noexcept { return _store_changed; }
 
+    static void validate_marker (const std::vector<std::byte> &bytes);
+
     task_t<std::uint64_t> convert ()
     {
         auto completed = co_await read_completed_floor ();
@@ -239,16 +241,6 @@ class provider_location_repository_t::store_format_t
     {
         const auto *found = std::get_if<store_found_t> (&row);
         return found ? migration_generation (found->value.bytes) : 1;
-    }
-
-    static void validate_marker (const std::vector<std::byte> &bytes)
-    {
-        const auto value = to_string (bytes);
-        if (value == before_single_store)
-            invalid_format ("The Location Store was used by Framework 0.36 or earlier. Stop every "
-                            "server, empty the store, and start again.");
-        if (value != single_store)
-            invalid_format ("The Location Store format is unrecognized");
     }
 
     task_t<std::optional<std::uint64_t>> read_completed_floor ()
@@ -1520,11 +1512,33 @@ class provider_location_repository_t::store_format_t
     std::map<std::string, descriptor_rids_t> _descriptor_rids;
 };
 
+void provider_location_repository_t::store_format_t::validate_marker (
+  const std::vector<std::byte> &bytes)
+{
+    const auto value = to_string (bytes);
+    if (value == before_single_store)
+        invalid_format ("The Location Store was used by Framework 0.36 or earlier. Stop every "
+                        "server, empty the store, and start again.");
+    if (value != single_store)
+        invalid_format ("The Location Store format is unrecognized");
+}
+
+task_t<void> provider_location_repository_t::validate_existing_format (std::stop_token cancellation)
+{
+    if (cancellation.stop_requested ())
+        std::rethrow_exception (
+          detail::make_cancellation_exception ("Location Store conversion was cancelled"));
+    const auto marker = co_await _store.read ({"zlink:v12:format"}, cancellation);
+    if (const auto *found = std::get_if<store_found_t> (&marker))
+        store_format_t::validate_marker (found->value.bytes);
+}
+
 task_t<store_format_result_t>
 provider_location_repository_t::ensure_store_format (std::stop_token cancellation)
 {
     if (_generation_floor.load (std::memory_order_relaxed) != 0)
         co_return store_format_result_t::ready;
+    co_await validate_existing_format (cancellation);
     store_format_t format (_store, co_await join_store (), cancellation);
     const auto floor = co_await await_result (format.convert ());
     if (format.store_changed ())

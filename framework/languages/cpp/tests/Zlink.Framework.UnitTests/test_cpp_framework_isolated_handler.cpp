@@ -1024,7 +1024,7 @@ TEST_P (IsolatedSpotHandler, PostWatermarkMemberActorDefersPreWatermarkSpot)
     EXPECT_TRUE (cleanup_ended ());
 }
 
-TEST_P (IsolatedActorHandler, MissingActorGenerationDoesNotAbortSiblingIsolation)
+TEST_P (IsolatedActorHandler, MissingActorGenerationFailsClosed)
 {
     const auto sibling_key = std::string ("player:sibling-actor");
     std::shared_ptr<serial_execution_queue_t> sibling_queue;
@@ -1042,12 +1042,10 @@ TEST_P (IsolatedActorHandler, MissingActorGenerationDoesNotAbortSiblingIsolation
       std::make_shared<const std::set<std::string>> (std::set<std::string>{missing_id, sibling_id});
     const auto result =
       detail::spot_node_runtime_t (node).isolate_location_execution (ids, {}).result ();
-    ASSERT_TRUE (result);
-    EXPECT_TRUE (result.value ().contains (missing_id));
-    EXPECT_TRUE (result.value ().contains (sibling_id));
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), framework_error_kind_t::internal_failure);
     EXPECT_EQ (queue->execution_status (), status_t::allowed);
-    EXPECT_EQ (sibling_queue->execution_status (), status_t::ownership_lost);
-    ASSERT_TRUE (run_until ([&] { return cleanup_ended (); }));
+    EXPECT_EQ (sibling_queue->execution_status (), status_t::allowed);
 }
 
 INSTANTIATE_TEST_SUITE_P (Objects,

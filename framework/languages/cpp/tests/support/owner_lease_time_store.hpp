@@ -50,13 +50,9 @@ class owner_lease_time_store_t final : public location_store_t
         auto result = co_await _inner->read (std::move (key));
         if (inject_owner_time) {
             if (auto *found = std::get_if<store_found_t> (&result)) {
-                if (_lease_view == lease_view_t::clock_advanced) {
-                    // Subtract from expires_at instead of advancing store_now for one key so a
-                    // live host reading this row does not observe a jumped global Store clock.
-                    if (found->value.expires_at)
-                        *found->value.expires_at -=
-                          std::chrono::system_clock::duration (_store_clock_advance.load ());
-                }
+                if (_lease_view == lease_view_t::clock_advanced)
+                    found->value.store_now +=
+                      std::chrono::system_clock::duration (_store_clock_advance.load ());
                 else if (_lease_view == lease_view_t::missing_expiry)
                     found->value.expires_at.reset ();
                 else

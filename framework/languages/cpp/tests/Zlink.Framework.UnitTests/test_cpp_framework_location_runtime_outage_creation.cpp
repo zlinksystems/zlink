@@ -281,7 +281,10 @@ class LocationOutageDuringCreation : public testing::TestWithParam<creation_case
         locations.owner_isolation_timeout = locations.owner_lease_ttl
                                             + locations.owner_lease_renew_interval
                                             + std::chrono::seconds (30);
-        locations.owner_lease_fencing_margin = short_owner_lease_fencing_margin;
+        const auto required_margin = std::chrono::milliseconds (
+          (locations.owner_isolation_timeout->count () + 2'000'000 + 1998) / 1999);
+        locations.owner_lease_fencing_margin =
+          std::max (short_owner_lease_fencing_margin, required_margin);
         options.add_location_store (store);
         options.add_relocation_store (relocations);
         auto mesh = options.add_route_mesh (creation_mesh);

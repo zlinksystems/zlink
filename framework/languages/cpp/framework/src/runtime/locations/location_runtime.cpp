@@ -720,6 +720,11 @@ void location_runtime_t::request_execution_update (
     if (requested->exchange (true, std::memory_order_acq_rel))
         return;
     try {
+        if (lane->is_on_lane ()) {
+            runtime->update_execution_on_lane ();
+            requested->store (false, std::memory_order_release);
+            return;
+        }
         if (lane->try_post ([runtime, requested] {
                 // A change from now on needs another turn.
                 requested->store (false, std::memory_order_release);

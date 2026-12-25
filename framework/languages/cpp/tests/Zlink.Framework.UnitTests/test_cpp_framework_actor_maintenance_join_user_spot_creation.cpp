@@ -241,6 +241,13 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
     // Only the state-preserving case has an eligible placement target.
     configure (host, evidence, first_rid, view, std::make_shared<in_memory_relocation_store_t> (),
                default_follow_duration, 1, retained, entry_kind_t::member, retained ? 1 : 0);
+    {
+        auto &locations = host.app.add_zlink_framework ().configure_locations ();
+        locations.owner_lease_ttl = 180s;
+        locations.owner_isolation_timeout = 210s;
+        locations.owner_lease_fencing_margin =
+          std::chrono::milliseconds ((210'000 + 2'000'000 + 1998) / 1999);
+    }
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
@@ -407,11 +414,19 @@ void ended_actor_creation (bool exclusive, bool has_target)
     host_t host;
     configure (host, evidence, first_rid, store, std::make_shared<in_memory_relocation_store_t> (),
                default_follow_duration, 0, false, entry_kind_t::member, has_target ? 1 : 0);
+    {
+        auto &locations = host.app.add_zlink_framework ().configure_locations ();
+        locations.owner_lease_ttl = 180s;
+        locations.owner_isolation_timeout = 210s;
+        locations.owner_lease_fencing_margin =
+          std::chrono::milliseconds ((210'000 + 2'000'000 + 1998) / 1999);
+    }
     host.start ();
     ASSERT_TRUE (ready (host));
     auto services = host.app.advanced ().services ().build_provider ();
     auto &repository = services.get_required<fw::location_repository_t> ();
     fw::location_reclaim_test_access_t clock;
+    clock.bind (*store);
     clock.bind (repository);
     auto &actors = services.get_required<fw::actor_manager_t> ();
     const auto create = [&] {

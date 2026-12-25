@@ -736,7 +736,8 @@ TEST (LocationStoreFormat, HostStartedWithoutTheStoreWritesOnlyAfterTheFormatIsJ
         store.unreachable = false;
 
         const auto damaged =
-          repository.read_authority (zlink::framework::runtime::actor_authority_key ("damaged"))
+          repository
+            .read_authority_core (zlink::framework::runtime::actor_authority_key ("damaged"))
             .result ();
         ASSERT_FALSE (damaged);
         EXPECT_EQ (damaged.error_kind (), framework_error_kind_t::data_lost);

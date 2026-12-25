@@ -161,6 +161,12 @@ class provider_location_repository_t final : public location_repository_t
                       location_owner_token_t owner,
                       std::chrono::steady_clock::time_point deadline) override;
 
+    void configure_access (std::shared_ptr<const access_t> access) override
+    {
+        _latest_renewal_number->store (0, std::memory_order_release);
+        location_repository_t::configure_access (std::move (access));
+    }
+
     task_t<location_page_t<mesh_node_descriptor_t>>
     list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override;
     task_t<location_page_t<mesh_node_descriptor_t>>
@@ -886,6 +892,8 @@ class provider_location_repository_t final : public location_repository_t
 
     task_t<void> confirm_capacity (const std::string &scope,
                                    location_store_cancellation_t cancellation = {});
+
+    task_t<void> validate_existing_format (std::stop_token cancellation = {});
 
     std::atomic<std::uint64_t> _generation_floor{0};
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;

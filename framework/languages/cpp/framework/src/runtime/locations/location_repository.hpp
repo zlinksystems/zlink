@@ -784,7 +784,7 @@ class location_repository_t
         // The Store returned an older counter value than it did before (Location Store §1).
         std::function<void ()> store_went_back;
     };
-    void configure_access (std::shared_ptr<const access_t> access)
+    virtual void configure_access (std::shared_ptr<const access_t> access)
     {
         std::atomic_store (&_access, std::move (access));
     }

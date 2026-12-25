@@ -823,8 +823,7 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         auto *runtime = location.get ();
         EXPECT_EQ (framework_runtime_state_t::preparing, app.runtime_state ());
         EXPECT_FALSE (app.is_ready ());
-        EXPECT_TRUE (runtime->owner_lease_healthy ());
-        EXPECT_FALSE (runtime->owner_lease_usable ());
+        EXPECT_EQ (std::string_view (kind) != "MeshNode", runtime->owner_lease_usable ());
         EXPECT_EQ (1, attempts->load ());
         std::promise<void> serving;
         auto ready = serving.get_future ();
