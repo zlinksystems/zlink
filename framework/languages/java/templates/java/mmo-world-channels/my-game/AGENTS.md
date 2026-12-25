@@ -33,15 +33,15 @@ Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/jav
 
 Run one scenario with `./run-e2e.sh --scenario worlds`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Start the server with `./run-server.sh` or `.\run-server.cmd` on Windows. Use its reported `ws://` endpoint and press Ctrl+C in its terminal to stop the nodes and Redis.
+Start the server with `./run-server.sh` or `.\run-server.cmd` on Windows. Use its reported `ws://` endpoint and press Ctrl+C in its terminal to stop the nodes, Redis and the Location servers.
 
 Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal. The runner attaches using `.logs/server.json` while the server is running and otherwise starts an isolated Docker stack. The [README](README.md#local-server) describes the checks that require isolation. Use `.logs/run-<id>/` for stdout, stderr, Framework message-flow logs and failure details. Docker build and cleanup output is under `.logs/docker-*/`.
 
 ## Project overview
 
-This Java 25 project is a traditional MMORPG example with independent worlds and switchable channels. An accounts service lists the worlds over HTTP; each world has its own Session node, play nodes (channel), and Redis database; a player's gold is application data in that world's database. `build.gradle.kts` pins the ZLink Framework to `0.34.2` and the binding to `1.26.0`.
+This Java 25 project is a traditional MMORPG example with independent worlds and switchable channels. An accounts service lists the worlds over HTTP; each world has its own Session node, play nodes (channel), Location server, and Redis database; a player's gold is application data in that world's database. `build.gradle.kts` pins the ZLink Framework to `0.34.2` and the binding to `1.26.0`.
 
-The project layout below describes where to add gameplay, and "Developing from this sample" describes how to carry its features into your own project. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout below describes where to add gameplay, and "Developing from this sample" describes how to carry its features into your own project. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the Location server manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [Java guide](https://docs.zlink.systems/java/guide/server/), [API reference](https://docs.zlink.systems/java/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the version pinned in `build.gradle.kts`.
 
@@ -85,7 +85,7 @@ For host process debugging, install JDK 25 and add `--local` or `-Local`. Add `-
 
 ### Shared contracts and hosting
 
-`server/shared/src/main/java/MyGame/` holds messages shared by processes; `GameRules` owns contract limits and reward values, and `Rejection` owns rejection reason strings. `NodeConfig.java` defines process settings and `Names.java` defines the mesh and type names. `Hosting.java` configures Framework and diagnostics and runs the stdin control loop (`drain`, `shutdown`, `create-update-zone`), `Control.java` defines the control markers and deadlines, and `Stores.java` creates the Redis Location and Relocation stores. `Hosting.java` creates the configured channel Spots at startup, and `create-update-zone` creates the extra channel that the `update` scenario uses on the replacement node. Add contracts used by several processes in the shared package.
+`server/shared/src/main/java/MyGame/` holds messages shared by processes; `GameRules` owns contract limits and reward values, and `Rejection` owns rejection reason strings. `NodeConfig.java` defines process settings and `Names.java` defines the mesh and type names. `Hosting.java` configures Framework and diagnostics and runs the stdin control loop (`drain`, `shutdown`, `create-update-zone`), `Control.java` defines the control markers and deadlines, and `Stores.java` creates the Location Store client. `Hosting.java` creates the configured channel Spots at startup, and `create-update-zone` creates the extra channel that the `update` scenario uses on the replacement node. Add contracts used by several processes in the shared package.
 
 ### E2E client
 
@@ -107,7 +107,7 @@ With [STREAM](https://docs.zlink.systems/java/guide/server/23-stream/), which pr
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project creates one Redis implementation per world in `server/shared/src/main/java/MyGame/Stores.java`, so each world has its own location data (`dbA`, `dbB` in `docker-compose.yml`). Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/java/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses one ZLink Location server per world through `ZLinkEtcdLocationStore`, created in `server/shared/src/main/java/MyGame/Stores.java`, so each world has its own location data (`locationA`, `locationB` in `docker-compose.yml`). Player gold is application data and stays in the world's Redis database (`dbA`, `dbB`). Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/java/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 
@@ -146,7 +146,7 @@ Extend this template's domain to build an MMO world-and-channel server. Keep one
 
 Use public Maven Central packages at the versions pinned centrally in `build.gradle.kts`, and keep project dependencies between this project's own modules; do not commit local package feeds or dependencies on repository sources. Process typed messages with the default Framework JSON serializer so processes use the same contract. Limit direct serialization in relocation adapters to application snapshots, keeping management of Framework execution state separate from game state.
 
-`GoldBalance` owns gold and earn timing; `Zone` owns connected player IDs. `PlayerTransfer` captures gold and cooldown remaining milliseconds, and `ZoneTransfer` captures the player ID list. A world's configuration selects one mesh and one Redis store, so keep worlds apart by configuration and do not implement route, lease, reconnect, codec, or handoff policies in the application. Store player IDs in Spot state, never Actor references, because host relocation does not call `onJoinedActor` again on the target. Persist accepted application data before changing Actor state. Send responses and updates through the bound Session or the public Actor client as the corresponding handler requires. `SessionInfo` reads identity from the Session binding, and game-state messages contain no binding identity.
+`GoldBalance` owns gold and earn timing; `Zone` owns connected player IDs. `PlayerTransfer` captures gold and cooldown remaining milliseconds, and `ZoneTransfer` captures the player ID list. A world's configuration selects one mesh, one Location server and one Redis database, so keep worlds apart by configuration and do not implement route, lease, reconnect, codec, or handoff policies in the application. Store player IDs in Spot state, never Actor references, because host relocation does not call `onJoinedActor` again on the target. Persist accepted application data before changing Actor state. Send responses and updates through the bound Session or the public Actor client as the corresponding handler requires. `SessionInfo` reads identity from the Session binding, and game-state messages contain no binding identity.
 
 ### Asynchronous execution and lifecycle
 
@@ -166,7 +166,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains the effective settings that `Nodes.java` writes at node startup and the logs of each node.
 
-Settings files are `accounts.json`, `channelA1.json`, `channelA2.json`, `channelB.json`, `sessionA.json`, `sessionB.json`. Each node start has its own directory `<node>-<uuid>/` with `<node>-stderr.log` for diagnostic stderr and `<node>-stdout.log` for readiness and control stdout; a replaced node (the `update` scenario) logs to a new directory. In local mode `compose.log` records the Redis Compose output of the run and `.logs/build.log` records the local build. In Docker mode `.logs/docker-<project>/` holds `build.log`, `redis-start.log`, `redis.log`, and `cleanup.log`.
+Settings files are `accounts.json`, `channelA1.json`, `channelA2.json`, `channelB.json`, `sessionA.json`, `sessionB.json`. Each node start has its own directory `<node>-<uuid>/` with `<node>-stderr.log` for diagnostic stderr and `<node>-stdout.log` for readiness and control stdout; a replaced node (the `update` scenario) logs to a new directory. In local mode `compose.log` records the Compose output of Redis and the Location servers and `.logs/build.log` records the local build. In Docker mode `.logs/docker-<project>/` holds `build.log`, `redis-start.log`, `redis.log`, and `cleanup.log`, and `.logs/run-<id>/` holds the Location server logs `locationA.log` and `locationB.log`.
 
 ### Diagnostic levels
 

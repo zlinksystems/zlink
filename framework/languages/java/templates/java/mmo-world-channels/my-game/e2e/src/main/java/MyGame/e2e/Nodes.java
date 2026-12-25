@@ -21,6 +21,7 @@ public final class Nodes implements AutoCloseable {
     private static final String DOCKER_PROJECT = System.getenv("MY_GAME_DOCKER_PROJECT");
     private static final boolean DOCKER = DOCKER_PROJECT != null;
     private boolean composeStarted;
+    private final Map<String, String> locationContainers = new LinkedHashMap<>();
     boolean console;
     final Map<String, String> endpoints = new HashMap<>();
     String accountsEndpoint;
@@ -108,6 +109,14 @@ public final class Nodes implements AutoCloseable {
                         Names.WORLD_B,
                         (DOCKER ? "dbB:6379" : compose("port", "dbB", "6379")));
         announce("Redis", "Ready");
+        announce("Location servers", "Starting");
+        var locations =
+                Map.of(
+                        Names.WORLD_A,
+                        startLocation("locationA"),
+                        Names.WORLD_B,
+                        startLocation("locationB"));
+        announce("Location servers", "Ready");
         var structure = Json.MAPPER.readTree(root.resolve("zlink.structure.json").toFile());
         var declarations = new ArrayList<JsonNode>();
         structure.path("nodes").forEach(declarations::add);
@@ -139,8 +148,12 @@ public final class Nodes implements AutoCloseable {
             var config =
                     new NodeConfig(
                             id,
-                            redis.get(declared.worldId()),
-                            "my-game:" + runId + ":" + declared.worldId() + ":",
+                            role.equals("accounts") ? null : locations.get(declared.worldId()),
+                            declared.locationNamespace(),
+                            role.equals("channel") ? redis.get(declared.worldId()) : null,
+                            role.equals("channel")
+                                    ? "my-game:" + runId + ":" + declared.worldId() + ":"
+                                    : null,
                             "tcp://127.0.0.1:0",
                             role.equals("session") ? "ws://127.0.0.1:0" : null,
                             declared.worldId(),
@@ -155,6 +168,62 @@ public final class Nodes implements AutoCloseable {
             if (role.equals("session"))
                 endpoints.put(config.worldId(), ready.path("streamEndpoint").asText());
             if (role.equals("accounts")) accountsEndpoint = ready.path("httpEndpoint").asText();
+        }
+    }
+
+    // One server holds one namespace, so every world of a run has its own server.
+    private String startLocation(String service) throws Exception {
+        if (!DOCKER) {
+            compose(
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    Long.toString(Control.HOST_DEADLINE.toSeconds()),
+                    service);
+            return "http://" + compose("port", service, "2379");
+        }
+        String host = service.toLowerCase(Locale.ROOT) + "-" + runId;
+        String container = DOCKER_PROJECT + "-" + host;
+        docker(
+                "run",
+                "-d",
+                "--name",
+                container,
+                "--label",
+                "my-game.e2e=" + DOCKER_PROJECT,
+                "--network",
+                DOCKER_PROJECT + "_default",
+                "--network-alias",
+                host,
+                System.getenv("MY_GAME_LOCATION_IMAGE"));
+        locationContainers.put(service, container);
+        long expires = System.nanoTime() + Control.HOST_DEADLINE.toNanos();
+        while (true) {
+            String state =
+                    docker(
+                            "inspect",
+                            "-f",
+                            "{{.State.Status}} {{.State.Health.Status}}",
+                            container);
+            if (state.equals("running healthy")) break;
+            if (!state.startsWith("running ") || System.nanoTime() >= expires)
+                throw new IllegalStateException(
+                        "Location server is not ready ("
+                                + state
+                                + "): "
+                                + docker("logs", container));
+            Thread.sleep(100);
+        }
+        return "http://" + host + ":2379";
+    }
+
+    private void stopLocation(String service) throws Exception {
+        String container = locationContainers.remove(service);
+        try {
+            Files.writeString(logs.resolve(service + ".log"), docker("logs", container));
+        } finally {
+            docker("rm", "-f", container);
         }
     }
 
@@ -194,14 +263,22 @@ public final class Nodes implements AutoCloseable {
                 else failure.addSuppressed(error);
             }
         nodes.clear();
+        for (var service : List.copyOf(locationContainers.keySet()))
+            try {
+                stopLocation(service);
+            } catch (Exception error) {
+                if (failure == null) failure = error;
+                else failure.addSuppressed(error);
+            }
         if (composeStarted)
             try {
                 composeStarted = false;
                 try {
-                    Files.writeString(logs.resolve("redis.log"), compose("logs", "--no-color"));
+                    Files.writeString(
+                            logs.resolve("infrastructure.log"), compose("logs", "--no-color"));
                 } finally {
                     compose("down", "--volumes", "--remove-orphans");
-                    announce("Redis", "Stopped");
+                    announce("Redis and Location servers", "Stopped");
                 }
             } catch (Exception error) {
                 if (failure == null) failure = error;
@@ -210,13 +287,14 @@ public final class Nodes implements AutoCloseable {
         if (failure != null) throw failure;
     }
 
-    private static void docker(String... arguments) throws Exception {
+    private static String docker(String... arguments) throws Exception {
         var command = new ArrayList<>(List.of("docker"));
         command.addAll(List.of(arguments));
         var process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output =
                 process.inputReader().lines().collect(java.util.stream.Collectors.joining("\n"));
         Structure.require(process.waitFor() == 0, "Docker failed: " + output);
+        return output.trim();
     }
 
     private final class Node {

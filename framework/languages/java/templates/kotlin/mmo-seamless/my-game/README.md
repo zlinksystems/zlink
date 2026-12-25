@@ -13,10 +13,10 @@ flowchart LR
   Session -->|Actor relay|ZoneA
   ZoneA <-->|relocation and border pub/sub|ZoneB
   ZoneB -->|GetOrCreate Dungeon|Instance
-  Session -->Redis
-  ZoneA -->Redis
-  ZoneB -->Redis
-  Instance -->Redis
+  Session -->Location[(Location server)]
+  ZoneA -->Location
+  ZoneB -->Location
+  Instance -->Location
 ```
 
 [한국어](README.ko.md)
@@ -39,7 +39,7 @@ Docker with Compose v2 and Linux containers, network access to Maven Central and
 
 ## Local server and e2e
 
-Run the first command from this directory to build and start Redis and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and Redis. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
+Run the first command from this directory to build and start the Location server and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and the Location server. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
 
 ```bash
 ./run-server.sh
@@ -61,7 +61,7 @@ The server publishes its endpoints in `.logs/server.json`. Each run keeps node s
 
 The Session client STREAM listener defaults to `ws://127.0.0.1:0` in `server/config/session.json`. Port `0` asks the OS for a free port; use the actual `streamEndpoint` in the process line `READY <json>`, which also contains `id` and `meshEndpoint`. Use the WebSocket address printed by `run-server` for browser clients.
 
-Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and Redis are not game-client endpoints.
+Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and the Location server are not game-client endpoints.
 
 Send `JoinWorldRequest(playerId, x)` first, for example `x = 0.0`. The server selects the zone and pushes `WorldState`; `ActionRejected` reports rejection.
 
@@ -145,7 +145,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 
 Docker builds a shared node image for all roles and a runner image. The pinned Eclipse Temurin JDK/JRE bases are defined by the Dockerfile ARGs. The runner uses the Docker socket to create sibling nodes sharing its network namespace, preserving loopback listeners and stdin/stdout control. Each invocation removes its containers, network and image tags; cleanup errors return exit 1. Logs remain in `.logs/`.
 
-For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and Compose Redis. Scenario and structure options work in both modes.
+For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and runs the Location server with Compose. Scenario and structure options work in both modes.
 
 ```sh
 ./run-e2e.sh
@@ -159,7 +159,7 @@ For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local
 .\run-e2e.cmd -CheckDomain
 ```
 
-The runner validates the structure, starts an isolated Redis Compose project, starts each role's entrypoint and runs the selected scenarios. Redis and Framework listeners bind ephemeral loopback ports. Each run has a unique Redis prefix and `.logs/run-<id>/` directory. Normal message-flow diagnostics go to node stderr. Cleanup failures cause a nonzero exit code.
+The runner validates the structure, starts an isolated Location server, starts each role's entrypoint and runs the selected scenarios. Framework listeners bind ephemeral loopback ports. Each run has its own Location server and `.logs/run-<id>/` directory. Normal message-flow diagnostics go to node stderr. Cleanup failures cause a nonzero exit code.
 
 | Scenario | Assertion |
 | --- | --- |
@@ -184,7 +184,7 @@ Message Follow is explicitly configured to 30 seconds in shared hosting. The wai
 
 ## Deployment sequence
 
-Configure Redis and a unique prefix in `server/config`. Start Zone A and bootstrap zone-1..3 before Zone B bootstraps zone-4..6; start Instance, then the session node. Every role has its own `MyGame.<role>.ProgramKt` entrypoint, executed from its installed distribution with its configuration path. READY reports the actual Framework listener endpoints.
+Start the Location server and set its `locationEndpoint` and `locationNamespace` in `server/config`. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. Start Zone A and bootstrap zone-1..3 before Zone B bootstraps zone-4..6; start Instance, then the session node. Every role has its own `MyGame.<role>.ProgramKt` entrypoint, executed from its installed distribution with its configuration path. READY reports the actual Framework listener endpoints.
 
 Send `drain` to Zone A stdin. Keep gameplay active while observing `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Send `shutdown` and verify `STOPPED` and successful process exit. Start the replacement with the same identity, capacity and configuration. Like every play node (zone), it runs `getOrCreate` for all configured Zones at startup: Zones already moved to the relocation target end as existing and remain there, and only the closed first Zone is created on the replacement. The runner performs this sequence and exercises new player creation after replacement.
 

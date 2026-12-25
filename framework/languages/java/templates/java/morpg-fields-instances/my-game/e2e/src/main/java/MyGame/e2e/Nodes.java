@@ -21,6 +21,7 @@ public final class Nodes implements AutoCloseable {
     private static final String DOCKER_PROJECT = System.getenv("MY_GAME_DOCKER_PROJECT");
     private static final boolean DOCKER = DOCKER_PROJECT != null;
     private boolean composeStarted;
+    private String locationContainer;
     boolean console;
     String endpoint;
 
@@ -84,13 +85,9 @@ public final class Nodes implements AutoCloseable {
     }
 
     synchronized void start() throws Exception {
-        if (!DOCKER) {
-            composeStarted = true;
-            announce("Redis", "Starting");
-            compose("up", "-d", "--wait", "redis");
-        }
-        String redis = (DOCKER ? "redis:6379" : compose("port", "redis", "6379"));
-        announce("Redis", "Ready");
+        announce("Location server", "Starting");
+        String location = startLocation();
+        announce("Location server", "Ready");
         var structure = Json.MAPPER.readTree(root.resolve("zlink.structure.json").toFile());
         var declarations = new ArrayList<JsonNode>();
         structure.path("nodes").forEach(declarations::add);
@@ -108,8 +105,8 @@ public final class Nodes implements AutoCloseable {
             var config =
                     new NodeConfig(
                             id,
-                            redis,
-                            "my-game:" + runId + ":",
+                            location,
+                            declared.locationNamespace(),
                             declared.meshEndpoint(),
                             declared.streamEndpoint(),
                             declared.fieldIds(),
@@ -120,6 +117,75 @@ public final class Nodes implements AutoCloseable {
             configs.put(id, path);
             var ready = startNode(id);
             if (role.equals(Roles.SESSION)) endpoint = ready.path("streamEndpoint").asText();
+        }
+    }
+
+    // One server holds one namespace, so every run starts its own server.
+    private String startLocation() throws Exception {
+        if (!DOCKER) {
+            composeStarted = true;
+            compose(
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    Long.toString(Control.HOST_DEADLINE.toSeconds()),
+                    "location");
+            return "http://" + compose("port", "location", "2379");
+        }
+        String host = "location-" + runId;
+        String container = DOCKER_PROJECT + "-" + host;
+        docker(
+                "run",
+                "-d",
+                "--name",
+                container,
+                "--label",
+                "my-game.e2e=" + DOCKER_PROJECT,
+                "--network",
+                DOCKER_PROJECT + "_default",
+                "--network-alias",
+                host,
+                System.getenv("MY_GAME_LOCATION_IMAGE"));
+        locationContainer = container;
+        long expires = System.nanoTime() + Control.HOST_DEADLINE.toNanos();
+        while (true) {
+            String state =
+                    docker(
+                            "inspect",
+                            "-f",
+                            "{{.State.Status}} {{.State.Health.Status}}",
+                            container);
+            if (state.equals("running healthy")) break;
+            if (!state.startsWith("running ") || System.nanoTime() >= expires)
+                throw new IllegalStateException(
+                        "Location server is not ready ("
+                                + state
+                                + "): "
+                                + docker("logs", container));
+            Thread.sleep(100);
+        }
+        return "http://" + host + ":2379";
+    }
+
+    private void stopLocation() throws Exception {
+        if (composeStarted) {
+            composeStarted = false;
+            try {
+                Files.writeString(logs.resolve("location.log"), compose("logs", "--no-color"));
+            } finally {
+                compose("down", "--volumes", "--remove-orphans");
+                announce("Location server", "Stopped");
+            }
+        }
+        if (locationContainer != null) {
+            String container = locationContainer;
+            locationContainer = null;
+            try {
+                Files.writeString(logs.resolve("location.log"), docker("logs", container));
+            } finally {
+                docker("rm", "-f", container);
+            }
         }
     }
 
@@ -153,29 +219,23 @@ public final class Nodes implements AutoCloseable {
                 else failure.addSuppressed(error);
             }
         nodes.clear();
-        if (composeStarted)
-            try {
-                composeStarted = false;
-                try {
-                    Files.writeString(logs.resolve("redis.log"), compose("logs", "--no-color"));
-                } finally {
-                    compose("down", "--volumes", "--remove-orphans");
-                    announce("Redis", "Stopped");
-                }
-            } catch (Exception error) {
-                if (failure == null) failure = error;
-                else failure.addSuppressed(error);
-            }
+        try {
+            stopLocation();
+        } catch (Exception error) {
+            if (failure == null) failure = error;
+            else failure.addSuppressed(error);
+        }
         if (failure != null) throw failure;
     }
 
-    private static void docker(String... arguments) throws Exception {
+    private static String docker(String... arguments) throws Exception {
         var command = new ArrayList<>(List.of("docker"));
         command.addAll(List.of(arguments));
         var process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output =
                 process.inputReader().lines().collect(java.util.stream.Collectors.joining("\n"));
         Structure.require(process.waitFor() == 0, "Docker failed: " + output);
+        return output.trim();
     }
 
     private final class Node {
