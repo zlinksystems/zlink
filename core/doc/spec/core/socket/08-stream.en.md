@@ -370,12 +370,15 @@ invalid argument. [Socket Common](README.en.md) owns the contract for
 the ID is found internally.
 
 The disconnect request is placed after the send frames that connection has already accepted. Core doesn't
-drop a frame in the send queue because of the request: it takes out and writes all of them. A successful
-return doesn't mean the peer has received them.
+drop a frame in the send queue because of the request. A successful return doesn't mean the peer has
+received them.
 
-When the queue is empty, the socket's `ZLINK_OPT_LINGER` at that moment limits what is left. Core completes
-the last write, ends its sending side, and waits for the peer to close, for the shorter of that linger and
-one second. With linger `0` it can drop the last write and close at once. The call doesn't wait for this.
+When the queue is empty, Core reads the socket's `ZLINK_OPT_LINGER` and uses it for what is left. With `0` it
+can drop a last write that isn't finished and close at once. Otherwise it completes the last write, ends
+its sending side, and waits for the peer to close, for the shorter of this value and one second; with `-1`
+it is one second. Unlike `zlink_close`, no linger period started earlier, so the whole value that was read
+counts. Changing the socket's linger after the wait has started doesn't change that wait. The call doesn't
+wait for this.
 
 ## 10. Internals
 
