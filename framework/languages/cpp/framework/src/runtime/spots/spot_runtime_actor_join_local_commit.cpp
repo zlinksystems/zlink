@@ -129,6 +129,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
   std::string operation_id,
   bool &authority_committed,
   std::optional<std::chrono::steady_clock::time_point> deadline,
+  std::optional<spot_id_t> source,
+  std::optional<std::uint64_t> expected_source_membership_epoch,
   std::string_view create_content_type)
 {
     authority_committed = false;
@@ -140,6 +142,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
         serializer_registry_t *serializers = nullptr;
         std::string node_rid;
         spot_id_t target_spot_id;
+        std::uint64_t source_membership_epoch = 0;
         bool create_entry_actor = false;
         bool create_native_actor = false;
         bool valid = false;
@@ -160,6 +163,11 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 if (previous_context)
                     result.previous_context.emplace (std::move (*previous_context));
             }
+            if (expected_source_membership_epoch)
+                result.source_membership_epoch = *expected_source_membership_epoch;
+            else if (const auto epoch = _state->actor_membership_epochs.find (key);
+                     epoch != _state->actor_membership_epochs.end ())
+                result.source_membership_epoch = epoch->second;
             result.native_node = _state->native_node.lock ();
             result.target_spot_instance = target_state.spot_instance;
             result.serializers =
@@ -227,6 +235,16 @@ spot_node_runtime_t::commit_accepted_actor_join (
                                          "target spot is not registered");
         }
     }
+    // Lane only. Another leave or a later rejoin of the same source advances the epoch.
+    const auto left_source = [&] {
+        const auto current = _state->actor_spot_ids.find (key);
+        if (current == _state->actor_spot_ids.end () || current->second != *source)
+            return true;
+        const auto epoch = _state->actor_membership_epochs.find (key);
+        const auto current_epoch =
+          epoch == _state->actor_membership_epochs.end () ? std::uint64_t{0} : epoch->second;
+        return current_epoch != plan.source_membership_epoch;
+    };
     /*
      * Publish membership before lifecycle callbacks. Application callbacks
      * observe the committed target Context, and a callback failure must not
@@ -250,9 +268,26 @@ spot_node_runtime_t::commit_accepted_actor_join (
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Actor membership authority is unavailable");
             if (member->has_relocation_state
+                || (snapshot->aggregate && snapshot->aggregate->relocation)
                 || member->state == runtime::actor_authority_state_t::closing)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Actor membership is sealed");
+            if (plan.previous_context
+                && snapshot->allocation.target.node_rid.value () != plan.node_rid)
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Actor is owned by another MeshNode");
+            if (source && member->current_spot_id != std::string (*source)) {
+                if (member->current_spot_id != std::string (target_state.spot_id))
+                    throw framework_exception_t (framework_error_kind_t::not_found,
+                                                 "Actor already left the source Spot");
+                // An earlier leave can have failed after its Store commit. This one publishes the
+                // route that the Store already names, as a repeated Join does.
+                if (_state->lane.run (left_source).get ())
+                    co_return std::function<void (std::function<void (result_t<void>)>)>{};
+            }
+            if (source && _state->lane.run (left_source).get ())
+                throw framework_exception_t (framework_error_kind_t::not_found,
+                                             "Actor already left the source Spot");
             if (commit_failure)
                 throw framework_exception_t (*commit_failure, "Actor membership commit conflicted");
             const auto kind = target_state.is_entry_spot ()
@@ -317,6 +352,10 @@ spot_node_runtime_t::commit_accepted_actor_join (
         std::function<task_t<void> (void *, void *)> callback;
         std::shared_ptr<void> actor_instance;
     } leave;
+    // Host stop waits for this claim, so a committed leave still reaches its Spot.
+    std::shared_ptr<void> claim;
+    std::uint64_t committed_membership_epoch = 0;
+    bool superseded = false;
     const auto route_committed =
       _state->lane
         .run ([&] {
@@ -324,6 +363,10 @@ spot_node_runtime_t::commit_accepted_actor_join (
             if (!target || target->_state.get () != context._state.get ()
                 || !target_state.accepts_membership_core (*_state)
                 || target_state.spot_instance.get () != plan.target_spot_instance.get ()) {
+                return false;
+            }
+            if (source && left_source ()) {
+                superseded = true;
                 return false;
             }
             std::optional<spot_context_t> previous_context;
@@ -345,6 +388,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
             }
             detail::record_actor_context_route_unlocked (*_state, key, plan.node_rid, target_state,
                                                          committed.object_generation ());
+            committed_membership_epoch = _state->actor_membership_epochs[key];
             update_actor_registry_ref = _state->update_actor_registry_ref;
             if (previous_context) {
                 const auto previous_admission =
@@ -353,6 +397,10 @@ spot_node_runtime_t::commit_accepted_actor_join (
                     && previous_admission->second.on_leave_actor
                     && previous_context->_state->spot_instance) {
                     leave.context = previous_context->_state;
+                    if (leave.context->admit (true))
+                        claim = std::shared_ptr<void> (
+                          leave.context.get (),
+                          [owner = leave.context] (void *) { owner->leave_callback (); });
                     leave.spot_instance = previous_context->_state->spot_instance;
                     leave.callback = previous_admission->second.on_leave_actor;
                     if (const auto instance = _state->actor_instances.find (key);
@@ -363,6 +411,8 @@ spot_node_runtime_t::commit_accepted_actor_join (
             return true;
         })
         .get ();
+    if (superseded)
+        co_return std::function<void (std::function<void (result_t<void>)>)>{};
     if (!route_committed) {
         throw framework_exception_t (framework_error_kind_t::not_found,
                                      "target spot is not registered");
@@ -377,31 +427,91 @@ spot_node_runtime_t::commit_accepted_actor_join (
     }
     if (actor_transfer_marker_enabled ()) {
         emit_actor_transfer_marker ("location_committed", committed,
-                                    operation_id.empty () ? key : std::move (operation_id),
-                                    context.spot_id (), _state->node_rid);
+                                    operation_id.empty () ? key : operation_id, context.spot_id (),
+                                    _state->node_rid);
     }
 
-    if (!created_entry_actor && admission.on_actor_joined) {
-        co_await target_state.run_serial_task ("spot-actor-joined", [&] {
-            return admission.on_actor_joined (plan.target_spot_instance.get (), actor);
-        });
+    if (source && plan.native_node) {
+        const auto still_current = [&] {
+            const auto current = _state->actor_spot_ids.find (key);
+            if (current == _state->actor_spot_ids.end () || current->second != target_state.spot_id)
+                return false;
+            const auto epoch = _state->actor_membership_epochs.find (key);
+            return epoch != _state->actor_membership_epochs.end ()
+                   && epoch->second == committed_membership_epoch;
+        };
+        std::optional<result_t<void>> native_failure;
+        const auto object =
+          co_await runtime::await_result (plan.native_node->resolve_actor_async (committed));
+        if (!object) {
+            native_failure.emplace (
+              detail::propagate_failure<void> (object, "native Actor resolution failed"));
+        } else if (object.value ()) {
+            const auto recorded =
+              co_await runtime::await_result (plan.native_node->objects ().record_membership_async (
+                *object.value (), std::string (target_state.spot_id), std::string (*source)));
+            if (!recorded) {
+                native_failure.emplace (
+                  detail::propagate_failure<void> (recorded, "native Actor membership failed"));
+            } else {
+                const auto error = recorded.value ();
+                if (error != runtime::stateful::stateful_error_t::none
+                    && error != runtime::stateful::stateful_error_t::not_found
+                    && error != runtime::stateful::stateful_error_t::generation_stale) {
+                    const auto kind = error == runtime::stateful::stateful_error_t::invalid
+                                        ? framework_error_kind_t::internal_failure
+                                        : framework_error_kind_t::unavailable;
+                    const auto message =
+                      error == runtime::stateful::stateful_error_t::conflict
+                        ? "native Actor membership conflicted after leave commit"
+                      : error == runtime::stateful::stateful_error_t::moving
+                        ? "native Actor membership is moving after leave commit"
+                        : "native Actor membership update rejected after leave commit";
+                    native_failure.emplace (result_t<void>::failure (kind, message));
+                }
+            }
+        }
+        // The Store and route commit already stand; a superseded leave leaves native membership to
+        // its successor, while a failure on the current epoch is reported instead of dropped.
+        if (native_failure && _state->lane.run (still_current).get ())
+            report_actor_control_terminal (_state, *native_failure,
+                                           std::string (target_state.spot_id),
+                                           std::string (committed.actor_id ().value ()));
+    }
+    // The leave callback continues this turn: the source Spot has no member left and can close
+    // before the joined callback ends.
+    std::shared_ptr<serial_turn_t> joined_turn;
+    if (!created_entry_actor && (admission.on_actor_joined || leave.callback)) {
+        const auto joined =
+          co_await runtime::await_result (target_state.run_serial_task ("spot-actor-joined", [&] {
+              joined_turn = detail::capture_current_serial_turn ();
+              return admission.on_actor_joined
+                       ? admission.on_actor_joined (plan.target_spot_instance.get (), actor)
+                       : task_t<void> (result_t<void>::success ());
+          }));
+        // The membership is committed: a callback failure is reported and the source still leaves.
+        if (!joined)
+            report_actor_join_failure (_state, committed, plan.target_spot_id, operation_id,
+                                       joined);
     }
     if (!leave.callback)
         co_return std::function<void (std::function<void (result_t<void>)>)>{};
-    co_return [leave = std::move (leave), actor,
-               state = _state] (std::function<void (result_t<void>)> completed) mutable {
-        leave.context->run_serial_task_async (
+    co_return [leave = std::move (leave), actor, state = _state, claim = std::move (claim),
+               joined_turn =
+                 std::move (joined_turn)] (std::function<void (result_t<void>)> completed) mutable {
+        leave.context->continue_serial_task_async (
           "spot-actor-leave",
           [leave, actor] {
               return leave.callback (leave.spot_instance.get (),
                                      leave.actor_instance ? leave.actor_instance.get () : actor);
           },
-          [state, spot_id = leave.context->spot_id,
-           completed = std::move (completed)] (result_t<void> left) mutable {
+          [state, spot_id = leave.context->spot_id, completed = std::move (completed),
+           claim = std::move (claim)] (result_t<void> left) mutable {
               report_actor_leave_failure (state, left, spot_id);
               if (completed)
                   completed (std::move (left));
-          });
+          },
+          std::move (joined_turn));
     };
 }
 

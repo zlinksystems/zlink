@@ -158,7 +158,7 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
             var storeCalls = new AtomicInteger();
             var storeLost = new AtomicBoolean();
             ZLinkLocationRepository observed = counting(repository, storeCalls, storeLost);
-            var coordinator = new ZLinkAggregateRelocationCoordinator(observed);
+            var coordinator = new ZLinkAggregateRelocationCoordinator(observed, ignored -> true);
             ZLinkMeshNodeDescriptor sourceDescriptor = descriptor(repository, SOURCE_RID);
             ZLinkMeshNodeDescriptor targetDescriptor = descriptor(repository, TARGET_RID);
             ZLinkAuthoritySnapshot targetSpotAuthority =

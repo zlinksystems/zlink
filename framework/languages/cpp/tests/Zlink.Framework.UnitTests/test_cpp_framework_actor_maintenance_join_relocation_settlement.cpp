@@ -294,6 +294,12 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
     {
         return _inner.owner_lease_live (owner, cancellation);
     }
+    fw::runtime::stateful::owner_lease_observation_t
+    observe_owner_lease (const fw::location_owner_token_t &owner,
+                         zlink::framework::location_store_cancellation_t cancellation = {}) override
+    {
+        return _inner.observe_owner_lease (owner, cancellation);
+    }
     std::optional<std::vector<fw::runtime::stateful::relocation_participant_identity_t>>
     list_participant_identities () override
     {
@@ -551,16 +557,27 @@ void settlement_after_target_destroy (bool drain)
         EXPECT_TRUE (barrier_result)
           << (barrier_result.error () ? barrier_result.error ()->what () : "");
     if (!drain) {
-        const auto infrastructure = infrastructure_failure->task ().result_for (wait_budget);
-        ASSERT_TRUE (infrastructure);
-        ASSERT_TRUE (*infrastructure);
-        ASSERT_NE (infrastructure->value (), nullptr);
-        try {
-            std::rethrow_exception (infrastructure->value ());
+        // Location runtime §10: the matching actorLeft (29) sent by target after
+        // commit confirms the Join even when authority is already Missing.
+        evidence.release_leave.complete (fw::result_t<void>::success ());
+        {
+            std::unique_lock lock (evidence.mutex);
+            ASSERT_TRUE (evidence.changed.wait_for (lock, wait_budget,
+                                                    [&] { return evidence.entry_left == 1; }))
+              << "Source Entry Spot OnLeaveActor did not fire after actorLeft confirmed Missing";
         }
-        catch (const fw::framework_exception_t &error) {
-            EXPECT_EQ (error.kind (), fw::framework_error_kind_t::unavailable) << error.what ();
-        }
+        EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        const auto late_started = std::chrono::steady_clock::now ();
+        const auto late = services.get_required<fw::actor_client_t> ()
+                            .request (fw::actor_id_t (actor_id), probe_t{instance_probe})
+                            .timeout (wait_budget)
+                            .async<probe_t> ()
+                            .result ();
+        const auto late_elapsed = std::chrono::steady_clock::now () - late_started;
+        ASSERT_FALSE (late);
+        EXPECT_LT (late_elapsed, 2s);
+        EXPECT_EQ (late.error_kind (), fw::framework_error_kind_t::unavailable)
+          << (late.error () ? late.error ()->what () : "");
     }
     evidence.release_leave.complete (fw::result_t<void>::success ());
     if (drain) {
@@ -578,6 +595,11 @@ void settlement_after_target_destroy (bool drain)
                                                : fw::termination_outcome_t::stopped);
     EXPECT_EQ (stopped.value ().reason, drain ? fw::termination_reason_t::deadline_exceeded
                                               : fw::termination_reason_t::none);
+    if (!drain) {
+        EXPECT_FALSE (infrastructure_failure->task ().await_ready ());
+        std::lock_guard lock (evidence.mutex);
+        EXPECT_EQ (evidence.entry_left, 1);
+    }
     const fw::log_record_t *drain_log = nullptr;
     if (drain) {
         source.thread.join ();
@@ -656,7 +678,7 @@ void settlement_after_target_destroy (bool drain)
     EXPECT_EQ (evidence.completions.size (), drain ? 3u : 2u);
 }
 
-TEST (ActorMaintenanceJoin, MissingAfterTargetCommitAndDestroyDoesNotCompleteOnSource)
+TEST (ActorMaintenanceJoin, ActorLeftConfirmsMissingAfterTargetCommitAndDestroy)
 {
     settlement_after_target_destroy (false);
 }

@@ -34,7 +34,9 @@ final class ZLinkRelocationPreflightTest {
                 };
 
         assertEquals(List.of("a", "b", "late"), run().join());
-        assertEquals(List.of("target", "check:a", "check:b", "check:late", "close"), host.events);
+        assertEquals(
+                List.of("target", "check:a", "check:b", "check:late", "close", "target"),
+                host.events);
     }
 
     @Test
@@ -49,7 +51,7 @@ final class ZLinkRelocationPreflightTest {
                 };
 
         assertEquals(List.of("b"), run().join());
-        assertEquals(List.of("target", "check:a", "check:b", "close"), host.events);
+        assertEquals(List.of("target", "check:a", "check:b", "close", "target"), host.events);
     }
 
     @Test
@@ -91,7 +93,13 @@ final class ZLinkRelocationPreflightTest {
 
         assertEquals(List.of("room[actor]"), run().join());
         assertEquals(
-                List.of("target", "check:room[]", "check:actor", "check:room[actor]", "close"),
+                List.of(
+                        "target",
+                        "check:room[]",
+                        "check:actor",
+                        "check:room[actor]",
+                        "close",
+                        "target"),
                 host.events);
     }
 
@@ -104,7 +112,8 @@ final class ZLinkRelocationPreflightTest {
                 };
 
         assertEquals(List.of("unit-0", "unit-1"), run().join());
-        assertEquals(List.of("target", "check:unit-0", "close", "check:unit-1"), host.events);
+        assertEquals(
+                List.of("target", "check:unit-0", "close", "check:unit-1", "target"), host.events);
     }
 
     @Test
@@ -119,7 +128,8 @@ final class ZLinkRelocationPreflightTest {
         accepted.complete(null);
 
         assertEquals(List.of("a", "accepted"), inventory.join());
-        assertEquals(List.of("target", "check:a", "close", "check:accepted"), host.events);
+        assertEquals(
+                List.of("target", "check:a", "close", "check:accepted", "target"), host.events);
     }
 
     @Test
@@ -129,7 +139,7 @@ final class ZLinkRelocationPreflightTest {
         host.onClose = () -> host.unsettled.replaceAll(unit -> "moved");
 
         assertEquals(List.of("a", "moved"), run().join());
-        assertEquals(List.of("target", "check:a", "close", "check:moved"), host.events);
+        assertEquals(List.of("target", "check:a", "close", "check:moved", "target"), host.events);
     }
 
     @Test
@@ -144,7 +154,7 @@ final class ZLinkRelocationPreflightTest {
                 };
 
         assertEquals(List.of("b"), run().join());
-        assertEquals(List.of("close", "target", "check:a", "check:b"), host.events);
+        assertEquals(List.of("close", "target", "check:a", "check:b", "target"), host.events);
     }
 
     @Test
@@ -163,6 +173,134 @@ final class ZLinkRelocationPreflightTest {
     void hostWithoutUnitsNeedsNoTarget() {
         assertEquals(List.of(), run().join());
         assertEquals(List.of("close"), host.events);
+    }
+
+    @Test
+    void inFlightPlacementChecksTargetBeforeClosingPlacement() {
+        host.inFlightPlacement = true;
+        host.onClose = () -> host.units.add("created");
+
+        assertEquals(List.of("created"), run().join());
+        assertEquals(List.of("target", "close", "check:created", "target"), host.events);
+    }
+
+    @Test
+    void inFlightPlacementWithoutTargetLeavesPlacementOpen() {
+        host.inFlightPlacement = true;
+        var unavailable =
+                new RelocationBlockedException(
+                        ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE, "no target");
+
+        var stage =
+                new ZLinkRelocationPreflight<>(
+                                host,
+                                () -> {
+                                    host.events.add("target");
+                                    return CompletableFuture.failedFuture(unavailable);
+                                },
+                                host::check,
+                                cancellation,
+                                Runnable::run)
+                        .run()
+                        .toCompletableFuture();
+
+        assertSame(unavailable, failureOf(stage));
+        assertFalse(host.closed);
+        assertEquals(List.of("target"), host.events);
+    }
+
+    @Test
+    void unitSettlingBetweenReadAndInFlightCheckStillChecksTargetFirst() {
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var settlingHost =
+                new ZLinkRelocationPreflight.Workload<String>() {
+                    final List<String> events = new ArrayList<>();
+
+                    @Override
+                    public List<String> read(boolean settledOnly) {
+                        return reads.getAndIncrement() == 0 ? List.of() : List.of("settled");
+                    }
+
+                    @Override
+                    public void closePlacement() {
+                        events.add("close");
+                    }
+
+                    @Override
+                    public CompletionStage<Void> awaitAccepted() {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public boolean hasInFlightPlacement() {
+                        return false;
+                    }
+                };
+
+        var result =
+                new ZLinkRelocationPreflight<>(
+                                settlingHost,
+                                () -> {
+                                    settlingHost.events.add("target");
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                unit -> {
+                                    settlingHost.events.add("check:" + unit);
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                cancellation,
+                                Runnable::run)
+                        .run()
+                        .toCompletableFuture()
+                        .join();
+
+        assertEquals(List.of("settled"), result);
+        assertEquals(List.of("target", "close", "check:settled", "target"), settlingHost.events);
+    }
+
+    @Test
+    void closedRoundRechecksTargetWhenPreviouslyPassedUnitRemains() {
+        host.units.add("existing");
+        var accepted = host.accepted = new CompletableFuture<>();
+        var unavailable =
+                new RelocationBlockedException(
+                        ZLinkFrameworkRelocationReason.TARGET_UNAVAILABLE, "target gone");
+        var checks = new java.util.concurrent.atomic.AtomicInteger();
+        var stage =
+                new ZLinkRelocationPreflight<>(
+                                host,
+                                () -> {
+                                    host.events.add("target");
+                                    return checks.getAndIncrement() == 0
+                                            ? CompletableFuture.completedFuture(null)
+                                            : CompletableFuture.failedFuture(unavailable);
+                                },
+                                host::check,
+                                cancellation,
+                                Runnable::run)
+                        .run()
+                        .toCompletableFuture();
+
+        assertEquals(List.of("target", "check:existing", "close"), host.events);
+        assertFalse(stage.isDone());
+        accepted.complete(null);
+
+        assertSame(unavailable, failureOf(stage));
+        assertEquals(List.of("target", "check:existing", "close", "target"), host.events);
+    }
+
+    @Test
+    void closedRoundWithoutRemainingUnitsSkipsTargetRecheck() {
+        host.units.add("existing");
+        var accepted = host.accepted = new CompletableFuture<>();
+        var stage = run();
+
+        assertEquals(List.of("target", "check:existing", "close"), host.events);
+        host.units.clear();
+        accepted.complete(null);
+
+        assertEquals(List.of(), stage.join());
+        assertEquals(List.of("target", "check:existing", "close"), host.events);
     }
 
     @Test
@@ -218,6 +356,7 @@ final class ZLinkRelocationPreflightTest {
         CompletableFuture<Void> accepted = CompletableFuture.completedFuture(null);
         Consumer<String> onCheck = unit -> {};
         Runnable onClose = () -> {};
+        boolean inFlightPlacement;
         boolean closed;
 
         CompletionStage<Void> check(String unit) {
@@ -247,6 +386,11 @@ final class ZLinkRelocationPreflightTest {
         @Override
         public CompletionStage<Void> awaitAccepted() {
             return accepted;
+        }
+
+        @Override
+        public boolean hasInFlightPlacement() {
+            return inFlightPlacement;
         }
     }
 }

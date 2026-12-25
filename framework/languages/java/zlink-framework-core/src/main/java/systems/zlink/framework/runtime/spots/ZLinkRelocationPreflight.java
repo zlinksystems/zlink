@@ -36,6 +36,12 @@ final class ZLinkRelocationPreflight<U> {
 
         /** Ends when the placements, membership changes and removals that run now have ended. */
         CompletionStage<Void> awaitAccepted();
+
+        /**
+         * True while a creation, Join, {@code LeaveActor} or move still runs. Removals ({@code
+         * destroy} and {@code Close}) are excluded, and relocation policy is not checked here.
+         */
+        boolean hasInFlightPlacement();
     }
 
     private final Workload<U> workload;
@@ -67,8 +73,18 @@ final class ZLinkRelocationPreflight<U> {
     private CompletionStage<List<U>> openRound(int previous) {
         List<U> pending = pending(workload.read(true));
         if (pending.isEmpty() || pending.size() >= previous) {
-            workload.closePlacement();
-            return closedRound();
+            boolean needTarget =
+                    !targetChecked
+                            && (!pending.isEmpty()
+                                    || workload.hasInFlightPlacement()
+                                    || !pending(workload.read(true)).isEmpty());
+            CompletionStage<Void> target =
+                    needTarget ? ensureTargetChecked() : CompletableFuture.completedFuture(null);
+            return target.thenCompose(
+                    ignored -> {
+                        workload.closePlacement();
+                        return closedRound();
+                    });
         }
         return checkAll(pending, () -> CompletableFuture.completedFuture(workload.read(true)))
                 .thenCompose(ignored -> start(() -> openRound(pending.size())));
@@ -81,7 +97,9 @@ final class ZLinkRelocationPreflight<U> {
                         units -> {
                             List<U> pending = pending(units);
                             return pending.isEmpty()
-                                    ? CompletableFuture.completedFuture(units)
+                                    ? (units.isEmpty()
+                                            ? CompletableFuture.completedFuture(units)
+                                            : start(targetPreflight).thenApply(ignored -> units))
                                     : checkAll(pending, this::settledWorkload)
                                             .thenCompose(ignored -> start(this::closedRound));
                         });
@@ -97,12 +115,16 @@ final class ZLinkRelocationPreflight<U> {
         return units.stream().filter(unit -> !passed.contains(unit)).toList();
     }
 
+    private CompletionStage<Void> ensureTargetChecked() {
+        return targetChecked
+                ? CompletableFuture.completedFuture(null)
+                : start(targetPreflight).thenRun(() -> targetChecked = true);
+    }
+
     private CompletionStage<Void> checkAll(
             List<U> pending, Supplier<CompletionStage<List<U>>> current) {
         CompletionStage<Void> checks =
-                targetChecked || pending.isEmpty()
-                        ? CompletableFuture.completedFuture(null)
-                        : start(targetPreflight).thenRun(() -> targetChecked = true);
+                pending.isEmpty() ? CompletableFuture.completedFuture(null) : ensureTargetChecked();
         for (U unit : pending) {
             checks =
                     checks.thenCompose(

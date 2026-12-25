@@ -2203,6 +2203,9 @@ test('reserved Actor admission failure is not tagged as an application failure',
     admission: {
       requireActorCreate() {
         throw admissionFailure;
+      },
+      requireAcceptedActorCreate() {
+        throw admissionFailure;
       }
     }
   });

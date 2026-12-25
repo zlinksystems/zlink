@@ -244,14 +244,15 @@ final class ZLinkRelocationRecordAdmissionTest {
                         TARGET,
                         17,
                         new ZLinkAggregateRelocationCoordinator(
-                                new ZLinkUserSpotRetireTargetFixture.AuthorityState().proxy()),
+                                new ZLinkUserSpotRetireTargetFixture.AuthorityState().proxy(),
+                                ignored -> true),
                         new ZLinkUserSpotAggregateStagingOwner(
                                 untouched(ZLinkUserSpotAggregateStagingOwner.StagingBackend.class)),
                         ignored -> ZLinkUserSpotRetireTargetFixture.TestSpot.class,
                         (lane, record) -> CompletableFuture.failedFuture(new AssertionError()),
                         null,
                         Duration.ofSeconds(1),
-                        ignored -> CompletableFuture.completedFuture(null),
+                        (ignored, cancellation) -> CompletableFuture.completedFuture(null),
                         null,
                         null,
                         null,

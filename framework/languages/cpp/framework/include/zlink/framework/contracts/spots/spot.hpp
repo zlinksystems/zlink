@@ -1099,8 +1099,7 @@ class spot_context_t
     template <typename TActor> task_t<void> leave_actor (TActor &actor)
     {
         (void) co_await leave_actor_erased (
-          _state, actor.context ().actor_ref (), actor.context (),
-          std::type_index (typeid (TActor)), &actor,
+          _state, actor.context ().actor_ref (), std::type_index (typeid (TActor)), &actor,
           [] (void *actor_instance, const actor_ref_t &committed) {
               auto &typed_actor = *static_cast<TActor *> (actor_instance);
               if constexpr (requires { typed_actor.set_actor_ref (committed); }) {
@@ -1244,7 +1243,6 @@ class spot_context_t
     static task_t<actor_ref_t>
     leave_actor_erased (std::shared_ptr<detail::spot_context_state_t> state,
                         actor_ref_t actor_ref,
-                        actor_context_t &actor_context,
                         std::type_index actor_type,
                         void *actor,
                         std::function<void (void *, const actor_ref_t &)> update_actor_ref);

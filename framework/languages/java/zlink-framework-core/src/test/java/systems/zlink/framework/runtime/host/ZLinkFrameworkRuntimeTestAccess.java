@@ -39,10 +39,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
-import java.util.function.UnaryOperator;
 
 /** Test-only access to the package-owned runtime bootstrap. */
 public final class ZLinkFrameworkRuntimeTestAccess {
@@ -75,7 +73,13 @@ public final class ZLinkFrameworkRuntimeTestAccess {
         private List<?> relocationStateMachines;
         private java.util.function.UnaryOperator<ZLinkLocationRepository>
                 aggregateRelocationAuthorityStoreDecorator;
-        private UnaryOperator<Function<Object, CompletionStage<Void>>> targetNormalizerDecorator;
+        private java.util.function.UnaryOperator<
+                        java.util.function.BiFunction<
+                                Object,
+                                systems.zlink.framework.runtime.internal.locations
+                                        .ZLinkStoreCancellation,
+                                CompletionStage<Void>>>
+                targetNormalizerDecorator;
 
         public Construction meshDrains(Supplier<ZLinkMeshDrainCoordinator> value) {
             meshDrains = value;
@@ -176,7 +180,13 @@ public final class ZLinkFrameworkRuntimeTestAccess {
         }
 
         public Construction targetNormalizerDecorator(
-                UnaryOperator<Function<Object, CompletionStage<Void>>> value) {
+                java.util.function.UnaryOperator<
+                                java.util.function.BiFunction<
+                                        Object,
+                                        systems.zlink.framework.runtime.internal.locations
+                                                .ZLinkStoreCancellation,
+                                        CompletionStage<Void>>>
+                        value) {
             targetNormalizerDecorator = value;
             return this;
         }

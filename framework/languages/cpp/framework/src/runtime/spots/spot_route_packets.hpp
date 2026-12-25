@@ -52,12 +52,15 @@ struct spot_actor_admission_route_request_t
     std::string source_spot_id;
     std::string target_spot_id;
     std::vector<std::uint8_t> payload;
+    std::uint64_t target_spot_generation = 0;
+    std::uint64_t target_spot_authority_owner_generation = 0;
 };
 
 struct spot_actor_admission_route_reply_t
 {
     bool accepted = false;
     std::vector<std::uint8_t> payload;
+    std::optional<bool> has_reply = std::nullopt;
 };
 
 // One preserved in-flight packet carried with the commit (spot-actor §10.2-2).
