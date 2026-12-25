@@ -1,0 +1,7 @@
+rep() { local name=$1 fail=0; shift
+  for i in $(seq 20); do node --test "$@" > $OUT/$name.$i 2>&1 || { fail=$((fail+1)); grep -E '^ *not ok' $OUT/$name.$i | head -20; grep -E -A30 '^not ok' $OUT/$name.$i | cut -c1-240 | head -60; }; done
+  echo "repeat $name: 20 runs, $fail failed; pass $(cat $OUT/$name.* | grep -E '^(ℹ|#) pass' | awk '{s+=$3} END{print s}') fail $(cat $OUT/$name.* | grep -E '^(ℹ|#) fail' | awk '{s+=$3} END{print s}')"; }
+A="test/contract/relocated-user-spot-subscription.test.js test/contract/instance-spot-relocation-backlog.test.js"
+build; rep both $A test/contract/user-spot-publish-ingress.test.js
+(cd ../../.. && git apply -R $P2) || exit 9
+build; rep part1 $A

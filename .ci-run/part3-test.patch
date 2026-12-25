@@ -1,0 +1,26 @@
+diff --git a/framework/languages/node/test/contract/relocated-user-spot-subscription.test.js b/framework/languages/node/test/contract/relocated-user-spot-subscription.test.js
+index e45d97d033f5b5a21f9a1d47f61d94f31ef5224f..3debb4233c0bffe579d0ae4c4d2c38fd7578aab4 100644
+--- a/framework/languages/node/test/contract/relocated-user-spot-subscription.test.js
++++ b/framework/languages/node/test/contract/relocated-user-spot-subscription.test.js
+@@ -381,6 +381,12 @@ for (const [mode, options] of [
+       const hosts = await sourceTargetPublisher(t, options);
+       const target = hosts.relocation('B');
+       const commit = holdCommit(hosts, target);
++      let countedJobs = 0;
++      const acquirePermit = target.options.acquireSpotReplayPermit;
++      target.options.acquireSpotReplayPermit = (payloadBytes) => {
++        countedJobs += 1;
++        return acquirePermit(payloadBytes);
++      };
+       inherit(
+         target,
+         [inheritedRecord('saved', 'configured'), inheritedRecord('saved-send')],
+@@ -401,6 +407,8 @@ for (const [mode, options] of [
+         'direct configured',
+         'direct decorated'
+       ]);
++      // Each inherited message, a publish as well as a send, takes its own permit before it runs.
++      assert.equal(countedJobs, 4);
+       assert.deepEqual(
+         ['saved', 'relayed', 'direct'].map((marker) => hosts.metadataOf(marker)),
+         [[{ trace: 'saved' }], [{ trace: 'relayed' }], [{ trace: 'direct' }, { trace: 'direct' }]]

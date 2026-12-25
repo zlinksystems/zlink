@@ -100,6 +100,7 @@ import {
   encodeInstanceSpotActivationHeader,
   encodeInstanceSpotFollow,
   freezeReadyInstanceSpot,
+  freezeSpotPublish,
   type ServiceReadyInstanceRecord,
   type ServiceWireFrozenRecord,
   type ServiceWireOperationId,
@@ -151,8 +152,11 @@ export interface ServiceSpotMessageFollowSeal {
   readonly serial: bigint;
 }
 
+type ServiceSpotPublishWire = Extract<ServiceStatefulWireRecord, { kind: 'logicalMulticast' }>;
+
 type ServiceSpotMessageFollowWire =
   | Extract<ServiceStatefulWireRecord, { kind: 'spotSend' | 'spotRequest' }>
+  | ServiceSpotPublishWire
   | ServiceReadyInstanceRecord;
 
 interface ServiceSpotMessageFollowRecord {
@@ -175,6 +179,34 @@ interface ServiceSpotMessageFollowState {
   suppressionFence?: MessageFollowSuppressionFence;
   expiresAtMs?: number;
   draining: boolean;
+}
+
+/** The one right to run an accepted publish: its handler turn takes it, or a relocation does. */
+export interface ServiceSpotPublishTurn {
+  readonly pending: boolean;
+  /** Present for a publish that a relocation returned to its source Spot. */
+  readonly admission?: Pick<ServiceSpotTargetAdmission, 'confirmed' | 'preparePermit'>;
+  take(): boolean;
+}
+
+class AcceptedSpotPublish implements ServiceSpotMessageFollowRecord, ServiceSpotPublishTurn {
+  constructor(
+    private readonly accepted: Set<AcceptedSpotPublish>,
+    readonly ingress: RawServiceIngressRecord,
+    readonly wire: ServiceSpotPublishWire,
+    readonly bytes: number,
+    readonly admission: ServiceSpotPublishTurn['admission']
+  ) {
+    accepted.add(this);
+  }
+
+  get pending(): boolean {
+    return this.accepted.has(this);
+  }
+
+  take(): boolean {
+    return this.accepted.delete(this);
+  }
 }
 
 export interface ServiceStatefulResult {
@@ -214,6 +246,7 @@ export interface ServiceStatefulMailboxData {
   readonly payloadDescriptor?: Pick<ServiceApplicationPayload, 'packetName' | 'contentType'>;
   readonly messageFollowOrigin?: import('./service-runtime-contracts').ZLinkMessageFollowOrigin;
   readonly spotTargetAdmission?: ServiceSpotTargetAdmission;
+  readonly publishTurn?: ServiceSpotPublishTurn;
   /** Prevents a local lifecycle callback from publishing after its operation ended. */
   readonly isPending?: () => boolean;
   /** Carries the local operation deadline into the lifecycle dispatch lane. */
@@ -575,6 +608,8 @@ export class ServiceStatefulRuntime {
   private readonly retiredSessionDeliveries = new Map<string, ServiceSessionDelivery>();
   private readonly appliedReplacementNotices = new Set<string>();
   private readonly subscriptions = new Map<string, Set<string>>();
+  /** Publishes each User Spot accepted and has not started, in accepted order. */
+  private readonly acceptedPublishes = new Map<string, Set<AcceptedSpotPublish>>();
   private readonly instanceIntents = new Map<string, ServiceInstanceIntent>();
   private readonly admittedInstanceOperations = new Map<string, bigint>();
   private readonly pendingInstanceAuthorityTerminals = new Map<string, number>();
@@ -1474,7 +1509,7 @@ export class ServiceStatefulRuntime {
     if (this.spotMessageFollow.has(key)) return undefined;
     const sourceSpot = this.registry.requireSpot(source.spot);
     const seal = Object.freeze({ key, serial: this.nextMessageFollowSerial++ });
-    this.spotMessageFollow.set(key, {
+    const state: ServiceSpotMessageFollowState = {
       seal,
       objectKind: sourceSpot.kind === 'user' ? 'userSpot' : 'instanceSpot',
       source: freezeDirectSpotRoute(source),
@@ -1484,7 +1519,13 @@ export class ServiceStatefulRuntime {
       queuedCount: 0,
       queuedBytes: 0,
       draining: false
-    });
+    };
+    this.spotMessageFollow.set(key, state);
+    // The turns still waiting in the Spot queue end without running these publishes.
+    for (const publish of this.acceptedPublishes.get(source.spot.spotId) ?? []) {
+      publish.take();
+      holdSpotMessage(state, publish);
+    }
     return seal;
   }
 
@@ -1495,13 +1536,23 @@ export class ServiceStatefulRuntime {
     if (state === undefined || state.target !== undefined) {
       throw new Error('Spot relocation ingress seal is stale.');
     }
-    if (state.objectKind !== 'instanceSpot') return [];
     const end = state.queued.length;
     const records: ServiceWireFrozenRecord[] = [];
     // Snapshot the range before resolving requester authority. Ingress admitted
     // during that lookup belongs to the following range, in arrival order.
     for (let index = state.frozenCount; index < end; index++) {
       const { ingress, wire } = state.queued[index]!;
+      if (wire.kind === 'logicalMulticast') {
+        const publish = await this.freezePublish(ingress, wire);
+        if (publish !== undefined) records.push(publish);
+        else {
+          this.mailboxDropHandler?.({
+            kind: 'spot_multicast',
+            owner: state.source.spot.spotId
+          });
+        }
+        continue;
+      }
       if (wire.kind !== 'instanceSpot') continue;
       const pendingSource = this.acceptRequestSource(ingress);
       if (pendingSource !== undefined) await pendingSource;
@@ -1520,6 +1571,24 @@ export class ServiceStatefulRuntime {
     return records;
   }
 
+  /** Undefined when no target could run the publish, so it must not stop the relocation. */
+  private async freezePublish(
+    ingress: RawServiceIngressRecord,
+    wire: ServiceSpotPublishWire
+  ): Promise<ServiceWireFrozenRecord | undefined> {
+    const payload = serviceApplicationPayload(statefulIngressBody(ingress), ingress.parts[1]!);
+    try {
+      decodeMultipartParts(payload.payload, (part) => part);
+      await this.acceptRequestSource(ingress);
+    } catch {
+      return undefined;
+    }
+    const source = ingress.requestSource;
+    return source === undefined
+      ? undefined
+      : freezeSpotPublish(source, wire, payload, statefulIngressMetadata(ingress));
+  }
+
   abortSpotMessageFollowIngress(seal: ServiceSpotMessageFollowSeal): boolean {
     const state = this.exactSpotMessageFollow(seal);
     if (state === undefined || state.target !== undefined) return false;
@@ -1527,7 +1596,7 @@ export class ServiceStatefulRuntime {
     try {
       while (state.queuedCount > 0) {
         const record = this.peekSpotMessageFollow(state)!;
-        const result = this.restoreSpotMessageFollowRecord(record);
+        const result = this.restoreSpotMessageFollowRecord(state, record);
         if (result !== 'application') {
           throw new Error('Aborted Spot ingress could not be restored to its source queue.');
         }
@@ -1644,6 +1713,7 @@ export class ServiceStatefulRuntime {
 
   clearSubscriptions(spotId: string): void {
     this.subscriptions.delete(spotId);
+    this.acceptedPublishes.delete(spotId);
   }
 
   async publishLogicalMulticast(
@@ -1653,15 +1723,6 @@ export class ServiceStatefulRuntime {
     sourceSpotId = this.nodeRid,
     metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
-    await this.enqueueLogicalMulticast(channelName, topic, sourceSpotId, payload, metadataFrame);
-    const targets = this.raw.topology
-      .peers()
-      .filter(
-        (peer) =>
-          peer.descriptor.channels.some(
-            (channel) => channel.name === channelName && channel.weight > 0
-          ) && this.raw.isPeerRouteReady(peer.descriptor.nodeRoutingId)
-      );
     const header = encodeLogicalMulticastHeader(
       channelName,
       topic,
@@ -1670,6 +1731,31 @@ export class ServiceStatefulRuntime {
       metadataFrame
     );
     const payloadFrame = payloadView(payload.payload);
+    const { packetName, contentType } = payload;
+    await this.enqueueLogicalMulticast(
+      {
+        command: M6bServiceWireCommand.logicalMulticast,
+        wire: {
+          command: 'logicalMulticast',
+          logicalMulticast: {
+            metadata: metadataFrame,
+            payloadDescriptor: { packetName, contentType }
+          }
+        },
+        sourceRoutingId: this.nodeRid,
+        sourceNodeGeneration: this.nodeGeneration,
+        parts: [header, payloadFrame]
+      },
+      { kind: 'logicalMulticast', channelName, topic, sourceSpotId }
+    );
+    const targets = this.raw.topology
+      .peers()
+      .filter(
+        (peer) =>
+          peer.descriptor.channels.some(
+            (channel) => channel.name === channelName && channel.weight > 0
+          ) && this.raw.isPeerRouteReady(peer.descriptor.nodeRoutingId)
+      );
     const reporter = this.dispatchErrors;
     const captureFailures = reporter?.captureEnabled() === true;
     for (const target of targets) {
@@ -2589,6 +2675,7 @@ export class ServiceStatefulRuntime {
       while (state.queuedCount > 0) this.takeSpotMessageFollow(state);
     }
     this.spotMessageFollow.clear();
+    this.acceptedPublishes.clear();
   }
 
   cancelPendingOperations(reason: unknown): void {
@@ -2835,13 +2922,9 @@ export class ServiceStatefulRuntime {
       }
       case 'logicalMulticast':
         await this.enqueueLogicalMulticastFrame(
-          record.channelName,
-          record.topic,
-          record.sourceSpotId,
-          serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame!),
-          ingress.sourceRoutingId,
-          requireApplicationJobOwner(ingress),
-          metadataFrame
+          { ...ingress, applicationJobOwner: undefined },
+          record,
+          requireApplicationJobOwner(ingress)
         );
         return 'application';
       case 'actorDestroy':
@@ -4783,78 +4866,117 @@ export class ServiceStatefulRuntime {
   }
 
   private async enqueueLogicalMulticast(
-    channelName: string,
-    topic: string,
-    sourceSpotId: string,
-    payload: ServiceApplicationPayload,
-    metadataFrame?: ServiceMetadataWire
+    ingress: RawServiceIngressRecord,
+    wire: ServiceSpotPublishWire
   ): Promise<void> {
     const applicationJobOwner = await this.raw.reserveLocalIngress();
     try {
-      await this.enqueueLogicalMulticastFrame(
-        channelName,
-        topic,
-        sourceSpotId,
-        payload,
-        this.nodeRid,
-        applicationJobOwner,
-        metadataFrame
-      );
+      await this.enqueueLogicalMulticastFrame(ingress, wire, applicationJobOwner);
     } finally {
       applicationJobOwner.close();
     }
   }
 
   private async enqueueLogicalMulticastFrame(
-    channelName: string,
-    topic: string,
-    sourceSpotId: string,
-    payload: ServiceApplicationPayload,
-    sourceNodeRid: string,
-    applicationJobOwner: NonNullable<RawServiceIngressRecord['applicationJobOwner']>,
-    metadataFrame?: ServiceMetadataWire
+    ingress: RawServiceIngressRecord,
+    wire: ServiceSpotPublishWire,
+    applicationJobOwner: NonNullable<RawServiceIngressRecord['applicationJobOwner']>
   ): Promise<void> {
-    const targets = [...this.subscriptions.entries()]
-      .filter(([, values]) =>
-        [...values].some((value) => {
-          const separator = value.indexOf('\0');
-          return (
-            value.slice(0, separator) === channelName &&
-            topicMatches(value.slice(separator + 1), topic)
-          );
-        })
-      )
-      .map(([spotId]) => spotId)
+    const targets = [...this.subscriptions.keys()]
+      .filter((spotId) => this.subscribedSpot(spotId, wire) !== undefined)
       .sort();
     for (const spotId of targets) {
-      const spot = this.registry.spot(spotId);
-      if (spot === undefined) continue;
       const applicationJob = await applicationJobOwner.acquire('application');
-      const accepted = this.raw.mailbox.tryEnqueue({
-        owner: `spot:${spotId}`,
-        domain: 'application',
-        parts: [
-          encodeLogicalMulticastHeader(channelName, topic, sourceSpotId, payload, metadataFrame),
-          payloadView(payload.payload)
-        ],
-        sourceRoutingId: sourceNodeRid,
-        stateful: {
-          receiveKind: ReceiveKind.SpotMulticast,
-          operationKind: 0,
-          sourceSpotId,
-          payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType },
-          ...(metadataFrame === undefined ? {} : { applicationMetadata: metadataFrame }),
-          channelName,
-          topic,
-          targetSpot: spot.ref
-        } satisfies ServiceStatefulMailboxData,
-        applicationJob
-      });
-      if (!accepted) {
+      // The Spot can close its subscription while the publish waits for this permit.
+      const spot = this.subscribedSpot(spotId, wire);
+      if (spot === undefined) {
+        applicationJob.close();
+      } else if (!this.enqueueSpotPublish(spot, ingress, wire, applicationJob)) {
         applicationJob.close();
         this.mailboxDropHandler?.({ kind: 'spot_multicast', owner: spotId });
       }
     }
+  }
+
+  private subscribedSpot(
+    spotId: string,
+    { channelName, topic }: ServiceSpotPublishWire
+  ): ServiceSpotState | undefined {
+    for (const value of this.subscriptions.get(spotId) ?? []) {
+      const separator = value.indexOf('\0');
+      if (
+        value.slice(0, separator) === channelName &&
+        topicMatches(value.slice(separator + 1), topic)
+      )
+        return this.registry.spot(spotId);
+    }
+    return undefined;
+  }
+
+  /** Queues a publish for its Spot, or for the relocation that sealed the Spot. */
+  private enqueueSpotPublish(
+    spot: ServiceSpotState,
+    ingress: RawServiceIngressRecord,
+    wire: ServiceSpotPublishWire,
+    applicationJob?: ServiceMailboxRecord['applicationJob']
+  ): boolean {
+    const { spotId } = spot.ref;
+    let publishTurn: AcceptedSpotPublish | undefined;
+    if (spot.kind === 'user') {
+      const bytes = ingress.parts.reduce((sum, part) => sum + part.byteLength, 0);
+      const relocation = this.spotMessageFollow.get(spotKey(spot.ref));
+      if (relocation !== undefined && relocation.target === undefined) {
+        holdSpotMessage(relocation, { ingress, wire, bytes });
+        applicationJob?.close();
+        return true;
+      }
+      let accepted = this.acceptedPublishes.get(spotId);
+      if (accepted === undefined) this.acceptedPublishes.set(spotId, (accepted = new Set()));
+      publishTurn = new AcceptedSpotPublish(
+        accepted,
+        ingress,
+        wire,
+        bytes,
+        applicationJob === undefined ? this.returnedPublishAdmission() : undefined
+      );
+    }
+    const metadata = statefulIngressMetadata(ingress);
+    const enqueued = this.raw.mailbox.tryEnqueue({
+      owner: `spot:${spotId}`,
+      domain: 'application',
+      parts: ingress.parts,
+      sourceRoutingId: ingress.sourceRoutingId,
+      stateful: {
+        receiveKind: ReceiveKind.SpotMulticast,
+        operationKind: 0,
+        sourceSpotId: wire.sourceSpotId,
+        payloadDescriptor: statefulIngressBody(ingress)
+          .payloadDescriptor as ServiceStatefulMailboxData['payloadDescriptor'],
+        ...(metadata === undefined ? {} : { applicationMetadata: metadata }),
+        channelName: wire.channelName,
+        topic: wire.topic,
+        targetSpot: spot.ref,
+        publishTurn
+      } satisfies ServiceStatefulMailboxData,
+      applicationJob
+    });
+    if (!enqueued) publishTurn?.take();
+    return enqueued;
+  }
+
+  /** A returned publish keeps its place and takes a new permit when its turn is next. */
+  private returnedPublishAdmission(): NonNullable<ServiceSpotPublishTurn['admission']> {
+    return {
+      confirmed: Promise.resolve(true),
+      preparePermit: async (signal) => {
+        const owner = await this.raw.reserveLocalIngress(signal);
+        try {
+          return owner.takeInitial('application');
+        } finally {
+          owner.close();
+        }
+      }
+    };
   }
 
   private enqueueActorControl(
@@ -6262,7 +6384,7 @@ export class ServiceStatefulRuntime {
 
   private holdOrRelaySpotMessage(
     ingress: RawServiceIngressRecord,
-    wire: ServiceSpotMessageFollowWire,
+    wire: Exclude<ServiceSpotMessageFollowWire, ServiceSpotPublishWire>,
     localReply?: ServiceSpotMessageFollowRecord['localReply']
   ): RawServicePumpResult | undefined {
     const instance = wire.kind === 'instanceSpot';
@@ -6274,23 +6396,26 @@ export class ServiceStatefulRuntime {
     if (instance) this.validateInstanceIngress(ingress, wire);
     const bytes = ingress.parts.reduce((sum, part) => sum + part.byteLength, 0);
     const retained = shareIngressOwnership(ingress);
-    state.queued.push({
+    holdSpotMessage(state, {
       ingress: instance ? { ...retained, onAdmitted: undefined } : retained,
       wire,
       localReply,
       bytes
     });
-    state.queuedCount += 1;
-    state.queuedBytes += bytes;
     if (instance) ingress.onAdmitted?.();
     if (state.target !== undefined) void this.drainSpotMessageFollow(state);
     return 'application';
   }
 
   private restoreSpotMessageFollowRecord(
+    state: ServiceSpotMessageFollowState,
     retained: ServiceSpotMessageFollowRecord
   ): RawServicePumpResult {
     const { ingress, wire } = retained;
+    if (wire.kind === 'logicalMulticast') {
+      const spot = this.registry.requireSpot(state.source.spot);
+      return this.enqueueSpotPublish(spot, ingress, wire) ? 'application' : 'protocolError';
+    }
     if (wire.kind === 'instanceSpot') {
       return this.enqueueInstanceSpot(
         ingress,
@@ -6324,6 +6449,8 @@ export class ServiceStatefulRuntime {
         const current = this.peekSpotMessageFollow(state)!;
         try {
           const { wire } = current;
+          // The relocation carried every publish; one never follows the Spot by its address.
+          if (wire.kind === 'logicalMulticast') continue;
           const correlation = statefulCorrelation(wire);
           const metadataFrame = statefulIngressMetadata(current.ingress);
           const payloadFrame = current.ingress.parts[1]!;
@@ -7003,6 +7130,15 @@ function freezeDirectSpotRoute(route: ServiceDirectSpotRouteFence): ServiceDirec
     ownerLeaseGeneration: route.ownerLeaseGeneration,
     storeVersion: route.storeVersion
   });
+}
+
+function holdSpotMessage(
+  state: ServiceSpotMessageFollowState,
+  record: ServiceSpotMessageFollowRecord
+): void {
+  state.queued.push(record);
+  state.queuedCount += 1;
+  state.queuedBytes += record.bytes;
 }
 
 function shareIngressOwnership(record: RawServiceIngressRecord): RawServiceIngressRecord {

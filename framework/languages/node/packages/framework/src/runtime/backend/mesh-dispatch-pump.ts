@@ -492,7 +492,12 @@ export class ZLinkMeshDispatchPump {
     while (state.index < records.length && !this.disposed) {
       const record = records[state.index]!;
       const permit = record.applicationJobPermit ?? state.claimPermit;
-      if (owner.ordinaryIngressPreAdmitted === true && permit === undefined) {
+      // A publish that a relocation returned takes its permit when its turn is next.
+      if (
+        owner.ordinaryIngressPreAdmitted === true &&
+        permit === undefined &&
+        record.publishTurn?.admission === undefined
+      ) {
         throw new Error('Pre-admitted raw ingress record lost its Application Job Queue permit.');
       }
       if (permit !== undefined) {
