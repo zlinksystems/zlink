@@ -291,31 +291,27 @@ task_t<void> spot_node_runtime_t::finish_actor_destroy (
   actor_ref_t actor, std::shared_ptr<spot_node_builder_state_t::actor_destroy_t> operation)
 {
     const auto state = _state;
-    std::exception_ptr failure;
-    try {
-        auto [native, services, remove_authority] = co_await state->lane.run_task ([state] {
-            return std::tuple{state->native_node.lock (), state->root_services,
-                              state->delete_actor_authority};
-        });
-        const auto cleaned =
-          co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
-        cleaned.value ();
-        co_await release_actor_location_async (state, actor);
-        co_await state->lane.run_task ([state, &actor] {
-            spot_node_runtime_t (state).erase_local_actor_on_lane (
-              actor, framework_error_kind_t::not_found);
-        });
-        if (remove_authority)
-            co_await remove_authority (actor);
-    }
-    catch (...) {
-        failure = std::current_exception ();
-    }
+    auto [native, services, remove_authority] = co_await state->lane.run_task ([state] {
+        return std::tuple{state->native_node.lock (), state->root_services,
+                          state->delete_actor_authority};
+    });
+    const auto cleaned =
+      co_await cleanup_local_actor_resources (std::move (native), std::move (services), actor);
+    cleaned.value ();
+    co_await release_actor_location_async (state, actor);
+    co_await state->lane.run_task ([state, &actor] {
+        spot_node_runtime_t (state).erase_local_actor_on_lane (actor,
+                                                               framework_error_kind_t::not_found);
+    });
+    if (remove_authority)
+        co_await remove_authority (actor);
+    // Keep the registration on failure of steps 2-4 (including the initial lane read above):
+    // spec 04-actor-model §6.8 requires a Closing incarnation to reject new work until a newer
+    // generation replaces it. Only step 1 CAS failure (accept_actor_destroy) or full completion
+    // here erases destroying_actors.
     co_await state->lane.run_task ([state, &actor, &operation] {
         erase_actor_destroy_unlocked (*state, actor_key (actor), operation);
     });
-    if (failure)
-        std::rethrow_exception (failure);
 }
 
 bool spot_node_builder_state_t::actor_destroy_t::join (const std::shared_ptr<serial_turn_t> &turn)
@@ -457,17 +453,6 @@ spot_node_runtime_t::open_actor_destroy (actor_ref_t actor,
     if (selection.executor) {
         const auto end = [state, actor,
                           operation = selection.operation] (const result_t<void> &result) {
-            try {
-                const auto key = actor_key (actor);
-                if (state->lane.is_on_lane ())
-                    erase_actor_destroy_unlocked (*state, key, operation);
-                else
-                    (void) state->lane.run ([state, key, operation] {
-                        erase_actor_destroy_unlocked (*state, key, operation);
-                    });
-            }
-            catch (...) {
-            }
             if (operation->terminal.complete (result))
                 report_actor_control_terminal (state, result, {},
                                                std::string (actor.actor_id ().value ()));

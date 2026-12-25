@@ -121,6 +121,7 @@ struct shared_t
     work_slot_t disconnect;
     work_slot_t room;
     signal_t member_disconnected;
+    std::atomic<unsigned> member_probes{0};
     std::mutex mutex;
     std::weak_ptr<entry_t> entry;
     std::weak_ptr<member_t> member;
@@ -176,7 +177,12 @@ class entry_t final : public fw::entry_spot_t<member_t>
     fw::task_t<void> handle (const probe_t &) { co_await _shared->handler.run (); }
     fw::task_t<void> stop_timer () { return _timer.cancel (); }
     fw::task_t<void> tick () { co_await _shared->timer.run (); }
-    probe_t probe (member_t &, fw::message_context_t &, const probe_t &request) { return request; }
+    probe_t probe (member_t &actor, fw::message_context_t &, const probe_t &request)
+    {
+        if (actor.is_subject ())
+            ++_shared->member_probes;
+        return request;
+    }
     fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
     fw::task_t<void> on_leave_actor (member_t &) override { co_return; }
     fw::task_t<void> on_disconnect_actor (member_t &actor) override
@@ -517,6 +523,22 @@ class ActorDestroyAcceptance : public testing::Test
           rt::protocol::session_disconnected_packet_name, disconnect_body, *services,
           services->get_required<fw::serializer_registry_t> (), {}, nullptr,
           rt::handler_entry_t (std::move (started)));
+    }
+
+    std::optional<fw::result_t<std::optional<zlink::message_t>>>
+    probe_directly (const fw::actor_ref_t &actor, int value)
+    {
+        fw::spot_inbound_message_t metadata;
+        metadata.content_type = rt::messaging::envelope_codec_t::default_content_type;
+        const auto body =
+          zlink::message_t::from (std::string ("{\"value\":") + std::to_string (value) + "}");
+        return spots
+          ->relay_actor_packet (
+            actor,
+            services->get_required<fw::detail::actor_gateway_runtime_t> ().actor_context (actor),
+            fw::detail::stream_message_kind_t::request, probe_t::packet_name, body, *services,
+            services->get_required<fw::serializer_registry_t> (), std::move (metadata))
+          .result_for (signal_limit);
     }
 
     fw::task_t<void> destroy (api_t api)
@@ -959,6 +981,42 @@ TEST_P (ActorDestroyWithoutSteps, FailedStartIsDiagnosedAndKeepsTheCallResult)
       << "The owner did not report the original failure";
     EXPECT_FALSE (destroy_completed (node, *member, signal_limit));
     EXPECT_FALSE (authority->removal_reached.is_set ());
+}
+
+TEST_F (ActorDestroyAcceptance, FailedStartBeforeEraseRejectsNewRequestsAsNotFound)
+{
+    const auto before = shared->member_probes.load ();
+    const auto warm = probe_directly (*member, 41);
+    ASSERT_TRUE (warm && *warm && warm->value ().has_value ())
+      << "A direct request did not reach the Actor before destroy";
+    EXPECT_EQ (before + 1, shared->member_probes.load ());
+
+    refusing = std::make_shared<refusing_executor_t> ();
+    entry_spot->spot_serial_executor->replace_actor_queue (
+      member_key, std::make_shared<rt::serial_execution_queue_t> (refusing));
+    authority->expected_failure = start_failure;
+    authority->after_closing = [this] { refusing->refuse = true; };
+    run_in (place_t::outside, [this] () -> fw::task_t<void> {
+        destroyed = co_await rt::await_result (destroy (api_t::manager));
+        returned.set ();
+    });
+    ASSERT_TRUE (returned.reached ()) << "The destroy call did not return at its acceptance";
+    ASSERT_TRUE (destroyed.has_value ());
+    ASSERT_TRUE (*destroyed);
+    ASSERT_TRUE (authority->failure_reported.reached ());
+    EXPECT_FALSE (destroy_completed (node, *member, signal_limit));
+    EXPECT_FALSE (authority->removal_reached.is_set ());
+    ASSERT_TRUE (node->lane.run_sync ([&] { return node->actor_spot_ids.contains (member_key); }));
+
+    refusing->refuse = false;
+    const auto calls_after_failure = shared->member_probes.load ();
+    const auto after = probe_directly (*member, 42);
+    ASSERT_TRUE (after.has_value ()) << "The request after a failed destroy did not complete";
+    ASSERT_FALSE (*after) << "The Actor accepted a new request after a failed destroy";
+    EXPECT_EQ (fw::framework_error_kind_t::not_found, after->error_kind ());
+    ASSERT_NE (nullptr, after->error ());
+    EXPECT_STREQ ("actor destruction is pending", after->error ()->what ());
+    EXPECT_EQ (calls_after_failure, shared->member_probes.load ());
 }
 
 TEST_P (ActorDestroyWithoutSteps, FailedEntryGateSubmissionEndsTheSteps)
