@@ -3,6 +3,7 @@
 #include "../support/telemetry_observation.hpp"
 
 #include "../support/allocation_counter.hpp"
+#include "../support/manual_deadlines.hpp"
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/backend/raw_dealer_port.hpp"
@@ -729,14 +730,19 @@ void verify_backpressured_send_waits_for_admission ()
         terminals.fetch_add (1, std::memory_order_release);
         terminal_observed.set_value ();
     });
-    // Some systems run timers tens of milliseconds late, so the wait ends with the result.
     const auto held_until = std::chrono::steady_clock::now () + 4 * raw_request_capacity_timeout;
-    const auto give_up_at = std::chrono::steady_clock::now () + raw_route_fixture_timeout;
-    while (std::chrono::steady_clock::now () < held_until
-           || (!request.await_ready () && std::chrono::steady_clock::now () < give_up_at)) {
+    while (std::chrono::steady_clock::now () < held_until) {
         zlink::poll_event_t event;
         (void) source_poller.wait (&event, 1, raw_route_fixture_poll_interval);
     }
+    // The scheduler's thread can wake tens of milliseconds late. Run what is due by now here; the
+    // request's deadline must be among it.
+    using deadlines_t = zlink::framework::detail::deadline_scheduler_test_access_t;
+    const auto now = std::chrono::steady_clock::now ();
+    deadlines_t::advance_to (now);
+    assert (
+      !deadlines_t::find_pending (now, std::chrono::steady_clock::time_point::max (), before));
+    assert (observed.wait_for (raw_route_fixture_timeout) == std::future_status::ready);
     assert (request.await_ready ());
     observed.get ();
     assert (physical->load (std::memory_order_acquire) == 1);

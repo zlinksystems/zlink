@@ -534,10 +534,15 @@ TEST (ZLinkFrameworkLocationRuntime, BoundsNonCooperativeCancellationRelease)
     catch (const std::system_error &error) {
         EXPECT_EQ (std::make_error_code (std::errc::operation_canceled), error.code ());
     }
-    // The release never completes, so only the renew timeout can end this wait. The margin covers
-    // systems that run timers tens of milliseconds late.
-    EXPECT_LT (std::chrono::steady_clock::now () - started_at,
-               renew_timeout + std::chrono::seconds (1));
+#ifdef __APPLE__
+    // macOS ends a timed wait tens of milliseconds late, and later on a busy machine.
+    const auto margin = std::chrono::milliseconds (500);
+#else
+    const auto margin = std::chrono::milliseconds (60);
+#endif
+    EXPECT_LT (std::chrono::steady_clock::now () - started_at, renew_timeout + margin);
+    EXPECT_EQ ("owner lease cancellation release timed out",
+               runtime.last_error ().value_or (""));
     EXPECT_EQ (1, store.release_calls ());
     EXPECT_FALSE (runtime.current_owner_token ().has_value ());
     std::this_thread::sleep_for (std::chrono::milliseconds (10));
