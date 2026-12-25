@@ -498,6 +498,22 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 requireStage(request).staged(), objectId, actor, frozenRecord);
     }
 
+    @Override
+    public void openSubscriptions(ZLinkSpotRetireControl.StageRequest request) {
+        if (!isStandaloneActor(request)) staging.openSubscriptions(requireStage(request).staged());
+    }
+
+    @Override
+    public boolean handlePublish(
+            String spotId, RoutingId publisher, Supplier<WireRecord> acceptedPublishRecord) {
+        for (TargetStage target : stages.values()) {
+            if (target.request().spotId().equals(spotId)) {
+                return staging.acceptPublish(target.staged(), publisher, acceptedPublishRecord);
+            }
+        }
+        return false;
+    }
+
     boolean hasTemporarySpotIngress(String spotId) {
         return stages.values().stream()
                 .anyMatch(stage -> stage.staged().hasTemporarySpotIngress(spotId));

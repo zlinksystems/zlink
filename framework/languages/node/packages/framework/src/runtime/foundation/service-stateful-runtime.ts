@@ -3974,7 +3974,7 @@ export class ServiceStatefulRuntime {
           ingress,
           binding,
           record.actor,
-          (terminalResult, failureCode, completedBinding) => {
+          (terminalResult, failureCode, completedBinding, tail) => {
             this.replyWire(
               ingress,
               record.correlation,
@@ -3987,7 +3987,7 @@ export class ServiceStatefulRuntime {
                     bindingGeneration: completedBinding.bindingGeneration,
                     authorityOwnerGeneration: actor.authorityOwnerGeneration
                   }
-                : undefined
+                : tail
             );
           }
         );

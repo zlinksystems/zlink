@@ -38,11 +38,10 @@ class ctx_inproc_registry_t
     endpoint_t find_endpoint (const char *addr_);
     bool pend_connection (const std::string &addr_, const endpoint_t &endpoint_, pipe_t **pipes_);
     void connect_pending (const char *addr_, socket_base_t *bind_socket_);
-    bool has_pending_for_socket (const std::string &addr_, const socket_base_t *socket_) const;
-    size_t materialize_pending (const std::string &addr_,
-                                const socket_base_t *socket_,
-                                socket_base_t *bind_socket_);
-    void collect_pending_addresses (std::vector<std::string> *out_) const;
+    //  Ends the connections of socket_ to addr_ that no binder has taken and
+    //  hands their bind-side pipes to the reaper. The caller owns socket_'s
+    //  turn.
+    void release_pending (const std::string &addr_, socket_base_t *socket_);
 
   private:
     struct pending_connection_t
@@ -71,6 +70,10 @@ class ctx_inproc_registry_t
     typedef std::map<std::string, endpoint_t> endpoints_t;
     typedef std::multimap<std::string, pending_connection_t> pending_connections_t;
 
+    //  Taking a pending connection out of the registry and naming the thread
+    //  that ends its bind-side pipe are one step under _sync. The connector
+    //  enters the registry before it terminates its own half, so the commands
+    //  it then sends reach that thread.
     mutable recursive_mutex_t _sync;
     endpoints_t _endpoints;
     pending_connections_t _pending_connections;

@@ -335,6 +335,9 @@ export function encodeChannelReplyParts(
  */
 export const ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY = 'zlink.origin';
 export const ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE = 'framework';
+export const FRAMEWORK_ERROR_REPLY_METADATA: Readonly<Record<string, string>> = Object.freeze({
+  [ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY]: ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE
+});
 
 /**
  * Cross-language errorCode wire names, indexed by ZLinkFrameworkErrorKind.
