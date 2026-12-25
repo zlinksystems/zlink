@@ -289,6 +289,16 @@ Framework는 Join 결과를 0이 아닌 128-bit `OperationId`와 함께 Actor Jo
 callback으로 application에 알린다. 이 callback은 handler가 끝난 뒤 비동기로 진행된 Join의
 최종 결과를 전달하는 용도다. `Accepted`는 위치 변경을 commit한 target Actor가 받는다.
 `Rejected`와 relay-ready reply가 accepted 상태가 되기 전 `Failed`는 기존 source Actor가 받는다.
+Relay-ready reply가 accepted 상태가 된 뒤에는 Framework가 owner 확정 결과에 따라 completion callback을 받을 Actor를 정한다.
+
+- [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의
+  source `Preserve` 성공이 확인되면 source Actor가 `Failed(DeadlineExceeded)`를 받는다. Source는 이 completion
+  callback을 실행한 뒤 barrier 뒤의 보관 작업을 원래 수락 순서로 재개한다.
+- Target commit이 확인되면 source Actor는 결과를 받지 않는다. 결과는 target Actor가 받는다.
+- 어느 쪽도 확인되지 않은 동안에는 source와 target 모두 결과를 전달하지 않는다. Source가 owner로 남은 것을
+  확인하지 못하고 source lease가 끝나면 source Actor는 `Failed`를 받지 않는다.
+
+한 `OperationId`의 결과는 하나다. Source Actor가 `Failed`를 받은 Join에서 target Actor가 결과를 받지 않으며, 그 반대도 같다.
 
 Target의 `OnJoinedActor` callback이 끝나기 전에는 completion callback이나 뒤에 대기한
 application payload를 실행하지 않는다. Source의 `OnLeaveActor` notification은 one-way으로
@@ -321,7 +331,7 @@ reservation ID 또는 여러 Store 항목을 함께 확정하는 [aggregate comm
 |---|---|---|
 | `Accepted` | 위치 변경을 commit한 target Actor가 받는다. Same-target no-op에서는 현재 Actor가 받는다. | Current `ActorRef`와 target User Spot의 `OnActorJoin` callback이 반환한 optional reply를 받는다. |
 | `Rejected` | 기존 source Actor가 받는다. | Target User Spot의 `OnActorJoin` callback이 반환한 optional reply를 받는다. |
-| `Failed` | Relay-ready reply가 accepted 상태가 되기 전에는 source Actor가 받는다. 그 뒤 같은 target runtime에서 실패하면 target Actor가 받을 수 있다. Process가 종료되면 다른 runtime에서 callback을 다시 실행하지 않는다. | Typed Framework error kind를 받는다. |
+| `Failed` | Relay-ready reply가 accepted 상태가 되기 전에는 source Actor가 받는다. 그 뒤에도 source `Preserve` 성공이 확인되면 source Actor가 받는다. Target commit 뒤 같은 target runtime에서 실패하면 target Actor가 받을 수 있다. Process가 종료되면 다른 runtime에서 callback을 다시 실행하지 않는다. | Typed Framework error kind를 받는다. |
 
 Target은 queue 개방과 lifecycle 완료 뒤 source에 별도의 완료 reply를 보내지 않는다. Source는
 cutover를 one-way로 보낸 뒤 Message Follow 정리를 진행한다. Bound Actor라면 target runtime이
@@ -337,7 +347,7 @@ Session owner에 target route 적용과 seal 해제를 one-way로 알린다.
 | 이동할 수 있는 Entry Spot이나 호환 target node가 없다. | `Unavailable` |
 | Target node가 더 받을 수 없다. | `Unavailable` |
 | Actor의 relocation policy가 cross-node 이동을 금지한다. | `Rejected` |
-| Deadline까지 위치 변경을 commit하지 못한다. | `DeadlineExceeded` |
+| Deadline까지 위치 변경을 commit하지 못한다. Relay-ready reply가 accepted 상태가 된 뒤 source `Preserve` 성공이 확인된 경우도 포함한다. | `DeadlineExceeded` |
 | Capture·factory·restore·staging이 내부 오류로 실패한다. | `InternalFailure` |
 | Authority generation 발급이 [Location runtime §3.2](../05-location-relocation/01-location-runtime.ko.md#32-object-재생성과-owner-변경은-다른-세대-번호를-사용한다)의 `GenerationExhausted`로 실패한다. | `InternalFailure` |
 | 전송한 relocation payload의 chunk 조립 또는 checksum 검증이 실패한다. | `DataLost` |
@@ -879,6 +889,10 @@ Session owner 쪽 검증·처리 절차를 소유한다 — 이 문서는 그 �
   TTL 뒤 Ready authority가 없으면 새 reservation으로 다시 생성할 수 있다.
 - Target User Spot의 `OnActorJoin`이 `Capture`보다 먼저 실행되고 relay-ready reply가 accepted되기
   전 명시 failure가 source 전체를 유지한다. 그 뒤 source 재개는 공통 relocation §4.4의 `Preserve` fence를 따른다.
+- Relay-ready reply가 accepted 상태가 된 뒤 deadline까지 target commit이 없고 source `Preserve` 성공이 확인되면,
+  source Actor가 `Failed(DeadlineExceeded)`를 받고, 그 callback이 끝난 뒤에만 barrier 뒤의 message를 원래 수락 순서로
+  처리한다. 같은 `OperationId`의 결과를 target Actor는 받지 않는다. `Preserve`의 결과를 모르는 동안에는 `Failed`를 전달하지
+  않는다. 모르는 채 source lease가 끝나면, 늦게 온 `Preserve` 성공 응답으로 source callback이나 보관 작업을 실행하지 않는다.
 - Actor join은 execution mode와 관계없이 `Yield`를 제공하지 않는다.
 - `Defer()`가 target 조회나 Store I/O 없이 현재 handler에 Join 등록과 비활성 barrier만 남기고,
   handler의 마지막 continuation이 정상 종료한 뒤 실행한다.
