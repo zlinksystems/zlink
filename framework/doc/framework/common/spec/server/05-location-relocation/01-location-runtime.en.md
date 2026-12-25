@@ -906,8 +906,9 @@ time to its own lease. It also keeps an old process from rejoining an emptied St
 [Location Store §8.1](02-location-store.en.md#81-store-id) defines the storage format and the creation
 procedure.
 
-- A host reads and remembers this value before its first claim. If the value is absent, the host decides the
-  storage format ([Location Store §8.2](02-location-store.en.md#82-store-format)) and then creates it. **A process that has a remembered value does not create one.** If an old process created a new value
+- A host first decides the storage format ([Location Store §8.2](02-location-store.en.md#82-store-format)). It does not
+  skip this decision when a Store ID already exists. It then reads and remembers the Store ID before its first claim, and
+  creates it if it is absent. **A process that has a remembered value does not create one.** If an old process created a new value
   in an emptied Store, it would not notice that the Store changed.
 - The batch that prepares the storage format and the batch that newly acquires an owner lease carry a
   `Value` condition on the remembered Store ID. If such a batch ends in `Conflict`, the host reads the
@@ -980,8 +981,13 @@ received and checks rules 1 to 4.
       the previous ID the host was waiting for.
    3. When the renewal has finished and, for each recorded contact, the ACK for the new ID has arrived or
       the connection has dropped, this confirmation ends.
-   4. When 15 seconds have passed since it first closed, the host stops waiting for missing ACKs, and this
-      confirmation ends. If the process pauses again while waiting, these 15 seconds do not restart.
+   4. When 15 seconds have passed since it first closed, the host stops waiting for missing ACKs and for an
+      unfinished renewal, and this confirmation ends.
+   5. If the host finds that it was paused again during the confirmation, it records its contacts again and repeats
+      the renewal and the probes with new IDs. The 15 seconds still count from the time it first closed. If those 15
+      seconds had already passed when the process resumed, the earlier confirmation is over. The host then treats the
+      new pause on its own: it closes and confirms again from step 1, with a new 15 seconds. Otherwise a host that was
+      paused for a long time would open without confirming anything.
 
 **The host opens only when every reason for closing is gone.** There are three reasons for closing: rule 3,
 rule 4, and a new claim whose descriptor publication is not yet confirmed (the first claim at startup, and
@@ -1000,7 +1006,7 @@ discard objects.
 outcome.
 
 - **If a renewal of the same token succeeds, execution continues as it is.** The reason for closing
-  under rule 3 is gone. The host does not re-read objects one by one. The Store rejects renewal of an
+  under rule 3 is gone. Objects that were already discarded do not come back. The host does not re-read objects one by one. The Store rejects renewal of an
   expired token, so a successful renewal means the lease was never interrupted. Another host can't release
   or take the objects of an owner with a valid lease (§6.1). Individual Store requests whose result was unknown are
   confirmed as in [§10](#10-when-a-store-response-isnt-received).
@@ -1017,6 +1023,11 @@ returns or a new claim succeeds.
   (or with a new `OwnerId` if the Store changed or rolled back). This claim does not wait until callbacks that
   already started have finished. The Store changes those callbacks make use the old token, so the Store rejects
   them. Waiting for them would let one long-running callback block the whole host from rejoining.
+- **If the host discarded but did not lose its owner lease**, it keeps using that token. This happens after a discard
+  under rule 3, and when rule 2 took the lease as expired although a renewal with an unknown result had in fact been
+  applied. When a renewal of the same token succeeds, the host makes no new claim and does not republish as described
+  below. Once every reason for closing is gone, it accepts work starting from newly created objects. It cleans up the
+  records of the discarded objects with its own valid token.
 - When the new claim succeeds, the host republishes the descriptor that records the new `LeaseGeneration`,
   with the Revision increment of §4 and the `Renew` intent. **The host accepts ordinary new work after it
   confirms that this publication is reflected in the Store.** Opening earlier would start work under the new
@@ -1122,7 +1133,7 @@ closes or discards at the following times.
 | State of A | When A stops new work |
 |---|---|
 | Connected to a contact that reaches the Store | When that contact has read a Store time after the expiry and an ACK carrying that value has reached A |
-| No contact at all | At the owner isolation timeout (60 seconds by default). A closes at this time even if a contact dropped just before it. |
+| No contact at all | At the owner isolation timeout (60 seconds by default). A closes at this time even if a contact dropped just before it. If A knows of no other host that can create objects, it does not stop (rule 3). |
 | Connected only to contacts that can't reach the Store | **A does not stop.** |
 
 In the following cases, the same object can run on two hosts at once.
@@ -1133,8 +1144,10 @@ In the following cases, the same object can run on two hosts at once.
 - **Store news of the expiry is very late.** This is the case where the contact could not read the Store for the
   whole release wait after the expiry, or where the contact or A did not process a received record for a long time.
   The same applies when A resumed from a pause and did not receive the ACK within 15 seconds.
-- **A was the only host, only A was cut off, and a new host started in the meantime.** A does not close, because of
-  the exception in rule 3.
+- **A knew of no other host, and only A was cut off.** A does not close, because of the exception in rule 3. A does not
+  know of a host that started after the cut, and also not of a host that started before the cut but after A last read
+  the descriptor list to the end. A reads the list at every successful renewal, so this gap is usually one renew
+  interval. The overlap has no upper bound.
 - **The Store was emptied while hosts were alive.** An emptied Store has no records, so another host can create
   the same object without a wait. The old host learns of this only at its next renewal. For this reason, operators
   must stop every host that used the Store before they empty it.
@@ -2448,7 +2461,10 @@ store record golden fixture. Each item maps to one test.
   holds whether the renewal timer runs before or after a new turn. A late
   ACK for a probe sent before the pause does not count as this confirmation. At 15 seconds the confirmation
   ends whether or not both have arrived, and the host evaluates rules 1 to 4 and the publication state again. Another
-  pause in the meantime does not restart the 15 seconds.
+  pause in the meantime does not restart the 15 seconds. If the process resumes from that pause after those 15 seconds,
+  the host closes again and starts no new turn before it has confirmed a new renewal and the ACKs for new IDs.
+- When a renewal of the same token succeeds after a discard under rule 2, the discarded objects do not run, and newly
+  created objects run without a new claim.
 - Store news with a different Store ID is not applied to the confirmed Store time, and the peer that sent it does not count
   as a contact. Store news that is late, duplicated, or from a dropped connection does not lower the confirmed Store
   time, and raises it if it is larger than the current value.

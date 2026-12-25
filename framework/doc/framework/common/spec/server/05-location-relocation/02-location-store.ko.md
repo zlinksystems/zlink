@@ -302,7 +302,7 @@ Location Store 하나를 함께 쓰는 node는 모두 같은 저장 형식을 �
 | 값 | 할 일 |
 |---|---|
 | `single-store` | 그대로 시작한다. |
-| 없음 | `single-store`를 `Missing` 조건으로 Put한 뒤 시작한다. `Conflict`나 응답 유실이면 이 key를 다시 읽고 이 표로 정한다. |
+| 없음 | Store ID를 정한 뒤([§8.1](#81-store-id)) `single-store`를 Put하고 시작한다. 조건은 이 key의 `Missing`과 기억한 Store ID의 `Value`다. `Conflict`나 응답 유실이면 이 key와 Store ID를 다시 읽는다. Store ID가 기억한 것과 같으면 이 표로 정하고, 다르거나 없으면 [Location runtime §5.1](01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)의 Store가 바뀐 때를 따른다. |
 | `converted` | Framework 0.36 이하가 쓰던 Store다. 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
 | 그 밖의 값 | 아무것도 쓰지 않고 startup configuration error로 멈춘다. |
 

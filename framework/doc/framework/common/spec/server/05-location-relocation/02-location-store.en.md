@@ -356,7 +356,7 @@ decision.
 | Value | Action |
 |---|---|
 | `single-store` | Start. |
-| Absent | Put `single-store` under a `Missing` condition, then start. On `Conflict` or a lost response, read the key again and decide by this table. |
+| Absent | Settle the Store ID first ([§8.1](#81-store-id)), then Put `single-store` and start. The conditions are `Missing` on this key and `Value` on the remembered Store ID. On `Conflict` or a lost response, read this key and the Store ID again. If the Store ID is the remembered one, decide by this table. If it differs or is absent, follow the case of a changed Store in [Location runtime §5.1](01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin). |
 | `converted` | Framework 0.36 or earlier used this Store. Write nothing and stop with a startup configuration error. |
 | Any other value | Write nothing and stop with a startup configuration error. |
 
