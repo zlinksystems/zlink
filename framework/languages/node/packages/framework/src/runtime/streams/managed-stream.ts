@@ -24,6 +24,11 @@ import {
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
 import type { Message } from '../../contracts/Common/Message';
+import {
+  ZLinkDispatchErrorSurface,
+  ZLinkDispatchMessageKind
+} from '../../contracts/Dispatch/ZLinkDispatchOptions';
+import type { ZLinkDispatchErrorReporter } from '../channels';
 import { throwIfAborted } from '../abort';
 import { encodeFrameworkPayloadMessage } from '../messaging/payload-codec';
 import { remainingRequestTimeout } from '../messaging/request-deadline';
@@ -150,7 +155,8 @@ export class ZLinkManagedStream implements ZLinkStream {
       meshName: string
     ) => ZLinkNativeSessionRoute | undefined,
     private readonly onTransportClosed?: () => void,
-    readonly diagnosticLease?: ZLinkTelemetryLease
+    readonly diagnosticLease?: ZLinkTelemetryLease,
+    private readonly dispatchErrors?: ZLinkDispatchErrorReporter
   ) {}
 
   get sessionId(): string {
@@ -213,11 +219,29 @@ export class ZLinkManagedStream implements ZLinkStream {
 
   write(payload: ZLinkMessage, flags?: ZLinkBackendSendFlags): boolean {
     if (this.isShutdownForced()) return false;
-    const message = encodeFrameworkPayloadMessage(payload, this.messageSerializers);
+    const message = this.encodePayload(payload);
     try {
       return this.socket.send(this.backendRoutingId(), message, flags ?? 0);
     } finally {
       message.close();
+    }
+  }
+
+  private encodePayload(payload: ZLinkMessage): Message {
+    try {
+      return encodeFrameworkPayloadMessage(payload, this.messageSerializers);
+    } catch (error) {
+      this.dispatchErrors?.reportEncodeFailure(
+        error,
+        payload.isEncoded() ? undefined : payload.decode(),
+        undefined,
+        {
+          surface: ZLinkDispatchErrorSurface.StreamSession,
+          messageKind: ZLinkDispatchMessageKind.Send,
+          streamSessionId: this.sessionId
+        }
+      );
+      throw error;
     }
   }
 

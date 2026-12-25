@@ -82,11 +82,3 @@ export function delay(delayMs: number, signal: AbortSignal | undefined): Promise
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
-
-export function utf8Encode(value: string): Uint8Array {
-  return new TextEncoder().encode(value);
-}
-
-export function utf8Decode(value: Uint8Array): string {
-  return new TextDecoder().decode(value);
-}

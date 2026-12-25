@@ -581,7 +581,7 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
    끝나고 기다리는 reply도 없으면 deadline을 기다리지 않고 닫는다. Deadline이 지나거나 강제로 종료하면 먼저 새 제출을 막고, 진행 중인
    제출의 결과를 반영한 뒤 남은 reply를 버린다. 그 뒤에 끝난 handler의 reply도 대기열에 넣지 않고 버린다.
    제출했지만 아직 송신되지 않은 reply는 남은 deadline까지 송신하고, deadline이 지나면 버린다.
-   Listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
+   ClientServer Server의 `ROUTER` listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
    없으면 0으로 둔다. 정지 호출에 deadline이 없으면 Shutdown 기본 deadline을 쓴다.
 
 - **Weight `0`이 Client에 닿기 직전에 request가 제출될 수 있다.** Server가 이
