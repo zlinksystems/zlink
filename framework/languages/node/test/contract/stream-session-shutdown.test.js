@@ -449,7 +449,10 @@ async function primeDrainClient(t, endpoint) {
         }
       }
     });
-    socket.on('end', () => closed.resolve(packets));
+    socket.on('end', () => {
+      socket.end();
+      closed.resolve(packets);
+    });
     socket.write(drainRequest());
     return closed;
   }

@@ -730,7 +730,7 @@ public sealed class RelocationClosingRaceTests
                         CommitKnowledge: ZLinkRelocationCommitKnowledge.Committed
                     )
                 ),
-            DrainStreamSessions: static _ => ValueTask.FromResult(true),
+            DrainStreamSessions: static (_, _) => ValueTask.FromResult(true),
             FreezeOwnerWrites: static _ => ValueTask.CompletedTask,
             CleanupOwner: static _ => ValueTask.CompletedTask,
             GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
