@@ -163,8 +163,8 @@ Worker-related types are `ZLinkWorkerCall<T>`, `ZLinkWorkerTask<T>` (sync),
 | `ZLinkLocationReadiness` | Whether the required peers are Ready |
 | `ZLinkLocationRuntimeQuery` | Status and topology queries |
 
-Implementing a store yourself is rare. You'll only look at the `ZLinkStore*` /
-`ZLinkBlob*` family then.
+Implementing a store yourself is rare. You'll only look at the `ZLinkStore*`
+family then.
 
 ## 7. Host And Observation
 

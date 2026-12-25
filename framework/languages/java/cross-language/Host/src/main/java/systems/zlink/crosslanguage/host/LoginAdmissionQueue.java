@@ -27,8 +27,8 @@ import java.util.concurrent.TimeUnit;
 
 final class LoginAdmissionQueue {
     private static final String PACKET = LoginAdmission.setting("ZLINK_LOGIN_QUEUE_PACKET");
-    private static final Duration TIMEOUT = Duration.ofMillis(
-            LoginAdmission.number("ZLINK_LOGIN_QUEUE_TIMEOUT_MS"));
+    private static final Duration TIMEOUT =
+            Duration.ofMillis(LoginAdmission.number("ZLINK_LOGIN_QUEUE_TIMEOUT_MS"));
 
     private LoginAdmissionQueue() {}
 
