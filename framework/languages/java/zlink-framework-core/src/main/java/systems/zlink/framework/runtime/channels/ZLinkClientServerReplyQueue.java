@@ -379,8 +379,9 @@ final class ZLinkClientServerReplyQueue {
         /**
          * Called with the turn of this connection. Applies the result of the reply that Core
          * refused, if there is one, then submits up to {@code limit} listed replies and gives the
-         * turn up. Returns whether more send space can let further replies out: Core took one of those
-         * that this method submitted, and the turn did not end at a reply that cannot be submitted.
+         * turn up. Returns whether more send space can let further replies out: Core took one of
+         * those that this method submitted, and the turn did not end at a reply that cannot be
+         * submitted.
          */
         private boolean finishTurn(
                 boolean firstSent, WaitingReply refusedReply, Throwable refusal, int limit) {
