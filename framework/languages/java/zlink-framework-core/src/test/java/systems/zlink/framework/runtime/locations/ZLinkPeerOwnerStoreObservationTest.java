@@ -15,6 +15,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanCursor;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanItem;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPage;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
@@ -864,6 +865,62 @@ final class ZLinkPeerOwnerStoreObservationTest {
                 ExecutionException.class,
                 () -> fixture.resolve(peer2, 1),
                 "retried page must observe the new owner descriptor");
+    }
+
+    @Test
+    void readableRecordsOfAPageAreObservedWhenAnotherRecordIsUnreadable() throws Exception {
+        RoutingId peer = RoutingId.from("peer-page");
+        var fixture = new Fixture();
+        var before = fixture.claimAndPublish(peer, 1, "owner-page-a", 1);
+        assertEquals(
+                Optional.of(
+                        new PeerAuthorityFence(
+                                peer, 1, before.ownerId(), before.leaseGeneration())),
+                fixture.resolve(peer, 1));
+        fixture.releaseOwnerLease("owner-page-a");
+        fixture.claimAndPublish(peer, 1, "owner-page-b", 2);
+
+        String prefix = "mesh-node\0" + MESH + "\0";
+        var readable =
+                ((ZLinkStoreScanPageResult)
+                                fixture.backing
+                                        .scan(
+                                                new ZLinkStoreScanRequest(prefix, null, 100),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .get(5, TimeUnit.SECONDS))
+                        .value()
+                        .items()
+                        .getFirst();
+        var unreadable =
+                new ZLinkStoreScanItem(
+                        readable.key(),
+                        new ZLinkStoreValue(
+                                "not-json".getBytes(StandardCharsets.UTF_8),
+                                new ZLinkStoreVersion("99"),
+                                T0.plusSeconds(30),
+                                T0));
+        fixture.provider.scanOverride =
+                request ->
+                        prefix.equals(request.prefix())
+                                ? CompletableFuture.completedFuture(
+                                        new ZLinkStoreScanPageResult(
+                                                new ZLinkStoreScanPage(
+                                                        List.of(unreadable, readable), null, T0)))
+                                : null;
+        assertThrows(
+                ExecutionException.class,
+                () ->
+                        fixture.repo
+                                .listMeshNodes(
+                                        MESH,
+                                        new systems.zlink.framework.locations.ZLinkPageRequest(
+                                                100, null))
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS));
+
+        fixture.provider.failReads.set(true);
+        assertThrows(ExecutionException.class, () -> fixture.resolve(peer, 1));
     }
 
     @Test

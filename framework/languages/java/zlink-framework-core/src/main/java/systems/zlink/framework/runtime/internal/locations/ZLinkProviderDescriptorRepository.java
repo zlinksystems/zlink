@@ -637,10 +637,17 @@ public final class ZLinkProviderDescriptorRepository {
                                 throw new IllegalStateException(
                                         "Location Store returned more rows than requested.");
                             }
-                            List<T> items =
-                                    page.items().stream()
-                                            .map(item -> decode.apply(item.value().bytes()))
-                                            .toList();
+                            // An unreadable record fails the listing, but the peers that were
+                            // read are observed first.
+                            List<T> items = new ArrayList<>(page.items().size());
+                            RuntimeException unreadable = null;
+                            for (var item : page.items()) {
+                                try {
+                                    items.add(decode.apply(item.value().bytes()));
+                                } catch (RuntimeException failure) {
+                                    if (unreadable == null) unreadable = failure;
+                                }
+                            }
                             if (peerListener != null && readIdentity != null && !items.isEmpty()) {
                                 try {
                                     @SuppressWarnings("unchecked")
@@ -651,8 +658,9 @@ public final class ZLinkProviderDescriptorRepository {
                                     // Observation must not delay or fail callers.
                                 }
                             }
+                            if (unreadable != null) throw unreadable;
                             return new ZLinkLocationPage<>(
-                                    items,
+                                    List.copyOf(items),
                                     page.nextCursor() == null
                                             ? null
                                             : encodeContinuation(
