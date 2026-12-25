@@ -56,6 +56,7 @@ interface RegisteredHandler {
 interface RegisteredObserver {
   readonly consume: EncodedMessageObserver;
   readonly onConnectionEnded: () => void;
+  readonly expireIfDue: () => boolean;
 }
 
 function receives(
@@ -152,11 +153,15 @@ export class ZlinkStreamReceivedMessages {
    *   connection it was watching ended before a message matched (spec
    *   stream-connector 32 §10.1.1: "연결이 끝나 대기를 이어갈 수 없으면
    *   `Disconnected`다", released when that connection ends).
+   * @param expireIfDue Ends the wait and returns true when its deadline has
+   *   passed. An arriving message asks it first, because a suspended
+   *   application runs the timer of the wait late (spec §2.2).
    */
   observe(
     name: string,
     observer: EncodedMessageObserver,
-    onConnectionEnded: () => void
+    onConnectionEnded: () => void,
+    expireIfDue: () => boolean
   ): Disposable {
     validateName(name);
     let set = this.observers.get(name);
@@ -164,7 +169,11 @@ export class ZlinkStreamReceivedMessages {
       set = new Set();
       this.observers.set(name, set);
     }
-    const registration: RegisteredObserver = { consume: observer, onConnectionEnded };
+    const registration: RegisteredObserver = {
+      consume: observer,
+      onConnectionEnded,
+      expireIfDue
+    };
     set.add(registration);
     queueMicrotask(() => {
       if (this.observers.get(name)?.has(registration) === true) {
@@ -246,7 +255,7 @@ export class ZlinkStreamReceivedMessages {
   enqueue(message: ZlinkStreamMessage<ZlinkStreamEncodedPayload>, signal?: AbortSignal): void {
     this.receivedCounts.set(message.name, (this.receivedCounts.get(message.name) ?? 0) + 1);
     for (const registration of Array.from(this.observers.get(message.name) ?? [])) {
-      if (registration.consume(message)) {
+      if (!registration.expireIfDue() && registration.consume(message)) {
         return;
       }
     }
