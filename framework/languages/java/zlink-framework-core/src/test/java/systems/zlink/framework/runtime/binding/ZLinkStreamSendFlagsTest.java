@@ -65,6 +65,18 @@ final class ZLinkStreamSendFlagsTest {
 
     @Test
     void blockingSendToAPeerThatDoesNotReadEndsAsBackpressured() throws Exception {
+        assertSentUntilBackpressured(
+                (stream, rid, body) -> stream.send(rid, HEADER, List.of(body), SendFlags.NONE));
+    }
+
+    @Test
+    void blockingBoundPushToAPeerThatDoesNotReadEndsAsBackpressured() throws Exception {
+        assertSentUntilBackpressured(
+                (stream, rid, body) -> boundPush(stream, rid, body, SendFlags.NONE));
+    }
+
+    /** The transport still takes records for a while. Each one counts as sent until a refusal. */
+    private static void assertSentUntilBackpressured(BlockingSend send) throws Exception {
         var ready = new CompletableFuture<RoutingId>();
         try (var context = Zlink.createContext()) {
             context.options().autoHwmEnabled(false);
@@ -83,26 +95,23 @@ final class ZLinkStreamSendFlagsTest {
                 client.connect(address(stream));
                 var rid = ready.get(5, TimeUnit.SECONDS);
 
-                backpressuredOnceFull(
-                        "send header",
-                        () -> stream.send(rid, HEADER, List.of(body), SendFlags.NONE));
-                backpressuredOnceFull(
-                        "bound push", () -> boundPush(stream, rid, body, SendFlags.NONE));
+                assertTrue(send.send(stream, rid, body), "the first record must be sent");
+                var refused =
+                        assertThrows(
+                                ZlinkSubmitException.class,
+                                () -> {
+                                    for (int record = 1; record < MAXIMUM_RECORDS; record++) {
+                                        assertTrue(send.send(stream, rid, body));
+                                    }
+                                });
+                assertEquals(SubmitResult.BACKPRESSURED, refused.getResult());
             }
         }
     }
 
-    /** The transport can still take records for a while, so it sends until one is refused. */
-    private static void backpressuredOnceFull(String path, Runnable send) {
-        for (int record = 0; record < MAXIMUM_RECORDS; record++) {
-            try {
-                send.run();
-            } catch (ZlinkSubmitException refused) {
-                assertEquals(SubmitResult.BACKPRESSURED, refused.getResult(), path);
-                return;
-            }
-        }
-        fail(path + ": the peer never became backpressured");
+    @FunctionalInterface
+    private interface BlockingSend {
+        boolean send(ZLinkJavaStreamSocket stream, RoutingId rid, Message body);
     }
 
     @Test
@@ -146,10 +155,10 @@ final class ZLinkStreamSendFlagsTest {
         }
     }
 
-    private static void boundPush(
+    private static boolean boundPush(
             ZLinkJavaStreamSocket stream, RoutingId rid, Message body, SendFlags flags) {
         try (var frame = ZLinkJavaStreamFraming.frame(HEADER, List.of(body))) {
-            stream.sendBoundSessionPush(rid, List.of(frame), flags);
+            return stream.sendBoundSessionPush(rid, List.of(frame), flags);
         }
     }
 
