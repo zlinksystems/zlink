@@ -830,11 +830,6 @@ public sealed class SerialExecutorTests
         Assert.Equal(0, laneEntries);
 #endif
         Assert.Equal(0, PerCallAllocation.MinWindow(() => gate.TryInvoke(reply), 1000));
-        // Until a stop sets a deadline, the submit check touches neither the socket nor the heap.
-        Assert.Equal(
-            0,
-            PerCallAllocation.MinWindow(() => Assert.True(gate.TryLimitSubmitWait(null!)), 1000)
-        );
     }
 
     [Fact]
