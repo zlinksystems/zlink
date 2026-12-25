@@ -155,6 +155,9 @@ session owner lifecycle 안에서만 유효하다. 다른 MeshNode가 bind하거
 
 ## 5. Bind와 relay
 
+접속 토큰 검증을 켠 STREAM node에서 언제 bind할 수 있고, 인증이 실패하면 그 bind를 어떻게 푸는지는
+[접속 토큰 검증 §5](04-connect-token.ko.md#5-한-토큰으로-한-연결만)와 [§6](04-connect-token.ko.md#6-인증-전의-session)이 정한다.
+
 **같은 lifecycle의 lease 교체와 fence 사본.** Store 통신 실패 중
 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)의
 보존 실행에서는 기존 binding의 양쪽 fence 사본과 정확 일치 검사를 그대로 사용한다.

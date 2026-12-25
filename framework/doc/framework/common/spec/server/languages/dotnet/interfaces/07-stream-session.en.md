@@ -160,7 +160,7 @@ when the registration did not enable verification, when it is called outside the
 connection is already closed. `ConnectTokens` returns a disabled verifier through the default interface implementation, so an existing
 implementation that does not configure verification keeps compiling and `TryVerify` always returns `false`. The five verification
 results do not appear in any response and are recorded only in logs and metrics. The Framework commits or releases the reservation.
-The replay (spent) key of a connect token is derived only from the AEAD-authenticated bytes (the nonce and the sealed private block). A change to unauthenticated public bytes such as create_timestamp or timeout does not make it a different token. Every language Framework follows the same rule.
+[Connect Token Verification](../../../04-session/04-connect-token.en.md) owns the verification rules, the five results, when a reservation is committed or released, and what makes two tokens the same.
 
 `IZLinkSessionReplyCall` validates the current request sequence and
 one-shot reply token before sending. A valid first terminator atomically

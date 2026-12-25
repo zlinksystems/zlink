@@ -217,7 +217,7 @@ public:
 ```
 
 `stream_t::connect_tokens()`와 `connect_tokens_t::try_verify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
-같은 계약의 C++ 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
+같은 계약의 C++ 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 [접속 토큰 검증](../../../04-session/04-connect-token.ko.md)이 소유하고 여기서 되풀이하지 않는다.
 C++ 관례에 맞춘 차이만 정한다. 검증이 성공하면 `connect_token_claims_t`를 담은 `std::optional`을 돌려주고 실패하면
 빈 `optional`이다(out 인자를 쓰지 않는다). .NET 문서가 `false`로 정한 조건은 모두 빈 `optional`로 대응한다.
 `protocol_id`는 uint64 전체 범위를 보존한다. `key`는 켜면 필수이며 32바이트이고, `previous_key`는 선택이며(값이 없는 `optional`이 생략) 지정하면 32바이트다. 지정한 빈 벡터는 길이 오류다.

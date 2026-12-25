@@ -144,6 +144,8 @@ rebind·disconnect·relocation 중 Session의 책임을 다룬다.
 |---|---|---|
 | [01. stream-session](04-session/01-stream-session.ko.md) | 연결 하나가 수락된 뒤 packet은 어떤 경로로 callback까지 오는가 | 계약 |
 | [02. session-actor-binding](04-session/02-session-actor-binding.ko.md) | Session과 Actor는 어떻게 연결되고, 연결 교체·이동 중에는 무엇이 보장되는가 | 계약+구현 |
+| [03. authentication-admission](04-session/03-authentication-admission.ko.md) | 로그인이 몰릴 때 인증 handler를 어떻게 지키고 순번을 어떻게 보여 주는가 | 계약 |
+| [04. connect-token](04-session/04-connect-token.ko.md) | 연결이 배정받은 client의 것인지 어떻게 확인하고, 한 토큰으로 한 연결만 받는가 | 계약 |
 
 ### 05-location-relocation
 

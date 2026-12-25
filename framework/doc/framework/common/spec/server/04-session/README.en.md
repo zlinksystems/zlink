@@ -72,6 +72,7 @@ points to.
 | [STREAM Server Session](01-stream-session.en.md) | Accepting one connection, registration, packet framing, and the codec and error boundaries — the contract the application observes | Contract |
 | [Session And Actor Binding](02-session-actor-binding.en.md) | The bind/relay/rebind/disconnect/relocation contract connecting a session to an Actor, and the execution-structure decisions every language runtime follows so the result is the same everywhere | Contract + implementation spec (decisions every language runtime follows) |
 | [Authentication Admission and the Login Queue](03-authentication-admission.en.md) | Per-node concurrent authentication limit, the rejection result and connector automatic retry (stage 1), and the global-position login queue (stage 2) | Contract |
+| [Connect Token Verification](04-connect-token.en.md) | The content of the token that shows a connection belongs to the assigned client, the order of checks, the rule that one token admits one connection, and the limits on a session before authentication | Contract |
 
 ## 5. Find by Question
 
@@ -82,6 +83,7 @@ points to.
 | What's rejected at startup | [STREAM Server Session "3.2 Startup Validation"](01-stream-session.en.md#32-startup-validation) · [Session And Actor Binding "3. Startup Conditions"](02-session-actor-binding.en.md#3-startup-conditions) |
 | How are a session and an Actor connected, and how many sessions can one Actor have | [Session And Actor Binding "1. Session–Actor Binding Overview"](02-session-actor-binding.en.md#1-sessionactor-binding-overview) · ["4. What Binding Connects And What It Stores"](02-session-actor-binding.en.md#4-what-binding-connects-and-what-it-stores) |
 | What happens to the previous connection when a new one arrives for the same Actor | [Session And Actor Binding "6. Rebind And Replacing The Previous Connection"](02-session-actor-binding.en.md#6-rebind-and-replacing-the-previous-connection) |
+| How does a server check that this connection belongs to the assigned client | [Connect Token Verification "4. Verification"](04-connect-token.en.md#4-verification) · ["6. A Session Before Authentication"](04-connect-token.en.md#6-a-session-before-authentication) |
 | How does the Actor learn when a connection drops | [Session And Actor Binding "7. Disconnect Notification"](02-session-actor-binding.en.md#7-disconnect-notification) |
 | Is the connection kept when the Actor moves to another node | [Session And Actor Binding "8. The Session's Responsibility During Actor Relocation"](02-session-actor-binding.en.md#8-the-sessions-responsibility-during-actor-relocation) · ["9. Distinguishing Reconnection From Relocation"](02-session-actor-binding.en.md#9-distinguishing-reconnection-from-relocation) |
 | Which control commands cross between nodes | [Session And Actor Binding "5. Bind And Relay"](02-session-actor-binding.en.md#5-bind-and-relay)'s command table · ["8.2 Control Messages 42, 43, 44"](02-session-actor-binding.en.md#82-control-messages-42-43-44) |

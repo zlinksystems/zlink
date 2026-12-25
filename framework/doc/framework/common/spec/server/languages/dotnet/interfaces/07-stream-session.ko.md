@@ -63,7 +63,7 @@ public readonly record struct ZLinkConnectTokenClaims(
 default interface 구현에서 비활성 검증기를 반환합니다. 검증을 설정하지 않은 기존 구현체의
 `TryVerify`는 항상 `false`를 돌려주므로 호환성이 유지됩니다. 검증 결과 5종은 응답에 나타나지
 않고 로그와 지표로만 남습니다. 확정과 해제는 Framework가 수행합니다.
-같은 토큰의 중복 사용 판정 키는 토큰의 AEAD 인증 영역(nonce와 봉인된 private 블록)에서만 계산합니다. create_timestamp·timeout 등 인증되지 않은 공개 바이트가 달라도 같은 토큰으로 봅니다. 모든 언어 Framework가 같은 기준을 따릅니다.
+검증 규칙, 결과 5종, 예약의 확정·해제와 같은 토큰인지 판단하는 기준은 [접속 토큰 검증](../../../04-session/04-connect-token.ko.md)이 소유합니다.
 
 ```csharp
 public interface IZLinkSessionHandlerRegistry
