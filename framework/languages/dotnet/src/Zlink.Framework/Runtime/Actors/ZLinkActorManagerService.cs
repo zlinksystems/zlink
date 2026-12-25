@@ -383,7 +383,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             );
         var selectedMesh =
             source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName;
-        var encoded = createRequest.Encode(runtime.Registration.Codecs);
+        var encoded = createRequest.EncodeOutbound(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.SpotActor,
+                ZLinkDispatchMessageKind.ActorRequest,
+                MeshName: selectedMesh,
+                ActorId: actorId,
+                MessageType: createRequest.DeclaredType
+            ),
+            runtime.Registration.Codecs
+        );
         var applicationPayload = ZLinkApplicationPayloadEnvelopeCodec.Encode(
             ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
             encoded.ContentType,

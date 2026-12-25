@@ -3,6 +3,7 @@
 #include "../support/service_control_fixture.hpp"
 
 #include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
@@ -196,8 +197,17 @@ void verify_logical_multicast_continues_after_one_target_failure ()
              && *received.service_metadata
                   == std::map<std::string, std::string>{{"trace-key", "multicast-snapshot"}}));
     const auto payload_parts = protocol::decode_service_multipart (received.parts ()[1].copy ());
-    assert (payload_parts.size () == 1);
-    assert (payload_parts.front ().size () != 0);
+    assert (payload_parts.size () == 2);
+    const auto publish_header = runtime::messaging::envelope_codec_t{}.decode_header (
+      runtime::messaging::message_parts_t{std::vector (payload_parts)});
+    assert (publish_header);
+    assert (publish_header.value ().kind == runtime::messaging::message_kind_t::publish);
+    assert (publish_header.value ().channel_name == "framework.spot");
+    assert (publish_header.value ().message_name == detail::message_name<std::string> ());
+    assert (publish_header.value ().topic == "reward");
+    assert (publish_header.value ().metadata.empty ());
+    assert (payload_parts[1].to_bytes ()
+            == std::vector<std::uint8_t> ({'"', 'p', 'a', 'y', 'l', 'o', 'a', 'd', '"'}));
     assert (target->transport ().mailbox ().release (*claim));
 
     source->close ();
