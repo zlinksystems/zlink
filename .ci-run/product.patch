@@ -1,0 +1,3923 @@
+diff --git a/framework/languages/node/packages/framework/src/contracts/Locations/Authority.ts b/framework/languages/node/packages/framework/src/contracts/Locations/Authority.ts
+index b100977c130a03f3795f76c3d10184a6b55096bc..bff2e5048ccc0853ce0c44e659fe8be8b740f3d8 100644
+--- a/framework/languages/node/packages/framework/src/contracts/Locations/Authority.ts
++++ b/framework/languages/node/packages/framework/src/contracts/Locations/Authority.ts
+@@ -41,13 +41,18 @@ export interface ZLinkPlacementAllocation {
+   readonly capacity: ZLinkCapacityVector;
+ }
+ 
+-export interface ZLinkPendingObjectCreation {
+-  readonly reservationId: string;
++/** Where the Location Store keeps the request of an Actor or User Spot creation. */
++export interface ZLinkCreationRequestContent {
+   readonly requestContentReference: string;
+   readonly requestSha256: Uint8Array;
+   readonly requestEncodedSize: bigint;
+ }
+ 
++/** An Instance Spot reservation has no request content: its first message stays in memory. */
++export interface ZLinkPendingObjectCreation extends Partial<ZLinkCreationRequestContent> {
++  readonly reservationId: string;
++}
++
+ /** Immutable creation reservation projected by an authority snapshot. */
+ export interface ZLinkReservedObjectCreation extends ZLinkPendingObjectCreation {}
+ 
+@@ -143,14 +148,11 @@ export interface ZLinkObjectCreationTarget {
+   readonly owner: ZLinkLocationOwnerToken;
+ }
+ 
+-export type ZLinkObjectCreationIntent = { readonly stableType: string } & (
+-  | { readonly requestBytes: Uint8Array }
+-  | {
+-      readonly requestContentReference: string;
+-      readonly requestSha256: Uint8Array;
+-      readonly requestEncodedSize: bigint;
+-    }
+-);
++export interface ZLinkObjectCreationIntent {
++  readonly stableType: string;
++  /** Required for an Actor and a User Spot. An Instance Spot has none. */
++  readonly requestBytes?: Uint8Array;
++}
+ 
+ export interface ZLinkCreationOperationId {
+   readonly high: bigint;
+@@ -190,6 +192,8 @@ export interface ZLinkObjectReserveRequest {
+   readonly target: ZLinkObjectCreationTarget;
+   readonly creatingPayload: Uint8Array;
+   readonly capacity: ZLinkCapacityVector;
++  /** The caller's own identity for a reservation whose reply it may lose. */
++  readonly reservationId?: string;
+   /** Called just before a reservation write; a failure before it leaves no reservation. */
+   readonly onReserving?: () => void;
+ }
+diff --git a/framework/languages/node/packages/framework/src/runtime/backend/contracts/index.ts b/framework/languages/node/packages/framework/src/runtime/backend/contracts/index.ts
+index c6e0b7adf62d8b14f6301386836a045ab8221a32..bb45564695737428051247c58567a07ccfdaa8b6 100644
+--- a/framework/languages/node/packages/framework/src/runtime/backend/contracts/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/backend/contracts/index.ts
+@@ -340,11 +340,8 @@ export interface ZLinkBackendMeshNode {
+     | undefined;
+   registerInstanceIntent?(
+     instanceType: string,
+-    route: import('../../foundation/service-stateful-wire-codec').ServiceInstanceRouteFence,
+-    expectedCurrentRoute?:
+-      import('../../foundation/service-stateful-wire-codec').ServiceInstanceRouteFence | null
++    route: import('../../foundation/service-stateful-wire-codec').ServiceInstanceRouteFence
+   ): void;
+-  waitForInstanceApplicationQuiescence?(spotId: string, signal?: AbortSignal): Promise<void>;
+   restoreUserSpotAuthority?(
+     spotId: string,
+     stableType: string,
+diff --git a/framework/languages/node/packages/framework/src/runtime/backend/node/node-raw-mesh-backend.ts b/framework/languages/node/packages/framework/src/runtime/backend/node/node-raw-mesh-backend.ts
+index 9f35d3fb0a151077f6c6ccd8d1ddf30e69270e36..71b0640bf5f8ce9b57ba025c581a1f81e2b3ec9b 100644
+--- a/framework/languages/node/packages/framework/src/runtime/backend/node/node-raw-mesh-backend.ts
++++ b/framework/languages/node/packages/framework/src/runtime/backend/node/node-raw-mesh-backend.ts
+@@ -60,7 +60,6 @@ import {
+   type RawServiceRequestObserver,
+   type RawServiceRequestResult
+ } from '../../foundation/raw-service-mesh-runtime';
+-import type { ServiceInstanceActivationRecoveryEnvelope } from '../../foundation/service-instance-activation-recovery-codec';
+ import type {
+   ServiceMailboxClaim,
+   ServiceMailboxDomain,
+@@ -102,7 +101,6 @@ import {
+   statefulMailboxData,
+   type ServiceAsyncInstanceActivationAuthority,
+   type ServiceInstanceApplicationLifecycle,
+-  type ServicePendingInstanceActivation,
+   type ServiceSessionOwnerDescriptors,
+   type ServiceSpotMessageFollowSeal,
+   type ServiceStatefulMailboxData,
+@@ -114,7 +112,6 @@ import {
+ import type {
+   ServiceActorCreateRecord,
+   ServiceDirectSpotRouteFence,
+-  ServiceInstanceActivationTarget,
+   ServiceInstanceColdActivationTarget,
+   ServiceInstanceRouteFence,
+   ServiceRetiredBoundSessionRouteFence,
+@@ -1376,11 +1373,6 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
+     return this.requireStateful().instanceSpotApplicationTarget(spotId);
+   }
+ 
+-  waitForInstanceApplicationQuiescence(spotId: string, signal?: AbortSignal): Promise<void> {
+-    // Closing the stateful owner terminalizes its operations and clears these waiters.
+-    return this.stateful?.waitForInstanceApplicationQuiescence(spotId, signal) ?? Promise.resolve();
+-  }
+-
+   restoreUserSpotAuthority(
+     spotId: string,
+     stableType: string,
+@@ -1498,12 +1490,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
+     );
+   }
+ 
+-  registerInstanceIntent(
+-    instanceType: string,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): void {
+-    this.requireStateful().registerInstanceIntent(instanceType, route, expectedCurrentRoute);
++  registerInstanceIntent(instanceType: string, route: ServiceInstanceRouteFence): void {
++    this.requireStateful().registerInstanceIntent(instanceType, route);
+   }
+ 
+   registerAsyncInstanceActivationAuthority(
+@@ -1544,38 +1532,6 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
+     return this.requireStateful().requestActorCreate(targetNodeRid, request, timeoutMs);
+   }
+ 
+-  recoverInstanceActivation(
+-    envelope: ServiceInstanceActivationRecoveryEnvelope,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<boolean> {
+-    return this.requireStateful().recoverInstanceActivation(envelope, route, expectedCurrentRoute);
+-  }
+-
+-  recoverPendingInstanceActivation(
+-    envelope: ServiceInstanceActivationRecoveryEnvelope,
+-    pending: ServicePendingInstanceActivation,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<boolean> {
+-    return this.requireStateful().recoverPendingInstanceActivation(
+-      envelope,
+-      pending,
+-      expectedCurrentRoute
+-    );
+-  }
+-
+-  completeRecoveredInstanceActivation(
+-    target: ServiceInstanceActivationTarget,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<ServiceInstanceRouteFence | undefined> {
+-    return this.requireStateful().completeRecoveredInstanceActivation(
+-      target,
+-      route,
+-      expectedCurrentRoute
+-    );
+-  }
+-
+   forgetInstanceIntent(
+     spotId: string,
+     objectGeneration: bigint,
+@@ -1594,11 +1550,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
+     this.stateful?.completeClosedInstance(spotId, objectGeneration);
+   }
+ 
+-  rememberSpotRoute(
+-    route: ServiceDirectSpotRouteFence,
+-    expectedCurrentRoute?: ServiceDirectSpotRouteFence | null
+-  ): void {
+-    this.requireStateful().rememberSpotRoute(route, expectedCurrentRoute);
++  rememberSpotRoute(route: ServiceDirectSpotRouteFence): void {
++    this.requireStateful().rememberSpotRoute(route);
+   }
+ 
+   entrySpotRouteFence(
+@@ -3164,9 +3117,6 @@ function decodeStatefulRecord(
+     ...(stateful.onTerminalCompletion === undefined
+       ? {}
+       : { onTerminalCompletion: stateful.onTerminalCompletion }),
+-    ...(stateful.onHandlerTurnStarted === undefined
+-      ? {}
+-      : { onHandlerTurnStarted: stateful.onHandlerTurnStarted }),
+     reply(parts) {
+       if (stateful.reply === undefined) return SubmitResult.InvalidState;
+       return stateful.reply(RequestResult.Ok, 0, encodeMultipart(parts))
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/raw-service-mesh-runtime.ts b/framework/languages/node/packages/framework/src/runtime/foundation/raw-service-mesh-runtime.ts
+index 2d37ce755ed81a52250df25e9f36226d880b35a0..f388862e929f8bca0322606c757b045c560ee9d1 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/raw-service-mesh-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/raw-service-mesh-runtime.ts
+@@ -944,15 +944,6 @@ export class RawServiceMeshRuntime {
+     });
+   }
+ 
+-  /** Admits a durable record this host already retains, so it never waits. */
+-  takeResidentIngress(payloadBytes: number): ApplicationIngressRecordOwner {
+-    return this.ownIngress(
+-      this.applicationJobQueue.takeResident('remote'),
+-      { close() {} },
+-      payloadBytes
+-    );
+-  }
+-
+   private ownIngress(
+     permit: ApplicationJobPermitPort,
+     record: IngressRecordPort,
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-authority-payload-codec.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-authority-payload-codec.ts
+index b2649f2de6128468cbf649f9d54b0f10af1bca47..ec489529bb98fa677a13243973d65a5c8be7ac4d 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-authority-payload-codec.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/service-authority-payload-codec.ts
+@@ -1,6 +1,5 @@
+ import { UINT64_MAX } from '@zlink-systems/stream-wire';
+ import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
+-import { SHA256_DIGEST_BYTES } from './actor-join-recovery-codec';
+ import { crc32c } from './service-relocation-runtime';
+ import { SERVICE_WIRE_TEXT8_MAX_BYTES } from './service-wire-binary-primitives';
+ import { BOUNDS } from '../protocol/generated/service_wire_validator.generated';
+@@ -16,7 +15,6 @@ const {
+ const authorityOperations: readonly number[] = Object.values(AuthorityOperation);
+ const instanceAuthorityStates: readonly number[] = Object.values(InstanceAuthorityState);
+ const userSpotAuthorityStates: readonly number[] = Object.values(UserSpotAuthorityState);
+-const AUTHORITY_TEXT16_MAX_BYTES = 0xffff;
+ 
+ const AUTHORITY_MAGIC = Buffer.from([0x5a, 0x4c, 0x41, 0x55]);
+ const AUTHORITY_FORMAT_VERSION = 1;
+@@ -32,7 +30,6 @@ export interface ServiceReadySpotAuthority {
+   readonly ownerMeshName: string;
+   readonly ownerNodeRid: string;
+   readonly ownerNodeGeneration: bigint;
+-  readonly activationRecovery?: ServiceActivationRecoveryState;
+ }
+ 
+ export interface ServiceDecodedInstanceAuthority extends ServiceReadySpotAuthority {
+@@ -40,14 +37,6 @@ export interface ServiceDecodedInstanceAuthority extends ServiceReadySpotAuthori
+   readonly state: 'coldActivating' | 'ready' | 'closing';
+ }
+ 
+-export interface ServiceActivationRecoveryState {
+-  readonly reference: string;
+-  readonly sha256: Uint8Array;
+-  readonly encodedSize: number;
+-  readonly inboxSequence: bigint;
+-  readonly replayCursor: bigint;
+-}
+-
+ export interface ServiceInstanceAuthorityPayload {
+   readonly state: 'coldActivating' | 'ready' | 'closing';
+   readonly stableType: string;
+@@ -57,7 +46,6 @@ export interface ServiceInstanceAuthorityPayload {
+   readonly ownerMeshName: string;
+   readonly ownerNodeRid: string;
+   readonly ownerNodeGeneration: bigint;
+-  readonly activationRecovery?: ServiceActivationRecoveryState;
+ }
+ 
+ export interface ServiceUserSpotAuthorityPayload {
+@@ -113,32 +101,10 @@ export function encodeServiceUserSpotAuthorityPayload(
+ export function encodeServiceInstanceAuthorityPayload(
+   value: ServiceInstanceAuthorityPayload
+ ): Buffer {
+-  if (value.activationRecovery !== undefined && value.state !== 'ready') {
+-    throw new RangeError('activationRecovery is allowed only on a Ready Instance Spot authority.');
+-  }
+   const instanceBody = concat(text8(value.stableType, 'stableType'), rid(value.spotId, 'spotId'));
+   const instance = conditional(InstanceAuthorityState[value.state], instanceBody);
+   const spot = conditional(SpotKind.instance, instance);
+   const object = conditional(AuthorityObjectKind.spot, spot);
+-  const activationRecovery =
+-    value.activationRecovery === undefined
+-      ? conditional32(0, Buffer.alloc(0))
+-      : conditional32(
+-          1,
+-          concat(
+-            text16(value.activationRecovery.reference, 'activationRecovery.reference'),
+-            sha256(value.activationRecovery.sha256),
+-            boundedU32(value.activationRecovery.encodedSize, 'activationRecovery.encodedSize'),
+-            u64(value.activationRecovery.inboxSequence, 'activationRecovery.inboxSequence'),
+-            ordinalU64(value.activationRecovery.replayCursor, 'activationRecovery.replayCursor')
+-          )
+-        );
+-  if (
+-    value.activationRecovery !== undefined &&
+-    value.activationRecovery.replayCursor > value.activationRecovery.inboxSequence
+-  ) {
+-    throw new RangeError('activationRecovery.replayCursor must not exceed inboxSequence.');
+-  }
+   const body = concat(
+     Buffer.of(
+       value.state === 'coldActivating'
+@@ -154,7 +120,7 @@ export function encodeServiceInstanceAuthorityPayload(
+     rid(value.ownerNodeRid, 'ownerNodeRid'),
+     u64(value.ownerNodeGeneration, 'ownerNodeGeneration'),
+     conditional32(0, Buffer.alloc(0)),
+-    activationRecovery
++    conditional32(0, Buffer.alloc(0))
+   );
+   const envelope = concat(
+     AUTHORITY_MAGIC,
+@@ -269,10 +235,7 @@ function encodeRewrittenServiceAuthority(
+   if (decoded.state === 'other') return undefined;
+   return encodeServiceInstanceAuthorityPayload({
+     ...common,
+-    state: decoded.state,
+-    ...(decoded.activationRecovery === undefined
+-      ? {}
+-      : { activationRecovery: decoded.activationRecovery })
++    state: decoded.state
+   });
+ }
+ 
+@@ -331,37 +294,9 @@ export function decodeSpotAuthority(payload: Uint8Array):
+     const ownerMeshName = body.text8();
+     const ownerNodeRid = body.rid();
+     const ownerNodeGeneration = body.nonZeroU64();
+-    const hasRelocation = body.bool8();
+-    const relocationLength = body.u32();
+-    if (hasRelocation || relocationLength !== 0) return undefined;
+-    const hasActivationRecovery = body.bool8();
+-    const activationRecoveryBody = body.takeReader(body.u32());
+-    let activationRecovery: ServiceActivationRecoveryState | undefined;
+-    if (hasActivationRecovery) {
+-      const reference = activationRecoveryBody.text16();
+-      const sha256 = activationRecoveryBody.sizedBytes8(32);
+-      const encodedSize = activationRecoveryBody.u32();
+-      if (encodedSize > 1024 * 1024) return undefined;
+-      const inboxSequence = activationRecoveryBody.nonZeroU64();
+-      const replayCursor = activationRecoveryBody.u64();
+-      if (replayCursor > inboxSequence) return undefined;
+-      activationRecovery = {
+-        reference,
+-        sha256,
+-        encodedSize,
+-        inboxSequence,
+-        replayCursor
+-      };
+-    }
+-    if (
+-      activationRecovery !== undefined &&
+-      (kind !== 'instance_spot' ||
+-        state !== InstanceAuthorityState.ready ||
+-        operationKind !== AuthorityOperation.steady)
+-    ) {
+-      return undefined;
+-    }
+-    if (!activationRecoveryBody.done || !body.done) return undefined;
++    // The relocation and activation recovery sections are empty in every record of this format.
++    if (body.bool8() || body.u32() !== 0 || body.bool8() || body.u32() !== 0) return undefined;
++    if (!body.done) return undefined;
+     return {
+       kind,
+       state:
+@@ -383,8 +318,7 @@ export function decodeSpotAuthority(payload: Uint8Array):
+       ownerLeaseGeneration,
+       ownerMeshName,
+       ownerNodeRid,
+-      ownerNodeGeneration,
+-      ...(activationRecovery === undefined ? {} : { activationRecovery })
++      ownerNodeGeneration
+     };
+   } catch {
+     return undefined;
+@@ -411,25 +345,6 @@ function rid(value: string, name: string): Buffer {
+   return concat(Buffer.of(bytes.byteLength), bytes);
+ }
+ 
+-function text16(value: string, name: string): Buffer {
+-  const bytes = Buffer.from(value);
+-  if (bytes.byteLength < 1 || bytes.byteLength > AUTHORITY_TEXT16_MAX_BYTES || bytes.includes(0)) {
+-    throw new RangeError(
+-      `${name} must contain 1..${AUTHORITY_TEXT16_MAX_BYTES} UTF-8 bytes without NUL.`
+-    );
+-  }
+-  return concat(u16(bytes.byteLength), bytes);
+-}
+-
+-function sha256(value: Uint8Array): Buffer {
+-  if (value.byteLength !== SHA256_DIGEST_BYTES) {
+-    throw new RangeError(
+-      `activationRecovery.sha256 must contain exactly ${SHA256_DIGEST_BYTES} bytes.`
+-    );
+-  }
+-  return concat(Buffer.of(SHA256_DIGEST_BYTES), value);
+-}
+-
+ function sized8(value: string, name: string): Buffer {
+   const bytes = Buffer.from(value);
+   if (
+@@ -456,13 +371,6 @@ function u32(value: number): Buffer {
+   return result;
+ }
+ 
+-function boundedU32(value: number, name: string): Buffer {
+-  if (!Number.isInteger(value) || value < 0 || value > 1024 * 1024) {
+-    throw new RangeError(`${name} must be an integer in the range 0..1048576.`);
+-  }
+-  return u32(value);
+-}
+-
+ function u64(value: bigint, name: string): Buffer {
+   if (value <= 0n || value > UINT64_MAX) {
+     throw new RangeError(`${name} must be a non-zero u64.`);
+@@ -472,15 +380,6 @@ function u64(value: bigint, name: string): Buffer {
+   return result;
+ }
+ 
+-function ordinalU64(value: bigint, name: string): Buffer {
+-  if (value < 0n || value > UINT64_MAX) {
+-    throw new RangeError(`${name} must be a u64.`);
+-  }
+-  const result = Buffer.alloc(8);
+-  result.writeBigUInt64BE(value);
+-  return result;
+-}
+-
+ function concat(...parts: readonly Uint8Array[]): Buffer {
+   return Buffer.concat(parts.map((part) => Buffer.from(part)));
+ }
+@@ -526,10 +425,6 @@ class AuthorityReader {
+     return value;
+   }
+ 
+-  u64(): bigint {
+-    return this.take(8).readBigUInt64BE(0);
+-  }
+-
+   text8(): string {
+     return this.sized8();
+   }
+@@ -540,20 +435,6 @@ class AuthorityReader {
+     return decodeRoutingId('', this.take(length).toString('hex'));
+   }
+ 
+-  text16(): string {
+-    const length = this.u16();
+-    if (length === 0) throw new Error('Authority text is empty.');
+-    const value = this.take(length);
+-    if (value.includes(0)) throw new Error('Authority text contains NUL.');
+-    return FATAL_UTF8.decode(value);
+-  }
+-
+-  sizedBytes8(expectedLength: number): Buffer {
+-    const length = this.u8();
+-    if (length !== expectedLength) throw new Error('Authority byte field length is invalid.');
+-    return Buffer.from(this.take(length));
+-  }
+-
+   takeReader(length: number): AuthorityReader {
+     return new AuthorityReader(this.take(length));
+   }
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-instance-activation-recovery-codec.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-instance-activation-recovery-codec.ts
+deleted file mode 100644
+index e2daf3f2031b8b8e1fe18171195a8376e33aa312..0000000000000000000000000000000000000000
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-instance-activation-recovery-codec.ts
++++ /dev/null
+@@ -1,137 +0,0 @@
+-import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
+-import { zlink } from '../protocol/generated/service-wire-v1';
+-import { openDurable, sealDurable } from '../protocol/generated/service_wire_validator.generated';
+-import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
+-import type { ServiceMetadataWire } from './service-metadata-codec';
+-import type { ServiceInstanceActivationTarget } from './service-stateful-wire-codec';
+-import {
+-  decodeApplicationPayloadView,
+-  encodeOwnedApplicationPayload,
+-  type ServiceApplicationPayload
+-} from './service-wire-m6a-codec';
+-import {
+-  encodeValidatedServiceWireMessage,
+-  parseServiceWireMessage,
+-  ServiceWireParseError,
+-  ServiceWireValidationError,
+-  validateServiceWireMessage
+-} from './service-wire-protobuf';
+-
+-const message = 'InstanceActivationRecoveryV2';
+-const { InstanceOperationKind } = zlink.framework.service.v1;
+-const sendKind = InstanceOperationKind.INSTANCE_OPERATION_KIND_SEND;
+-const requestKind = InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST;
+-
+-export interface ServiceInstanceActivationRecoveryEnvelope {
+-  readonly target: ServiceInstanceActivationTarget;
+-  readonly targetMeshName: string;
+-  readonly sourceNodeRid: string;
+-  readonly sourceNodeGeneration: bigint;
+-  readonly sourceSpotId?: string;
+-  readonly operationKind: 'send' | 'request';
+-  readonly operation: { readonly high: bigint; readonly low: bigint };
+-  readonly replyRouteId?: bigint;
+-  readonly deadlineUnixMs: bigint;
+-  readonly metadataFrame?: ServiceMetadataWire;
+-  readonly applicationPayloadFrame: Uint8Array;
+-}
+-
+-export function encodeInstanceActivationRecoveryEnvelope(
+-  value: ServiceInstanceActivationRecoveryEnvelope
+-): Buffer {
+-  const { target } = value;
+-  const { packetName, contentType, payload } = decodeApplicationPayloadView(
+-    value.applicationPayloadFrame
+-  );
+-  const wire = {
+-    targetSpotId: target.targetSpotId,
+-    stableType: target.stableType,
+-    targetMeshName: value.targetMeshName,
+-    targetNodeRid: Buffer.from(encodeRoutingIdStorageHex(target.targetNodeRid), 'hex'),
+-    targetNodeGeneration: target.targetNodeGeneration,
+-    targetDescriptorVersion: target.descriptorVersion,
+-    sourceNodeRid: Buffer.from(encodeRoutingIdStorageHex(value.sourceNodeRid), 'hex'),
+-    sourceNodeGeneration: value.sourceNodeGeneration,
+-    sourceSpotId: value.sourceSpotId,
+-    operationKind: value.operationKind === 'send' ? sendKind : requestKind,
+-    operation: value.operation,
+-    replyRoute: value.replyRouteId === undefined ? undefined : { replyRouteId: value.replyRouteId },
+-    deadlineUnixMs: value.deadlineUnixMs,
+-    metadata: value.metadataFrame,
+-    payloadDescriptor: { packetName, contentType },
+-    payload
+-  };
+-  const bytes = sealDurable(message, encodeValidatedServiceWireMessage(message, wire));
+-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+-}
+-
+-export function decodeInstanceActivationRecoveryEnvelope(
+-  encoded: Uint8Array
+-): ServiceInstanceActivationRecoveryEnvelope {
+-  try {
+-    return decodeStoredInstanceActivation(encoded);
+-  } catch (error) {
+-    if (!(
+-      error instanceof TypeError ||
+-      error instanceof RangeError ||
+-      error instanceof ServiceWireParseError ||
+-      error instanceof ServiceWireValidationError
+-    )) {
+-      throw error;
+-    }
+-    throw new ZLinkFrameworkException(
+-      ZLinkFrameworkErrorKind.DataLost,
+-      `Stored Instance activation is invalid. ${error.message}`,
+-      error
+-    );
+-  }
+-}
+-
+-function decodeStoredInstanceActivation(
+-  encoded: Uint8Array
+-): ServiceInstanceActivationRecoveryEnvelope {
+-  const envelope = openDurable(message, encoded);
+-  if ('rule' in envelope) {
+-    throw new TypeError(
+-      `Invalid Instance activation recovery envelope (${envelope.rule} ${envelope.field}).`
+-    );
+-  }
+-  const value = parseServiceWireMessage(message, envelope.body);
+-  validateServiceWireMessage(message, value, {});
+-  const descriptor = value.payloadDescriptor as
+-    Omit<ServiceApplicationPayload, 'payload'> | undefined;
+-  if (descriptor === undefined) {
+-    throw new TypeError('Instance activation recovery is missing the application payload.');
+-  }
+-  const payload = value.payload as Uint8Array;
+-  const operation = value.operation as ServiceInstanceActivationRecoveryEnvelope['operation'];
+-  const replyRoute = value.replyRoute as { replyRouteId: bigint } | undefined;
+-  const metadataFrame = value.metadata as ServiceMetadataWire | undefined;
+-  return {
+-    target: {
+-      targetSpotId: value.targetSpotId as string,
+-      stableType: value.stableType as string,
+-      targetNodeRid: decodeNodeRid(value.targetNodeRid as Uint8Array),
+-      targetNodeGeneration: value.targetNodeGeneration as bigint,
+-      descriptorVersion: value.targetDescriptorVersion as string
+-    },
+-    targetMeshName: value.targetMeshName as string,
+-    sourceNodeRid: decodeNodeRid(value.sourceNodeRid as Uint8Array),
+-    sourceNodeGeneration: value.sourceNodeGeneration as bigint,
+-    ...(value.sourceSpotId === undefined ? {} : { sourceSpotId: value.sourceSpotId as string }),
+-    operationKind: value.operationKind === sendKind ? 'send' : 'request',
+-    operation,
+-    ...(replyRoute ?? {}),
+-    deadlineUnixMs: value.deadlineUnixMs as bigint,
+-    ...(metadataFrame === undefined ? {} : { metadataFrame }),
+-    applicationPayloadFrame: encodeOwnedApplicationPayload({
+-      ...descriptor,
+-      payload: Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength)
+-    })
+-  };
+-}
+-
+-function decodeNodeRid(value: Uint8Array): string {
+-  const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+-  return decodeRoutingId(bytes.toString('utf8'), bytes.toString('hex'));
+-}
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-runtime-contracts.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-runtime-contracts.ts
+index f15bc3f043ba9e4c625dd87ee2e28ed7d66c5a40..60b1c946523ce9635d88af0db39c8bb7032d044b 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-runtime-contracts.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/service-runtime-contracts.ts
+@@ -261,8 +261,6 @@ export interface ReceiveRecord {
+   >;
+   readonly messageFollowOrigin?: ZLinkMessageFollowOrigin;
+   readonly onTerminalCompletion?: () => void | Promise<void>;
+-  /** Marks the start of the first handler turn whose terminal record a Close waits for. */
+-  readonly onHandlerTurnStarted?: () => void;
+   readonly applicationJobPermit?: ApplicationJobPermitPort;
+   readonly releaseRetainedIngress?: () => void;
+   reply(parts: MessageLike | readonly MessageLike[], flags?: number): SubmitResult;
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
+index 50a0f66cdd6fd66bdd1682d8036023f4280931dc..270690c4c852b896c3b28f81f77a3c645d7bc60f 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
+@@ -60,7 +60,6 @@ import {
+   type RawServicePumpResult
+ } from './raw-service-mesh-runtime';
+ import { decodeRouteMeshIngress } from './route-mesh-service-wire';
+-import type { ServiceInstanceActivationRecoveryEnvelope } from './service-instance-activation-recovery-codec';
+ import { partsByteLength, type ServiceMailboxRecord } from './service-mailbox';
+ import { type ServiceMetadataWire } from './service-metadata-codec';
+ import { serviceApplicationPayload, type ServiceWireValue } from './service-wire-protobuf';
+@@ -136,10 +135,8 @@ import {
+ import { copyPayloadBytes } from '../../contracts/Common/payload-slab';
+ import {
+   ServiceWireProtocolError,
+-  decodeApplicationPayloadView,
+   decodeMultipartParts,
+   encodeMultipartPayload,
+-  encodeOwnedApplicationPayload,
+   type ServiceApplicationPayload
+ } from './service-wire-m6a-codec';
+ 
+@@ -220,7 +217,6 @@ export interface ServiceStatefulMailboxData {
+   readonly deadlineUnixMs?: bigint;
+   readonly activationRecord?: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>;
+   readonly onTerminalCompletion?: () => void | Promise<void>;
+-  readonly onHandlerTurnStarted?: () => void;
+   /** Optional command-28 application payload. */
+   readonly canonicalApplicationPayload?: ServiceApplicationPayload;
+   readonly reply?: (
+@@ -400,19 +396,24 @@ export interface ServiceInstanceApplicationLifecycle {
+   completeTerminal(target: ServiceInstanceApplicationTarget): Promise<boolean>;
+ }
+ 
+-export interface ServicePendingInstanceActivation {
+-  readonly reservationId: string;
+-  readonly storeVersion: string;
+-  readonly objectGeneration: bigint;
+-  readonly authorityOwnerGeneration: bigint;
+-  readonly ownerId: string;
+-  readonly ownerLeaseGeneration: bigint;
+-  readonly meshName: string;
+-  readonly nodeRid: string;
+-  readonly nodeGeneration: bigint;
+-  readonly requestReference: string;
+-  readonly requestSha256: Uint8Array;
+-  readonly requestEncodedSize: bigint;
++interface ServiceInstanceActivation {
++  readonly spot: Pick<ServiceSpotState, 'ref'>;
++  readonly route: ServiceInstanceRouteFence;
++}
++
++/** One message that waits for the activation of its Spot. */
++interface InstanceActivationParticipant {
++  /** A message to a Ready Spot names no type. Its route is checked when it is admitted. */
++  readonly stableType?: string;
++  readonly admit: (activation: ServiceInstanceActivation) => void;
++  readonly resolve: () => void;
++  readonly reject: (error: unknown) => void;
++}
++
++interface InstanceActivationDeadline {
++  readonly signal: AbortSignal;
++  /** Location runtime §7.1: Ready is submitted only before the deadline, which then cannot win. */
++  claimReady(): void;
+ }
+ 
+ export type ServiceInstanceAuthorityRead =
+@@ -458,34 +459,24 @@ export interface ServiceInstanceActivationAuthority {
+ 
+ /**
+  * Promise-based authority port used by real Location Store providers. Raw
+- * ingress retains the envelope and resumes activation after each Store
+- * operation completes; the binding callback itself never blocks.
++ * ingress keeps the first message in memory and resumes activation after each
++ * Store operation completes; the binding callback itself never blocks.
+  */
+ export interface ServiceAsyncInstanceActivationAuthority {
+   read(
+     target: ServiceInstanceActivationTarget,
+     instanceIntent?: true,
+-    activation?: ServiceInstanceActivationRecoveryEnvelope,
+     acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean
+   ): Promise<ServiceInstanceAuthorityRead>;
+   reserve(
+-    activation: Omit<ServiceInstanceActivationRecoveryEnvelope, 'targetMeshName'>,
+-    signal?: AbortSignal
+-  ): Promise<ServiceInstanceAuthorityReserve>;
+-  resume(
+     target: ServiceInstanceActivationTarget,
+-    pending: ServicePendingInstanceActivation
+-  ): Promise<ServiceInstanceActivationReservation>;
++    deadlineUnixMs: bigint
++  ): Promise<ServiceInstanceAuthorityReserve>;
+   commit(
+     target: ServiceInstanceActivationTarget,
+     reservation: ServiceInstanceActivationReservation,
+-    spot: ServiceSpotState,
+-    deadlineUnixMs?: bigint
++    spot: ServiceSpotState
+   ): Promise<{ readonly kind: 'committed' | 'lost'; readonly route: ServiceInstanceRouteFence }>;
+-  complete(
+-    target: ServiceInstanceActivationTarget,
+-    route: ServiceInstanceRouteFence
+-  ): Promise<ServiceInstanceRouteFence>;
+   abort(
+     target: ServiceInstanceActivationTarget,
+     reservation: ServiceInstanceActivationReservation
+@@ -575,9 +566,6 @@ export class ServiceStatefulRuntime {
+   private readonly appliedReplacementNotices = new Set<string>();
+   private readonly subscriptions = new Map<string, Set<string>>();
+   private readonly instanceIntents = new Map<string, ServiceInstanceIntent>();
+-  private readonly admittedInstanceOperations = new Map<string, bigint>();
+-  private readonly pendingInstanceAuthorityTerminals = new Map<string, number>();
+-  private readonly instanceApplicationWaiters = new Map<string, Set<() => void>>();
+   private readonly canonicalActorJoinHandoffs = new Map<bigint, string>();
+   private readonly actorRoutes = new Map<string, ServiceActorRouteFence>();
+   // Direct application messages use the logical Spot ID. Actor joins and
+@@ -617,13 +605,13 @@ export class ServiceStatefulRuntime {
+       settled: boolean;
+     }
+   >();
++  /**
++   * Location runtime §7.1: the messages of each Spot that is being activated, in arrival order and
++   * by operation. Their queue opens for all of them in the turn that publishes the Spot.
++   */
+   private readonly pendingInstanceActivations = new Map<
+     string,
+-    Promise<{
+-      readonly spot: Pick<ServiceSpotState, 'ref'>;
+-      readonly route: ServiceInstanceRouteFence;
+-      readonly stableType: string;
+-    }>
++    Map<string, InstanceActivationParticipant>
+   >();
+   private closed = false;
+   private readonly creationShutdown = new AbortController();
+@@ -875,11 +863,7 @@ export class ServiceStatefulRuntime {
+     };
+   }
+ 
+-  registerInstanceIntent(
+-    instanceType: string,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): void {
++  registerInstanceIntent(instanceType: string, route: ServiceInstanceRouteFence): void {
+     if (
+       route.targetNodeRid !== this.nodeRid ||
+       route.targetNodeGeneration !== this.nodeGeneration
+@@ -891,7 +875,6 @@ export class ServiceStatefulRuntime {
+       if (current.instanceType === instanceType && sameInstanceRoute(current.route, route)) {
+         return;
+       }
+-      if (!matchesExpectedInstanceRoute(current.route, expectedCurrentRoute)) return;
+       if (current.route.objectGeneration < route.objectGeneration) {
+         this.instanceIntents.set(
+           route.targetSpotId,
+@@ -915,8 +898,6 @@ export class ServiceStatefulRuntime {
+           throw new ServiceStaleGenerationError('spot', route.targetSpotId);
+         }
+       }
+-    } else if (!matchesExpectedInstanceRoute(undefined, expectedCurrentRoute)) {
+-      return;
+     }
+     this.instanceIntents.set(
+       route.targetSpotId,
+@@ -1079,238 +1060,6 @@ export class ServiceStatefulRuntime {
+     );
+   }
+ 
+-  async recoverInstanceActivation(
+-    envelope: ServiceInstanceActivationRecoveryEnvelope,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<boolean> {
+-    const target = envelope.target;
+-    if (
+-      !matchesExpectedInstanceRoute(
+-        this.instanceIntents.get(target.targetSpotId)?.route,
+-        expectedCurrentRoute
+-      )
+-    )
+-      return false;
+-    if (
+-      target.targetNodeRid !== this.nodeRid ||
+-      target.targetNodeGeneration !== this.nodeGeneration ||
+-      target.targetSpotId !== route.targetSpotId ||
+-      route.targetNodeRid !== this.nodeRid ||
+-      route.targetNodeGeneration !== this.nodeGeneration
+-    ) {
+-      throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+-    }
+-    const authority = this.asyncInstanceAuthority;
+-    if (authority === undefined) {
+-      throw new Error('Async Instance activation authority is not registered.');
+-    }
+-    await this.instanceApplicationLifecycle?.materialize(target, route.objectGeneration);
+-    return this.finishRecoveredInstanceActivation(envelope, route, expectedCurrentRoute);
+-  }
+-
+-  private async finishRecoveredInstanceActivation(
+-    envelope: ServiceInstanceActivationRecoveryEnvelope,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<boolean> {
+-    const target = envelope.target;
+-    const spot =
+-      this.registry.spot(target.targetSpotId) ??
+-      this.registry.restoreSpot(
+-        {
+-          spotId: target.targetSpotId,
+-          generation: route.objectGeneration
+-        },
+-        'instance',
+-        target.stableType,
+-        route.authorityOwnerGeneration
+-      );
+-    if (
+-      spot.kind !== 'instance' ||
+-      spot.stableType !== target.stableType ||
+-      spot.ref.generation !== route.objectGeneration ||
+-      spot.authorityOwnerGeneration !== route.authorityOwnerGeneration
+-    ) {
+-      throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+-    }
+-    if (
+-      !matchesExpectedInstanceRoute(
+-        this.instanceIntents.get(target.targetSpotId)?.route,
+-        expectedCurrentRoute
+-      )
+-    )
+-      return false;
+-    this.publishCommittedInstanceRoute(target.stableType, route, expectedCurrentRoute);
+-    const record = {
+-      kind: 'instanceSpot' as const,
+-      activation: 'missing' as const,
+-      target: { ...target, targetMeshName: envelope.targetMeshName },
+-      sourceNodeGeneration: envelope.sourceNodeGeneration,
+-      sourceNodeRid: envelope.sourceNodeRid,
+-      ...(envelope.sourceSpotId === undefined ? {} : { sourceSpotId: envelope.sourceSpotId }),
+-      operationKind: envelope.operationKind,
+-      operation: envelope.operation,
+-      deadlineUnixMs: envelope.deadlineUnixMs,
+-      ...(envelope.replyRouteId === undefined ? {} : { replyRouteId: envelope.replyRouteId })
+-    };
+-    const payload = decodeApplicationPayloadView(envelope.applicationPayloadFrame);
+-    const payloadFrame = payloadView(payload.payload);
+-    const parts = [
+-      encodeInstanceSpotActivationHeader(
+-        record.target,
+-        envelope.sourceNodeGeneration,
+-        envelope.sourceNodeRid,
+-        envelope.sourceSpotId,
+-        envelope.operationKind,
+-        envelope.operation,
+-        envelope.deadlineUnixMs,
+-        envelope.replyRouteId,
+-        envelope.metadataFrame,
+-        payload
+-      ),
+-      payloadFrame
+-    ];
+-    const wire = decodeRouteMeshIngress(parts, envelope.operationKind === 'request').wire;
+-    const applicationJobOwner = this.raw.takeResidentIngress(partsByteLength(parts));
+-    const terminal = this.activationTerminalCompletion(target, route);
+-    try {
+-      const admitted = this.enqueueActivatedInstanceSpot(
+-        {
+-          command: M6bServiceWireCommand.instanceSpot,
+-          wire,
+-          sourceRoutingId: envelope.sourceNodeRid,
+-          sourceNodeGeneration: envelope.sourceNodeGeneration,
+-          parts,
+-          applicationJobOwner
+-        },
+-        record,
+-        payloadFrame,
+-        spot,
+-        undefined,
+-        terminal.onTerminalCompletion,
+-        statefulIngressMetadata({ wire }),
+-        terminal.onHandlerTurnStarted,
+-        this.instanceApplicationTarget(record, route.objectGeneration)
+-      );
+-      if (admitted !== 'application') {
+-        throw new Error('Recovered Instance activation was not admitted to the local queue.');
+-      }
+-      return true;
+-    } finally {
+-      applicationJobOwner.close();
+-    }
+-  }
+-
+-  async recoverPendingInstanceActivation(
+-    envelope: ServiceInstanceActivationRecoveryEnvelope,
+-    pending: ServicePendingInstanceActivation,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<boolean> {
+-    const target = envelope.target;
+-    if (
+-      !matchesExpectedInstanceRoute(
+-        this.instanceIntents.get(target.targetSpotId)?.route,
+-        expectedCurrentRoute
+-      )
+-    )
+-      return false;
+-    if (
+-      target.targetNodeRid !== this.nodeRid ||
+-      target.targetNodeGeneration !== this.nodeGeneration ||
+-      pending.nodeRid !== this.nodeRid ||
+-      pending.nodeGeneration !== this.nodeGeneration ||
+-      pending.meshName !== envelope.targetMeshName
+-    ) {
+-      throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+-    }
+-    const authority = this.asyncInstanceAuthority;
+-    if (authority === undefined) {
+-      throw new Error('Async Instance activation authority is not registered.');
+-    }
+-    const reservation = await authority.resume(target, pending);
+-    await this.instanceApplicationLifecycle?.materialize(target, pending.objectGeneration);
+-    const spot = this.registry.restoreSpot(
+-      {
+-        spotId: target.targetSpotId,
+-        generation: pending.objectGeneration
+-      },
+-      'instance',
+-      target.stableType,
+-      pending.authorityOwnerGeneration
+-    );
+-    const committed = await authority.commit(target, reservation, spot);
+-    if (committed.kind !== 'committed') {
+-      this.registry.closeSpot(spot.ref);
+-      throw activationRefused();
+-    }
+-    return this.finishRecoveredInstanceActivation(envelope, committed.route, expectedCurrentRoute);
+-  }
+-
+-  async completeRecoveredInstanceActivation(
+-    target: ServiceInstanceActivationTarget,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<ServiceInstanceRouteFence | undefined> {
+-    if (
+-      !matchesExpectedInstanceRoute(
+-        this.instanceIntents.get(target.targetSpotId)?.route,
+-        expectedCurrentRoute
+-      )
+-    )
+-      return undefined;
+-    const authority = this.asyncInstanceAuthority;
+-    if (authority === undefined) {
+-      throw new Error('Async Instance activation authority is not registered.');
+-    }
+-    const released = await authority.complete(target, route);
+-    const currentRoute = this.instanceIntents.get(target.targetSpotId)?.route;
+-    if (!matchesExpectedInstanceRoute(currentRoute, expectedCurrentRoute)) return undefined;
+-    if (currentRoute !== undefined && !sameInstanceRoute(currentRoute, route)) return undefined;
+-    const authorityReleased =
+-      (await this.instanceApplicationLifecycle?.completeTerminal({
+-        targetSpotId: target.targetSpotId,
+-        stableType: target.stableType,
+-        objectGeneration: route.objectGeneration
+-      })) ?? false;
+-    if (!authorityReleased) {
+-      if (currentRoute === undefined) {
+-        this.publishCommittedInstanceRoute(target.stableType, released, null);
+-      } else if (!this.replaceCommittedInstanceRoute(target.stableType, route, released)) {
+-        return undefined;
+-      }
+-    } else {
+-      this.forgetClosedInstanceRoute(released);
+-    }
+-    return released;
+-  }
+-
+-  /** Resolves once every first terminal record of an activated Instance message is durable. */
+-  waitForInstanceApplicationQuiescence(spotId: string, signal?: AbortSignal): Promise<void> {
+-    const key = String(spotId);
+-    if ((this.pendingInstanceAuthorityTerminals.get(key) ?? 0) === 0) {
+-      return Promise.resolve();
+-    }
+-    if (signal?.aborted === true) {
+-      return Promise.reject(signal.reason);
+-    }
+-    return new Promise<void>((resolve, reject) => {
+-      const waiters = this.instanceApplicationWaiters.get(key) ?? new Set<() => void>();
+-      this.instanceApplicationWaiters.set(key, waiters);
+-      const complete = () => {
+-        signal?.removeEventListener('abort', abort);
+-        resolve();
+-      };
+-      const abort = () => {
+-        waiters.delete(complete);
+-        if (waiters.size === 0) this.instanceApplicationWaiters.delete(key);
+-        reject(signal?.reason);
+-      };
+-      waiters.add(complete);
+-      signal?.addEventListener('abort', abort, { once: true });
+-    });
+-  }
+-
+   rememberActorRoute(route: ServiceActorRouteFence): void {
+     if (route.actor.nodeRid.length === 0) {
+       throw new TypeError('Actor route requires a target node.');
+@@ -1326,10 +1075,7 @@ export class ServiceStatefulRuntime {
+     );
+   }
+ 
+-  rememberSpotRoute(
+-    route: ServiceDirectSpotRouteFence,
+-    expectedCurrentRoute?: ServiceDirectSpotRouteFence | null
+-  ): void {
++  rememberSpotRoute(route: ServiceDirectSpotRouteFence): void {
+     // Direct application messages address the logical Spot ID. Keep one
+     // current owner route per ID so a same-owner reactivation can replace the
+     // old object generation without making the next application message
+@@ -1340,11 +1086,6 @@ export class ServiceStatefulRuntime {
+       this.spotRoutes.set(spotKey(route.spot), current);
+       return;
+     }
+-    if (
+-      expectedCurrentRoute !== undefined &&
+-      !matchesExpectedDirectSpotRoute(current, expectedCurrentRoute)
+-    )
+-      return;
+     if (current !== undefined) {
+       if (current.spot.generation < route.spot.generation) {
+         const next = freezeDirectSpotRoute(route);
+@@ -2582,11 +2323,6 @@ export class ServiceStatefulRuntime {
+     this.retiredSessionDeliveries.clear();
+     this.appliedReplacementNotices.clear();
+     this.instanceIntents.clear();
+-    this.pendingInstanceAuthorityTerminals.clear();
+-    for (const waiters of this.instanceApplicationWaiters.values()) {
+-      for (const waiter of waiters) waiter();
+-    }
+-    this.instanceApplicationWaiters.clear();
+     this.admittedUserSpotOperations.clear();
+     this.actorRoutes.clear();
+     this.spotRoutes.clear();
+@@ -3002,7 +2738,6 @@ export class ServiceStatefulRuntime {
+       undefined,
+       this.instanceApplicationTerminalCompletion(staged.target),
+       metadataFrame,
+-      undefined,
+       staged.target,
+       { activation: staged.activation, confirmed }
+     );
+@@ -3081,6 +2816,11 @@ export class ServiceStatefulRuntime {
+     if (record.activation === 'ready') {
+       const followed = this.holdOrRelaySpotMessage(ingress, record, localReply);
+       if (followed !== undefined) return followed;
++      if (
++        this.joinPendingInstanceActivation(ingress, record, payloadFrame, metadataFrame, localReply)
++      ) {
++        return 'infrastructure';
++      }
+     }
+     if (record.activation === 'missing' && this.asyncInstanceAuthority !== undefined) {
+       const ownedIngress = shareIngressOwnership(ingress);
+@@ -3128,6 +2868,51 @@ export class ServiceStatefulRuntime {
+     );
+   }
+ 
++  /**
++   * A sender can read the Ready record before this node opens the Queue of the new Spot. Its
++   * message takes its place behind the messages that already wait for the activation.
++   */
++  private joinPendingInstanceActivation(
++    ingress: RawServiceIngressRecord,
++    record: ServiceReadyInstanceRecord,
++    payloadFrame: Buffer,
++    metadataFrame?: ServiceMetadataWire,
++    localReply?: NonNullable<ServiceStatefulMailboxData['reply']>
++  ): boolean {
++    if (this.pendingInstanceActivations.size === 0) return false;
++    const spotId = record.route.targetSpotId;
++    const participants = this.pendingInstanceActivations.get(spotId);
++    if (participants === undefined || this.instanceIntents.has(spotId)) return false;
++    this.validateInstanceIngress(ingress, record);
++    // A one-way message to a Ready Spot has no operation of its own.
++    const operation =
++      record.operationKind === 'request' ? instanceOperationKey(record) : `${participants.size}`;
++    if (participants.has(operation)) return true;
++    const ownedIngress = { ...shareIngressOwnership(ingress), onAdmitted: undefined };
++    void new Promise<void>((resolve, reject) => {
++      participants.set(operation, {
++        admit: () => {
++          if (this.closed) return;
++          this.enqueueInstanceSpot(ownedIngress, record, payloadFrame, metadataFrame, localReply);
++        },
++        resolve,
++        reject
++      });
++    })
++      .catch((error: unknown) => {
++        if (record.operationKind !== 'request') {
++          this.reportInstanceSpotDrop(record, spotId, error);
++          return;
++        }
++        const { terminalResult, failureCode } = failure(error);
++        if (localReply !== undefined) localReply(terminalResult, failureCode);
++        else this.replyWire(ownedIngress, record.replyRouteId!, terminalResult, failureCode);
++      })
++      .finally(() => ownedIngress.applicationJobOwner?.close());
++    ingress.onAdmitted?.();
++    return true;
++  }
++
+   private needsInstanceApplicationMaterialization(
+     ingress: RawServiceIngressRecord,
+     record: Extract<
+@@ -3164,19 +2949,9 @@ export class ServiceStatefulRuntime {
+     localReply?: NonNullable<ServiceStatefulMailboxData['reply']>,
+     onTerminalCompletion?: NonNullable<ServiceStatefulMailboxData['onTerminalCompletion']>,
+     metadataFrame?: ServiceMetadataWire,
+-    onHandlerTurnStarted?: () => void,
+     applicationTargetOverride?: ServiceInstanceApplicationTarget,
+     spotTargetAdmission?: ServiceSpotTargetAdmission
+   ): RawServicePumpResult {
+-    let operationKey: string | undefined;
+-    if (record.activation === 'missing') {
+-      const now = BigInt(Date.now());
+-      for (const [key, deadline] of this.admittedInstanceOperations) {
+-        if (deadline < now) this.admittedInstanceOperations.delete(key);
+-      }
+-      operationKey = instanceOperationKey(record);
+-      if (this.admittedInstanceOperations.has(operationKey)) return 'application';
+-    }
+     const directReply =
+       record.operationKind === 'request'
+         ? (localReply ??
+@@ -3219,7 +2994,6 @@ export class ServiceStatefulRuntime {
+         : {}),
+       ...(metadataFrame === undefined ? {} : { applicationMetadata: metadataFrame }),
+       ...(terminalCompletion === undefined ? {} : { onTerminalCompletion: terminalCompletion }),
+-      ...(onHandlerTurnStarted === undefined ? {} : { onHandlerTurnStarted }),
+       ...(record.operationKind === 'request' && directReply !== undefined
+         ? {
+             reply:
+@@ -3232,9 +3006,6 @@ export class ServiceStatefulRuntime {
+           }
+         : {})
+     });
+-    if (operationKey !== undefined && result === 'application' && record.activation === 'missing') {
+-      this.admittedInstanceOperations.set(operationKey, record.deadlineUnixMs);
+-    }
+     if (onTerminalCompletion !== undefined && result === 'application') {
+       this.instanceApplicationLifecycle?.beginTerminal(applicationTarget);
+     }
+@@ -3253,32 +3024,23 @@ export class ServiceStatefulRuntime {
+   ): Promise<void> {
+     try {
+       this.validateInstanceIngress(ingress, record);
+-      const durablePayload = encodeOwnedApplicationPayload(
+-        serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame)
+-      );
+-      await this.activateMissingInstanceAsync(
+-        record,
+-        durablePayload,
+-        metadataFrame,
+-        (activation) => {
+-          if (this.closed) return;
+-          const terminal = this.activationTerminalCompletion(record.target, activation.route);
+-          const admitted = this.enqueueActivatedInstanceSpot(
+-            ingress,
+-            record,
+-            payloadFrame,
+-            activation.spot,
+-            localReply,
+-            terminal.onTerminalCompletion,
+-            metadataFrame,
+-            terminal.onHandlerTurnStarted,
+-            this.instanceApplicationTarget(record, activation.route.objectGeneration)
+-          );
+-          if (admitted !== 'application') {
+-            throw new Error('Activated Instance message was not admitted to the local queue.');
+-          }
++      await this.activateMissingInstanceAsync(record, (activation) => {
++        if (this.closed) return;
++        const target = this.instanceApplicationTarget(record, activation.route.objectGeneration);
++        const admitted = this.enqueueActivatedInstanceSpot(
++          ingress,
++          record,
++          payloadFrame,
++          activation.spot,
++          localReply,
++          this.instanceApplicationTerminalCompletion(target),
++          metadataFrame,
++          target
++        );
++        if (admitted !== 'application') {
++          throw new Error('Activated Instance message was not admitted to the local queue.');
+         }
+-      );
++      });
+     } catch (error) {
+       this.finishMissingInstanceActivationFailure(ingress, record, error, localReply, payloadFrame);
+     }
+@@ -3331,7 +3093,6 @@ export class ServiceStatefulRuntime {
+         undefined,
+         this.instanceApplicationTerminalCompletion(this.instanceApplicationTarget(refreshedRecord)),
+         metadataFrame,
+-        undefined,
+         this.instanceApplicationTarget(refreshedRecord)
+       );
+       if (admitted !== 'application') {
+@@ -3353,58 +3114,6 @@ export class ServiceStatefulRuntime {
+     }
+   }
+ 
+-  /**
+-   * Spot messaging §4 step 12 with §7 step 1: a Close waits for the first terminal
+-   * record only of a message whose handler turn started before it; a message queued
+-   * behind that Close is not counted, so it cannot hold the Close it follows.
+-   */
+-  activationTerminalCompletion(
+-    target: ServiceInstanceActivationTarget,
+-    route: ServiceInstanceRouteFence
+-  ): {
+-    readonly onTerminalCompletion: () => Promise<void>;
+-    readonly onHandlerTurnStarted: () => void;
+-  } {
+-    let completion: Promise<void> | undefined;
+-    let started = false;
+-    const applicationTarget: ServiceInstanceApplicationTarget = {
+-      targetSpotId: target.targetSpotId,
+-      stableType: target.stableType,
+-      objectGeneration: route.objectGeneration
+-    };
+-    const onHandlerTurnStarted = (): void => {
+-      if (started || completion !== undefined) return;
+-      started = true;
+-      this.beginInstanceAuthorityOperation(target.targetSpotId);
+-    };
+-    const onTerminalCompletion = (): Promise<void> =>
+-      (completion ??= (async () => {
+-        let authorityCompletionSignaled = !started;
+-        try {
+-          const released = await this.asyncInstanceAuthority?.complete(target, route);
+-          if (!authorityCompletionSignaled) {
+-            this.completeInstanceAuthorityOperation(target.targetSpotId);
+-            authorityCompletionSignaled = true;
+-          }
+-          if (released !== undefined) {
+-            const authorityReleased =
+-              (await this.instanceApplicationLifecycle?.completeTerminal(applicationTarget)) ??
+-              false;
+-            if (!authorityReleased) {
+-              this.replaceCommittedInstanceRoute(target.stableType, route, released);
+-            } else {
+-              this.forgetClosedInstanceRoute(released);
+-            }
+-          }
+-        } finally {
+-          if (!authorityCompletionSignaled) {
+-            this.completeInstanceAuthorityOperation(target.targetSpotId);
+-          }
+-        }
+-      })());
+-    return { onTerminalCompletion, onHandlerTurnStarted };
+-  }
+-
+   instanceApplicationTerminalCompletion(
+     target: ServiceInstanceApplicationTarget
+   ): (() => Promise<void>) | undefined {
+@@ -3448,33 +3157,6 @@ export class ServiceStatefulRuntime {
+     };
+   }
+ 
+-  private beginInstanceAuthorityOperation(spotId: string): void {
+-    const key = String(spotId);
+-    this.pendingInstanceAuthorityTerminals.set(
+-      key,
+-      (this.pendingInstanceAuthorityTerminals.get(key) ?? 0) + 1
+-    );
+-  }
+-
+-  private completeInstanceAuthorityOperation(spotId: string): void {
+-    const key = String(spotId);
+-    const pending = this.pendingInstanceAuthorityTerminals.get(key);
+-    if (pending === undefined || pending <= 1) {
+-      this.pendingInstanceAuthorityTerminals.delete(key);
+-      this.completeInstanceApplicationWaitersIfQuiescent(key);
+-      return;
+-    }
+-    this.pendingInstanceAuthorityTerminals.set(key, pending - 1);
+-  }
+-
+-  private completeInstanceApplicationWaitersIfQuiescent(key: string): void {
+-    if ((this.pendingInstanceAuthorityTerminals.get(key) ?? 0) !== 0) return;
+-    const waiters = this.instanceApplicationWaiters.get(key);
+-    if (waiters === undefined) return;
+-    this.instanceApplicationWaiters.delete(key);
+-    for (const waiter of waiters) waiter();
+-  }
+-
+   finishMissingInstanceActivationFailure(
+     ingress: RawServiceIngressRecord,
+     record: Extract<
+@@ -3598,11 +3280,8 @@ export class ServiceStatefulRuntime {
+     this.validateInstanceIngress(ingress, record);
+     let intent = this.instanceIntents.get(record.route.targetSpotId);
+     if (intent === undefined) {
+-      // The authority commit is externally visible before the asynchronous
+-      // activation continuation can publish its in-memory intent. If the
+-      // local ready projection already carries the exact object and owner
+-      // fence from the received route, publish that validated projection
+-      // instead of rejecting a following request while publication finishes.
++      // If the local ready projection already carries the exact object and owner
++      // fence from the received route, publish that validated projection.
+       // An absent Ready projection cannot validate the received owner fence.
+       const local = this.registry.spot(record.route.targetSpotId);
+       if (
+@@ -3749,85 +3428,53 @@ export class ServiceStatefulRuntime {
+       : undefined;
+   }
+ 
++  /**
++   * Admits the message when its Spot is ready. A message that arrives during the activation joins
++   * it, and one that repeats a pending operation is dropped (Location runtime §7.1).
++   */
+   activateMissingInstanceAsync(
+     record: Extract<
+       ServiceStatefulWireRecord,
+       { readonly kind: 'instanceSpot'; readonly activation: 'missing' }
+     >,
+-    payloadFrame: Buffer,
+-    metadataFrame: ServiceMetadataWire | undefined,
+-    admit: (activation: {
+-      readonly spot: Pick<ServiceSpotState, 'ref'>;
+-      readonly route: ServiceInstanceRouteFence;
+-    }) => void
+-  ): Promise<unknown> {
+-    const key = record.target.targetSpotId;
+-    const pending = this.pendingInstanceActivations.get(key);
+-    const metric =
+-      pending === undefined
+-        ? this.dispatchErrors?.metrics?.startInstanceSpotActivation(
+-            record.target.targetMeshName,
+-            record.target.stableType
+-          )
+-        : undefined;
+-    const ready =
+-      pending ??
+-      this.runMissingInstanceActivation(record, payloadFrame, metadataFrame).then(
+-        (activation) => {
+-          metric?.complete('ready');
+-          return { ...activation, stableType: record.target.stableType };
+-        },
+-        (error) => {
+-          metric?.complete(instanceActivationOutcome(error));
+-          throw error;
+-        }
+-      );
+-    const operation = ready.then(async (value) => {
+-      if (pending !== undefined) {
+-        await this.asyncInstanceAuthority?.read(
+-          record.target,
+-          undefined,
+-          {
+-            ...record,
+-            targetMeshName: record.target.targetMeshName,
+-            ...(metadataFrame === undefined ? {} : { metadataFrame }),
+-            applicationPayloadFrame: payloadFrame
+-          },
+-          (route) => this.localReadyInstance(record.target, route) !== undefined
+-        );
+-      }
+-      if (value.stableType !== record.target.stableType) {
+-        throw new ZLinkFrameworkException(
+-          ZLinkFrameworkErrorKind.TypeMismatch,
+-          'Instance Spot type does not match.'
+-        );
+-      }
+-      admit(value);
+-      return value;
++    admit: (activation: ServiceInstanceActivation) => void
++  ): Promise<void> {
++    const { targetSpotId, targetMeshName, stableType } = record.target;
++    const operation = instanceOperationKey(record);
++    const pending = this.pendingInstanceActivations.get(targetSpotId);
++    if (pending?.has(operation) === true) return Promise.resolve();
++    const participants = pending ?? new Map<string, InstanceActivationParticipant>();
++    const admitted = new Promise<void>((resolve, reject) => {
++      participants.set(operation, { stableType, admit, resolve, reject });
+     });
+-    // The caller owns operation failure. Keep the activation available for later participants.
+-    const activation = operation.then(
+-      (value) => value,
+-      () => ready
++    if (pending !== undefined) return admitted;
++    this.pendingInstanceActivations.set(targetSpotId, participants);
++    const metric = this.dispatchErrors?.metrics?.startInstanceSpotActivation(
++      targetMeshName,
++      stableType
+     );
+-    this.pendingInstanceActivations.set(key, activation);
+-    const clear = () => {
+-      if (this.pendingInstanceActivations.get(key) === activation) {
+-        this.pendingInstanceActivations.delete(key);
+-      }
++    const finish = (settle: (participant: InstanceActivationParticipant) => void): void => {
++      this.pendingInstanceActivations.delete(targetSpotId);
++      for (const participant of participants.values()) settle(participant);
+     };
+-    void activation.then(clear, clear);
+-    return operation;
++    void this.runMissingInstanceActivation(record, (activation) => {
++      metric?.complete('ready');
++      finish((participant) => admitParticipant(participant, stableType, activation));
++    }).catch((error: unknown) => {
++      metric?.complete(instanceActivationOutcome(error));
++      finish(({ reject }) => reject(error));
++    });
++    return admitted;
+   }
+ 
+   private async runWithOperationDeadline<T>(
+     deadlineUnixMs: bigint,
+-    run: (signal: AbortSignal) => Promise<T>
++    run: (deadline: InstanceActivationDeadline) => Promise<T>
+   ): Promise<T> {
+     const deadline = operationDeadline(deadlineUnixMs);
+     try {
+       deadline.signal.throwIfAborted();
+-      return await awaitWithAbort(run(deadline.signal), deadline.signal);
++      return await awaitWithAbort(run(deadline), deadline.signal);
+     } catch (error) {
+       if (isAbortError(error) && deadline.signal.aborted) throw deadline.signal.reason;
+       throw error;
+@@ -3836,22 +3483,19 @@ export class ServiceStatefulRuntime {
+     }
+   }
+ 
++  /** Calls `open` in the turn that makes the Spot usable, before another message can reach it. */
+   async runMissingInstanceActivation(
+     record: Extract<
+       ServiceStatefulWireRecord,
+       { readonly kind: 'instanceSpot'; readonly activation: 'missing' }
+     >,
+-    payloadFrame: Buffer,
+-    metadataFrame?: ServiceMetadataWire
+-  ): Promise<{
+-    readonly spot: Pick<ServiceSpotState, 'ref'>;
+-    readonly route: ServiceInstanceRouteFence;
+-  }> {
++    open: (activation: ServiceInstanceActivation) => void
++  ): Promise<void> {
+     if (record.operationKind !== 'request') {
+-      return await this.runMissingInstanceActivationCore(record, payloadFrame, metadataFrame);
++      return await this.runMissingInstanceActivationCore(record, open);
+     }
+-    return await this.runWithOperationDeadline(record.deadlineUnixMs, (signal) =>
+-      this.runMissingInstanceActivationCore(record, payloadFrame, metadataFrame, signal)
++    return await this.runWithOperationDeadline(record.deadlineUnixMs, (deadline) =>
++      this.runMissingInstanceActivationCore(record, open, deadline)
+     );
+   }
+ 
+@@ -3860,14 +3504,15 @@ export class ServiceStatefulRuntime {
+       ServiceStatefulWireRecord,
+       { readonly kind: 'instanceSpot'; readonly activation: 'missing' }
+     >,
+-    payloadFrame: Buffer,
+-    metadataFrame: ServiceMetadataWire | undefined,
+-    signal?: AbortSignal
+-  ): Promise<{
+-    readonly spot: Pick<ServiceSpotState, 'ref'>;
+-    readonly route: ServiceInstanceRouteFence;
+-  }> {
++    admit: (activation: ServiceInstanceActivation) => void,
++    requestDeadline?: InstanceActivationDeadline
++  ): Promise<void> {
+     const target = record.target;
++    const open = (activation: ServiceInstanceActivation): void => {
++      // The deadline already ended this operation and everything that joined it.
++      requestDeadline?.signal.throwIfAborted();
++      admit(activation);
++    };
+     if (
+       target.targetNodeRid !== this.nodeRid ||
+       target.targetNodeGeneration !== this.nodeGeneration
+@@ -3879,16 +3524,9 @@ export class ServiceStatefulRuntime {
+       throw new Error('Async Instance activation authority is not registered.');
+     }
+ 
+-    const activationRequest = {
+-      ...record,
+-      targetMeshName: record.target.targetMeshName,
+-      ...(metadataFrame === undefined ? {} : { metadataFrame }),
+-      applicationPayloadFrame: payloadFrame
+-    };
+     const current = await authority.read(
+       target,
+       true,
+-      activationRequest,
+       (route) => this.localReadyInstance(target, route) !== undefined
+     );
+     const local = this.registry.spot(target.targetSpotId);
+@@ -3897,7 +3535,7 @@ export class ServiceStatefulRuntime {
+       current.authority?.allocation.state === 'active' &&
+       this.instanceApplicationLifecycle?.isMaterializing?.(target) === true
+     ) {
+-      return {
++      open({
+         spot: { ref: { spotId: target.targetSpotId, generation: current.objectGeneration } },
+         route: {
+           targetSpotId: target.targetSpotId,
+@@ -3909,7 +3547,8 @@ export class ServiceStatefulRuntime {
+           leaseGeneration: current.authority.ownerLeaseGeneration,
+           storeVersion: current.authority.storeVersion.value
+         }
+-      };
++      });
++      return;
+     }
+     if (current.kind === 'ready' && current.route.targetNodeRid !== this.nodeRid) {
+       throw activationRefused();
+@@ -3927,10 +3566,11 @@ export class ServiceStatefulRuntime {
+       ) {
+         throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+       }
+-      return {
++      open({
+         spot: { ref: { spotId: target.targetSpotId, generation: current.route.objectGeneration } },
+         route: current.route
+-      };
++      });
++      return;
+     }
+     if (!this.acceptsLocalMissingInstancePlacement()) {
+       // A draining or retiring node must not create a successor generation
+@@ -3942,12 +3582,14 @@ export class ServiceStatefulRuntime {
+         throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+       }
+       const readyLocal = this.localReadyInstance(target, current.route);
+-      if (readyLocal !== undefined) {
+-        return { spot: readyLocal, route: current.route };
++      if (readyLocal === undefined) {
++        await this.reconcileReadyInstanceProjection(target, current.route, authority, open);
++      } else {
++        open({ spot: readyLocal, route: current.route });
+       }
+-      return await this.reconcileReadyInstanceProjection(target, current.route, authority);
++      return;
+     }
+-    const activate = async (activeSignal: AbortSignal) => {
++    const activate = async (deadline: InstanceActivationDeadline): Promise<void> => {
+       if (local !== undefined) {
+         const lifecycle = this.instanceApplicationLifecycle;
+         let materialized = lifecycle === undefined ? undefined : lifecycle.isMaterialized(target);
+@@ -3983,9 +3625,10 @@ export class ServiceStatefulRuntime {
+           throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+         }
+       }
+-      const reserved = await authority.reserve(activationRequest, activeSignal);
+-      if (this.closed || activeSignal.aborted) {
+-        const error = new ZLinkFrameworkException(
++      const { reservation } = await authority.reserve(target, record.deadlineUnixMs);
++      if (this.closed || deadline.signal.aborted) {
++        await authority.abort(target, reservation);
++        throw new ZLinkFrameworkException(
+           this.closed
+             ? ZLinkFrameworkErrorKind.ShuttingDown
+             : ZLinkFrameworkErrorKind.DeadlineExceeded,
+@@ -3993,54 +3636,44 @@ export class ServiceStatefulRuntime {
+             ? 'Runtime stopped during Instance activation.'
+             : 'Operation deadline exceeded.'
+         );
+-        await authority.abort(target, reserved.reservation);
+-        throw error;
+       }
+ 
+-      let activation: { readonly spot: ServiceSpotState; readonly created: boolean };
++      let activation: { readonly spot: ServiceSpotState; readonly created: boolean } | undefined;
++      let route: ServiceInstanceRouteFence;
+       try {
+-        await this.instanceApplicationLifecycle?.materialize(target, reserved.reservation.attempt);
+-        activeSignal.throwIfAborted();
++        await this.instanceApplicationLifecycle?.materialize(target, reservation.attempt);
++        deadline.signal.throwIfAborted();
+         activation = this.activateInstanceSpot(
+           target.targetSpotId,
+           target.stableType,
+-          reserved.reservation.attempt,
+-          reserved.reservation.authorityOwnerGeneration
+-        );
+-      } catch (error) {
+-        await authority.abort(target, reserved.reservation);
+-        await this.instanceApplicationLifecycle?.discard(target);
+-        throw error;
+-      }
+-      let committed: Awaited<ReturnType<ServiceAsyncInstanceActivationAuthority['commit']>>;
+-      try {
+-        committed = await authority.commit(
+-          target,
+-          reserved.reservation,
+-          activation.spot,
+-          record.deadlineUnixMs
++          reservation.attempt,
++          reservation.authorityOwnerGeneration
+         );
++        deadline.claimReady();
++        const committed = await authority.commit(target, reservation, activation.spot);
++        if (committed.kind === 'lost') throw activationRefused();
++        if (
++          !routeMatchesLocal(committed.route, activation.spot, this.nodeRid, this.nodeGeneration)
++        ) {
++          throw new ServiceStaleGenerationError('spot', target.targetSpotId);
++        }
++        route = committed.route;
+       } catch (error) {
+-        if (activation.created) this.registry.closeSpot(activation.spot.ref);
+-        await this.instanceApplicationLifecycle?.discard(target);
++        // The ID becomes free only after this attempt left nothing on the node.
++        if (activation?.created === true) this.registry.closeSpot(activation.spot.ref);
++        try {
++          await this.instanceApplicationLifecycle?.discard(target);
++        } finally {
++          await authority.abort(target, reservation);
++        }
+         throw error;
+       }
+-      if (committed.kind === 'lost') {
+-        if (activation.created) this.registry.closeSpot(activation.spot.ref);
+-        await this.instanceApplicationLifecycle?.discard(target);
+-        throw activationRefused();
+-      }
+-      if (!routeMatchesLocal(committed.route, activation.spot, this.nodeRid, this.nodeGeneration)) {
+-        if (activation.created) this.registry.closeSpot(activation.spot.ref);
+-        await this.instanceApplicationLifecycle?.discard(target);
+-        throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+-      }
+-      this.publishCommittedInstanceRoute(target.stableType, committed.route);
+-      return { spot: activation.spot, route: committed.route };
++      this.publishCommittedInstanceRoute(target.stableType, route);
++      open({ spot: activation.spot, route });
+     };
+-    return signal === undefined
++    return requestDeadline === undefined
+       ? await this.runWithOperationDeadline(record.deadlineUnixMs, activate)
+-      : await activate(signal);
++      : await activate(requestDeadline);
+   }
+ 
+   private acceptsLocalMissingInstancePlacement(): boolean {
+@@ -4059,8 +3692,9 @@ export class ServiceStatefulRuntime {
+   private async reconcileReadyInstanceProjection(
+     target: ServiceInstanceActivationTarget,
+     route: ServiceInstanceRouteFence,
+-    authority: ServiceAsyncInstanceActivationAuthority
+-  ): Promise<{ readonly spot: ServiceSpotState; readonly route: ServiceInstanceRouteFence }> {
++    authority: ServiceAsyncInstanceActivationAuthority,
++    open: (activation: ServiceInstanceActivation) => void
++  ): Promise<void> {
+     await this.instanceApplicationLifecycle?.materialize(target, route.objectGeneration);
+     const activation = this.activateInstanceSpot(
+       target.targetSpotId,
+@@ -4087,54 +3721,20 @@ export class ServiceStatefulRuntime {
+       throw new ServiceStaleGenerationError('spot', target.targetSpotId);
+     }
+     this.publishCommittedInstanceRoute(target.stableType, confirmed.route);
+-    return { spot: current, route: confirmed.route };
++    open({ spot: current, route: confirmed.route });
+   }
+ 
+   private publishCommittedInstanceRoute(
+     stableType: string,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
++    route: ServiceInstanceRouteFence
+   ): void {
+-    const directRoute = instanceRouteAsDirectRoute(route);
+-    const expectedDirectRoute =
+-      expectedCurrentRoute === undefined
+-        ? undefined
+-        : expectedCurrentRoute === null
+-          ? null
+-          : instanceRouteAsDirectRoute(expectedCurrentRoute);
+-    this.rememberSpotRoute(directRoute, expectedDirectRoute);
+-    this.registerInstanceIntent(stableType, route, expectedCurrentRoute);
++    this.rememberSpotRoute(instanceRouteAsDirectRoute(route));
++    this.registerInstanceIntent(stableType, route);
+     const target = this.instanceSpotApplicationTarget(route.targetSpotId);
+     if (target !== undefined)
+       this.instanceApplicationLifecycle?.publish?.({ targetSpotId: route.targetSpotId, ...target });
+   }
+ 
+-  private replaceCommittedInstanceRoute(
+-    stableType: string,
+-    previous: ServiceInstanceRouteFence,
+-    next: ServiceInstanceRouteFence
+-  ): boolean {
+-    const current = this.instanceIntents.get(previous.targetSpotId);
+-    if (current === undefined || !sameInstanceRoute(current.route, previous)) {
+-      return false;
+-    }
+-    // A terminal completion can advance only the durable StoreVersion while
+-    // the same authority owner continues to serve the same Instance. Remove
+-    // the exact previous cache entry before publishing that validated result;
+-    // rememberSpotRoute must continue rejecting an unrelated same-generation
+-    // stale route.
+-    this.forgetSpotRoute(
+-      {
+-        spotId: previous.targetSpotId,
+-        generation: previous.objectGeneration
+-      },
+-      previous.authorityOwnerGeneration,
+-      previous.storeVersion
+-    );
+-    this.publishCommittedInstanceRoute(stableType, next, previous);
+-    return true;
+-  }
+-
+   private forgetClosedInstanceRoute(route: ServiceInstanceRouteFence): void {
+     const local = this.registry.spot(route.targetSpotId);
+     if (
+@@ -6795,10 +6395,7 @@ function instanceActivationOutcome(error: unknown): string {
+   return 'rejected';
+ }
+ 
+-function operationDeadline(deadlineUnixMs: bigint): {
+-  readonly signal: AbortSignal;
+-  close(): void;
+-} {
++function operationDeadline(deadlineUnixMs: bigint): InstanceActivationDeadline & { close(): void } {
+   const controller = new AbortController();
+   const delay = Number(deadlineUnixMs - BigInt(Date.now()));
+   const expire = () =>
+@@ -6809,9 +6406,15 @@ function operationDeadline(deadlineUnixMs: bigint): {
+       )
+     );
+   const timeout = delay <= 0 ? (expire(), undefined) : scheduleDeadline(expire, delay);
++  const close = () => timeout?.cancel();
+   return {
+     signal: controller.signal,
+-    close: () => timeout?.cancel()
++    claimReady() {
++      if (deadlineUnixMs <= BigInt(Date.now())) expire();
++      controller.signal.throwIfAborted();
++      close();
++    },
++    close
+   };
+ }
+ 
+@@ -7050,16 +6653,6 @@ function statefulCorrelation(record: ServiceStatefulWireRecord): bigint | undefi
+     : undefined;
+ }
+ 
+-function matchesExpectedInstanceRoute(
+-  current: ServiceInstanceRouteFence | undefined,
+-  expected: ServiceInstanceRouteFence | null | undefined
+-): boolean {
+-  if (expected === undefined) return true;
+-  return expected === null
+-    ? current === undefined
+-    : current !== undefined && sameInstanceRoute(current, expected);
+-}
+-
+ function sameInstanceRoute(
+   left: ServiceInstanceRouteFence,
+   right: ServiceInstanceRouteFence
+@@ -7097,15 +6690,6 @@ function sameInstanceOwnerLifecycle(
+   );
+ }
+ 
+-function matchesExpectedDirectSpotRoute(
+-  current: ServiceDirectSpotRouteFence | undefined,
+-  expected: ServiceDirectSpotRouteFence | null
+-): boolean {
+-  return expected === null
+-    ? current === undefined
+-    : current !== undefined && sameDirectSpotRoute(current, expected);
+-}
+-
+ function nextSpotMessageFollowHop(hop: number): number | undefined {
+   return hop < 8 ? hop + 1 : undefined;
+ }
+@@ -7237,6 +6821,25 @@ function routeMatchesLocal(
+   );
+ }
+ 
++function admitParticipant(
++  participant: InstanceActivationParticipant,
++  stableType: string,
++  activation: ServiceInstanceActivation
++): void {
++  try {
++    if (participant.stableType !== undefined && participant.stableType !== stableType) {
++      throw new ZLinkFrameworkException(
++        ZLinkFrameworkErrorKind.TypeMismatch,
++        'Instance Spot type does not match.'
++      );
++    }
++    participant.admit(activation);
++    participant.resolve();
++  } catch (error) {
++    participant.reject(error);
++  }
++}
++
+ function instanceOperationKey(
+   record: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>
+ ): string {
+diff --git a/framework/languages/node/packages/framework/src/runtime/host/index.ts b/framework/languages/node/packages/framework/src/runtime/host/index.ts
+index e3b330c5fd2dacd5821cd20e3d1578d86278bd02..879ca1b1b2ada8f06129f02daf46e0ab9412d310 100644
+--- a/framework/languages/node/packages/framework/src/runtime/host/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/index.ts
+@@ -8,7 +8,6 @@ import { RequestRuntime } from '../foundation/request-runtime';
+ import { RuntimeDisposal } from '../disposal';
+ import { StoreProviderLifetime } from '../locations/store-provider-lifetime';
+ import { inspectRuntime } from '../internal-observation';
+-import { ZLinkProviderRelocationRepository } from '../locations/relocation-blob';
+ import type { ApplicationJobOrigin } from '../application-jobs/contracts';
+ import { currentApplicationJobOrigin } from '../application-jobs/application-job-queue-scope';
+ import { listAllMeshNodeDescriptors } from '../locations/location-store-pages';
+@@ -219,10 +218,7 @@ import { ZLinkBoundSessionRelay, type ZLinkBoundSessionRelayOptions } from './bo
+ import { ZLinkChannelRuntimeOptionsFactory } from './channel-runtime-options-factory';
+ import { ZLinkEntryActorRuntimeService } from './entry-actor-runtime';
+ import { HostCapacityStatusProjection } from './host-capacity-status';
+-import {
+-  ZLinkInstanceActivationAuthority,
+-  deleteReleasedMessage
+-} from './instance-activation-authority';
++import { ZLinkInstanceActivationAuthority } from './instance-activation-authority';
+ import { ZLinkLocationRuntimeOwner } from './location-runtime-owner';
+ import { MeshRouterResolver } from './mesh-router-resolver';
+ import {
+@@ -388,7 +384,6 @@ export class ZLinkFrameworkRuntimeHost
+   readonly routeMeshRuntime: ZLinkRouteMeshRuntime;
+   readonly clientServerRuntime: ZLinkClientServerRuntime;
+   readonly fanoutRuntime: ZLinkFanoutRuntime;
+-  private readonly relocationStore?: import('../../contracts/Locations/RelocationStore').ZLinkRelocationStore;
+   readonly routeMeshCoordinator: ZLinkRouteMeshRuntimeCoordinator;
+   readonly options: ZLinkFrameworkRuntimeHostOptions;
+   private readonly admissionTickets?: AdmissionTickets;
+@@ -435,15 +430,6 @@ export class ZLinkFrameworkRuntimeHost
+     this.runtimeEventPublisher =
+       options.runtimeEventPublisher ?? new DefaultZLinkRuntimeEventPublisher(this.diagnosticLease);
+     this.metrics = new ZLinkRuntimeMetrics(options.registration.metrics?.meterProvider);
+-    const relocationProvider = options.registration.locations.relocationStoreInstance;
+-    this.relocationStore =
+-      relocationProvider === undefined
+-        ? undefined
+-        : new ZLinkProviderRelocationRepository(
+-            relocationProvider,
+-            this.metrics,
+-            this.ownedStores.get(relocationProvider)
+-          );
+     const handlerStartGate = options.providerResolver?.get?.(
+       ZLINK_INTERNAL_APPLICATION_JOB_QUEUE_HANDLER_START_GATE as unknown as Type<ZLinkInternalApplicationJobQueueHandlerStartGate>
+     );
+@@ -535,11 +521,7 @@ export class ZLinkFrameworkRuntimeHost
+           this.spotNodeRuntime?.meshNode(authority.allocation.descriptor.meshName),
+           String(spotId),
+           authority
+-        ),
+-      deleteReleasedMessage: (key, released) => {
+-        const store = this.locationOwner.currentStores?.locationStore;
+-        if (store !== undefined) deleteReleasedMessage(store, this.relocationStore, key, released);
+-      }
++        )
+     });
+     this.streamBindingRuntime = new ZLinkStreamBindingRuntime({
+       diagnosticLease: this.diagnosticLease,
+@@ -2095,7 +2077,6 @@ export class ZLinkFrameworkRuntimeHost
+     return new ZLinkStatefulAuthorityRouteRuntime({
+       store: locationStore,
+       creationStore: locationStore,
+-      relocationStore: this.relocationStore,
+       meshNodes: spotNodeRuntime.meshNodesByName,
+       pageSize: ZLINK_PROVIDER_MAX_PAGE_SIZE,
+       reportError: (error) =>
+@@ -2180,12 +2161,6 @@ export class ZLinkFrameworkRuntimeHost
+         registerAsyncInstanceActivationAuthority?: (
+           authority: ServiceAsyncInstanceActivationAuthority
+         ) => void;
+-        registerInstanceIntent: (
+-          instanceType: string,
+-          route: import('../foundation/service-stateful-wire-codec').ServiceInstanceRouteFence,
+-          expectedCurrentRoute?:
+-            import('../foundation/service-stateful-wire-codec').ServiceInstanceRouteFence | null
+-        ) => void;
+         registerInstanceApplicationLifecycle?: (
+           lifecycle: ServiceInstanceApplicationLifecycle
+         ) => void;
+@@ -2194,40 +2169,45 @@ export class ZLinkFrameworkRuntimeHost
+       if (spotManager !== undefined) {
+         this.registerInstanceApplicationLifecycle(meshName, activationNode, spotManager);
+       }
+-      activationNode.registerAsyncInstanceActivationAuthority?.(
+-        new ZLinkInstanceActivationAuthority({
+-          store: locationStore,
+-          relocationStore: this.relocationStore,
+-          meshName,
+-          owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
+-          metrics: this.metrics,
+-          writeAuthority: this.writeAuthority,
+-          onReady: (target, route, authority) => {
+-            activationNode.registerInstanceIntent(target.stableType, route);
+-            const activation = spotManager?.activations.activationForClose(
+-              meshName,
+-              target.targetSpotId
+-            );
+-            this.locationOwner.currentLifecycle?.trackInstanceSpot({
+-              meshName,
+-              spotId: target.targetSpotId,
+-              stableType: target.stableType,
+-              nodeRid: route.targetNodeRid,
+-              nodeGeneration: route.targetNodeGeneration,
+-              objectGeneration: route.objectGeneration,
+-              authorityOwnerGeneration: route.authorityOwnerGeneration,
+-              ownerId: route.ownerId,
+-              ownerLeaseGeneration: route.leaseGeneration,
+-              storeVersion: route.storeVersion,
+-              authority,
+-              executionOwner: activation === undefined ? undefined : new WeakRef(activation.spot),
+-              deactivate: async () => {
+-                await spotManager?.close(meshName, target.targetSpotId as never);
+-              }
+-            });
+-          }
+-        })
+-      );
++      const authority = new ZLinkInstanceActivationAuthority({
++        store: locationStore,
++        meshName,
++        owner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
++        metrics: this.metrics,
++        onReady: (target, route, ready) => {
++          const activation = spotManager?.activations.activationForClose(
++            meshName,
++            target.targetSpotId
++          );
++          this.locationOwner.currentLifecycle?.trackInstanceSpot({
++            meshName,
++            spotId: target.targetSpotId,
++            stableType: target.stableType,
++            nodeRid: route.targetNodeRid,
++            nodeGeneration: route.targetNodeGeneration,
++            objectGeneration: route.objectGeneration,
++            authorityOwnerGeneration: route.authorityOwnerGeneration,
++            ownerId: route.ownerId,
++            ownerLeaseGeneration: route.leaseGeneration,
++            storeVersion: route.storeVersion,
++            authority: ready,
++            executionOwner: activation === undefined ? undefined : new WeakRef(activation.spot),
++            deactivate: async () => {
++              await spotManager?.close(meshName, target.targetSpotId as never);
++            }
++          });
++        }
++      });
++      activationNode.registerAsyncInstanceActivationAuthority?.(authority);
++      this.locationOwner.currentRuntime?.addOwnerLeaseRenewedHandler(() => {
++        const settling = authority.settleReservations();
++        if (settling !== undefined) {
++          this.detachedTaskRunner().runDetached(
++            'Release of unanswered Instance Spot reservations',
++            () => settling
++          );
++        }
++      });
+     }
+   }
+ 
+diff --git a/framework/languages/node/packages/framework/src/runtime/host/instance-activation-authority.ts b/framework/languages/node/packages/framework/src/runtime/host/instance-activation-authority.ts
+index 06abcc31cd305004d207144986b39b089e9c5f97..e80532e8e0ff872fb0b1d32935efdf2b1976a9c7 100644
+--- a/framework/languages/node/packages/framework/src/runtime/host/instance-activation-authority.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/instance-activation-authority.ts
+@@ -1,14 +1,9 @@
++import { randomUUID } from 'node:crypto';
+ import {
+   ZLinkFrameworkInternalErrorKind,
+   createInternalFrameworkException
+ } from '../framework-errors-internal';
+-import { createHash } from 'node:crypto';
+-import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
+-import type {
+-  ZLinkLocationOwnerToken,
+-  ZLinkBlobReference,
+-  ZLinkRelocationStore
+-} from '../../contracts/Locations';
++import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
+ import type {
+   ZLinkAuthorityKey,
+   ZLinkAuthoritySnapshot
+@@ -29,40 +24,34 @@ import {
+   type ServiceAsyncInstanceActivationAuthority,
+   type ServiceInstanceActivationReservation,
+   type ServiceInstanceAuthorityRead,
+-  type ServiceInstanceAuthorityReserve,
+-  type ServicePendingInstanceActivation
++  type ServiceInstanceAuthorityReserve
+ } from '../foundation/service-stateful-runtime';
+ import type { ServiceSpotState } from '../foundation/service-stateful-registry';
+ import type {
+   ServiceInstanceActivationTarget,
+   ServiceInstanceRouteFence
+ } from '../foundation/service-stateful-wire-codec';
++import { macrotaskBoundary } from '../abort';
+ import { routingIdsEqual } from '../routing-id';
+ import { encodeAuthorityKey } from '../locations/authority-key-codec';
+-import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
+-import { putNewRelocationBlob, relocationBlobReference } from '../locations/relocation-blob';
+-
+-import {
+-  encodeInstanceActivationRecoveryEnvelope,
+-  decodeInstanceActivationRecoveryEnvelope,
+-  type ServiceInstanceActivationRecoveryEnvelope
+-} from '../foundation/service-instance-activation-recovery-codec';
+-import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
+-
+-const CREATION_REQUEST_RETENTION_MS = 24 * 60 * 60 * 1_000;
++import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
+ 
+ interface PendingReservation {
+-  readonly reservationId: string;
+   readonly creating: ZLinkAuthoritySnapshot;
+   readonly owner: ZLinkLocationOwnerToken;
+-  readonly requestReference: ZLinkBlobReference;
+-  readonly requestSha256: Buffer;
+-  readonly requestEncodedSize: number;
++}
++
++/** A submitted reservation, or its deletion, whose result this process does not know. */
++interface UnsettledReservation {
++  readonly target: ServiceInstanceActivationTarget;
++  readonly owner: ZLinkLocationOwnerToken;
++  readonly deadlineUnixMs: bigint;
++  /** The Store may still apply the reservation, so a missing record does not settle it. */
++  readonly mayArrive: boolean;
+ }
+ 
+ export interface ZLinkInstanceActivationAuthorityOptions {
+   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
+-  readonly relocationStore?: ZLinkRelocationStore;
+   readonly meshName: string;
+   readonly owner: () => ZLinkLocationOwnerToken | undefined;
+   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
+@@ -71,47 +60,18 @@ export interface ZLinkInstanceActivationAuthorityOptions {
+     route: ServiceInstanceRouteFence,
+     authority: ZLinkAuthoritySnapshot
+   ) => void;
+-  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
+-}
+-
+-/**
+- * Location runtime §6.1: deletes the first message that a released Instance Spot record kept, once
+- * the Store says that this incarnation is gone. Nobody waits for it, because a request and the
+- * lease renewal start it: a message that stays ends with its retention.
+- */
+-export function deleteReleasedMessage(
+-  store: Pick<ZLinkAuthorityStore, 'readAuthority'>,
+-  relocationStore: ZLinkRelocationStore | undefined,
+-  key: ZLinkAuthorityKey,
+-  released: ZLinkAuthoritySnapshot
+-): void {
+-  const reference = storedMessageReference(released);
+-  if (reference === undefined || relocationStore === undefined) return;
+-  void (async () => {
+-    const current = await store.readAuthority(key);
+-    if (current.kind === 'snapshot' && current.objectGeneration === released.objectGeneration)
+-      return;
+-    await relocationStore.delete(relocationBlobReference(reference));
+-  })().catch(() => undefined);
+-}
+-
+-function storedMessageReference(authority: ZLinkAuthoritySnapshot): string | undefined {
+-  if (authority.allocation.objectKind !== 'instance_spot') return undefined;
+-  return (
+-    authority.pendingCreation?.requestContentReference ??
+-    decodeServiceInstanceAuthorityPayload(authority.payload)?.activationRecovery?.reference
+-  );
+ }
+ 
+ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceActivationAuthority {
+   private readonly pending = new Map<string, PendingReservation>();
++  private readonly unsettled = new Map<string, UnsettledReservation>();
++  private settling = false;
+ 
+   constructor(private readonly options: ZLinkInstanceActivationAuthorityOptions) {}
+ 
+   async read(
+     target: ServiceInstanceActivationTarget,
+     instanceIntent?: true,
+-    activation?: ServiceInstanceActivationRecoveryEnvelope,
+     acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean
+   ): Promise<ServiceInstanceAuthorityRead> {
+     const key = authorityKey(target.targetSpotId);
+@@ -120,53 +80,17 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
+     const ready = readInstanceAuthorityPayload(current);
+     const resolved = readyRead(current, target, ready);
+     const owner = this.options.owner();
+-    // §6.1: a record of an ended token is released. No message joins its activation, and nobody
+-    // handles the message that it stored.
+-    const ownsRecord =
++    // §6.1: a record of an ended token is released. No message joins its activation.
++    if (
+       owner !== undefined &&
+       current.ownerId === owner.ownerId &&
+-      current.ownerLeaseGeneration === owner.leaseGeneration;
+-    if (
+-      ownsRecord &&
++      current.ownerLeaseGeneration === owner.leaseGeneration &&
+       ready?.state === 'ready' &&
+       resolved.kind === 'ready' &&
+       acceptsLocal?.(resolved.route) === true
+     ) {
+       return resolved;
+     }
+-    if (
+-      ownsRecord &&
+-      activation !== undefined &&
+-      current.allocation.objectKind === 'instance_spot' &&
+-      routingIdsEqual(current.allocation.descriptor.rid, target.targetNodeRid) &&
+-      current.allocation.descriptorLifecycleGeneration === target.targetNodeGeneration
+-    ) {
+-      const reference = storedMessageReference(current);
+-      if (reference !== undefined) {
+-        const root = await this.options.relocationStore?.read(relocationBlobReference(reference));
+-        if (root?.kind !== 'found') {
+-          throw new ZLinkFrameworkException(
+-            ZLinkFrameworkErrorKind.DataLost,
+-            'Stored Instance activation is missing.'
+-          );
+-        }
+-        const stored = decodeInstanceActivationRecoveryEnvelope(root.bytes);
+-        if (
+-          stored.operation.high === activation.operation.high &&
+-          stored.operation.low === activation.operation.low &&
+-          (stored.targetMeshName !== activation.targetMeshName ||
+-            stored.target.stableType !== target.stableType ||
+-            stored.target.descriptorVersion !== target.descriptorVersion ||
+-            stored.deadlineUnixMs !== activation.deadlineUnixMs ||
+-            !sameActivationMetadata(stored.metadataFrame, activation.metadataFrame))
+-        ) {
+-          throw new ZLinkFrameworkException(
+-            ZLinkFrameworkErrorKind.ProtocolError,
+-            'Instance route does not match the stored activation.'
+-          );
+-        }
+-      }
+-    }
+ 
+     if (
+       instanceIntent === true &&
+@@ -190,10 +114,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
+           intent: { stableType: target.stableType }
+         }
+       );
+-      if (released === true) {
+-        deleteReleasedMessage(this.options.store, this.options.relocationStore, key, current);
+-        return { kind: 'missing' };
+-      }
++      if (released === true) return { kind: 'missing' };
+       const refreshed = await this.options.store.readAuthority(key);
+       return refreshed.kind === 'snapshot'
+         ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed))
+@@ -203,384 +124,304 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
+   }
+ 
+   async reserve(
+-    activation: Omit<ServiceInstanceActivationRecoveryEnvelope, 'targetMeshName'>,
+-    signal?: AbortSignal
++    target: ServiceInstanceActivationTarget,
++    deadlineUnixMs: bigint
+   ): Promise<ServiceInstanceAuthorityReserve> {
+-    const target = activation.target;
+     const owner = this.requireOwner();
+-    const requestBytes = encodeInstanceActivationRecoveryEnvelope({
+-      ...activation,
+-      targetMeshName: this.options.meshName
+-    });
+-    if (requestBytes.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
+-      throw new RangeError('Encoded Instance activation request exceeds 1 MiB.');
+-    }
+-    const relocationStore = this.options.relocationStore;
+-    if (relocationStore === undefined) {
+-      throw new Error('Instance activation requires a Relocation Store.');
+-    }
+-    const requestHash = createHash('sha256').update(requestBytes).digest();
+-    const stored = await putNewRelocationBlob(
+-      relocationStore,
+-      requestBytes,
+-      CREATION_REQUEST_RETENTION_MS,
+-      signal
+-    );
+-    const storedRead = await relocationStore.read(stored.reference, signal);
+-    if (
+-      stored.reference.value.length === 0 ||
+-      stored.expiresAt.getTime() <= stored.storeNow.getTime() ||
+-      storedRead.kind !== 'found' ||
+-      Buffer.compare(storedRead.bytes, requestBytes) !== 0
+-    ) {
+-      this.deleteOrphan(stored.reference);
+-      throw new Error('Relocation Store returned an invalid creation request receipt.');
+-    }
+-    // The callback changes it, which control flow analysis does not see.
+-    let reserving = false as boolean;
+-    let reserved: Awaited<ReturnType<ZLinkObjectCreationStore['reserve']>>;
+-    try {
+-      reserved = await this.options.store.reserve(
+-        {
+-          key: { kind: 'instance_spot', globalId: target.targetSpotId },
+-          intent: {
+-            stableType: target.stableType,
+-            requestContentReference: stored.reference.value,
+-            requestSha256: requestHash,
+-            requestEncodedSize: BigInt(requestBytes.byteLength)
+-          },
+-          target: {
+-            meshName: this.options.meshName,
+-            nodeRid: target.targetNodeRid,
+-            nodeLifecycleGeneration: target.targetNodeGeneration,
+-            owner
+-          },
+-          creatingPayload: encodeServiceInstanceAuthorityPayload({
+-            state: 'coldActivating',
+-            stableType: target.stableType,
+-            spotId: target.targetSpotId,
+-            ownerId: owner.ownerId,
+-            ownerLeaseGeneration: owner.leaseGeneration,
+-            ownerMeshName: this.options.meshName,
+-            ownerNodeRid: target.targetNodeRid,
+-            ownerNodeGeneration: target.targetNodeGeneration
+-          }),
+-          capacity: {
+-            actors: 0,
+-            spots: 1,
+-            spotType: {
+-              objectKind: 'instance_spot',
+-              stableType: target.stableType,
+-              count: 1
+-            }
+-          },
+-          onReserving: () => {
+-            reserving = true;
+-          }
+-        },
+-        undefined,
+-        activation.deadlineUnixMs
+-      );
+-    } catch (error) {
+-      // §10: once the write was sent, the Store is read again instead of guessing. The reference is
+-      // this call's own, so a record that carries it is the reservation of this call. While no
+-      // record is there, the write may still arrive: retention owns the message then.
+-      const current = reserving
+-        ? await this.options.store
+-            .readAuthority(authorityKey(target.targetSpotId))
+-            .catch(() => undefined)
+-        : undefined;
+-      const made = current?.kind === 'snapshot' ? current : undefined;
+-      const named = made !== undefined && storedMessageReference(made) === stored.reference.value;
+-      if (!named || made.pendingCreation === undefined) {
+-        if (!reserving || (made !== undefined && !named)) this.deleteOrphan(stored.reference);
+-        throw error;
++    // §7.1: made before the first request, so that a record says whose reservation it is even
++    // after the reply was lost. A request that is sent again uses the same value.
++    const reservationId = randomUUID();
++    let attempt = 0;
++    let submittedAttempt = 0;
++    let resultUnknown = false;
++    const request: Parameters<ZLinkObjectCreationStore['reserve']>[0] = {
++      key: { kind: 'instance_spot', globalId: target.targetSpotId },
++      intent: { stableType: target.stableType },
++      target: this.creationTarget(target, owner),
++      creatingPayload: encodeServiceInstanceAuthorityPayload({
++        state: 'coldActivating',
++        stableType: target.stableType,
++        spotId: target.targetSpotId,
++        ownerId: owner.ownerId,
++        ownerLeaseGeneration: owner.leaseGeneration,
++        ownerMeshName: this.options.meshName,
++        ownerNodeRid: target.targetNodeRid,
++        ownerNodeGeneration: target.targetNodeGeneration
++      }),
++      capacity: {
++        actors: 0,
++        spots: 1,
++        spotType: { objectKind: 'instance_spot', stableType: target.stableType, count: 1 }
++      },
++      reservationId,
++      onReserving: () => {
++        submittedAttempt = attempt;
++        this.unsettled.set(reservationId, { target, owner, deadlineUnixMs, mayArrive: true });
+       }
+-      reserved = {
+-        kind: 'reserved',
+-        reservationId: made.pendingCreation.reservationId,
+-        creating: made
+-      };
+-    }
+-    if (reserved.kind !== 'reserved') {
+-      const conflictReason =
+-        reserved.kind === 'alreadyExists'
+-          ? 'already_exists'
+-          : reserved.kind === 'conflict' &&
+-              reserved.current.kind === 'snapshot' &&
+-              reserved.current.allocation.objectKind === 'instance_spot' &&
+-              reserved.current.allocation.stableType === target.stableType &&
+-              reserved.current.allocation.state === 'reserved'
+-            ? 'activation_in_progress'
+-            : reserved.kind;
+-      this.options.metrics?.recordInstanceSpotClaimConflict(
+-        this.options.meshName,
+-        target.stableType,
+-        conflictReason
+-      );
+-      this.deleteOrphan(stored.reference);
+-      if (reserved.kind === 'typeMismatch') {
+-        throw createInternalFrameworkException(
+-          ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
+-          `Instance activation reservation failed: ${reserved.kind}.`
+-        );
++    };
++    for (;;) {
++      attempt++;
++      let refused: Awaited<ReturnType<ZLinkObjectCreationStore['reserve']>> | undefined;
++      let current: Awaited<ReturnType<ZLinkAuthorityStore['readAuthority']>> | undefined;
++      try {
++        const result = await this.options.store.reserve(request, undefined, deadlineUnixMs);
++        if (result.kind === 'reserved') return this.reserved(owner, result.creating);
++        refused = result;
++        if ('current' in result) current = result.current;
++      } catch (error) {
++        if (submittedAttempt !== attempt || !isIndeterminateLocationStoreFailure(error)) {
++          if (!resultUnknown) this.unsettled.delete(reservationId);
++          throw error;
++        }
++        resultUnknown = true;
++        // §10: the Store is read again instead of guessing.
++        current = await this.options.store
++          .readAuthority(authorityKey(target.targetSpotId))
++          .catch(() => {
++            throw error;
++          });
+       }
+-      if (reserved.kind === 'placementCapacityExhausted') {
+-        throw createInternalFrameworkException(
+-          ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
+-          `Instance Spot placement capacity is exhausted for '${String(target.targetSpotId)}'.`
+-        );
++      if (current?.kind === 'snapshot') {
++        if (current.pendingCreation?.reservationId === reservationId) {
++          const reserved = this.reserved(owner, current);
++          if (sameOwner(this.options.owner(), owner)) return reserved;
++          await this.abort(target, reserved.reservation);
++          throw activationReservationFailed('stale');
++        }
++        // Another record of this ID advanced the generation that the submitted write expects.
++        resultUnknown = false;
++        refused ??= { kind: 'conflict', current };
+       }
+-      throw new ZLinkFrameworkException(
+-        ZLinkFrameworkErrorKind.Unavailable,
+-        `Instance activation reservation failed: ${reserved.kind}.`
+-      );
++      if (refused !== undefined) {
++        if (!resultUnknown) this.unsettled.delete(reservationId);
++        throw this.reservationRefused(target, refused);
++      }
++      await macrotaskBoundary();
+     }
+-    const reservation: ServiceInstanceActivationReservation = {
+-      attempt: reserved.creating.objectGeneration,
+-      authorityOwnerGeneration: reserved.creating.authorityOwnerGeneration,
+-      token: reserved.reservationId
++  }
++
++  private reserved(
++    owner: ZLinkLocationOwnerToken,
++    creating: ZLinkAuthoritySnapshot
++  ): ServiceInstanceAuthorityReserve {
++    const token = creating.pendingCreation!.reservationId;
++    this.unsettled.delete(token);
++    this.pending.set(token, { creating, owner });
++    return {
++      kind: 'reserved',
++      reservation: {
++        attempt: creating.objectGeneration,
++        authorityOwnerGeneration: creating.authorityOwnerGeneration,
++        token
++      }
+     };
+-    this.pending.set(reservation.token, {
+-      reservationId: reserved.reservationId,
+-      creating: reserved.creating,
+-      owner,
+-      requestReference: stored.reference,
+-      requestSha256: requestHash,
+-      requestEncodedSize: requestBytes.byteLength
+-    });
+-    return { kind: 'reserved', reservation };
+   }
+ 
+-  async resume(
++  private reservationRefused(
+     target: ServiceInstanceActivationTarget,
+-    pending: ServicePendingInstanceActivation
+-  ): Promise<ServiceInstanceActivationReservation> {
+-    const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
+-    const projection = current.kind === 'snapshot' ? current.pendingCreation : undefined;
+-    if (
+-      current.kind !== 'snapshot' ||
+-      current.allocation.state !== 'reserved' ||
+-      current.allocation.objectKind !== 'instance_spot' ||
+-      current.allocation.stableType !== target.stableType ||
+-      current.storeVersion.value !== pending.storeVersion ||
+-      current.objectGeneration !== pending.objectGeneration ||
+-      current.authorityOwnerGeneration !== pending.authorityOwnerGeneration ||
+-      current.ownerId !== pending.ownerId ||
+-      current.ownerLeaseGeneration !== pending.ownerLeaseGeneration ||
+-      current.allocation.descriptor.meshName !== pending.meshName ||
+-      !routingIdsEqual(current.allocation.descriptor.rid, pending.nodeRid) ||
+-      current.allocation.descriptorLifecycleGeneration !== pending.nodeGeneration ||
+-      projection?.reservationId !== pending.reservationId ||
+-      projection.requestContentReference !== pending.requestReference ||
+-      projection.requestEncodedSize !== pending.requestEncodedSize ||
+-      !Buffer.from(projection.requestSha256).equals(Buffer.from(pending.requestSha256))
+-    ) {
+-      throw new Error('Pending Instance activation recovery fence is stale.');
++    refused: Awaited<ReturnType<ZLinkObjectCreationStore['reserve']>>
++  ): Error {
++    const conflictReason =
++      refused.kind === 'alreadyExists'
++        ? 'already_exists'
++        : refused.kind === 'conflict' &&
++            refused.current.kind === 'snapshot' &&
++            refused.current.allocation.objectKind === 'instance_spot' &&
++            refused.current.allocation.stableType === target.stableType &&
++            refused.current.allocation.state === 'reserved'
++          ? 'activation_in_progress'
++          : refused.kind;
++    this.options.metrics?.recordInstanceSpotClaimConflict(
++      this.options.meshName,
++      target.stableType,
++      conflictReason
++    );
++    if (refused.kind === 'typeMismatch') {
++      return createInternalFrameworkException(
++        ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
++        `Instance activation reservation failed: ${refused.kind}.`
++      );
+     }
+-    const reservation = {
+-      attempt: current.objectGeneration,
+-      authorityOwnerGeneration: current.authorityOwnerGeneration,
+-      token: projection.reservationId
+-    };
+-    this.pending.set(reservation.token, {
+-      reservationId: projection.reservationId,
+-      creating: current,
+-      owner: {
+-        ownerId: current.ownerId,
+-        leaseGeneration: current.ownerLeaseGeneration
+-      },
+-      requestReference: relocationBlobReference(projection.requestContentReference),
+-      requestSha256: Buffer.from(projection.requestSha256),
+-      requestEncodedSize: Number(projection.requestEncodedSize)
+-    });
+-    return reservation;
++    if (refused.kind === 'placementCapacityExhausted') {
++      return createInternalFrameworkException(
++        ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
++        `Instance Spot placement capacity is exhausted for '${String(target.targetSpotId)}'.`
++      );
++    }
++    return activationReservationFailed(refused.kind);
+   }
+ 
+   async commit(
+     target: ServiceInstanceActivationTarget,
+     reservation: ServiceInstanceActivationReservation,
+-    spot: ServiceSpotState,
+-    deadlineUnixMs?: bigint
++    spot: ServiceSpotState
+   ): Promise<{ readonly kind: 'committed' | 'lost'; readonly route: ServiceInstanceRouteFence }> {
+-    const pending = this.requirePending(reservation);
+-    requireCommitIdentity(target, reservation, pending.creating, spot, this.options.meshName);
+-    let result;
++    const { creating, owner } = this.requirePending(reservation);
++    requireCommitIdentity(target, reservation, creating, spot, this.options.meshName);
++    let result: Awaited<ReturnType<ZLinkObjectCreationStore['commit']>>;
+     try {
+-      result = await this.options.store.commit(
+-        {
+-          key: { kind: 'instance_spot', globalId: target.targetSpotId },
+-          reservationId: pending.reservationId,
+-          expectedStoreVersion: pending.creating.storeVersion.value,
+-          target: {
+-            meshName: this.options.meshName,
+-            nodeRid: target.targetNodeRid,
+-            nodeLifecycleGeneration: target.targetNodeGeneration,
+-            owner: pending.owner
+-          },
+-          readyPayload: encodeServiceInstanceAuthorityPayload({
+-            state: 'ready',
+-            stableType: spot.stableType,
+-            spotId: spot.ref.spotId,
+-            ownerId: pending.owner.ownerId,
+-            ownerLeaseGeneration: pending.owner.leaseGeneration,
+-            ownerMeshName: this.options.meshName,
+-            ownerNodeRid: target.targetNodeRid,
+-            ownerNodeGeneration: target.targetNodeGeneration,
+-            activationRecovery: {
+-              reference: pending.requestReference.value,
+-              sha256: pending.requestSha256,
+-              encodedSize: pending.requestEncodedSize,
+-              inboxSequence: 1n,
+-              replayCursor: 0n
+-            }
+-          })
+-        },
+-        undefined,
+-        deadlineUnixMs
+-      );
++      result = await this.options.store.commit({
++        key: { kind: 'instance_spot', globalId: target.targetSpotId },
++        reservationId: reservation.token,
++        expectedStoreVersion: creating.storeVersion.value,
++        target: this.creationTarget(target, owner),
++        readyPayload: encodeServiceInstanceAuthorityPayload({
++          state: 'ready',
++          stableType: spot.stableType,
++          spotId: spot.ref.spotId,
++          ownerId: owner.ownerId,
++          ownerLeaseGeneration: owner.leaseGeneration,
++          ownerMeshName: this.options.meshName,
++          ownerNodeRid: target.targetNodeRid,
++          ownerNodeGeneration: target.targetNodeGeneration
++        })
++      });
+     } catch (error) {
+-      if (error instanceof ZLinkFrameworkException) throw error;
+-      throw createInternalFrameworkException(
+-        ZLinkFrameworkInternalErrorKind.RequestFailed,
+-        'Instance Spot Ready commit Store operation failed.',
+-        false,
+-        error
+-      );
+-    }
+-    if (result.kind === 'committed' || result.kind === 'alreadyCommitted') {
+-      this.pending.delete(reservation.token);
+-      const route = routeFromSnapshot(result.ready);
+-      this.options.onReady?.(target, route, result.ready);
+-      return { kind: 'committed', route };
+-    }
+-    const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
+-    if (current.kind === 'snapshot') {
+-      const ready = readyRead(current, target, readInstanceAuthorityPayload(current));
+-      if (ready.kind === 'ready') {
+-        this.pending.delete(reservation.token);
+-        return { kind: 'lost', route: ready.route };
+-      }
++      const failure =
++        error instanceof ZLinkFrameworkException
++          ? error
++          : createInternalFrameworkException(
++              ZLinkFrameworkInternalErrorKind.RequestFailed,
++              'Instance Spot Ready commit Store operation failed.',
++              false,
++              error
++            );
++      return this.judgeCommit(target, reservation, failure);
+     }
+-    throw new Error(`Instance activation commit failed: ${result.kind}.`);
++    return result.kind === 'committed' || result.kind === 'alreadyCommitted'
++      ? this.committed(target, reservation, result.ready)
++      : this.judgeCommit(
++          target,
++          reservation,
++          new Error(`Instance activation commit failed: ${result.kind}.`)
++        );
+   }
+ 
+-  async complete(
++  /** §10: the record decides a commit without a result. Only it can make this generation Ready. */
++  private async judgeCommit(
+     target: ServiceInstanceActivationTarget,
+-    route: ServiceInstanceRouteFence
+-  ): Promise<ServiceInstanceRouteFence> {
+-    const key = authorityKey(target.targetSpotId);
+-    const current = await this.options.store.readAuthority(key);
+-    if (current.kind !== 'snapshot') {
+-      throw new Error('Instance activation authority disappeared before inbox release.');
+-    }
+-    const decoded = decodeServiceReadySpotAuthority(current.payload);
+-    if (
+-      decoded?.kind !== 'instance_spot' ||
+-      decoded.spotId !== target.targetSpotId ||
+-      decoded.stableType !== target.stableType ||
+-      current.allocation.state !== 'active' ||
+-      current.objectGeneration !== route.objectGeneration ||
+-      current.authorityOwnerGeneration !== route.authorityOwnerGeneration ||
+-      current.ownerId !== route.ownerId ||
+-      current.ownerLeaseGeneration !== route.leaseGeneration ||
+-      current.allocation.descriptorLifecycleGeneration !== route.targetNodeGeneration ||
+-      !routingIdsEqual(current.allocation.descriptor.rid, route.targetNodeRid)
+-    ) {
+-      throw new Error('Instance activation authority changed before inbox release.');
+-    }
+-    const recovery = decoded.activationRecovery;
+-    if (recovery === undefined) return routeFromSnapshot(current, decoded.spotId);
+-    let completed = current;
+-    if (recovery.replayCursor < recovery.inboxSequence) {
+-      const cursorStored = await this.writeOwnedAuthority(key, current.storeVersion, {
+-        kind: 'put',
+-        generationTransition: 'preserve',
+-        payload: encodeServiceInstanceAuthorityPayload({
+-          state: 'ready',
+-          stableType: decoded.stableType,
+-          spotId: decoded.spotId,
+-          ownerId: decoded.ownerId,
+-          ownerLeaseGeneration: decoded.ownerLeaseGeneration,
+-          ownerMeshName: decoded.ownerMeshName,
+-          ownerNodeRid: decoded.ownerNodeRid,
+-          ownerNodeGeneration: decoded.ownerNodeGeneration,
+-          activationRecovery: {
+-            ...recovery,
+-            replayCursor: recovery.inboxSequence
+-          }
+-        })
++    reservation: ServiceInstanceActivationReservation,
++    failure: Error
++  ): ReturnType<ServiceAsyncInstanceActivationAuthority['commit']> {
++    const { creating, owner } = this.requirePending(reservation);
++    const current = await this.options.store
++      .readAuthority(authorityKey(target.targetSpotId))
++      .catch(() => {
++        throw failure;
+       });
+-      if (cursorStored.kind !== 'stored') {
+-        throw new Error(
+-          `Instance activation terminal completion record failed: ${cursorStored.kind}.`
+-        );
+-      }
+-      const { kind: _, ...snapshot } = cursorStored;
+-      completed = { kind: 'snapshot', ...snapshot };
+-    }
+-    const completedPayload = decodeServiceReadySpotAuthority(completed.payload);
+-    const completedRecovery = completedPayload?.activationRecovery;
++    if (current.kind !== 'snapshot') throw failure;
++    const read = readyRead(current, target, readInstanceAuthorityPayload(current));
++    if (read.kind !== 'ready') throw failure;
+     if (
+-      completedPayload?.kind !== 'instance_spot' ||
+-      completedRecovery === undefined ||
+-      completedRecovery.replayCursor !== completedRecovery.inboxSequence
++      current.objectGeneration === creating.objectGeneration &&
++      current.authorityOwnerGeneration === creating.authorityOwnerGeneration &&
++      current.ownerId === owner.ownerId &&
++      current.ownerLeaseGeneration === owner.leaseGeneration
+     ) {
+-      throw new Error('Instance activation terminal completion was not durably recorded.');
++      return this.committed(target, reservation, current);
+     }
+-    const stored = await this.writeOwnedAuthority(key, completed.storeVersion, {
+-      kind: 'put',
+-      generationTransition: 'preserve',
+-      payload: encodeServiceInstanceAuthorityPayload({
+-        state: 'ready',
+-        stableType: completedPayload.stableType,
+-        spotId: completedPayload.spotId,
+-        ownerId: completedPayload.ownerId,
+-        ownerLeaseGeneration: completedPayload.ownerLeaseGeneration,
+-        ownerMeshName: completedPayload.ownerMeshName,
+-        ownerNodeRid: completedPayload.ownerNodeRid,
+-        ownerNodeGeneration: completedPayload.ownerNodeGeneration
+-      })
+-    });
+-    if (stored.kind !== 'stored') {
+-      throw new Error(`Instance activation inbox release failed: ${stored.kind}.`);
+-    }
+-    this.deleteOrphan(relocationBlobReference(recovery.reference));
+-    return routeFromSnapshot({ ...stored, kind: 'snapshot' });
++    this.pending.delete(reservation.token);
++    return { kind: 'lost', route: read.route };
+   }
+ 
++  private committed(
++    target: ServiceInstanceActivationTarget,
++    reservation: ServiceInstanceActivationReservation,
++    ready: ZLinkAuthoritySnapshot
++  ): { readonly kind: 'committed'; readonly route: ServiceInstanceRouteFence } {
++    this.pending.delete(reservation.token);
++    const route = routeFromSnapshot(ready);
++    this.options.onReady?.(target, route, ready);
++    return { kind: 'committed', route };
++  }
++
++  /** Ends the reservation. A lease renewal deletes it when the result of this call is not known. */
+   async abort(
+     target: ServiceInstanceActivationTarget,
+     reservation: ServiceInstanceActivationReservation
+   ): Promise<void> {
+     const pending = this.pending.get(reservation.token);
+     if (pending === undefined) return;
++    this.pending.delete(reservation.token);
++    try {
++      await this.deleteReservation(
++        target,
++        pending.owner,
++        reservation.token,
++        pending.creating.storeVersion.value
++      );
++    } catch {
++      this.unsettled.set(reservation.token, {
++        target,
++        owner: pending.owner,
++        deadlineUnixMs: 0n,
++        mayArrive: false
++      });
++    }
++  }
++
++  /**
++   * §7.1: a write that was submitted before the operation deadline can be applied after it. Each
++   * owner lease renewal reads those records again and deletes the reservations of this process.
++   */
++  settleReservations(): Promise<void> | undefined {
++    if (this.unsettled.size === 0 || this.settling) return undefined;
++    this.settling = true;
++    return this.deleteUnsettledReservations().finally(() => {
++      this.settling = false;
++    });
++  }
++
++  private async deleteUnsettledReservations(): Promise<void> {
++    for (const [reservationId, entry] of [...this.unsettled]) {
++      // Its own request still judges it.
++      if (entry.deadlineUnixMs > BigInt(Date.now())) continue;
++      if (
++        !sameOwner(this.options.owner(), entry.owner) ||
++        (await this.deleteUnsettledReservation(reservationId, entry))
++      ) {
++        this.unsettled.delete(reservationId);
++      }
++    }
++  }
++
++  /** Returns whether no submitted write can leave this reservation in the Store any more. */
++  private async deleteUnsettledReservation(
++    reservationId: string,
++    { target, owner, mayArrive }: UnsettledReservation
++  ): Promise<boolean> {
++    const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
++    if (current.kind !== 'snapshot') return !mayArrive;
++    // Another record of this ID advanced the generation that the submitted write expects.
++    if (current.pendingCreation?.reservationId !== reservationId) return true;
++    return this.deleteReservation(target, owner, reservationId, current.storeVersion.value);
++  }
++
++  private async deleteReservation(
++    target: ServiceInstanceActivationTarget,
++    owner: ZLinkLocationOwnerToken,
++    reservationId: string,
++    expectedStoreVersion: string
++  ): Promise<boolean> {
+     const result = await this.options.store.abort({
+       key: { kind: 'instance_spot', globalId: target.targetSpotId },
+-      reservationId: pending.reservationId,
+-      expectedStoreVersion: pending.creating.storeVersion.value,
+-      target: {
+-        meshName: this.options.meshName,
+-        nodeRid: target.targetNodeRid,
+-        nodeLifecycleGeneration: target.targetNodeGeneration,
+-        owner: pending.owner
+-      }
++      reservationId,
++      expectedStoreVersion,
++      target: this.creationTarget(target, owner)
+     });
+-    if (result.kind === 'aborted' || result.kind === 'alreadyAborted') {
+-      this.pending.delete(reservation.token);
+-      this.deleteOrphan(pending.requestReference);
+-    } else {
+-      throw new Error(`Instance activation abort failed: ${result.kind}.`);
+-    }
++    return result.kind !== 'stale';
+   }
+ 
+-  private writeOwnedAuthority(
+-    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
+-  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> {
+-    return (
+-      this.options.writeAuthority?.(...write) ??
+-      this.options.store.compareExchangeAuthority(...write)
+-    );
++  private creationTarget(
++    target: ServiceInstanceActivationTarget,
++    owner: ZLinkLocationOwnerToken
++  ): Parameters<ZLinkObjectCreationStore['reserve']>[0]['target'] {
++    return {
++      meshName: this.options.meshName,
++      nodeRid: target.targetNodeRid,
++      nodeLifecycleGeneration: target.targetNodeGeneration,
++      owner
++    };
+   }
+ 
+   private requireOwner(): ZLinkLocationOwnerToken {
+@@ -589,11 +430,6 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
+     return owner;
+   }
+ 
+-  /** No authority names this message. Nobody waits for its deletion: what stays ends with retention. */
+-  private deleteOrphan(reference: ZLinkBlobReference): void {
+-    void (async () => this.options.relocationStore?.delete(reference))().catch(() => undefined);
+-  }
+-
+   private requirePending(reservation: ServiceInstanceActivationReservation): PendingReservation {
+     const pending = this.pending.get(reservation.token);
+     if (pending === undefined || pending.creating.objectGeneration !== reservation.attempt) {
+@@ -707,15 +543,16 @@ function authorityKey(spotId: string): ZLinkAuthorityKey {
+   return encodeAuthorityKey('instance_spot', spotId);
+ }
+ 
+-function sameActivationMetadata(
+-  left: ServiceMetadataWire | undefined,
+-  right: ServiceMetadataWire | undefined
++function sameOwner(
++  left: ZLinkLocationOwnerToken | undefined,
++  right: ZLinkLocationOwnerToken
+ ): boolean {
+-  const leftItems = left?.items ?? [];
+-  const rightItems = right?.items ?? [];
+-  const rightValues = new Map(rightItems.map(({ key, value }) => [key, value ?? '']));
+-  return (
+-    leftItems.length === rightItems.length &&
+-    leftItems.every(({ key, value }) => rightValues.get(key) === (value ?? ''))
++  return left?.ownerId === right.ownerId && left.leaseGeneration === right.leaseGeneration;
++}
++
++function activationReservationFailed(reason: string): ZLinkFrameworkException {
++  return new ZLinkFrameworkException(
++    ZLinkFrameworkErrorKind.Unavailable,
++    `Instance activation reservation failed: ${reason}.`
+   );
+ }
+diff --git a/framework/languages/node/packages/framework/src/runtime/host/location-runtime-owner.ts b/framework/languages/node/packages/framework/src/runtime/host/location-runtime-owner.ts
+index 2660ace997441b74d17d9e373ab9d0898ee3c8a0..ee5e8fe64bd2e117346a4fdd3e1ad0a816aceb8e 100644
+--- a/framework/languages/node/packages/framework/src/runtime/host/location-runtime-owner.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/location-runtime-owner.ts
+@@ -34,7 +34,6 @@ export interface ZLinkLocationRuntimeOwnerOptions {
+   readonly observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void;
+   readonly observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void;
+   readonly publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void;
+-  readonly deleteReleasedMessage?: ConstructorParameters<typeof ZLinkLocationLifecycle>[9];
+ }
+ 
+ export interface ZLinkLocationRuntimeStopSnapshot {
+@@ -143,8 +142,7 @@ export class ZLinkLocationRuntimeOwner {
+       (spotId) => this.spotRouteInvalidator?.(spotId),
+       this.options.observeActorAuthorityVersion,
+       this.options.observeSpotAuthorityVersion,
+-      this.options.publishSpotRoute,
+-      this.options.deleteReleasedMessage
++      this.options.publishSpotRoute
+     );
+     return runtime;
+   }
+diff --git a/framework/languages/node/packages/framework/src/runtime/host/spot-runtime-options-factory.ts b/framework/languages/node/packages/framework/src/runtime/host/spot-runtime-options-factory.ts
+index f2ab8d4a443917187f71405e66ae61fe49c93a03..eebfc835a196546ebee1b1c616096a29ced144c9 100644
+--- a/framework/languages/node/packages/framework/src/runtime/host/spot-runtime-options-factory.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/spot-runtime-options-factory.ts
+@@ -232,11 +232,6 @@ export class ZLinkSpotRuntimeOptionsFactory {
+           .spotNodeRuntime()
+           ?.meshNode(meshName)
+           ?.instanceSpotApplicationTarget?.(String(spotId)),
+-      instanceSpotApplicationQuiescenceProvider: (meshName, spotId, signal) =>
+-        this.options
+-          .spotNodeRuntime()
+-          ?.meshNode(meshName)
+-          ?.waitForInstanceApplicationQuiescence?.(String(spotId), signal) ?? Promise.resolve(),
+       createNativeSpot: (meshName, spotId, authority) => {
+         const node = this.options.spotNodeRuntime()?.meshNode(meshName);
+         if (node === undefined) {
+diff --git a/framework/languages/node/packages/framework/src/runtime/host/stateful-authority-route-runtime.ts b/framework/languages/node/packages/framework/src/runtime/host/stateful-authority-route-runtime.ts
+index ce8448b879fc1503f1a1bad9ce8554828cbb9852..263b47bf214820c941959be5ebc1dcd6b5537dd1 100644
+--- a/framework/languages/node/packages/framework/src/runtime/host/stateful-authority-route-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/host/stateful-authority-route-runtime.ts
+@@ -1,81 +1,24 @@
+-import { encodeAuthorityKey } from '../locations/authority-key-codec';
+-import { createHash } from 'node:crypto';
+ import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
+ import type {
+   ZLinkAuthorityKey,
+-  ZLinkAuthoritySnapshot,
+-  ZLinkAuthorityReadResult
++  ZLinkAuthoritySnapshot
+ } from '../../contracts/Locations/Authority';
+ import type {
+   ZLinkAuthorityStore,
+   ZLinkObjectCreationStore
+ } from '../locations/internal-store-contracts';
+-import type { ZLinkRelocationStore } from '../../contracts/Locations/RelocationStore';
+-import { relocationBlobReference } from '../locations/relocation-blob';
+ import type { ZLinkBackendMeshNode } from '../backend/contracts';
+-import type { ServicePendingInstanceActivation } from '../foundation/service-stateful-runtime';
+-import type { ServiceInstanceRouteFence } from '../foundation/service-stateful-wire-codec';
+ import { routingIdsEqual } from '../routing-id';
+-import {
+-  decodeServiceInstanceAuthorityPayload,
+-  decodeServiceReadySpotAuthority,
+-  type ServiceActivationRecoveryState
+-} from '../foundation/service-authority-payload-codec';
+-import {
+-  decodeInstanceActivationRecoveryEnvelope,
+-  type ServiceInstanceActivationRecoveryEnvelope
+-} from '../foundation/service-instance-activation-recovery-codec';
+-import {
+-  ServiceRelocationAuthorityPayloadCodec,
+-  serviceRelocationAuthorityApplicationPayload
+-} from '../foundation/service-relocation-runtime';
+ import { decodeActorAuthorityIdentity } from '../actors';
+ 
+-interface StatefulAuthorityRouteSink {
+-  status(): ReturnType<ZLinkBackendMeshNode['status']>;
+-  recoverInstanceActivation(
+-    envelope: ServiceInstanceActivationRecoveryEnvelope,
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<boolean | void>;
+-  recoverPendingInstanceActivation(
+-    envelope: ServiceInstanceActivationRecoveryEnvelope,
+-    pending: ServicePendingInstanceActivation,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<boolean | void>;
+-  completeRecoveredInstanceActivation(
+-    target: ServiceInstanceActivationRecoveryEnvelope['target'],
+-    route: ServiceInstanceRouteFence,
+-    expectedCurrentRoute?: ServiceInstanceRouteFence | null
+-  ): Promise<ServiceInstanceRouteFence | undefined>;
+-}
+-
+-interface InstanceActivationRecoveryRoute {
+-  readonly stableType: string;
+-  readonly meshName: string;
+-  readonly instanceRoute: ServiceInstanceRouteFence;
+-  readonly activationRecovery: ServiceActivationRecoveryState;
+-}
+-
+-interface PendingInstanceActivationRecovery {
+-  readonly targetMeshName: string;
+-  readonly targetNodeRid: string;
+-  readonly targetNodeGeneration: bigint;
+-  readonly stableType: string;
+-  readonly spotId: string;
+-  readonly pending: ServicePendingInstanceActivation;
+-}
+-
+-interface CompleteAuthoritySnapshot {
+-  readonly routes: Map<string, InstanceActivationRecoveryRoute>;
+-  readonly pending: readonly PendingInstanceActivationRecovery[];
+-  readonly actors: readonly ZLinkAuthoritySnapshot[];
++interface ScannedAuthority {
++  readonly key: ZLinkAuthorityKey;
++  readonly snapshot: ZLinkAuthoritySnapshot;
+ }
+ 
+ export interface ZLinkStatefulAuthorityRouteRuntimeOptions {
+   readonly store: ZLinkAuthorityStore;
+   readonly creationStore?: ZLinkObjectCreationStore;
+-  readonly relocationStore?: ZLinkRelocationStore;
+   readonly meshNodes: ReadonlyMap<string, ZLinkBackendMeshNode>;
+   readonly pageSize: number;
+   readonly reportError: (error: unknown) => void;
+@@ -85,87 +28,73 @@ export interface ZLinkStatefulAuthorityRouteRuntimeOptions {
+   ) => Promise<void>;
+ }
+ 
+-/** Restores durable activation work before the host admits application messages. */
++/**
++ * Settles what earlier lifecycles left in the Store before the host admits application messages:
++ * Actors are recovered, and ended Instance Spot reservations are released (Spot messaging §4.1.1).
++ */
+ export class ZLinkStatefulAuthorityRouteRuntime {
+   constructor(private readonly options: ZLinkStatefulAuthorityRouteRuntimeOptions) {}
+ 
+   async start(signal?: AbortSignal): Promise<void> {
+     signal?.throwIfAborted();
+-    const snapshot = await this.readCompleteSnapshot(signal);
+-    if (snapshot === undefined) {
++    const authorities = await this.readCompleteSnapshot(signal);
++    if (authorities === undefined) {
+       throw new Error(
+         'The initial authority recovery scan expired before a complete snapshot was read.'
+       );
+     }
+-    const current = snapshot.routes;
+-
+-    for (const actor of snapshot.actors) {
++    const actors: ZLinkAuthoritySnapshot[] = [];
++    for (const { key, snapshot } of authorities) {
++      await this.recoverScannedAuthority(async () => {
++        if (!isActiveActor(snapshot)) return;
++        const current = await this.options.store.readAuthority(key, signal);
++        if (current.kind !== 'snapshot') return;
++        if (current.storeVersion.value === snapshot.storeVersion.value || isActiveActor(current)) {
++          actors.push(current);
++        }
++      });
++    }
++    for (const actor of actors) {
+       await this.recoverScannedAuthority(() => this.options.recoverActor?.(actor, signal));
+     }
+-
+-    // Instance activations need an Instance factory, which requires a Relocation Store. A node
+-    // without one has no activation to resume or release.
+-    if (this.options.relocationStore === undefined) return;
+-
+-    for (const [meshName, node] of this.options.meshNodes) {
+-      const sink = asStatefulAuthorityRouteSink(node);
+-      if (sink === undefined) continue;
+-
+-      const status = sink.status();
+-      for (const pending of snapshot.pending) {
+-        if (pending.targetMeshName !== meshName) continue;
+-        if (
+-          routingIdsEqual(status.routingId, pending.targetNodeRid) &&
+-          status.lifecycleGeneration === pending.targetNodeGeneration
+-        ) {
+-          await this.recoverScannedAuthority(() =>
+-            this.recoverPendingInstanceActivation(sink, pending, signal)
+-          );
+-        } else {
+-          const release = this.options.creationStore?.releaseEndedReservation;
+-          if (release === undefined)
+-            throw new Error('Reservation lifecycle recovery requires a Location repository.');
+-          if (
+-            await release.call(
+-              this.options.creationStore,
+-              encodeAuthorityKey('instance_spot', pending.spotId),
+-              pending.pending.storeVersion,
+-              signal
+-            )
+-          )
+-            await this.clearRecoveryRoot(pending.pending.requestReference, signal);
+-        }
++    for (const { key, snapshot } of authorities) {
++      if (this.isEndedInstanceReservation(snapshot)) {
++        await this.releaseReservation(key, snapshot, signal);
+       }
++    }
++  }
+ 
+-      for (const route of current.values()) {
+-        const recovery = route.activationRecovery;
+-        if (
+-          route.meshName !== meshName ||
+-          !routingIdsEqual(status.routingId, route.instanceRoute.targetNodeRid) ||
+-          status.lifecycleGeneration !== route.instanceRoute.targetNodeGeneration
+-        )
+-          continue;
+-        if (recovery.replayCursor === recovery.inboxSequence) {
+-          await this.recoverScannedAuthority(() =>
+-            sink.completeRecoveredInstanceActivation(
+-              {
+-                targetSpotId: route.instanceRoute.targetSpotId,
+-                stableType: route.stableType,
+-                targetNodeRid: route.instanceRoute.targetNodeRid,
+-                targetNodeGeneration: route.instanceRoute.targetNodeGeneration,
+-                descriptorVersion: status.descriptorRevision.toString()
+-              },
+-              route.instanceRoute,
+-              null
+-            )
+-          );
+-        } else {
+-          await this.recoverScannedAuthority(() =>
+-            this.recoverInstanceActivation(sink, route, recovery, null, signal)
+-          );
+-        }
+-      }
++  private isEndedInstanceReservation({
++    allocation,
++    pendingCreation
++  }: ZLinkAuthoritySnapshot): boolean {
++    if (
++      allocation.state !== 'reserved' ||
++      allocation.objectKind !== 'instance_spot' ||
++      pendingCreation === undefined
++    ) {
++      return false;
+     }
++    const status = this.options.meshNodes.get(allocation.descriptor.meshName)?.status();
++    return (
++      status !== undefined &&
++      !(
++        routingIdsEqual(status.routingId, allocation.descriptor.rid) &&
++        status.lifecycleGeneration === allocation.descriptorLifecycleGeneration
++      )
++    );
++  }
++
++  private async releaseReservation(
++    key: ZLinkAuthorityKey,
++    snapshot: ZLinkAuthoritySnapshot,
++    signal?: AbortSignal
++  ): Promise<void> {
++    const store = this.options.creationStore;
++    if (store?.releaseEndedReservation === undefined)
++      throw new Error('Reservation lifecycle recovery requires a Location repository.');
++    // The release checks that the owner ended and that the record is still this version.
++    await store.releaseEndedReservation(key, snapshot.storeVersion.value, signal);
+   }
+ 
+   private async recoverScannedAuthority(
+@@ -183,136 +112,10 @@ export class ZLinkStatefulAuthorityRouteRuntime {
+     }
+   }
+ 
+-  private async recoverInstanceActivation(
+-    sink: StatefulAuthorityRouteSink,
+-    route: InstanceActivationRecoveryRoute,
+-    recovery: ServiceActivationRecoveryState,
+-    expectedCurrentRoute: ServiceInstanceRouteFence | null,
+-    signal?: AbortSignal
+-  ): Promise<boolean> {
+-    const envelope = await this.readRecoveryEnvelope(recovery, signal);
+-    const status = sink.status();
+-    if (
+-      envelope.targetMeshName !== route.meshName ||
+-      envelope.target.stableType !== route.stableType ||
+-      envelope.target.targetSpotId !== route.instanceRoute.targetSpotId ||
+-      envelope.target.targetNodeRid !== route.instanceRoute.targetNodeRid ||
+-      envelope.target.targetNodeGeneration !== route.instanceRoute.targetNodeGeneration ||
+-      envelope.target.descriptorVersion !== status.descriptorRevision.toString()
+-    ) {
+-      this.options.reportError(
+-        new Error('Instance activation recovery envelope does not match Ready authority.')
+-      );
+-      return false;
+-    }
+-    return (
+-      (await sink.recoverInstanceActivation(
+-        envelope,
+-        route.instanceRoute,
+-        expectedCurrentRoute
+-      )) !== false
+-    );
+-  }
+-
+-  private async recoverPendingInstanceActivation(
+-    sink: StatefulAuthorityRouteSink,
+-    recovery: PendingInstanceActivationRecovery,
+-    signal?: AbortSignal
+-  ): Promise<void> {
+-    const envelope = await this.readRecoveryEnvelope(
+-      {
+-        reference: recovery.pending.requestReference,
+-        sha256: recovery.pending.requestSha256,
+-        encodedSize: Number(recovery.pending.requestEncodedSize),
+-        inboxSequence: 1n,
+-        replayCursor: 0n
+-      },
+-      signal
+-    );
+-    const status = sink.status();
+-    if (
+-      envelope.targetMeshName !== recovery.targetMeshName ||
+-      envelope.target.stableType !== recovery.stableType ||
+-      envelope.target.targetSpotId !== recovery.spotId ||
+-      envelope.target.targetNodeRid !== recovery.targetNodeRid ||
+-      envelope.target.targetNodeGeneration !== recovery.targetNodeGeneration ||
+-      envelope.target.descriptorVersion !== status.descriptorRevision.toString()
+-    ) {
+-      const creationStore = this.options.creationStore;
+-      if (creationStore === undefined) {
+-        this.options.reportError(
+-          new Error('Pending Instance activation mismatch requires an object creation store.')
+-        );
+-        return;
+-      }
+-      const aborted = await creationStore.abort(
+-        {
+-          key: { kind: 'instance_spot', globalId: recovery.spotId },
+-          reservationId: recovery.pending.reservationId,
+-          expectedStoreVersion: recovery.pending.storeVersion,
+-          target: {
+-            meshName: recovery.pending.meshName,
+-            nodeRid: recovery.pending.nodeRid as never,
+-            nodeLifecycleGeneration: recovery.pending.nodeGeneration,
+-            owner: {
+-              ownerId: recovery.pending.ownerId,
+-              leaseGeneration: recovery.pending.ownerLeaseGeneration
+-            }
+-          }
+-        },
+-        signal
+-      );
+-      if (aborted.kind === 'aborted' || aborted.kind === 'alreadyAborted') {
+-        await this.clearRecoveryRoot(recovery.pending.requestReference, signal);
+-      }
+-      return;
+-    }
+-    if ((await sink.recoverPendingInstanceActivation(envelope, recovery.pending, null)) === false)
+-      return;
+-  }
+-
+-  private async clearRecoveryRoot(reference: string, signal?: AbortSignal): Promise<void> {
+-    if (this.options.relocationStore === undefined)
+-      throw new Error('Instance activation recovery requires a Relocation Store.');
+-    await this.options.relocationStore.delete(relocationBlobReference(reference), signal);
+-  }
+-
+-  private async readRecoveryEnvelope(
+-    recovery: ServiceActivationRecoveryState,
+-    signal?: AbortSignal
+-  ): Promise<ServiceInstanceActivationRecoveryEnvelope> {
+-    const relocationStore = this.options.relocationStore;
+-    if (relocationStore === undefined) {
+-      throw new Error('Instance activation recovery requires a Relocation Store.');
+-    }
+-    const result = await relocationStore.read(relocationBlobReference(recovery.reference), signal);
+-    if (result.kind !== 'found') {
+-      throw new ZLinkFrameworkException(
+-        ZLinkFrameworkErrorKind.DataLost,
+-        `Instance activation recovery payload '${recovery.reference}' is missing.`
+-      );
+-    }
+-    const payload = result.bytes;
+-    const sha256 = createHash('sha256').update(payload).digest();
+-    if (
+-      payload.byteLength !== recovery.encodedSize ||
+-      !sha256.equals(Buffer.from(recovery.sha256))
+-    ) {
+-      throw new ZLinkFrameworkException(
+-        ZLinkFrameworkErrorKind.DataLost,
+-        `Instance activation recovery payload '${recovery.reference}' failed integrity validation.`
+-      );
+-    }
+-    return decodeInstanceActivationRecoveryEnvelope(payload);
+-  }
+-
+   private async readCompleteSnapshot(
+     signal?: AbortSignal
+-  ): Promise<CompleteAuthoritySnapshot | undefined> {
+-    const candidates = new Map<
+-      string,
+-      { readonly key: ZLinkAuthorityKey; readonly snapshot: ZLinkAuthoritySnapshot }
+-    >();
++  ): Promise<readonly ScannedAuthority[] | undefined> {
++    const authorities = new Map<string, ScannedAuthority>();
+     let cursor: Parameters<ZLinkAuthorityStore['listAuthorities']>[1];
+     do {
+       const page = await this.options.store.listAuthorities(
+@@ -322,163 +125,16 @@ export class ZLinkStatefulAuthorityRouteRuntime {
+         signal
+       );
+       if (page.kind === 'scanExpired') return undefined;
+-      for (const entry of page.items) {
+-        // listAuthorities returns the key and the snapshot observed by the
+-        // same bounded scan. Re-reading every key here adds one store round
+-        // trip per authority and can observe a different version from the
+-        // scan that selected the key.
+-        candidates.set(entry.key.value, entry);
+-      }
++      for (const entry of page.items) authorities.set(entry.key.value, entry);
+       cursor = page.nextCursor;
+     } while (cursor !== undefined);
+-
+-    const result = new Map<string, InstanceActivationRecoveryRoute>();
+-    const pending: PendingInstanceActivationRecovery[] = [];
+-    const actors: ZLinkAuthoritySnapshot[] = [];
+-    const relocationCodec = new ServiceRelocationAuthorityPayloadCodec();
+-    for (const { key, snapshot: scanned } of candidates.values()) {
+-      await this.recoverScannedAuthority(async () => {
+-        let current: ZLinkAuthorityReadResult = scanned;
+-        let decoded = decodeAuthoritySnapshot(scanned, relocationCodec);
+-        if (authorityNeedsExactRead(decoded)) {
+-          current = await this.options.store.readAuthority(key, signal);
+-          if (current.kind !== 'snapshot') return;
+-          if (current.storeVersion.value !== scanned.storeVersion.value) {
+-            decoded = decodeAuthoritySnapshot(current, relocationCodec);
+-          }
+-        }
+-        const route = authorityRoute(current, decoded.readySpot);
+-        if (route !== undefined) result.set(key.value, route);
+-        if (decoded.actor !== undefined) actors.push(current);
+-        if (decoded.pending !== undefined) pending.push(decoded.pending);
+-      });
+-    }
+-    return { routes: result, pending, actors };
+-  }
+-}
+-
+-function decodeAuthoritySnapshot(
+-  snapshot: ZLinkAuthoritySnapshot,
+-  relocationCodec: ServiceRelocationAuthorityPayloadCodec
+-) {
+-  const actor =
+-    snapshot.allocation.state === 'active' && snapshot.allocation.objectKind === 'actor'
+-      ? decodeActorAuthorityIdentity(snapshot.payload, snapshot.objectGeneration)
+-      : undefined;
+-  return {
+-    actor,
+-    readySpot:
+-      actor === undefined
+-        ? decodeServiceReadySpotAuthority(
+-            serviceRelocationAuthorityApplicationPayload(snapshot.payload)
+-          )
+-        : undefined,
+-    relocation: relocationCodec.read(snapshot.payload),
+-    pending: pendingInstanceActivation(snapshot)
+-  };
+-}
+-
+-function authorityNeedsExactRead(decoded: ReturnType<typeof decodeAuthoritySnapshot>): boolean {
+-  return (
+-    decoded.pending !== undefined ||
+-    decoded.relocation !== undefined ||
+-    decoded.readySpot?.activationRecovery !== undefined ||
+-    decoded.actor !== undefined
+-  );
+-}
+-
+-function pendingInstanceActivation(
+-  snapshot: ZLinkAuthoritySnapshot
+-): PendingInstanceActivationRecovery | undefined {
+-  const allocation = snapshot.allocation;
+-  const projection = snapshot.pendingCreation;
+-  if (
+-    allocation.state !== 'reserved' ||
+-    allocation.objectKind !== 'instance_spot' ||
+-    projection === undefined
+-  )
+-    return undefined;
+-  const decoded = decodeServiceInstanceAuthorityPayload(snapshot.payload);
+-  if (
+-    decoded?.state !== 'coldActivating' ||
+-    decoded.stableType !== allocation.stableType ||
+-    decoded.ownerId !== snapshot.ownerId ||
+-    decoded.ownerLeaseGeneration !== snapshot.ownerLeaseGeneration ||
+-    decoded.ownerMeshName !== allocation.descriptor.meshName ||
+-    decoded.ownerNodeGeneration !== allocation.descriptorLifecycleGeneration ||
+-    !routingIdsEqual(decoded.ownerNodeRid, allocation.descriptor.rid)
+-  ) {
+-    return undefined;
+-  }
+-  return {
+-    targetMeshName: allocation.descriptor.meshName,
+-    targetNodeRid: String(allocation.descriptor.rid),
+-    targetNodeGeneration: allocation.descriptorLifecycleGeneration,
+-    stableType: allocation.stableType,
+-    spotId: decoded.spotId,
+-    pending: {
+-      reservationId: projection.reservationId,
+-      storeVersion: snapshot.storeVersion.value,
+-      objectGeneration: snapshot.objectGeneration,
+-      authorityOwnerGeneration: snapshot.authorityOwnerGeneration,
+-      ownerId: snapshot.ownerId,
+-      ownerLeaseGeneration: snapshot.ownerLeaseGeneration,
+-      meshName: allocation.descriptor.meshName,
+-      nodeRid: String(allocation.descriptor.rid),
+-      nodeGeneration: allocation.descriptorLifecycleGeneration,
+-      requestReference: projection.requestContentReference,
+-      requestSha256: projection.requestSha256,
+-      requestEncodedSize: projection.requestEncodedSize
+-    }
+-  };
+-}
+-
+-function authorityRoute(
+-  snapshot: ZLinkAuthoritySnapshot,
+-  decoded: ReturnType<typeof decodeServiceReadySpotAuthority>
+-): InstanceActivationRecoveryRoute | undefined {
+-  const allocation = snapshot.allocation;
+-  if (
+-    allocation.state !== 'active' ||
+-    allocation.objectKind !== 'instance_spot' ||
+-    allocation.descriptor.meshName.length === 0 ||
+-    decoded === undefined ||
+-    decoded.activationRecovery === undefined ||
+-    decoded.kind !== allocation.objectKind ||
+-    decoded.stableType !== allocation.stableType ||
+-    decoded.ownerId !== snapshot.ownerId ||
+-    decoded.ownerLeaseGeneration !== snapshot.ownerLeaseGeneration ||
+-    decoded.ownerMeshName !== allocation.descriptor.meshName ||
+-    decoded.ownerNodeGeneration !== allocation.descriptorLifecycleGeneration ||
+-    !routingIdsEqual(decoded.ownerNodeRid, allocation.descriptor.rid)
+-  ) {
+-    return undefined;
++    return [...authorities.values()];
+   }
+-  const spotId = decoded.spotId;
+-  const targetNodeRid = String(allocation.descriptor.rid);
+-  return {
+-    stableType: allocation.stableType,
+-    meshName: allocation.descriptor.meshName,
+-    instanceRoute: {
+-      targetNodeRid,
+-      targetNodeGeneration: allocation.descriptorLifecycleGeneration,
+-      targetSpotId: spotId,
+-      objectGeneration: snapshot.objectGeneration,
+-      ownerId: snapshot.ownerId,
+-      authorityOwnerGeneration: snapshot.authorityOwnerGeneration,
+-      leaseGeneration: snapshot.ownerLeaseGeneration,
+-      storeVersion: snapshot.storeVersion.value
+-    },
+-    activationRecovery: decoded.activationRecovery
+-  };
+ }
+ 
+-function asStatefulAuthorityRouteSink(
+-  node: ZLinkBackendMeshNode
+-): StatefulAuthorityRouteSink | undefined {
+-  const candidate = node as ZLinkBackendMeshNode & Partial<StatefulAuthorityRouteSink>;
+-  return typeof candidate.recoverInstanceActivation === 'function' &&
+-    typeof candidate.completeRecoveredInstanceActivation === 'function'
+-    ? (candidate as StatefulAuthorityRouteSink)
+-    : undefined;
++/** Throws `DataLost` for an active Actor whose payload cannot be read. */
++function isActiveActor({ allocation, payload, objectGeneration }: ZLinkAuthoritySnapshot): boolean {
++  if (allocation.state !== 'active' || allocation.objectKind !== 'actor') return false;
++  decodeActorAuthorityIdentity(payload, objectGeneration);
++  return true;
+ }
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/authority-record-codec.ts b/framework/languages/node/packages/framework/src/runtime/locations/authority-record-codec.ts
+index fcabc0d11b09d0ece7671a106abc1db8f1047490..4ab1a3e7a60a0666df9af28b6dadf685f2743fa8 100644
+--- a/framework/languages/node/packages/framework/src/runtime/locations/authority-record-codec.ts
++++ b/framework/languages/node/packages/framework/src/runtime/locations/authority-record-codec.ts
+@@ -7,6 +7,7 @@ import {
+ import type {
+   ZLinkAuthoritySnapshot,
+   ZLinkCapacityVector,
++  ZLinkPendingObjectCreation,
+   ZLinkPlacementAllocation
+ } from './internal-location-contracts';
+ 
+@@ -46,15 +47,7 @@ export function encodeAuthorityRecord(record: AuthorityRecord): Uint8Array {
+       descriptorLifecycleGeneration: allocation.descriptorLifecycleGeneration.toString(),
+       capacity: canonicalAuthorityCapacity(allocation.capacity)
+     },
+-    pendingCreation:
+-      snapshot.pendingCreation === undefined
+-        ? null
+-        : {
+-            reservationId: snapshot.pendingCreation.reservationId,
+-            requestContentReference: snapshot.pendingCreation.requestContentReference,
+-            requestSha256: Buffer.from(snapshot.pendingCreation.requestSha256).toString('hex'),
+-            requestEncodedSize: Number(snapshot.pendingCreation.requestEncodedSize)
+-          }
++    pendingCreation: encodePendingCreation(snapshot.pendingCreation)
+   };
+   // Aggregate progress shares the authority envelope across languages
+   // (Location runtime §3.4). Normal authority records omit both progress fields.
+@@ -99,3 +92,18 @@ export function canonicalAuthorityCapacity(capacity: ZLinkCapacityVector): Recor
+           }
+   };
+ }
++
++/** Location runtime §3.4: only an Actor and a User Spot reservation names its stored request. */
++function encodePendingCreation(
++  pending: ZLinkPendingObjectCreation | undefined
++): Record<string, unknown> | null {
++  if (pending === undefined) return null;
++  const { reservationId, requestContentReference, requestSha256, requestEncodedSize } = pending;
++  if (requestSha256 === undefined) return { reservationId };
++  return {
++    reservationId,
++    requestContentReference,
++    requestSha256: Buffer.from(requestSha256).toString('hex'),
++    requestEncodedSize: Number(requestEncodedSize)
++  };
++}
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/creation-request-record.ts b/framework/languages/node/packages/framework/src/runtime/locations/creation-request-record.ts
+index f265d8cfc9466fdb35f8ff945f3710e324ec95d9..150df0d726f7660bec893f82bcaf7cd0e6937f20 100644
+--- a/framework/languages/node/packages/framework/src/runtime/locations/creation-request-record.ts
++++ b/framework/languages/node/packages/framework/src/runtime/locations/creation-request-record.ts
+@@ -1,6 +1,7 @@
+ import { createHash } from 'node:crypto';
+ import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
+ import type {
++  ZLinkCreationRequestContent,
+   ZLinkObjectReserveRequest,
+   ZLinkPendingObjectCreation
+ } from './internal-location-contracts';
+@@ -9,23 +10,17 @@ import type { ZLinkObjectCreationStore } from './internal-store-contracts';
+ const RECORD_REFERENCE = 'record-v1';
+ 
+ export function describeCreationRequest(request: ZLinkObjectReserveRequest): {
+-  content: Omit<ZLinkPendingObjectCreation, 'reservationId'>;
++  content?: ZLinkCreationRequestContent;
+   bytes?: Uint8Array;
+ } {
+   const { intent } = request;
+   if (request.key.kind === 'instance_spot') {
+-    if ('requestBytes' in intent) {
+-      throw new TypeError('Instance Spot creation requires a Relocation Store reference.');
++    if (intent.requestBytes !== undefined) {
++      throw new TypeError('Instance Spot creation does not store its request.');
+     }
+-    return {
+-      content: {
+-        requestContentReference: intent.requestContentReference,
+-        requestSha256: Buffer.from(intent.requestSha256),
+-        requestEncodedSize: intent.requestEncodedSize
+-      }
+-    };
++    return {};
+   }
+-  if (!('requestBytes' in intent) || !(intent.requestBytes instanceof Uint8Array)) {
++  if (!(intent.requestBytes instanceof Uint8Array)) {
+     throw new TypeError('Actor and User Spot creation require request bytes.');
+   }
+   if (intent.requestBytes.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
+@@ -42,11 +37,20 @@ export function describeCreationRequest(request: ZLinkObjectReserveRequest): {
+   };
+ }
+ 
++export function clonePendingCreation(
++  pending: ZLinkPendingObjectCreation
++): ZLinkPendingObjectCreation {
++  return pending.requestSha256 === undefined
++    ? pending
++    : { ...pending, requestSha256: Buffer.from(pending.requestSha256) };
++}
++
+ export function matchesCreationRequest(
+   pending: ZLinkPendingObjectCreation,
+   bytes: Uint8Array
+ ): boolean {
+   return (
++    pending.requestSha256 !== undefined &&
+     BigInt(bytes.byteLength) === pending.requestEncodedSize &&
+     createHash('sha256').update(bytes).digest().equals(pending.requestSha256)
+   );
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/in-memory-authority-store.ts b/framework/languages/node/packages/framework/src/runtime/locations/in-memory-authority-store.ts
+index 33900488686bb2d153d8ee26d24d6fe11819c386..e1f603265cac90689f90fdd1506324f6cdcf724b 100644
+--- a/framework/languages/node/packages/framework/src/runtime/locations/in-memory-authority-store.ts
++++ b/framework/languages/node/packages/framework/src/runtime/locations/in-memory-authority-store.ts
+@@ -23,14 +23,12 @@ import { UINT64_MAX } from '@zlink-systems/stream-wire';
+ import { ZLINK_MAX_ROUTING_ID_BYTES } from '../../contracts/Common/CoreTypes';
+ import {
+   ZLINK_PROVIDER_MAX_PAGE_SIZE,
+-  ZLINK_PROVIDER_MAX_VALUE_BYTES,
+   ZLINK_PROVIDER_MAX_WRITE_KEYS
+ } from '../../contracts/Locations/Stores';
+ import { randomUUID } from 'node:crypto';
+-import { describeCreationRequest } from './creation-request-record';
++import { clonePendingCreation, describeCreationRequest } from './creation-request-record';
+ import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
+ import { zlinkRuntimeDefaultLocationOptions } from '../../contracts/Locations/Options';
+-import { SHA256_DIGEST_BYTES } from '../foundation/actor-join-recovery-codec';
+ import type {
+   ZLinkAggregateAbortResult,
+   ZLinkAggregateCommitResult,
+@@ -656,7 +654,7 @@ export class ZLinkInMemoryAuthorityStore {
+       descriptorLifecycleGeneration: target.lifecycleGeneration,
+       capacity: cloneCapacity(request.capacity)
+     };
+-    const reservationId = randomUUID();
++    const reservationId = request.reservationId ?? randomUUID();
+     const candidate = {
+       payload: Buffer.from(request.creatingPayload),
+       objectGeneration: this.objectGeneration + 1n,
+@@ -1251,10 +1249,7 @@ export class ZLinkInMemoryAuthorityStore {
+       ...(snapshot.pendingCreation === undefined
+         ? {}
+         : {
+-            pendingCreation: {
+-              ...snapshot.pendingCreation,
+-              requestSha256: Buffer.from(snapshot.pendingCreation.requestSha256)
+-            }
++            pendingCreation: clonePendingCreation(snapshot.pendingCreation)
+           }),
+       storeNow: this.now()
+     };
+@@ -1376,17 +1371,6 @@ function validateReserve(request: ZLinkObjectReserveRequest): void {
+   requireText(request.key.globalId, 'object global ID');
+   requireText(request.intent.stableType, 'stable type');
+   validateCapacityVector(request.capacity);
+-  const { intent } = request;
+-  if (!('requestBytes' in intent)) {
+-    requireText(intent.requestContentReference, 'creation content reference');
+-    if (
+-      intent.requestSha256.byteLength !== SHA256_DIGEST_BYTES ||
+-      intent.requestEncodedSize < 0n ||
+-      intent.requestEncodedSize > BigInt(ZLINK_PROVIDER_MAX_VALUE_BYTES)
+-    ) {
+-      throw new TypeError('Object creation content receipt is invalid.');
+-    }
+-  }
+ }
+ 
+ function validateCreationOperation(operation: ZLinkCreationOperationIdentity): void {
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/lifecycle.ts b/framework/languages/node/packages/framework/src/runtime/locations/lifecycle.ts
+index 1c8ba61d47bada2d3939fddd0ba50bcba79975ae..4f902111d595b9217b4f9de67600d757e2b0932e 100644
+--- a/framework/languages/node/packages/framework/src/runtime/locations/lifecycle.ts
++++ b/framework/languages/node/packages/framework/src/runtime/locations/lifecycle.ts
+@@ -62,11 +62,7 @@ export class ZLinkLocationLifecycle {
+     invalidateSpotRoute?: (spotId: RoutingId) => void,
+     observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void,
+     observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void,
+-    publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void,
+-    private readonly deleteReleasedMessage?: (
+-      key: ZLinkAuthorityKey,
+-      released: ZLinkAuthoritySnapshot
+-    ) => void
++    publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void
+   ) {
+     this.actorClaims = new ZLinkActorLocationClaims(
+       runtime,
+@@ -403,12 +399,8 @@ export class ZLinkLocationLifecycle {
+           ? { spotId: identity.spotId, objectGeneration: identity.spotGeneration }
+           : undefined,
+       incarnation: fence,
+-      cleanup: async (owner, signal) => {
+-        const cleaned =
+-          (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false;
+-        if (cleaned) this.deleteReleasedMessage?.(key, snapshot);
+-        return cleaned;
+-      },
++      cleanup: async (owner, signal) =>
++        (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false,
+       run: async (owner, canSubmit, signal) => {
+         if (submission === undefined) {
+           if (owner.ownerId !== fence.ownerId) return 'lost';
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/location-store-repository.ts b/framework/languages/node/packages/framework/src/runtime/locations/location-store-repository.ts
+index dd8933aa900d8885f50a9c2bf7df38074f206a0e..4a363057eb2e537e178165959bb10eb38e2636c4 100644
+--- a/framework/languages/node/packages/framework/src/runtime/locations/location-store-repository.ts
++++ b/framework/languages/node/packages/framework/src/runtime/locations/location-store-repository.ts
+@@ -115,7 +115,11 @@ import {
+ import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
+ import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
+ import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+-import { describeCreationRequest, matchesCreationRequest } from './creation-request-record';
++import {
++  clonePendingCreation,
++  describeCreationRequest,
++  matchesCreationRequest
++} from './creation-request-record';
+ import {
+   ZLinkInternalMeshNodeWriteIntent,
+   type ZLinkMeshNodeWriteIntent
+@@ -2260,7 +2264,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
+     deadlineUnixMs?: bigint
+   ): Promise<ZLinkObjectReserveResult> {
+     const encodedAuthorityKey = encodeAuthorityKey(request.key.kind, request.key.globalId);
+-    const reservationId = randomUUID();
++    const reservationId = request.reservationId ?? randomUUID();
+     const { content, bytes } = describeCreationRequest(request);
+     let reclaimVersion: string | undefined;
+     let capacityConflict = false;
+@@ -5246,20 +5250,28 @@ function parseAuthorityEnvelope(
+   );
+   let pendingCreation: StoredAuthoritySnapshot['pendingCreation'];
+   if (pending !== null) {
+-    // §7 deletes Actor and User Spot request records by reservationId even if their
+-    // reference is unreadable. This metadata is never returned to a request reader.
+-    const requestContentReference =
+-      intent === 'cleanup' && objectKind !== 'instance_spot'
+-        ? ''
+-        : authorityRecordText(pending.requestContentReference, 'requestContentReference');
+-    pendingCreation = {
+-      reservationId: authorityRecordText(pending.reservationId, 'reservationId'),
+-      requestContentReference,
+-      requestSha256: authorityRecordSha256(pending.requestSha256),
+-      requestEncodedSize: BigInt(
+-        authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
+-      )
+-    };
++    const reservationId = authorityRecordText(pending.reservationId, 'reservationId');
++    if (objectKind === 'instance_spot') {
++      // §3.4: an Instance Spot reservation names no request.
++      if (intent === 'read' && Object.keys(pending).length !== 1) {
++        throw new TypeError('Location Store Instance Spot reservation must not name a request.');
++      }
++      pendingCreation = { reservationId };
++    } else {
++      pendingCreation = {
++        reservationId,
++        // §7 deletes Actor and User Spot request records by reservationId even if their
++        // reference is unreadable. This metadata is never returned to a request reader.
++        requestContentReference:
++          intent === 'cleanup'
++            ? ''
++            : authorityRecordText(pending.requestContentReference, 'requestContentReference'),
++        requestSha256: authorityRecordSha256(pending.requestSha256),
++        requestEncodedSize: BigInt(
++          authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
++        )
++      };
++    }
+   }
+   const routingIdHex = authorityRecordText(descriptor.routingIdHex, 'routingIdHex');
+   const payloadBase64 = authorityRecordText(value.payload, 'payload');
+@@ -5465,10 +5477,7 @@ function authoritySnapshot(
+     pendingCreation:
+       snapshot.pendingCreation === undefined
+         ? undefined
+-        : {
+-            ...snapshot.pendingCreation,
+-            requestSha256: Buffer.from(snapshot.pendingCreation.requestSha256)
+-          },
++        : clonePendingCreation(snapshot.pendingCreation),
+     storeVersion: { value: storeVersion.value } as ZLinkAuthorityStoreVersion,
+     storeNow
+   };
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/relocation-blob.ts b/framework/languages/node/packages/framework/src/runtime/locations/relocation-blob.ts
+deleted file mode 100644
+index 23b816e0d38511e7fe37a74fc87cbccd7a5c65ce..0000000000000000000000000000000000000000
+--- a/framework/languages/node/packages/framework/src/runtime/locations/relocation-blob.ts
++++ /dev/null
+@@ -1,137 +0,0 @@
+-import type { StoreProviderLifetime } from './store-provider-lifetime';
+-import {
+-  ZLinkFrameworkException,
+-  ZLinkFrameworkErrorKind
+-} from '../../contracts/Errors/ZLinkFrameworkException';
+-import { isIndeterminateLocationStoreFailure } from './location-store-failure';
+-import type { ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
+-import { randomUUID } from 'node:crypto';
+-import { awaitWithAbort, macrotaskBoundary } from '../abort';
+-import type {
+-  ZLinkBlobReference,
+-  ZLinkBlobPutResult,
+-  ZLinkRelocationStore
+-} from '../../contracts/Locations/RelocationStore';
+-
+-export function relocationBlobReference(value: string): ZLinkBlobReference {
+-  return { value } as ZLinkBlobReference;
+-}
+-
+-export async function putNewRelocationBlob(
+-  store: ZLinkRelocationStore,
+-  payload: Uint8Array,
+-  retentionMs: number,
+-  signal?: AbortSignal
+-): Promise<{
+-  readonly reference: ZLinkBlobReference;
+-  readonly expiresAt: Date;
+-  readonly storeNow: Date;
+-}> {
+-  if (store instanceof ZLinkProviderRelocationRepository) {
+-    return store.putNew(payload, retentionMs, signal);
+-  }
+-  return putNewRelocationBlobCore(store, payload, retentionMs, signal);
+-}
+-
+-async function putNewRelocationBlobCore(
+-  store: ZLinkRelocationStore,
+-  payload: Uint8Array,
+-  retentionMs: number,
+-  signal?: AbortSignal
+-): Promise<{
+-  readonly reference: ZLinkBlobReference;
+-  readonly expiresAt: Date;
+-  readonly storeNow: Date;
+-}> {
+-  let reference = relocationBlobReference(randomUUID());
+-  for (; ; await macrotaskBoundary()) {
+-    signal?.throwIfAborted();
+-    let result: ZLinkBlobPutResult;
+-    try {
+-      result = await awaitWithAbort(store.put(reference, payload, retentionMs, signal), signal);
+-    } catch (error) {
+-      signal?.throwIfAborted();
+-      if (!isRelocationProviderFailure(error)) throw error;
+-      const read = await awaitWithAbort(store.read(reference, signal), signal);
+-      if (read.kind === 'found' && Buffer.compare(read.bytes, payload) === 0) {
+-        return { reference, expiresAt: read.expiresAt, storeNow: read.storeNow };
+-      }
+-      if (read.kind === 'missing') continue;
+-      result = { kind: 'conflict', storeNow: read.storeNow };
+-    }
+-    if (result.kind !== 'conflict') {
+-      return {
+-        reference,
+-        expiresAt: result.expiresAt,
+-        storeNow: result.storeNow
+-      };
+-    }
+-    reference = relocationBlobReference(randomUUID());
+-  }
+-}
+-
+-/** Observes provider requests before callers interpret or decode blob contents. */
+-export class ZLinkProviderRelocationRepository implements ZLinkRelocationStore {
+-  private readonly provider: ZLinkRelocationStore;
+-
+-  constructor(
+-    provider: ZLinkRelocationStore,
+-    private readonly metrics: ZLinkRuntimeMetrics,
+-    lifetime?: StoreProviderLifetime
+-  ) {
+-    this.provider =
+-      lifetime === undefined
+-        ? provider
+-        : {
+-            put: (reference, payload, retention, signal) =>
+-              lifetime.invoke(provider.put, [reference, payload, retention], signal),
+-            read: (reference, signal) => lifetime.invoke(provider.read, [reference], signal),
+-            renew: (reference, retention, signal) =>
+-              lifetime.invoke(provider.renew, [reference, retention], signal),
+-            delete: (reference, signal) => lifetime.invoke(provider.delete, [reference], signal)
+-          };
+-  }
+-
+-  putNew(payload: Uint8Array, retentionMs: number, signal?: AbortSignal) {
+-    return this.observe(
+-      'relocation_put',
+-      () => putNewRelocationBlobCore(this.provider, payload, retentionMs, signal),
+-      signal
+-    );
+-  }
+-  put(...args: Parameters<ZLinkRelocationStore['put']>) {
+-    return this.observe('relocation_put', () => this.provider.put(...args), args[3]);
+-  }
+-  read(...args: Parameters<ZLinkRelocationStore['read']>) {
+-    return this.observe('relocation_get', () => this.provider.read(...args), args[1]);
+-  }
+-  renew(...args: Parameters<ZLinkRelocationStore['renew']>) {
+-    return this.observe('relocation_put', () => this.provider.renew(...args), args[2]);
+-  }
+-  delete(...args: Parameters<ZLinkRelocationStore['delete']>) {
+-    return this.observe('relocation_delete', () => this.provider.delete(...args), args[1]);
+-  }
+-  private async observe<T>(
+-    operation: 'relocation_put' | 'relocation_get' | 'relocation_delete',
+-    request: () => Promise<T>,
+-    signal?: AbortSignal
+-  ): Promise<T> {
+-    try {
+-      return await request();
+-    } catch (error) {
+-      if (isRelocationProviderFailure(error, signal)) {
+-        this.metrics.recordLocationStoreError(operation);
+-      }
+-      throw error;
+-    }
+-  }
+-}
+-
+-function isRelocationProviderFailure(error: unknown, signal?: AbortSignal): boolean {
+-  return (
+-    isIndeterminateLocationStoreFailure(error, signal) &&
+-    !(
+-      error instanceof ZLinkFrameworkException && error.kind !== ZLinkFrameworkErrorKind.Unavailable
+-    )
+-  );
+-}
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/spot-location-claims.ts b/framework/languages/node/packages/framework/src/runtime/locations/spot-location-claims.ts
+index 575200b6180d646be5ac1d22ca1ab060a0af3d79..c94077f2c7b8f609f3a902a1dfdb379430951adc 100644
+--- a/framework/languages/node/packages/framework/src/runtime/locations/spot-location-claims.ts
++++ b/framework/languages/node/packages/framework/src/runtime/locations/spot-location-claims.ts
+@@ -165,7 +165,7 @@ export class ZLinkSpotLocationClaims {
+     const decoded = decodeServiceInstanceAuthorityPayload(
+       serviceRelocationAuthorityApplicationPayload(current.payload)
+     );
+-    if (decoded?.state !== 'ready' || decoded.activationRecovery !== undefined) {
++    if (decoded?.state !== 'ready') {
+       return undefined;
+     }
+     const result = await writes.write(key, current.storeVersion, {
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/index.ts b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+index 512486e1ebcf32f385a60b0663d5a637b48da53b..8c1252bacb24cac75f2313690b591e6a9b9ec489 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -288,11 +288,6 @@ export interface ZLinkSpotManagerOptions {
+     meshName: string,
+     spotId: RoutingId
+   ) => { readonly stableType: string; readonly objectGeneration: bigint } | undefined;
+-  readonly instanceSpotApplicationQuiescenceProvider?: (
+-    meshName: string,
+-    spotId: RoutingId,
+-    signal?: AbortSignal
+-  ) => Promise<void>;
+   // Backs each user Spot with a core-native Spot object (registered for join
+   // routing by rid) so actor-join admission uses the same recv/reply round-trip
+   // as the Entry Spot and .NET, for local and remote callers alike.
+@@ -1530,7 +1525,7 @@ export class DefaultZLinkSpotManager {
+     deadline?: SpotClosingDeadline
+   ): Promise<boolean> {
+     if (this.activations.resolve(meshName, spotId) !== operation.activation) return false;
+-    const seal = await this.beginCloseAuthority(meshName, spotId, operation, signal);
++    const seal = await this.beginCloseAuthority(spotId, operation);
+     if (seal === undefined) return false;
+     if (seal !== true) {
+       await this.activationLifecycle.sealForClose(operation.activation, seal, signal);
+@@ -1640,14 +1635,9 @@ export class DefaultZLinkSpotManager {
+   }
+ 
+   private async beginCloseAuthority(
+-    meshName: string,
+     spotId: RoutingId,
+-    operation: ZLinkTargetSpotCloseOperation,
+-    signal?: AbortSignal
++    operation: ZLinkTargetSpotCloseOperation
+   ): Promise<import('../execution').ZLinkExecutionBarrierSeal | true | undefined> {
+-    // Spot messaging §4 step 12 with §7 step 1: a Close of any reason begins its
+-    // Closing CAS only after the first terminal record of an activated message.
+-    await this.options.instanceSpotApplicationQuiescenceProvider?.(meshName, spotId, signal);
+     if (!operation.activation.canClose(operation.reason)) return undefined;
+     if (operation.activation.executionBarrier.isSealed) {
+       throw createInternalFrameworkException(
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/spot-routed-spot-packet-dispatch.ts b/framework/languages/node/packages/framework/src/runtime/spots/spot-routed-spot-packet-dispatch.ts
+index 5b054d045a9a0bc5cb5ce8110a6afb1e33411dc5..8fabf8e5135dd846ba0bde27c4d0dfdcafeebcb0 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/spot-routed-spot-packet-dispatch.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/spot-routed-spot-packet-dispatch.ts
+@@ -231,7 +231,6 @@ export class ZLinkRoutedSpotPacketDispatch {
+             current.serial.currentTurn?.ensureExecutionAllowed();
+             resolveFirstHandlerTurn?.();
+             resolveFirstHandlerTurn = undefined;
+-            context.activationRecord?.onHandlerTurnStarted?.();
+             releaseApplicationJobPermitBeforeHandler();
+             response = await handler.handle(current.spot, payload, handlerContext);
+           }
