@@ -1910,7 +1910,7 @@ test('reserveTargetCreation clears prior in-flight write when store retries onRe
   const { repo, owner } = await createRepoFixture();
   const tracker = new ZLinkUnconfirmedReservationTracker();
   const reservationId = 'res-internal-retry';
-  const descriptor = (await repo.listLiveMeshNodes(MESH)).find((n) => n.rid === TARGET_RID);
+  const descriptor = { meshName: MESH, rid: TARGET_RID };
   const origReserve = repo.reserve.bind(repo);
   const store = Object.assign(Object.create(repo), repo, {
     async reserve(request, signal, deadlineUnixMs) {
@@ -1958,7 +1958,7 @@ test('reserveTargetCreation clears prior in-flight write when store retries onRe
 test('reserveTargetCreation throws TargetOutcomeUnconfirmedError when abort is unconfirmed after ownership loss', async () => {
   const { repo, owner } = await createRepoFixture();
   const tracker = new ZLinkUnconfirmedReservationTracker();
-  const descriptor = (await repo.listLiveMeshNodes(MESH)).find((n) => n.rid === TARGET_RID);
+  const descriptor = { meshName: MESH, rid: TARGET_RID };
   let live = true;
   const origReserve = repo.reserve.bind(repo);
   const store = Object.assign(Object.create(repo), repo, {
