@@ -36,10 +36,8 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.ZLinkPageRequest;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
@@ -63,6 +61,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -167,54 +166,40 @@ public final class Program {
 
     @Bean
     ZLinkLocationStore relocationLocationStore(HostArgs args, EventSink sink) {
-        String redisEndpoint =
+        if (args.option("redis-endpoint", null) != null) {
+            throw new IllegalArgumentException(
+                    "--redis-endpoint was removed; pass --etcd-endpoints and --etcd-namespace");
+        }
+        String endpoints =
                 ActorDestroyScenario.enabled(args)
-                        ? args.require("redis-endpoint")
-                        : args.option("redis-endpoint", null);
-        if (redisEndpoint == null || redisEndpoint.isBlank()) {
+                        ? args.require("etcd-endpoints")
+                        : args.option("etcd-endpoints", null);
+        if (endpoints == null || endpoints.isBlank()) {
             return null;
         }
-        ZLinkRedisLocationStore redis =
-                new ZLinkRedisLocationStore(
-                        new ZLinkRedisLocationOptions()
-                                .setConnectionString(redisEndpoint)
-                                .setKeyPrefix(
-                                        args.option("redis-key-prefix", "zlink-cross-relocation")
-                                                + ":location"));
-        if (ActorDestroyScenario.enabled(args)) return new ActorDestroyStore(redis, args, sink);
-        if (args.option("outage-control-prefix", null) == null) return redis;
+        var store =
+                new ZLinkEtcdLocationStore(
+                        new ZLinkEtcdLocationOptions()
+                                .setEndpoints(List.of(endpoints.split(",")))
+                                .setNamespace(args.require("etcd-namespace")));
+        if (ActorDestroyScenario.enabled(args)) return new ActorDestroyStore(store, args, sink);
+        if (args.option("outage-control-prefix", null) == null) return store;
         return new CrossLanguageOutageStore(
-                redis,
+                store,
                 args.require("mesh-name"),
                 args.require("node-rid"),
                 args.option("actor-id", "cross-lang-user-spot-actor"));
     }
 
     @Bean
-    ZLinkRedisRelocationStore relocationRelocationStore(HostArgs args) {
-        String redisEndpoint = args.option("redis-endpoint", null);
-        if (redisEndpoint == null || redisEndpoint.isBlank()) {
-            return null;
-        }
-        return new ZLinkRedisRelocationStore(
-                new ZLinkRedisRelocationOptions()
-                        .setConnectionString(redisEndpoint)
-                        .setKeyPrefix(
-                                args.option("redis-key-prefix", "zlink-cross-relocation")
-                                        + ":relocation"));
-    }
-
-    @Bean
     ZLinkFrameworkConfigurer crossLanguageFramework(
             HostArgs args,
             SealedJoinObservation sealedJoin,
-            ObjectProvider<ZLinkLocationStore> locationStoreProvider,
-            ObjectProvider<ZLinkRedisRelocationStore> relocationStoreProvider) {
-        // The store beans are null in modes without --redis-endpoint
-        // (spot-route, channel); ObjectProvider keeps them optional so those
+            ObjectProvider<ZLinkLocationStore> locationStoreProvider) {
+        // The store bean is null in modes without --etcd-endpoints
+        // (spot-route, channel); ObjectProvider keeps it optional so those
         // modes can still wire this configurer.
         ZLinkLocationStore locationStore = locationStoreProvider.getIfAvailable();
-        ZLinkRedisRelocationStore relocationStore = relocationStoreProvider.getIfAvailable();
         return options -> {
             if (args.option("outage-control-prefix", null) != null) {
                 var locations = options.configureLocations();
@@ -242,7 +227,7 @@ public final class Program {
                 return;
             }
             if ("login-admission-queue-server".equals(mode)) {
-                LoginAdmissionQueue.configure(options, args, locationStore, relocationStore);
+                LoginAdmissionQueue.configure(options, args, locationStore);
                 return;
             }
             if ("entry-spot-source".equals(mode) || "entry-spot-target".equals(mode)) {
@@ -250,9 +235,6 @@ public final class Program {
                 String nodeRid = args.require("node-rid");
                 if (locationStore != null) {
                     options.addLocationStore(locationStore);
-                }
-                if (relocationStore != null) {
-                    options.addRelocationStore(relocationStore);
                 }
                 // Pure automatic discovery, no manual PeerConnections.connect
                 // anywhere: confirmed by direct repro against a .NET peer
@@ -297,9 +279,6 @@ public final class Program {
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 if (locationStore != null) {
                     options.addLocationStore(locationStore);
-                }
-                if (relocationStore != null) {
-                    options.addRelocationStore(relocationStore);
                 }
                 var mesh =
                         options.addRouteMesh(meshName)

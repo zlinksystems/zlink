@@ -90,18 +90,29 @@ export class ZLinkLocationLifecycle {
     this.spotClaims.bindExecution(meshName, spotId, owner);
   }
 
+  captureExecutionTerm(): number | undefined {
+    return this.runtime.captureExecutionTerm?.();
+  }
+
+  checkExecutionTerm(createdIn: number | undefined): import('../admission').ZLinkExecutionDecision {
+    if (createdIn === undefined) return 'allowed';
+    return this.runtime.checkExecutionTerm?.(createdIn) ?? 'allowed';
+  }
+
   trackExecution(
     owner: object,
     steadyReady: () => boolean,
     discard: (error: unknown) => void | Promise<void>,
-    key?: ZLinkAuthorityKey
+    key?: ZLinkAuthorityKey,
+    createdInTerm?: number
   ): void {
     this.runtime.trackExecution?.(
       owner,
       steadyReady,
       discard,
       (reference) => this.captureRecovery(reference),
-      key
+      key,
+      createdInTerm
     );
   }
 

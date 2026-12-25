@@ -8,7 +8,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.*;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -345,7 +344,6 @@ final class ZLinkLocalActorCutoverAdmissionTest {
     private static DefaultZLinkFrameworkOptions options() {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.addRelocationStore(new InMemoryRelocationStore());
         var node = options.addRouteMesh("local-cutover");
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from("local-cutover-node"));
         var objects = node.objects().server();

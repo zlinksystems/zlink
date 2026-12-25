@@ -8,7 +8,6 @@ const role = requireText(process.env.ZLINK_TEST_ROLE, 'ZLINK_TEST_ROLE');
 const meshName = requireText(process.env.ZLINK_TEST_MESH, 'ZLINK_TEST_MESH');
 const endpoint = requireText(process.env.ZLINK_TEST_ENDPOINT, 'ZLINK_TEST_ENDPOINT');
 const { testRedisUrl: redisUrl } = require('../helpers/test-redis');
-const { fixedRidHostClock } = require('../../helpers/fixed-rid-host-clock');
 const keyPrefix = requireText(process.env.ZLINK_TEST_REDIS_PREFIX, 'ZLINK_TEST_REDIS_PREFIX');
 const routingId = requireText(process.env.ZLINK_TEST_ROUTING_ID, 'ZLINK_TEST_ROUTING_ID');
 const targetRoutingId = requireText(
@@ -55,7 +54,6 @@ void start().catch((error) => {
 });
 
 async function start() {
-  const hostClock = fixedRidHostClock();
   store = new ZLinkRedisLocationStore({
     url: redisUrl,
     keyPrefix
@@ -66,7 +64,7 @@ async function start() {
     .pollingIntervalMs(20)
     .ownerLeaseRenewIntervalMs(100)
     .ownerLeaseTtlMs(5_000)
-    .ownerLeaseFencingMarginMs(500)
+    .ownerLeaseFencingMarginMs(1_100)
     .ownerLeaseRenewTimeoutMs(500);
   const mesh = builder.addRouteMesh(meshName).listen(endpoint).routingId(routingId);
   if (role === 'target') {
@@ -92,7 +90,6 @@ async function start() {
     logger: false,
     abortOnError: false
   });
-  hostClock.passRidRelease(500);
   spotManager = app.get(nestjs.ZLINK_SPOT_MANAGER, { strict: false });
   if (spotManager === undefined || spotManager === null) {
     throw new Error('ZLINK_SPOT_MANAGER was not registered.');

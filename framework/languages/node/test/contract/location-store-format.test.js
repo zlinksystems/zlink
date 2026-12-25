@@ -274,7 +274,8 @@ test('malformed v11 aggregate blocks both floor and marker', async (t) => {
   assert.equal(await read(store, aggregate), '{"state":"staging"}');
 });
 
-for (const targets of [2047, 2048]) {
+// The Store ID condition takes one of the 2,048 keys.
+for (const targets of [2046, 2047]) {
   test(`startup applies the 2,048-key bound to ${targets} counters plus the legacy row`, async (t) => {
     const store = new framework.ZLinkInMemoryProviderLocationStore();
     const oldKey = legacyKey('bound');
@@ -286,12 +287,12 @@ for (const targets of [2047, 2048]) {
       oldKey,
       JSON.stringify({ active: { ...usage(), spotTypes }, pending: usage() })
     );
-    if (targets === 2047) {
+    if (targets === 2046) {
       await startup(t, store, 0);
       assert.equal(await read(store, oldKey), undefined);
       assert.equal(await read(store, FORMAT), SINGLE_STORE);
       assert.equal(
-        await read(store, counter('626f756e64', 'spot-type\0instanceSpot\0type-2046', 'active')),
+        await read(store, counter('626f756e64', 'spot-type\0instanceSpot\0type-2045', 'active')),
         '1'
       );
     } else {

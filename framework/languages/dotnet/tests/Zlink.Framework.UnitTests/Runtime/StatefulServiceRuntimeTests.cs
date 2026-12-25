@@ -20,6 +20,7 @@ using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Timers;
+using Zlink.Framework.UnitTests.Runtime;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -681,7 +682,8 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -6152,7 +6154,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 1,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var context = Systems.Zlink.Zlink.CreateContext();
         context.Options.AutoHwmEnabled = false;
@@ -6233,7 +6236,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 1,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = new ZLinkManagedMeshNode(

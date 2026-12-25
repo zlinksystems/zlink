@@ -15,11 +15,20 @@ internal sealed class ZLinkServiceLiveness
     private long _deadlineTimestamp;
     private readonly TimeProvider _time;
 
-    internal ZLinkServiceLiveness(long admittedTimestamp, TimeProvider? time = null)
+    // The peer's deadline runs on this clock, which stands still while the node waits
+    // for a receive permit. The probes run on.
+    private readonly ZLinkReceiveClock? _receiveClock;
+
+    internal ZLinkServiceLiveness(
+        long admittedTimestamp,
+        TimeProvider? time = null,
+        ZLinkReceiveClock? receiveClock = null
+    )
     {
         _time = time ?? TimeProvider.System;
+        _receiveClock = receiveClock;
         _nextProbeTimestamp = admittedTimestamp;
-        _deadlineTimestamp = Add(admittedTimestamp, PeerTimeout);
+        _deadlineTimestamp = Add(ReceiveTime(admittedTimestamp), PeerTimeout);
     }
 
     internal ulong OutstandingProbeId => _outstandingProbeId;
@@ -27,13 +36,16 @@ internal sealed class ZLinkServiceLiveness
 
     internal TimeSpan TimeUntilNextActivity(long timestamp)
     {
-        var due = Math.Min(_nextProbeTimestamp, Volatile.Read(ref _deadlineTimestamp));
-        return due <= timestamp
-            ? TimeSpan.Zero
-            : TimeSpan.FromMilliseconds(
-                Math.Ceiling((due - timestamp) * 1000d / _time.TimestampFrequency)
-            );
+        var probe = Until(_nextProbeTimestamp, timestamp);
+        var deadline = TimeUntilDeadline(timestamp);
+        return probe < deadline ? probe : deadline;
     }
+
+    /// <summary><see cref="TimeSpan.MaxValue"/> while the deadline stands still.</summary>
+    internal TimeSpan TimeUntilDeadline(long timestamp) =>
+        _receiveClock is { IsStopped: true }
+            ? TimeSpan.MaxValue
+            : Until(Volatile.Read(ref _deadlineTimestamp), ReceiveTime(timestamp));
 
     internal bool TryGetProbe(long timestamp, out ulong probeId) =>
         TryGetProbe(timestamp, ZLinkExecutionRight.NoConfirmation, out probeId);
@@ -98,7 +110,7 @@ internal sealed class ZLinkServiceLiveness
 
     internal void RecordReceived(long timestamp)
     {
-        var deadline = Add(timestamp, PeerTimeout);
+        var deadline = Add(ReceiveTime(timestamp), PeerTimeout);
         var previous = Volatile.Read(ref _deadlineTimestamp);
         while (deadline > previous)
         {
@@ -111,7 +123,17 @@ internal sealed class ZLinkServiceLiveness
 
     internal void RecordReceived() => RecordReceived(_time.GetTimestamp());
 
-    internal bool IsExpired(long timestamp) => timestamp >= Volatile.Read(ref _deadlineTimestamp);
+    internal bool IsExpired(long timestamp) =>
+        ReceiveTime(timestamp) >= Volatile.Read(ref _deadlineTimestamp);
+
+    private long ReceiveTime(long timestamp) => _receiveClock?.At(timestamp) ?? timestamp;
+
+    private TimeSpan Until(long due, long timestamp) =>
+        due <= timestamp
+            ? TimeSpan.Zero
+            : TimeSpan.FromMilliseconds(
+                Math.Ceiling((due - timestamp) * 1000d / _time.TimestampFrequency)
+            );
 
     private long Add(long timestamp, TimeSpan duration)
     {

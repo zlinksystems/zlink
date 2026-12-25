@@ -17,8 +17,8 @@ tasks.withType<JavaCompile> {
 dependencies {
     implementation(project(":java:Shared"))
     implementation(libs.zlink.framework.core)
-    // Spot 단계가 쓰는 Location Store·Relocation Store 구현이다.
-    implementation(libs.zlink.framework.locations.redis)
+    // Spot 단계가 쓰는 Location Store 구현이다.
+    implementation(libs.zlink.framework.locations.etcd)
     implementation(libs.zlink.framework.spring.boot.starter)
     // This process exposes the tutorial's HTTP endpoints, so it needs the web
     // starter (the server process does not).

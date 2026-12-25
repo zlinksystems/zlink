@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 
-# Tests the two runner mechanisms that only show up on a developer machine:
-# picking the JDK the Gradle toolchain compiles with (gradle/zlink-jvm-runtime.sh)
-# and selecting the shared Gradle root (runner-common.sh). CI has a single JDK,
-# so the local toolchain selection is not exercised there (#517).
+# Tests the runner mechanisms that a passing sample does not show: picking the JDK
+# the Gradle toolchain compiles with (gradle/zlink-jvm-runtime.sh), selecting the
+# shared Gradle root (runner-common.sh), and removing the Location server container
+# when a run fails (location-common.sh). CI has a single JDK, so the local toolchain
+# selection is not exercised there (#517).
 #
 # Both directions are asserted: a fixture JDK that satisfies the pinned version
 # is selected, and one that does not is refused with the message that names it.
@@ -229,6 +230,162 @@ EOF
       "$(test -e "${GRADLE_ROOT}/${sample}/settings.gradle.kts"; echo $?)"
   done
 fi
+
+# --- the Location server container of a run -----------------------------------
+# A stand-in for docker keeps one directory per container, so these checks need no Docker.
+
+LOCATION_BIN="${TEST_ROOT}/location-bin"
+mkdir -p "${LOCATION_BIN}"
+cat >"${LOCATION_BIN}/docker" <<'EOF'
+#!/usr/bin/env bash
+state="${FAKE_DOCKER_STATE}"
+last="${!#}"
+case "$1" in
+  image) [[ "${FAKE_DOCKER_MODE}" != no-image ]] ;;
+  pull) echo 'manifest unknown' >&2; exit 1 ;;
+  create)
+    number=$(( $(wc -l <"${state}/created") + 1 ))
+    id="$(printf '%064x' "${number}")"
+    if [[ "${FAKE_DOCKER_MODE}" == *-creating ]]; then
+      # The daemon finishes the container after its client got the signal.
+      set -m
+      { sleep 0.3; printf '%s %s\n' "$3" "${last}" >>"${state}/created"; mkdir "${state}/${id}"; } &
+      touch "${state}/creating"
+      sleep 10
+    fi
+    printf '%s %s\n' "$3" "${last}" >>"${state}/created"
+    mkdir "${state}/${id}"
+    printf '%s\n' "$5" >"${state}/${id}/publish"
+    echo "${id}"
+    ;;
+  cp) cp "$2" "${state}/${3%%:*}/location.json" ;;
+  start)
+    if [[ "${FAKE_DOCKER_MODE}" == conflict && ! -e "${state}/conflicted" ]]; then
+      touch "${state}/conflicted"
+      echo 'Bind for 127.0.0.1 failed: port is already allocated' >&2
+      exit 1
+    fi
+    echo "$2"
+    ;;
+  logs) [[ "${FAKE_DOCKER_MODE}" == *-ready && ! -e "${state}/ready" ]] || echo '{"version":"0","listen":"0.0.0.0:2379"}' ;;
+  inspect)
+    case "$*" in
+      *.Id*)
+        number="$(grep -n "^${last} " "${state}/created" | cut -d: -f1)"
+        [[ -n "${number}" ]] && printf '%064x\n' "${number}"
+        ;;
+      *StartedAt*) echo 2026-01-01T00:00:00Z ;;
+      *Running*) [[ "${FAKE_DOCKER_MODE}" == stopped-ready ]] && echo false || echo true ;;
+      *HostPort*) IFS=: read -r _ port _ <"${state}/${last}/publish"; echo "${port}" ;;
+    esac
+    ;;
+  rm) rm -r "${state}/${last}" ;;
+esac
+EOF
+chmod +x "${LOCATION_BIN}/docker"
+
+# Prints what a runner sees after it asked for a Location server in the given mode.
+location_run() {
+  export FAKE_DOCKER_MODE="$1"
+  export FAKE_DOCKER_STATE="${TEST_ROOT}/location-$1"
+  mkdir -p "${FAKE_DOCKER_STATE}"
+  : >"${FAKE_DOCKER_STATE}/created"
+  (
+    source "${SAMPLES_DIR}/runner-common.sh" || exit 1
+    zlink_sample_configure_port_pool java
+    zlink_sample_reserve_ports_in_range() { :; }
+    PATH="${LOCATION_BIN}:${PATH}"
+    pids=()
+    runner="$(exec sh -c 'echo "${PPID}"')"
+    printf '%s\n' "${runner}" >"${FAKE_DOCKER_STATE}/runner"
+    # As the samples do.
+    trap 'cleanup 2>/dev/null' EXIT
+    zlink_sample_start_location zlink-location-java-sample-test 2>/dev/null || exit 1
+    printf '%s\n' "${location_endpoint}" "${location_namespace}" >"${FAKE_DOCKER_STATE}/result"
+    cat "${FAKE_DOCKER_STATE}/${location_container_id}/location.json" \
+      >"${FAKE_DOCKER_STATE}/config"
+    trap - EXIT
+    (exit 1)
+    cleanup 2>/dev/null
+    exit 0
+  )
+}
+location_left() {
+  find "${TEST_ROOT}/location-$1" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' '
+}
+
+location_run ready-server
+check 'a run gets a Location server' '0' "$?"
+{ read -r endpoint; read -r namespace; } <"${TEST_ROOT}/location-ready-server/result"
+check 'the server gets the namespace of the run' \
+  "{\"data\":\"/data/store\",\"namespace\":\"${namespace}\",\"listen\":\"0.0.0.0:2379\",\"allowPlaintext\":true}" \
+  "$(cat "${TEST_ROOT}/location-ready-server/config")"
+read -r name image <"${TEST_ROOT}/location-ready-server/created"
+check 'the endpoint has the published port' "http://127.0.0.1:${name##*-}" "${endpoint}"
+check 'the container name shows language and sample' 'zlink-location-java-sample-test' \
+  "${name:0:31}"
+check 'the image comes from the shared file' \
+  "$(cat "${SAMPLES_DIR}/../location-server-image.txt")" "${image}"
+check 'cleanup removes the container of a failed run' '0' "$(location_left ready-server)"
+
+location_run conflict
+check 'a taken port is retried on another port' '0 2' \
+  "$? $(wc -l <"${TEST_ROOT}/location-conflict/created" | tr -d ' ')"
+check 'the container of the taken port is removed' '0' "$(location_left conflict)"
+
+location_run stopped-ready
+check 'a server that stops before it is ready fails the run' '1' "$?"
+check 'its container is removed' '0' "$(location_left stopped-ready)"
+
+location_run no-image
+check 'a missing image fails before any container is created' '1 0' \
+  "$? $(wc -l <"${TEST_ROOT}/location-no-image/created" | tr -d ' ')"
+
+# Job control gives the runner its own process group, as a terminal does.
+location_interrupt() {
+  local mode="$1" runner_pid
+  set -m
+  location_run "${mode}" &
+  runner_pid=$!
+  set +m
+  for _ in $(seq 1 100); do
+    [[ "$(location_left "${mode}" 2>/dev/null)" == 1 ]] && break
+    sleep 0.1
+  done
+  check "${mode}: a server that is not ready yet keeps the run waiting" '1' \
+    "$(location_left "${mode}")"
+  if [[ "${mode}" == runner-* ]]; then
+    kill -TERM "$(cat "${TEST_ROOT}/location-${mode}/runner")"
+    touch "${TEST_ROOT}/location-${mode}/ready"
+  else
+    kill -TERM -- "-${runner_pid}"
+  fi
+  wait "${runner_pid}" 2>/dev/null
+  for _ in $(seq 1 100); do
+    [[ "$(location_left "${mode}")" == 0 ]] && break
+    sleep 0.1
+  done
+  check "${mode}: an interrupted start leaves no container" '0' "$(location_left "${mode}")"
+}
+location_interrupt group-ready
+# Only the runner gets the signal, and the server becomes ready after it.
+location_interrupt runner-ready
+
+set -m
+location_run group-creating &
+runner_pid=$!
+set +m
+for _ in $(seq 1 100); do
+  [[ -e "${TEST_ROOT}/location-group-creating/creating" ]] && break
+  sleep 0.1
+done
+kill -TERM -- "-${runner_pid}"
+wait "${runner_pid}" 2>/dev/null
+sleep 2
+check 'group-creating: the container was created after the signal' '1' \
+  "$(wc -l <"${TEST_ROOT}/location-group-creating/created" | tr -d ' ')"
+check 'group-creating: an interrupted start leaves no container' '0' \
+  "$(location_left group-creating)"
 
 if ((FAILED > 0)); then
   printf '%d check(s) failed\n' "${FAILED}" >&2

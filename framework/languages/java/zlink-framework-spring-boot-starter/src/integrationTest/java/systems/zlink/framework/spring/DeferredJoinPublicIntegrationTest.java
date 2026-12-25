@@ -14,20 +14,20 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.locations.redis.*;
+import systems.zlink.framework.locations.etcd.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
-import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.time.Duration;
-import java.util.UUID;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Two real hosts, Redis stores, typed nonempty request, empty admission reply. Public APIs only.
+ * Two real hosts, an etcd Location Store, typed nonempty request, empty admission reply. Public
+ * APIs only.
  */
 public class DeferredJoinPublicIntegrationTest {
     static CompletableFuture<ZLinkActorJoinCompletion> completion;
@@ -42,14 +42,13 @@ public class DeferredJoinPublicIntegrationTest {
     @ParameterizedTest
     @ValueSource(longs = {0, 1500})
     void typedDeferredJoinAcrossHosts(long restoreDelayMs) throws Exception {
-        ZLinkTestRedis.endpoint();
         completion = new CompletableFuture<>();
         joined = new CountDownLatch(1);
         restoreEntered = new CompletableFuture<>();
         restoreRelease = new CompletableFuture<>();
-        String prefix = "deferred-join:" + UUID.randomUUID() + ":";
-        try (var source = host("source", prefix);
-                var target = host("target", prefix)) {
+        try (var etcd = EtcdTestServer.running();
+                var source = host("source", etcd.endpoint());
+                var target = host("target", etcd.endpoint())) {
             var s = source.getBean(ZLinkFrameworkRuntime.class);
             var t = target.getBean(ZLinkFrameworkRuntime.class);
             ZLinkHostServing.await(s);
@@ -109,13 +108,13 @@ public class DeferredJoinPublicIntegrationTest {
     }
 
     static org.springframework.context.ConfigurableApplicationContext host(
-            String role, String prefix) {
+            String role, String endpoint) {
         return new SpringApplicationBuilder(Config.class)
                 .web(WebApplicationType.NONE)
                 .properties(
                         "spring.main.banner-mode=off",
                         "repro.role=" + role,
-                        "repro.prefix=" + prefix)
+                        "repro.endpoint=" + endpoint)
                 .run();
     }
 
@@ -171,31 +170,21 @@ public class DeferredJoinPublicIntegrationTest {
     @EnableZLinkFramework
     public static class Config {
         @Bean(destroyMethod = "close")
-        ZLinkRedisLocationStore locations(Environment e) {
-            return new ZLinkRedisLocationStore(
-                    new ZLinkRedisLocationOptions()
-                            .setConnectionString(ZLinkTestRedis.endpoint())
-                            .setKeyPrefix(e.getRequiredProperty("repro.prefix") + "locations:"));
-        }
-
-        @Bean(destroyMethod = "close")
-        ZLinkRedisRelocationStore relocations(Environment e) {
-            return new ZLinkRedisRelocationStore(
-                    new ZLinkRedisRelocationOptions()
-                            .setConnectionString(ZLinkTestRedis.endpoint())
-                            .setKeyPrefix(e.getRequiredProperty("repro.prefix") + "relocation:"));
+        ZLinkEtcdLocationStore locations(Environment e) {
+            return new ZLinkEtcdLocationStore(
+                    new ZLinkEtcdLocationOptions()
+                            .setEndpoints(List.of(e.getRequiredProperty("repro.endpoint")))
+                            .setNamespace(EtcdTestServer.NAMESPACE));
         }
 
         @Bean
-        ZLinkFrameworkConfigurer framework(
-                Environment e, ZLinkRedisLocationStore l, ZLinkRedisRelocationStore r) {
+        ZLinkFrameworkConfigurer framework(Environment e, ZLinkEtcdLocationStore l) {
             return o -> {
                 // A fixed-RID claim that has to wait (MeshNode §3.3) ends on a later renewal.
                 // This case checks Deferred Join, not that wait, so renewals are frequent.
                 o.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMillis(100));
                 o.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 o.addLocationStore(l);
-                o.addRelocationStore(r);
                 String role = e.getRequiredProperty("repro.role");
                 var server =
                         o.addRouteMesh("game")

@@ -4,10 +4,9 @@ namespace Zlink.Framework.Runtime.Channels;
 
 // A Received instance owns native message parts until it is returned. The pool
 // is used only by ZLinkChannelReceiveLoop.RunClientServerLoop where no consumer
-// retains the storage after dispatch or rejection completes. Because every Rent()
-// is gated by a host-shared permit held until Return() (plus at most one slot
-// returned immediately when DontWait yields no record), simultaneously rented and
-// therefore pooled instances are strictly bounded by EffectiveMaxQueuedApplicationJobs + 1.
+// retains the storage after dispatch or rejection completes. A record
+// keeps its instance while it waits for its handler and while the handler runs, so
+// the host's job memory limit and the running handlers bound the pooled instances.
 internal sealed class ZLinkReceivedStoragePool
 {
     private readonly ConcurrentQueue<Received> _available = new();

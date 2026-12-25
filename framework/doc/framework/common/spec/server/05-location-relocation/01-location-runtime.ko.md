@@ -1224,7 +1224,7 @@ sequenceDiagram
 | Callback 결과 | Location Store에 함께 기록하는 결과 |
 |---|---|
 | 승인 | `Creating → Ready`, 확보한 공간을 사용 중으로 바꾸고 `Created`를 기록한다. Actor와 User Spot이 같다. |
-| Application 거절 | `Creating`을 삭제하고 공간을 반환하며 `Rejected`를 기록한다. |
+| Application 거절 | `Creating`을 삭제하고 공간을 반환하며 `Rejected`를 기록한다. 거절된 예약의 object ID와 `ObjectGeneration`을 함께 적는다. Actor와 User Spot이 같다. |
 | Exception | `Creating`을 삭제하고 공간을 반환하며 typed `Failed`를 기록한다. |
 | Callback 전에 Framework 처리 실패 | 정확히 같은 생성 record를 취소하고 공간을 반환한다. 최종 application 결과는 만들지 않는다. |
 | Callback 실행 중 취소(operation deadline·종료) | 위 행과 같다. 취소는 생성 결과가 아니므로 `Failed`를 기록하지 않는다. |
@@ -1264,6 +1264,10 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은
 authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 순서를 바꾸면 두 읽기 사이에 반영된 결과를 놓친다.
 
+**결과를 확인하기 전에 target의 owner lease나 lifecycle이 끝나면 target은 답을 보내지 않는다.** 결과가 기록됐는지 모르기
+때문이다. 진행 중이던 읽기가 그 뒤에 최종 결과를 가져와도 같다. Source는 답을 잃은 것으로 다룬다. 아래 표는 그 전에 두
+읽기를 마친 경우에 적용한다.
+
 | 다시 읽은 것 | Target이 하는 일 |
 |---|---|
 | 최종 결과가 있다. | 그 결과로 답한다. |
@@ -1278,7 +1282,8 @@ authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 
 
 Remote 생성에서 source는 command 20으로 받은 결과로 호출을 끝낸다. 성공 응답은 `Existing | Created | Rejected`와 정확한
 ref이고, application reply는 `Created`와 `Rejected`에만 있을 수 있다. `Failed`는 실패 응답이다. `Existing`은 이미 있는
-object의 ref를 돌려주는 답이며 저장하지 않는다.
+object의 ref를 돌려주는 답이며 저장하지 않는다. `Rejected`의 ref는 거절된 예약의 object ID와 `ObjectGeneration`이며, 저장된
+`Rejected`로 답하거나 source가 그것을 직접 읽어도 같은 값이다. Actor의 공개 결과는 이 ref를 돌려주지 않는다.
 
 **취소, timeout 또는 response loss만으로 생성이 실패했다고 판단하지 않는다.** Source는 보낸 요청의 답을 잃으면 그 요청을
 다시 보내지 않고 다른 target에도 보내지 않는다. Target이 아직 처리하고 있는지 알 수 없기 때문이다. 같은 `OperationId`의
@@ -1356,7 +1361,8 @@ message는 이미 있는 Spot에 온 message로 다룬다.
 `Missing`을 한 번 읽은 것으로 끝났다고 보지 않는다. Target은 결과를 모르는 `reservationId`를 memory에 두고, owner lease를
 갱신할 때마다 그 authority를 다시 읽는다. 자기 예약이 있으면 fence를 조건으로 지운다. 지운 것을 확인했거나,
 제출한 쓰기가 모두 반영되지 않은 것으로 확정됐으면 그만둔다. 그 예약의 owner lease나 target lifecycle이 먼저 끝나면
-[§6.1](#61-read와-cas)의 해제를 따른다. 새 timer를 두지 않는다.
+[§6.1](#61-read와-cas)의 해제를 따른다. 새 timer를 두지 않는다. 이 정리는 생성 처리가 끝난 예약에만 하며, `Ready`를 확인해
+object를 연 예약은 대상이 아니다.
 
 | Target process가 종료된 시점 | 그 뒤의 처리 |
 |---|---|
@@ -1426,6 +1432,11 @@ source·target `AuthorityOwnerGeneration`과 owner fence를 검증한다. Owner 
 `Unavailable`, generation 불일치는 `InvalidOperation`이다. Message Follow route는 이전 `ObjectGeneration`의 packet과 reply를 거부한다. 이 generation 검사는 일반 message의
 target 제한이 아니라 같은 incarnation의 이동인지 확인한다. 실행 중 변경한
 `MessageFollowDuration`은 새 relocation부터 적용한다.
+
+**이전 owner node의 application이 이동 뒤 스스로 보낸 message도 처음 보내는 것부터 같은 규칙을 따른다.** 목적지는 다른
+node의 application이 보낼 때와 같은 발신 규칙과 위의 cache 규칙으로 정한다. 정한 목적지가 이 node의 이전 위치이면 이 node는 위의
+Message Follow 규칙으로 전달하며, 자기가 이제 owner가 아니라는 이유만으로 `Unavailable`로 끝내지 않는다. 전달 단계에서는
+route를 찾으려고 Store를 다시 읽지 않는다.
 
 **Ready Instance Spot one-way(command 39, operation ID 0)는 command 55 `instanceSpotFollow`로 전달한다.**
 Spot 전달 command 21·22는 0이 아닌 operation ID와 source Spot ID를 요구하므로, 이 message를 그
@@ -2249,6 +2260,11 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - Actor와 User Spot에서 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고, 요청을 다시 보내지 않는다.
 - 거절된 operation의 요청이 deadline 안에 다시 도착하고 그 `Reserve`의 응답까지 잃어도, target은 다시 제출하지 않고
   저장된 `Rejected`로 답한다.
+- User Spot 생성이 거절되면 처음 받은 답, 다시 도착한 요청의 답과 source가 저장된 결과를 읽어 만든 답의 `SpotRef`와
+  reply가 모두 같다.
+- 최종 결과를 기록하는 요청의 응답을 잃고 확인하기 전에 target의 owner lease가 끝나면, target은 답을 보내지 않고 source는
+  다른 target에 요청을 보내지 않는다.
+- 같은 상황에서 owner lease는 유효하고 target lifecycle만 끝나도 결과가 같다.
 - Callback이 끝난 뒤 같은 target의 다른 생성이 수용 공간 record를 먼저 바꿔 결과를 기록하는 batch가 `Conflict`가 돼도,
   callback은 한 번만 실행되고 그 결과가 기록되며 `Creating`과 pending 공간이 남지 않는다.
 - 최종 결과가 저장된 operation의 요청이 deadline 안에 다른 target에 도착하면 factory를 실행하지 않고 그 결과로 답한다. 만든
@@ -2294,6 +2310,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   `RouteCacheMaxAge`가 지난 entry를 다시 읽지 않고 쓰지 않으며, 확인한 Store 시각이 그 owner lease의 `ExpiresAt`에 닿은
   entry는 어느 때든 쓰지 않는다. 이전 owner를 통한 전달은 최대 8번이며 보관량에는 상한이 없다
   (§7.3).
+- 이동이 commit된 뒤 이전 owner node의 application이 옮긴 Actor와 Spot에 이전 위치로 처음 보내는 send와 request가, 같은
+  `ObjectGeneration`의 유효한 Message Follow route가 있으면 새 owner에서 한 번씩 실행된다. 발신 단계에서 새 owner를 읽은
+  경우에도 새 owner에서 실행된다. Route가 없거나 만료됐으면 `Unavailable`, generation이 다르면 `InvalidOperation`이다(§7.3).
 - 완료 결과 row는 target commit batch에서 수락 request마다 하나씩 생기고, 결과 CAS는 request마다 한 번만 성공하며,
   전달 확인은 원 requester 응답 또는 source lease 종료로만 바뀐다. 다른 terminal 상태로의 두 번째 전이와 writer lease가
   끝난 CAS는 거절된다(§9.3).

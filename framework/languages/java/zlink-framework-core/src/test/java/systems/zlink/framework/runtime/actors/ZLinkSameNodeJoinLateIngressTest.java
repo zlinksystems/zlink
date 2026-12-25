@@ -26,7 +26,6 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -163,12 +162,10 @@ final class ZLinkSameNodeJoinLateIngressTest {
     void remoteLateIngressRequiresSuccessfulJoinCompletion(boolean failCompletion)
             throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         try (var drops = new NoticeDrops();
                 var source =
                         ZLinkFrameworkRuntimeTestAccess.start(
-                                remoteOptions(
-                                        "join-source", locations, relocations, null, false))) {
+                                remoteOptions("join-source", locations, null, false))) {
             ready(source);
             var original =
                     assertInstanceOf(
@@ -179,15 +176,13 @@ final class ZLinkSameNodeJoinLateIngressTest {
 
             String sourceEndpoint =
                     source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint();
-            var targetOptions =
-                    remoteOptions("join-target", locations, relocations, sourceEndpoint, true);
+            var targetOptions = remoteOptions("join-target", locations, sourceEndpoint, true);
             try (var target = ZLinkFrameworkRuntimeTestAccess.start(targetOptions)) {
                 ready(target);
                 awaitPeer(target);
                 String targetEndpoint =
                         target.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint();
-                var senderOptions =
-                        remoteOptions("join-sender", locations, relocations, targetEndpoint, false);
+                var senderOptions = remoteOptions("join-sender", locations, targetEndpoint, false);
                 try (var sender = ZLinkFrameworkRuntimeTestAccess.start(senderOptions)) {
                     ready(sender);
                     awaitPeer(sender);
@@ -274,12 +269,10 @@ final class ZLinkSameNodeJoinLateIngressTest {
     private static DefaultZLinkFrameworkOptions remoteOptions(
             String routingId,
             ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
             String peer,
             boolean hostsRoom) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node =

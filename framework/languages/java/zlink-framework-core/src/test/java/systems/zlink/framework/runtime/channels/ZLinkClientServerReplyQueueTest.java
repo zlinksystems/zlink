@@ -277,7 +277,7 @@ final class ZLinkClientServerReplyQueueTest {
     }
 
     @Test
-    void sendSpaceIsWatchedAgainAfterTheLastReplyLeft() {
+    void sendSpaceIsWatchedOnlyWhileItCanLetAReplyOut() {
         try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
             var client = fixture.client("client");
             client.blocked = true;
@@ -288,6 +288,22 @@ final class ZLinkClientServerReplyQueueTest {
             fixture.pass();
             assertFalse(fixture.queue.hasWaiting());
 
+            fixture.queue.retry(false);
+            assertFalse(fixture.router.sendReadyEnabled);
+
+            var next = fixture.client("next");
+            next.blocked = true;
+            fixture.submit(next, "first");
+            next.blocked = false;
+            fixture.pass();
+            assertEquals(List.of("first"), next.delivered);
+            assertTrue(fixture.router.sendReadyEnabled);
+
+            fixture.queue.retry(true);
+            assertFalse(fixture.router.sendReadyEnabled);
+
+            next.blocked = true;
+            fixture.submit(next, "second");
             fixture.queue.retry(false);
             assertTrue(fixture.router.sendReadyEnabled);
         }

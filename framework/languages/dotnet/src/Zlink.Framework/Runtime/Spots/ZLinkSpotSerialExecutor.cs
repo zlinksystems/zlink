@@ -317,9 +317,12 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         if (_isDisposed())
             return ValueTask.CompletedTask;
         var (lane, claim) = AcquireActorApplicationAdmission(actorId);
+        // The turn runs in the lane's own execution context, and the handler's first
+        // instruction returns the permit of the record that this call dispatches.
+        var invocation = ZLinkApplicationJobQueueInvocation.CurrentScope;
         return RunClaimedAsync(
             lane,
-            ct => ExecuteActorOperationAsync(actorId, operation, state, ct),
+            ct => ExecuteActorOperationAsync(actorId, operation, state, ct, invocation),
             claim,
             cancellationToken,
             transferred,
@@ -1789,11 +1792,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         string actorId,
         Func<ZLinkSpotActivation, TState, CancellationToken, ValueTask> operation,
         TState state,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ZLinkApplicationJobQueueInvocation.Scope? invocation = null
     )
     {
         if (_isDisposed())
             return;
+        ZLinkApplicationJobQueueInvocation.ContinueOnTurn(invocation);
         using var _ = ZLinkSpotAmbientContext.Push(_activation);
         using var execution = PushExecutionScope(
             actorId,
@@ -2080,18 +2085,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             try
             {
                 item = lane.Post(
-                    async ct =>
-                    {
-                        try
-                        {
-                            if (!TrySkipClosingApplication(null))
-                                await operation(ct).ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            await claim.ReleaseAsync().ConfigureAwait(false);
-                        }
-                    },
+                    ct => claim.RunAsync(operation, ct),
                     transferred,
                     cancellationToken,
                     ready,
@@ -2437,6 +2431,23 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         : IZLinkSerialTerminalRelease
     {
         private int _released;
+
+        // The claim knows its executor, so a queued call stores only the claim and its work.
+        public async ValueTask RunAsync(
+            Func<CancellationToken, ValueTask> operation,
+            CancellationToken cancellationToken
+        )
+        {
+            try
+            {
+                if (!owner.TrySkipClosingApplication(null))
+                    await operation(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                await ReleaseAsync().ConfigureAwait(false);
+            }
+        }
 
         // Blocking compatibility surface for the synchronous admission paths.
         public void Release() => AwaitStateLane(ReleaseAsync());

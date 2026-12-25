@@ -178,8 +178,8 @@ final class ZLinkMicrometerMetricSinkTest {
         AtomicReference<List<ZLinkRuntimeMetrics.MeshTopologyMetrics>> source =
                 new AtomicReference<>(
                         List.of(
-                                topology("mesh", "manual_and_redis", 2, 1, 1, 3),
-                                topology("mesh", "manual_and_redis", 3, 2, 2, 4)));
+                                topology("mesh", "manual_and_location_store", 2, 1, 1, 3),
+                                topology("mesh", "manual_and_location_store", 3, 2, 2, 4)));
 
         sink.registerMeshTopology(source::get);
 
@@ -187,21 +187,21 @@ final class ZLinkMicrometerMetricSinkTest {
                 5.0,
                 registry.get("zlink.mesh_node.peers.configured")
                         .tag("mesh_name", "mesh")
-                        .tag("source", "manual_and_redis")
+                        .tag("source", "manual_and_location_store")
                         .gauge()
                         .value());
         assertEquals(
                 3.0,
                 registry.get("zlink.mesh_node.peers.connected")
                         .tag("mesh_name", "mesh")
-                        .tag("source", "manual_and_redis")
+                        .tag("source", "manual_and_location_store")
                         .gauge()
                         .value());
         assertEquals(
                 3.0,
                 registry.get("zlink.mesh_node.peers.ready")
                         .tag("mesh_name", "mesh")
-                        .tag("source", "manual_and_redis")
+                        .tag("source", "manual_and_location_store")
                         .gauge()
                         .value());
         assertEquals(
@@ -221,12 +221,12 @@ final class ZLinkMicrometerMetricSinkTest {
                         .getId()
                         .getBaseUnit());
 
-        source.set(List.of(topology("mesh", "manual_and_redis", 1, 0, 0, 0)));
+        source.set(List.of(topology("mesh", "manual_and_location_store", 1, 0, 0, 0)));
         assertEquals(
                 1.0,
                 registry.get("zlink.mesh_node.peers.configured")
                         .tag("mesh_name", "mesh")
-                        .tag("source", "manual_and_redis")
+                        .tag("source", "manual_and_location_store")
                         .gauge()
                         .value());
         assertEquals(

@@ -131,7 +131,10 @@ test('startup leaves the entire Store unchanged when any v11 aggregate target le
     name: 'ZLinkConfigurationException',
     message: /live.*lease/i
   });
-  assert.deepEqual(await snapshot(store), before);
+  // The host identifies the Store before it converts anything.
+  const { 'store-id': storeId, ...unchanged } = await snapshot(store);
+  assert.equal(storeId.length, 16);
+  assert.deepEqual(unchanged, before);
   storeNow += 60_001;
   await startup(t, store, 'conversion-after-expiry');
   const rows = await snapshot(store);
@@ -416,7 +419,16 @@ test('startup publishes a .NET committed participant with the common authority m
       }
     ]
   ]);
+  const writes = t.mock.method(store, 'write');
   await startup(t, store);
+  const published = writes.mock.calls
+    .map((call) => call.arguments[0])
+    .filter(({ mutations }) => mutations.some(({ key }) => key.value === authority));
+  assert.equal(published.length, 1);
+  assert.ok(
+    published[0].conditions.some(({ kind, key }) => kind === 'value' && key.value === 'store-id'),
+    'the publication holds the Store ID'
+  );
   const rows = await snapshot(store);
   const stored = JSON.parse(rows[authority].toString());
   assert.equal(rows[marker]?.toString(), 'single-store');
@@ -591,6 +603,7 @@ for (const layout of ['legacy Node', 'common']) {
       authorityPayload,
       membershipMutation
     };
+    assert.equal((await repository.claimOwnerLease('inventory-writer', 30_000)).kind, 'claimed');
     const inventoryDigestSha256 = await repository.storeAggregateInventory({
       aggregateId: { value: uuid },
       aggregateGeneration: 1n,
