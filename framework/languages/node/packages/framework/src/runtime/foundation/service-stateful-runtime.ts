@@ -173,6 +173,8 @@ interface ServiceSpotMessageFollowState {
   readonly queued: Array<ServiceSpotMessageFollowRecord | undefined>;
   queuedHead: number;
   frozenCount: number;
+  /** Frozen publishes that no target can run. They end only when the relocation commits. */
+  untransferableCount: number;
   queuedCount: number;
   queuedBytes: number;
   target?: ServiceDirectSpotRouteFence & { readonly ownerId?: string };
@@ -1512,6 +1514,7 @@ export class ServiceStatefulRuntime {
       queued: [],
       queuedHead: 0,
       frozenCount: 0,
+      untransferableCount: 0,
       queuedCount: 0,
       queuedBytes: 0,
       draining: false
@@ -1534,19 +1537,15 @@ export class ServiceStatefulRuntime {
     }
     const end = state.queued.length;
     const records: ServiceWireFrozenRecord[] = [];
+    let untransferable = 0;
     // Snapshot the range before resolving requester authority. Ingress admitted
     // during that lookup belongs to the following range, in arrival order.
     for (let index = state.frozenCount; index < end; index++) {
       const { ingress, wire } = state.queued[index]!;
       if (wire.kind === 'logicalMulticast') {
         const publish = await this.freezePublish(ingress, wire);
-        if (publish !== undefined) records.push(publish);
-        else {
-          this.mailboxDropHandler?.({
-            kind: 'spot_multicast',
-            owner: state.source.spot.spotId
-          });
-        }
+        if (publish === undefined) untransferable += 1;
+        else records.push(publish);
         continue;
       }
       if (wire.kind !== 'instanceSpot') continue;
@@ -1564,6 +1563,7 @@ export class ServiceStatefulRuntime {
       );
     }
     state.frozenCount = end;
+    state.untransferableCount += untransferable;
     return records;
   }
 
@@ -1624,6 +1624,8 @@ export class ServiceStatefulRuntime {
     ) {
       throw new ServiceStaleGenerationError('spot', state.source.spot.spotId);
     }
+    for (let index = 0; index < state.untransferableCount; index++)
+      this.mailboxDropHandler?.({ kind: 'spot_multicast', owner: state.source.spot.spotId });
     this.forgetSpotRoute(state.source.spot, state.source.authorityOwnerGeneration);
     if (state.objectKind === 'instanceSpot') {
       this.forgetInstanceIntent(
