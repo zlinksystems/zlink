@@ -159,6 +159,30 @@ final class ZLinkServiceFrozenRecordCodecTest {
     }
 
     @Test
+    void acceptedPublishIsFrozenWithTheFieldsOtherLanguagesWrite() {
+        var payload =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "packet", "application/json", new byte[] {3, 1, 4});
+        var metadata =
+                MetadataFrame.newBuilder()
+                        .addItems(MetadataEntry.newBuilder().setKey("key").setValue("value"))
+                        .build();
+        var record =
+                ZLinkServiceFrozenRecordCodec.encodePublish(
+                        fence(RoutingId.from("frozen-source"), 11, "source-owner", 13),
+                        "events",
+                        "orders",
+                        metadata,
+                        payload);
+        assertEquals(
+                new ZLinkServiceFrozenRecordCodec.WireRecord(
+                        publishHeader(payload.descriptor()).setMetadata(metadata).build(),
+                        payload.payload()),
+                record);
+        assertEquals(record, ZLinkServiceFrozenRecordCodec.withAuthorityOwnerGeneration(record, 7));
+    }
+
+    @Test
     void publishRecordIsRejectedForAnActorOrWithAReplyRoute() {
         var descriptor =
                 ServiceWireV1.PayloadDescriptor.newBuilder()

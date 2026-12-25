@@ -564,6 +564,17 @@ export class ApplicationJobQueue implements ApplicationJobQueuePort {
     this.drainWaiters();
   }
 
+  /** A ClientServer reply that waits for room counts as job memory but not as a job. */
+  addReplyMemory(payloadBytes: number): void {
+    this.counts[QueueCount.JobMemoryBytes] =
+      this.counts[QueueCount.JobMemoryBytes]! + jobMemoryBytes(payloadBytes);
+  }
+
+  releaseReplyMemory(payloadBytes: number): void {
+    this.subtract(QueueCount.JobMemoryBytes, jobMemoryBytes(payloadBytes));
+    this.drainWaiters();
+  }
+
   releaseReserved(origin: ApplicationJobOrigin, count: number): void {
     if (origin !== 'unpausable' || count === 0) return;
     this.subtract(QueueCount.Reserved, count);

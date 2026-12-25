@@ -233,21 +233,21 @@ void zlink::socket_base_t::finish_close_reap ()
         if (it->second.local_type == endpoint_type_bind)
             release_endpoint (it->second.endpoint);
     }
-    materialize_pending_inprocs_before_reap ();
+    release_pending_inprocs_before_reap ();
     static_cast<mailbox_t *> (_mailbox)->clear_signalers ();
 
     send_reap (this);
 }
 
-void zlink::socket_base_t::materialize_pending_inprocs_before_reap ()
+void zlink::socket_base_t::release_pending_inprocs_before_reap ()
 {
     // Async command processing is quiesced before this helper runs, and the
-    // socket has not reached the reaper yet. Materialization therefore cannot
+    // socket has not reached the reaper yet. The release therefore cannot
     // erase this socket's inproc map while it is traversed. Iterate the
     // existing keys directly so close does not add an allocation-failure path.
     endpoint_runtime ().inprocs.for_each_unique_endpoint (
       [this] (const std::string &endpoint_) {
-          (void) get_ctx ()->materialize_pending_inproc (endpoint_, this);
+          get_ctx ()->release_pending_inproc (endpoint_, this);
       });
 }
 
@@ -2066,8 +2066,21 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
         transport_pairs_t::iterator pair_it =
           _transport_pairs.find (transport_pair_key_t (
             pair_id, pipe_->get_transport_pair_generation ()));
-        if (pair_it != _transport_pairs.end ()) {
-            application_attached = pair_it->second.application_attached;
+        const pipe_t *const registered =
+          pair_it == _transport_pairs.end () ? NULL
+          : completion                       ? pair_it->second.completion
+                                             : pair_it->second.application;
+        if (pair_it != _transport_pairs.end () && registered != pipe_
+            && (registered || pair_it->second.ready)) {
+            // A lane that ended before its attach, or that was refused, can
+            // carry the key of a set whose lane is another pipe. That set
+            // keeps its lanes and its record: only the registered pipe's own
+            // end may remove them, or its receive entry outlives the pipe.
+            discard_pending_flow_state_locked (
+              pair_it->second, pipe_->get_transport_connection_id (), false);
+        } else if (pair_it != _transport_pairs.end ()) {
+            application_attached =
+              registered == pipe_ && pair_it->second.application_attached;
             paired_pipe = completion ? pair_it->second.application : pair_it->second.completion;
             // Readiness is an all-required-lanes invariant. The first physical
             // detach ends it immediately; retaining the surviving sibling only
@@ -2094,8 +2107,10 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
                 paired_pipe = NULL;
             if (completion)
                 pair_it->second.completion = NULL;
-            else
+            else {
                 pair_it->second.application = NULL;
+                pair_it->second.application_attached = false;
+            }
             //  A candidate's unvalidated state cannot outlive the connection
             //  that supplied it. Once the completion lane is absent nothing
             //  in this pair can validate any remaining candidate.

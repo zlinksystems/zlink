@@ -887,7 +887,7 @@ test('Object Client pairs are NotRequired only when neither side has a RouteMesh
       { ...weightZeroServerMembership, lifecycleGeneration: remoteClient.lifecycleGeneration },
       'client-pair'
     ),
-    'staleDescriptor'
+    'invalidDescriptor'
   );
   assert.equal(
     topology.notRequiredPeerDescriptor('remote-client')?.descriptorRevision,

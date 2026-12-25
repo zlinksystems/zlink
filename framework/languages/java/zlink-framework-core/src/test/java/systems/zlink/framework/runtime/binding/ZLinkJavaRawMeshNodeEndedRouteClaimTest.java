@@ -47,7 +47,7 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
     }
 
     @Test
-    void claimsBufferedInstanceSpotFollowAfterTheAdmittedRouteEnds() {
+    void claimsBufferedInstanceSpotFollowAfterTheAdmittedRouteEnds() throws Exception {
         try (var fixture = new EndedRouteFixture()) {
             var diagnostics =
                     new ZLinkDispatchErrorReporter(
@@ -189,11 +189,11 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
             }
         }
 
-        long queueAndEndRoute() {
+        long queueAndEndRoute() throws Exception {
             return queueAndEndRoute(false);
         }
 
-        long queueAndEndRoute(boolean follow) {
+        long queueAndEndRoute(boolean follow) throws Exception {
             long generation;
             try (var source = connect()) {
                 generation = handshake(source, ServiceRecord.ADMIT_FIELD_NUMBER);
@@ -228,7 +228,9 @@ final class ZLinkJavaRawMeshNodeEndedRouteClaimTest {
             return generation;
         }
 
-        long handshake(DealerSocket source, int command) {
+        long handshake(DealerSocket source, int command) throws Exception {
+            if (command == ServiceRecord.ADMIT_FIELD_NUMBER)
+                ZLinkJavaRawMeshNodeTesting.submitHello(node, sourceRid);
             sendAdmission(source, command);
             return dispatch();
         }
