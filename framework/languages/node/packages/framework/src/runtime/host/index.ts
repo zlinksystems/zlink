@@ -1167,93 +1167,175 @@ export class ZLinkFrameworkRuntimeHost
     }
     const deadlineAtMs = performance.now() + deadlineMs;
     const remainingDeadlineMs = () => Math.max(1, deadlineAtMs - performance.now());
+    const admission = this.admission as ZLinkRuntimeAdmissionGate | undefined;
     try {
-      // Runtime weight changes publish a newer descriptor asynchronously. A
-      // maintenance operation must observe that publication before it writes
-      // Retiring/Draining, otherwise two descriptor revisions can race and
-      // make a valid drain look like a Store failure.
-      if (await this.serviceRelocation.hasUnfinishedRelocation(stopStartingSignal)) {
-        return this.resetBlockedRelocation(
-          blockedRelocation(
-            mode,
-            effectiveTargetApplicationVersion,
-            ZLinkFrameworkRelocationReason.OperationInProgress
-          )
-        );
-      }
-      await this.spotNodeRuntime?.waitForRuntimeWeightPublication();
-      const blocker = await this.preflightAutomaticPeerReadiness(
-        deadlineAtMs,
-        effectiveTargetApplicationVersion
-      );
-      if (blocker !== undefined) {
-        return this.resetBlockedRelocation(
-          blockedRelocation(mode, effectiveTargetApplicationVersion, blocker)
-        );
-      }
-      const descriptorPreparation =
-        await this.routeMeshCoordinator.prepareHostRetire(remainingDeadlineMs());
-      if (descriptorPreparation !== 'prepared') {
-        return this.resetBlockedRelocation(
-          blockedRelocation(
-            mode,
-            effectiveTargetApplicationVersion,
-            descriptorPreparation === 'deadline_exceeded'
-              ? ZLinkFrameworkRelocationReason.DeadlineExceeded
-              : ZLinkFrameworkRelocationReason.StoreUnavailable
-          )
-        );
-      }
-      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
-        this.clearRetiringPrepared();
-        return this.resetBlockedRelocation(
-          blockedRelocation(
-            mode,
-            effectiveTargetApplicationVersion,
-            ZLinkFrameworkRelocationReason.ShutdownRequested
-          )
-        );
-      }
-      // Host relocation §7: close new create, Join, and LeaveActor admissions
-      // before waiting for already-accepted ones to settle, then fix inventory
-      // and transition to Relocating.
-      const admission = this.admission as ZLinkRuntimeAdmissionGate | undefined;
-      admission?.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
-      const drainController = new AbortController();
-      const onStopRequested = () =>
-        drainController.abort(stopStartingSignal.reason ?? new Error('Shutdown requested.'));
-      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
-        onStopRequested();
-      } else {
-        stopStartingSignal.addEventListener('abort', onStopRequested, { once: true });
-      }
-      const drainTimer = scheduleDeadline(
-        () =>
-          drainController.abort(
-            createDeadlineExceededError(
-              'Deadline exceeded waiting for accepted membership operations before relocation.'
+      for (;;) {
+        // Step 1 (admission OPEN): check unfinished relocation and target availability.
+        // In-flight membership operations count as stateful work needing a target.
+        // Runtime weight changes publish a newer descriptor asynchronously. A
+        // maintenance operation must observe that publication before it writes
+        // Retiring/Draining, otherwise two descriptor revisions can race and
+        // make a valid drain look like a Store failure.
+        if (await this.serviceRelocation.hasUnfinishedRelocation(stopStartingSignal)) {
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.OperationInProgress
             )
-          ),
-        remainingDeadlineMs()
-      );
-      try {
-        await awaitWithDrainSignal(
-          admission?.awaitMembershipDrain(drainController.signal),
-          drainController.signal
+          );
+        }
+        await this.spotNodeRuntime?.waitForRuntimeWeightPublication();
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        const blocker = await this.preflightAutomaticPeerReadiness(
+          deadlineAtMs,
+          effectiveTargetApplicationVersion,
+          stopStartingSignal
         );
-      } finally {
-        drainTimer.cancel();
-        stopStartingSignal.removeEventListener('abort', onStopRequested);
-      }
-      if (this.isRelocationShutdownRequested(stopStartingSignal)) {
-        this.clearRetiringPrepared();
-        return this.resetBlockedRelocation(
-          blockedRelocation(
-            mode,
-            effectiveTargetApplicationVersion,
-            ZLinkFrameworkRelocationReason.ShutdownRequested
-          )
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        if (blocker !== undefined) {
+          return this.resetBlockedRelocation(
+            blockedRelocation(mode, effectiveTargetApplicationVersion, blocker)
+          );
+        }
+
+        // Step 2 (close & wait): publish Retiring descriptor, close membership admission,
+        // and wait for already-accepted create, Join, and LeaveActor operations to settle.
+        const descriptorPreparation =
+          await this.routeMeshCoordinator.prepareHostRetire(remainingDeadlineMs());
+        if (descriptorPreparation !== 'prepared') {
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              descriptorPreparation === 'deadline_exceeded'
+                ? ZLinkFrameworkRelocationReason.DeadlineExceeded
+                : ZLinkFrameworkRelocationReason.StoreUnavailable
+            )
+          );
+        }
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          this.clearRetiringPrepared();
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        // Host relocation §7: close new create, Join, and LeaveActor admissions
+        // before waiting for already-accepted ones to settle, then recheck before
+        // fixing inventory and transitioning to Relocating.
+        admission?.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
+        const drainController = new AbortController();
+        const onStopRequested = () =>
+          drainController.abort(stopStartingSignal.reason ?? new Error('Shutdown requested.'));
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          onStopRequested();
+        } else {
+          stopStartingSignal.addEventListener('abort', onStopRequested, { once: true });
+        }
+        const drainTimer = scheduleDeadline(
+          () =>
+            drainController.abort(
+              createDeadlineExceededError(
+                'Deadline exceeded waiting for accepted membership operations before relocation.'
+              )
+            ),
+          remainingDeadlineMs()
         );
+        try {
+          await awaitWithDrainSignal(
+            admission?.awaitMembershipDrain(drainController.signal),
+            drainController.signal
+          );
+        } finally {
+          drainTimer.cancel();
+          stopStartingSignal.removeEventListener('abort', onStopRequested);
+        }
+
+        // Step 3 (closed recheck & commit): recheck shutdown, unfinished relocation,
+        // and target readiness using settled committed inventory before Relocating.
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          this.clearRetiringPrepared();
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        if (await this.serviceRelocation.hasUnfinishedRelocation(stopStartingSignal)) {
+          if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+            this.clearRetiringPrepared();
+            return this.resetBlockedRelocation(
+              blockedRelocation(
+                mode,
+                effectiveTargetApplicationVersion,
+                ZLinkFrameworkRelocationReason.ShutdownRequested
+              )
+            );
+          }
+          await this.rollbackRetiring(deadlineMs);
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.OperationInProgress
+            )
+          );
+        }
+        const recheckBlocker = await this.recheckAutomaticPeerReadinessOnce(
+          effectiveTargetApplicationVersion
+        );
+        if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+          this.clearRetiringPrepared();
+          return this.resetBlockedRelocation(
+            blockedRelocation(
+              mode,
+              effectiveTargetApplicationVersion,
+              ZLinkFrameworkRelocationReason.ShutdownRequested
+            )
+          );
+        }
+        if (recheckBlocker !== undefined) {
+          await this.rollbackRetiring(deadlineMs);
+          if (this.isRelocationShutdownRequested(stopStartingSignal)) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(
+                mode,
+                effectiveTargetApplicationVersion,
+                ZLinkFrameworkRelocationReason.ShutdownRequested
+              )
+            );
+          }
+          admission?.openMembershipAdmission();
+          if (performance.now() >= deadlineAtMs) {
+            return this.resetBlockedRelocation(
+              blockedRelocation(mode, effectiveTargetApplicationVersion, recheckBlocker)
+            );
+          }
+          continue;
+        }
+        break;
       }
       this.setRuntimeState(ZLinkFrameworkRuntimeState.Relocating);
       const drained = await this.routeMeshCoordinator.relocateHost(
@@ -2422,11 +2504,15 @@ export class ZLinkFrameworkRuntimeHost
 
   async preflightAutomaticPeerReadiness(
     deadlineAt: number,
-    targetApplicationVersion: bigint
+    targetApplicationVersion: bigint,
+    stopStartingSignal?: AbortSignal
   ): Promise<ZLinkFrameworkRelocationReason | undefined> {
-    // A host with no local stateful workload has nothing to move. The public
-    // Relocate contract completes that case without requiring a replacement
-    // target; the host drain still publishes its retiring state below.
+    if (isAbortRequested(stopStartingSignal)) {
+      return ZLinkFrameworkRelocationReason.ShutdownRequested;
+    }
+    // A host with no local stateful workload (and no in-flight membership operation)
+    // has nothing to move. The public Relocate contract completes that case without
+    // requiring a replacement target; the host drain still publishes its retiring state below.
     if (!this.hasLocalStatefulRelocationWork()) return undefined;
     if (this.options.registration.spotNodes.size === 0) return undefined;
     const location = this.locationOwner.currentRuntime;
@@ -2434,6 +2520,9 @@ export class ZLinkFrameworkRuntimeHost
 
     let storeUnavailable = false;
     while (performance.now() < deadlineAt) {
+      if (isAbortRequested(stopStartingSignal)) {
+        return ZLinkFrameworkRelocationReason.ShutdownRequested;
+      }
       if (!this.hasLocalStatefulRelocationWork()) return undefined;
       try {
         if (await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion))
@@ -2442,17 +2531,21 @@ export class ZLinkFrameworkRuntimeHost
       } catch {
         storeUnavailable = true;
       }
+      if (isAbortRequested(stopStartingSignal)) {
+        return ZLinkFrameworkRelocationReason.ShutdownRequested;
+      }
       if (!this.hasLocalStatefulRelocationWork()) return undefined;
-      await new Promise<void>((resolve) =>
-        scheduleDeadline(
-          resolve,
-          Math.min(
-            this.options.registration.locations.options.pollingIntervalMs ??
-              zlinkDefaultLocationOptions.pollingIntervalMs,
-            Math.max(1, deadlineAt - performance.now())
-          )
-        )
+      await waitForPreflightPoll(
+        Math.min(
+          this.options.registration.locations.options.pollingIntervalMs ??
+            zlinkDefaultLocationOptions.pollingIntervalMs,
+          Math.max(1, deadlineAt - performance.now())
+        ),
+        stopStartingSignal
       );
+    }
+    if (isAbortRequested(stopStartingSignal)) {
+      return ZLinkFrameworkRelocationReason.ShutdownRequested;
     }
     if (!this.hasLocalStatefulRelocationWork()) return undefined;
     return storeUnavailable
@@ -2460,7 +2553,25 @@ export class ZLinkFrameworkRuntimeHost
       : ZLinkFrameworkRelocationReason.TargetUnavailable;
   }
 
+  private async recheckAutomaticPeerReadinessOnce(
+    targetApplicationVersion: bigint
+  ): Promise<ZLinkFrameworkRelocationReason | undefined> {
+    if (!this.hasLocalStatefulRelocationWork()) return undefined;
+    if (this.options.registration.spotNodes.size === 0) return undefined;
+    const location = this.locationOwner.currentRuntime;
+    if (location === undefined) return ZLinkFrameworkRelocationReason.StoreUnavailable;
+    try {
+      return (await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion))
+        ? undefined
+        : ZLinkFrameworkRelocationReason.TargetUnavailable;
+    } catch {
+      return ZLinkFrameworkRelocationReason.StoreUnavailable;
+    }
+  }
+
   private hasLocalStatefulRelocationWork(): boolean {
+    const admission = this.admission as ZLinkRuntimeAdmissionGate | undefined;
+    if (admission?.hasActiveMembershipOperations === true) return true;
     const spotManager = this.spotManager;
     if (spotManager !== undefined) {
       for (const meshName of this.options.registration.spotNodes.keys()) {
@@ -2488,6 +2599,9 @@ export class ZLinkFrameworkRuntimeHost
         (registration.router?.manualConnections?.length ?? 0) > 0 ||
         (registration.router?.manualPeerConnections?.length ?? 0) > 0
       ) {
+        continue;
+      }
+      if (!isObjectHostingSpotNode(registration)) {
         continue;
       }
       const node = this.spotNodeRuntime?.meshNode(meshName);
@@ -4278,6 +4392,39 @@ export {
   type ZLinkUserSpotCreationRequest,
   type ZLinkUserSpotCreationResult
 } from './user-spot-creation-coordinator';
+
+function isObjectHostingSpotNode(
+  registration: ZLinkFrameworkRegistration['spotNodes'] extends ReadonlyMap<string, infer T>
+    ? T
+    : never
+): boolean {
+  if (resolveSpotNodeObjectRole(registration) === 'server') return true;
+  if (registration.objectRole !== undefined) return false;
+  return (
+    Object.keys(registration.spotFactoryRegistrations ?? {}).length > 0 ||
+    Object.keys(registration.instanceSpotFactoryRegistrations ?? {}).length > 0 ||
+    Object.keys(registration.actorFactoryRegistrations ?? {}).length > 0
+  );
+}
+
+function isAbortRequested(signal?: AbortSignal): boolean {
+  return signal?.aborted === true;
+}
+
+async function waitForPreflightPoll(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted === true) return;
+  await new Promise<void>((resolve) => {
+    const timer = scheduleDeadline(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      timer.cancel();
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 async function waitForForcedSessionNotification(
   operation: Promise<void> | undefined
