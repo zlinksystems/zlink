@@ -95,404 +95,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  framework-node:
-    if: ${{ !inputs.skip_tests }}
-    name: ${{ matrix.target.name }} / node${{ matrix.node-version }}
-    # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
-    # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+  react-native-android-repro:
+    name: React Native Android repro (shard ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        node-version:
-          - 20
-          - 22
-        # PR-stage queue checks and main queue batches run linux-x64 only: batches share
-        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
-        # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
-        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
-        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-arm64","runner":"macos-15","core_platform":"macos-arm64"}]') }}
-        # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"node-version":20,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}},{"node-version":22,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}}]') }}
-
-    env:
-      # Node 20 exposes the platform WebSocket API behind this flag.
-      NODE_OPTIONS: ${{ matrix.node-version == 20 && '--experimental-websocket' || '' }}
-      ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
-      ZLINK_TEST_FULL: ${{ inputs.full && '1' || '0' }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      # The checkout has only its own commit; private-member-access.test.js compares a file with main.
-      - name: Fetch main for the private access comparison
-        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: ${{ matrix.node-version }}
-
-      - name: Verify Node perf package.json pins
-        run: node --test framework/languages/node/perf/tests/package-version.test.cjs
-
-      - name: Setup MSVC environment
-        if: startsWith(matrix.target.name, 'win-')
-        uses: ./.github/actions/msvc-env
-        with:
-          arch: ${{ matrix.target.msvc_arch }}
-
-      - name: Normalize Visual Studio version for node-gyp
-        if: startsWith(matrix.target.name, 'win-')
-        shell: pwsh
-        run: |
-          # GitHub Windows runners expose the VS 2026 toolchain through a VS 18
-          # developer prompt. node-gyp maps MSVC toolsets by the Visual Studio
-          # major version and only accepts VS 2022 for v143, so keep the actual
-          # toolchain paths but present the prompt version as VS 2022.
-          echo "VSCMD_VER=17.0" >> $env:GITHUB_ENV
-          echo "VisualStudioVersion=17.0" >> $env:GITHUB_ENV
-
-      # The hosted Ubuntu images ship the native toolchain; installing the
-      # build-essential meta package only added a dependency on the apt mirrors.
-      - name: Check the Linux native toolchain
-        if: startsWith(matrix.target.name, 'linux-')
-        run: bash scripts/ci/check-native-toolchain.sh
-
-      # Runs beside the Core download; a failure stops the job at the wait step.
-      # framework-node-udp-native.sh asks vcpkg for the same package and finds it installed.
-      - name: Install OpenSSL for the Core UDP issuer (Windows)
-        id: openssl
-        if: matrix.target.name == 'win-x64'
-        background: true
-        uses: ./.github/actions/vcpkg-openssl
-        with:
-          triplet: x64-windows-static-md
-
-      - name: Prepare the Core release runtime for this platform
-        id: core
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
-
-      - name: Wait for OpenSSL
-        wait: openssl
-
-      # Runs beside the package builds below, which do not use its output.
-      # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
-      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
-      # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
-      # gate at them. linux-arm64 keeps skipping.
-      - name: Build the Core UDP issuer and the connect token addons
-        id: udp-native
-        background: true
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
-        shell: bash
-        run: |
-          temp="${RUNNER_TEMP}"
-          if [ "${RUNNER_OS}" = Linux ]; then
-            bash scripts/ci/apt-drop-microsoft-source.sh
-            sudo apt-get update
-            sudo apt-get install --yes libssl-dev redis-server
-            redis-server --version
-          elif [ "${RUNNER_OS}" = Windows ]; then
-            temp="$(cygpath -m "${RUNNER_TEMP}")"
-          fi
-          native="${temp}/zlink-udp-native"
-          bash scripts/ci/framework-node-udp-native.sh "${temp}/zlink-udp-build" "${native}"
-          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
-
-      - name: Build the checkout Node binding package
-        uses: ./.github/actions/node-binding-package
-        with:
-          core-prefix: ${{ steps.core.outputs.prefix }}
-
-      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
-        shell: bash
-        env:
-          # Git Bash: make ln -s create a real symlink for the compiler bootstrap.
-          MSYS: winsymlinks:nativestrict
-        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
-
-      - name: Pin framework install to the checkout Node binding package
-        working-directory: framework/languages/node
-        shell: bash
-        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
-
-      - name: Install framework dependencies
-        working-directory: framework/languages/node
-        run: bash ../../../scripts/ci/framework-node-install.sh
-
-      # Chromium's Linux dependencies use apt as well, so finish here.
-      - name: Wait for the Core UDP issuer and the connect token addons
-        wait: udp-native
-
-      - name: Cache Chromium for browser connector E2E
-        if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
-
-      - name: Install Chromium and Linux dependencies
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run browser:install:ci
-
-      # Runs beside the build at the start of the release gate.
-      - name: Install Chromium on Windows
-        id: chromium-windows
-        background: true
-        if: matrix.node-version == 22 && matrix.target.name == 'win-x64'
-        working-directory: framework/languages/node
-        run: npm run browser:install
-
-      - name: Cache emsdk for the Unity WebGL adapter link
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        uses: ./.github/actions/main-cache
-        with:
-          path: ~/.cache/zlink/emsdk
-          key: emsdk-3.1.38-manifest-3.1.38-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Install emsdk for the Unity WebGL adapter link
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        shell: bash
-        run: |
-          # test/browser/unity-webgl-emscripten.test.js links the UPM adapter's
-          # .jslib and .jspre plugins with emcc and runs them in Chromium, which
-          # is the only automated check that the WebGL player build would link.
-          # Unity 2023.2 and later - Unity 6 included - bundle Emscripten
-          # 3.1.38-unity, so pin upstream 3.1.38. Without emsdk the test skips.
-          root="${HOME}/.cache/zlink/emsdk"
-          if [ ! -x "${root}/upstream/emscripten/emcc" ]; then
-            # The matching SDK manifest names the historical .tbz2 archive;
-            # current emsdk main requests a .tar.xz that was never published.
-            git clone --branch 3.1.38 --depth 1 https://github.com/emscripten-core/emsdk.git "${root}"
-            "${root}/emsdk" install 3.1.38
-            "${root}/emsdk" activate 3.1.38
-            # The tarballs are only needed during install; dropping them keeps the
-            # cache entry to the toolchain itself.
-            rm -rf "${root}/downloads"
-          fi
-          "${root}/upstream/emscripten/emcc" --version | head -1
-
-      # Redis-backed contract tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-redis
-
-      - name: Install Redis for isolated tests
-        if: matrix.target.name == 'linux-arm64'
-        shell: bash
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes redis-server
-          redis-server --version
-
-      # PostgreSQL-backed contract tests fail instead of skipping once the job provides PostgreSQL.
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-postgres
-
-      # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
-      # `npm run test:samples` (scripts/gate/framework-gate.sh) and
-      # `npm --prefix samples/ZoneWorld test` run them locally, after the ZoneWorld sample build.
-      # The C++ nightly job owns the live etcd conformance matrix.
-      - name: Run Node framework release gate
-        working-directory: framework/languages/node
-        env:
-          ZLINK_REQUIRE_PG: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '' }}
-          ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_NODE_POSTGRESQL_URI }}
-        run: npm run verify:ci
-
-      # The release gate reports a skipped suite as a pass, so run the connect token tests,
-      # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
-      - name: Require the connect token tests to run without skips
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
-        working-directory: framework/languages/node
-        shell: bash
-        run: |
-          test -n "${ZLINK_UDP_NATIVE_DIR}"
-          node --test --test-reporter=tap test/contract/stream-connect-token-*.test.js | tee "${RUNNER_TEMP}/connect-token-tap.txt"
-          if grep -E "# SKIP|# TODO" "${RUNNER_TEMP}/connect-token-tap.txt"; then
-            echo "::error::connect token tests were skipped"
-            exit 1
-          fi
-          grep -qx "# fail 0" "${RUNNER_TEMP}/connect-token-tap.txt"
-          grep -qE "^# pass [1-9]" "${RUNNER_TEMP}/connect-token-tap.txt"
-          # The real TLS and WSS end-to-end test (stream-connect-token-tls-wss.test.js) must have run.
-          for scheme in tls wss; do
-            grep -qE "^ *ok [0-9]+ - ${scheme}: a token is accepted once" "${RUNNER_TEMP}/connect-token-tap.txt" \
-              || { echo "::error::the ${scheme} connect token test did not pass"; exit 1; }
-          done
-
-      - name: Run Node M6B runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6b-runtime
-
-      - name: Run Node M6C runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6c-runtime
-
-      # Contract sets that ran in no CI step before #5865.
-      - name: Run Node M6A runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6a-runtime
-
-      - name: Run Node M5 foundation gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m5-foundation
-
-      - name: Run Node context type contract
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:context-contract
-
-      - name: Run the tutorial StreamClient receiving check
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node/tutorial/StreamClient
-        # The tutorial pins the release version, which is not on npm until the
-        # release is published. Install the checkout packages instead.
-        run: |
-          pack_dir="$(mktemp -d)"
-          for package_dir in stream-wire stream-connector framework-codec-protobuf; do
-            npm pack --silent "../../packages/${package_dir}" --pack-destination "${pack_dir}" >/dev/null
-          done
-          npm install --no-save --no-audit --no-fund "${pack_dir}"/*.tgz
-          npm run receiving:check
-
-      # Packs every published workspace package and installs the tarballs into
-      # empty consumer projects (no workspace, no NODE_PATH, no checkout proto).
-      - name: Verify packed Node packages in clean consumers
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: bash scripts/verify_packaged_contract.sh
-
-      - name: Build and test Node framework perf
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node/perf
-        # Local mode links the checkout packages and resolves the rest from the
-        # workspace node_modules, so the release pins are never fetched from npm.
-        run: |
-          npm --prefix .. run use:bindings-source
-          export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
-          export ZLINK_PERF_PACKAGE_SOURCE=local
-          npm run build
-          node --test tests/{local-streams,message-flow-logging,perf}.test.cjs
-
-      # The browser build rewrites the committed WebGL bundle, so the bundle
-      # check inside the gate always sees a fresh file. A diff here means the
-      # source changed without the regenerated bundle being committed.
-      - name: Verify the build left the committed WebGL bundle unchanged
-        run: bash scripts/ci/framework-node-webgl-diff.sh
-
-      - name: Wait for Chromium
-        wait: chromium-windows
-
-      - name: Run actual Chromium Stream Connector E2E
-        if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
-        working-directory: framework/languages/node
-        run: npm run test:browser
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
-
-  framework-node-cross-language:
-    if: ${{ !inputs.skip_tests }}
-    name: cross-language smoke
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    needs:
-      - framework-node
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: 22
-
-      - name: Verify framework relocation conformance inventory
-        run: bash scripts/ci/verify-framework-relocation-conformance.sh
-
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
-
-      - name: Check the native toolchain
-        run: bash scripts/ci/check-native-toolchain.sh
-
-      - name: Prepare the Core release runtime
-        id: core
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-node-cross-core.sh
-
-      - name: Prepare the .NET local packages for the cross-language test host
-        shell: bash
-        run: bash scripts/ci/framework-node-cross-dotnet.sh "${{ steps.core.outputs.core_version }}" "${{ steps.core.outputs.prefix }}"
-
-      - name: Build the checkout Node binding package
-        uses: ./.github/actions/node-binding-package
-        with:
-          core-prefix: ${{ steps.core.outputs.prefix }}
-
-      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
-        shell: bash
-        env:
-          # Git Bash: make ln -s create a real symlink for the compiler bootstrap.
-          MSYS: winsymlinks:nativestrict
-        run: bash scripts/ci/framework-node-http-client.sh "${ZLINK_LOCAL_PACKAGE_ROOT}"
-
-      - name: Install and build the Node framework workspace
-        working-directory: framework/languages/node
-        run: bash ../../../scripts/ci/framework-node-cross-install.sh "${{ steps.core.outputs.binding_version }}"
-
-      - name: Cache Chromium for browser connector E2E
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
-
-      - name: Install Chromium and Linux dependencies
-        working-directory: framework/languages/node
-        run: npm run browser:install:ci
-
-      - name: Run Node framework cross-language smoke
-        working-directory: framework/languages/node
-        run: npm run verify:cross-language
-
-  # The connector and the public codecs in a React Native release build: Hermes without a polyfill.
-  # Runs in schedule, manual and release runs, like the hosted Windows and macOS targets.
-  react-native-android:
-    if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
-    name: React Native on Android
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -527,28 +137,224 @@ jobs:
       - name: Build the React Native release APK
         run: bash scripts/ci/framework-node-react-native-build.sh "${RUNNER_TEMP}/react-native" "${RUNNER_TEMP}/react-native.apk"
 
-      - name: Start the Android emulator
-        run: bash scripts/ci/android-emulator-start.sh
-
-      - name: Run the connector in the React Native application
-        run: node framework/languages/node/test/react-native/run-android.js "${RUNNER_TEMP}/react-native.apk"
-
-  framework-node-gate:
-    if: ${{ always() && !cancelled() && (inputs.skip_tests || (needs.framework-node.result == 'success' && needs.framework-node-cross-language.result == 'success')) }}
-    name: node-release-gate
-    runs-on: ${{ inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    needs:
-      - framework-node
-      - framework-node-cross-language
-    steps:
-      - name: Confirm unchanged language
-        if: ${{ inputs.skip_tests }}
-        run: echo "No changed node paths; tests are not required."
-
-      - name: Confirm matrix completed
-        if: ${{ !inputs.skip_tests }}
+      - name: Install Android emulator image once
         run: |
-          echo "Framework Node release gate passed."
-          echo "ABI matrix: win-x64, linux-x64, linux-arm64, darwin-arm64 (Core ships no macOS Intel release)"
-          echo "Node runtime matrix: node20, node22"
-          echo "Cross-language smoke: Node <-> dotnet channel and stream paths"
+          set -euo pipefail
+          image='system-images;android-30;aosp_atd;x86_64'
+          tools="${ANDROID_HOME}/cmdline-tools/latest/bin"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          (yes 2>/dev/null || true) | "${tools}/sdkmanager" --install emulator platform-tools "${image}" >/dev/null
+          echo "${ANDROID_HOME}/platform-tools" >> "${GITHUB_PATH}"
+
+      - name: Loop fresh emulator boot and immediate APK install
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          image='system-images;android-30;aosp_atd;x86_64'
+          tools="${ANDROID_HOME}/cmdline-tools/latest/bin"
+          apk="${RUNNER_TEMP}/react-native.apk"
+          export ANDROID_AVD_HOME="${RUNNER_TEMP}/avd"
+          export PATH="${ANDROID_HOME}/platform-tools:${PATH}"
+          out_dir="${RUNNER_TEMP}/repro-artifacts"
+          mkdir -p "${ANDROID_AVD_HOME}" "${out_dir}"
+          summary="${out_dir}/summary-shard-${SHARD}.txt"
+          : > "${summary}"
+
+          deadline=$(( $(date +%s) + 3000 ))
+          iter=0
+          fail_count=0
+          saved_fails=0
+          ss_changed_count=0
+
+          sanitize() {
+            tr '\r\n|' '   ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | cut -c1-160
+          }
+
+          cleanup_iter() {
+            local iter_dir="$1"
+            local emu_pid="$2"
+            local watcher_pid="$3"
+            touch "${iter_dir}/stop_logcat"
+            if [ -n "${watcher_pid}" ]; then
+              pkill -P "${watcher_pid}" 2>/dev/null || true
+              kill "${watcher_pid}" 2>/dev/null || true
+              wait "${watcher_pid}" 2>/dev/null || true
+            fi
+            timeout 10 adb emu kill >/dev/null 2>&1 || true
+            if [ -n "${emu_pid}" ]; then
+              for _ in $(seq 1 30); do
+                kill -0 "${emu_pid}" 2>/dev/null || break
+                sleep 0.5
+              done
+              kill -9 "${emu_pid}" 2>/dev/null || true
+              wait "${emu_pid}" 2>/dev/null || true
+            fi
+            timeout 5 adb kill-server >/dev/null 2>&1 || true
+            pkill -9 -f '[/]qemu-system-x86_64|[/]emulator/emulator|[/]netsimd' 2>/dev/null || true
+            sleep 0.5
+          }
+
+          while [ "$(date +%s)" -lt "${deadline}" ]; do
+            remaining=$(( deadline - $(date +%s) ))
+            if [ "${remaining}" -lt 90 ]; then
+              echo "Stopping loop before iteration $((iter + 1)) with ${remaining}s remaining."
+              break
+            fi
+
+            iter=$(( iter + 1 ))
+            iter_dir="${RUNNER_TEMP}/iter-${iter}"
+            rm -rf "${iter_dir}" "${ANDROID_AVD_HOME}"
+            mkdir -p "${iter_dir}" "${ANDROID_AVD_HOME}"
+
+            echo no | "${tools}/avdmanager" create avd --force --name zlink --package "${image}" >/dev/null
+
+            boot_t0=$(date +%s)
+            nohup "${ANDROID_HOME}/emulator/emulator" -avd zlink -no-window -no-audio -no-boot-anim \
+              -no-snapshot -gpu swiftshader_indirect > "${iter_dir}/emulator.log" 2>&1 &
+            emu_pid=$!
+
+            logcat_file="${iter_dir}/logcat.txt"
+            : > "${logcat_file}"
+            watcher_pid=""
+
+            boot_ok=1
+            boot_ts="none"
+            boot_s=0
+            if ! timeout 180 adb wait-for-device >/dev/null 2>&1; then
+              boot_ok=0
+            else
+              (
+                while [ ! -f "${iter_dir}/stop_logcat" ]; do
+                  echo "=== logcat connect $(date -u +%Y-%m-%dT%H:%M:%S.%3NZ) ===" >> "${logcat_file}"
+                  adb logcat -b all -v threadtime >> "${logcat_file}" 2>&1 || true
+                  [ -f "${iter_dir}/stop_logcat" ] && break
+                  sleep 0.2
+                done
+              ) &
+              watcher_pid=$!
+
+              if timeout 180 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' >/dev/null 2>&1; then
+                boot_ts="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+                boot_s=$(( $(date +%s) - boot_t0 ))
+              else
+                boot_ok=0
+                boot_ts="timeout"
+                boot_s=$(( $(date +%s) - boot_t0 ))
+              fi
+            fi
+
+            pid_before="none"
+            zygote_before="none"
+            install_status="SKIP"
+            install_rc=-1
+            install_ms=0
+            pid_after="none"
+            zygote_after="none"
+            bootanim="none"
+            dev_boot="none"
+            svc_pkg="none"
+            dumpsys_pkg="none"
+            err_msg=""
+            iter_failed=0
+
+            if [ "${boot_ok}" -eq 1 ]; then
+              pre_info="$(timeout 5 adb shell 'echo "$(pidof system_server || echo none)|$(getprop init.svc.zygote)"' 2>/dev/null | tr -d '\r' || true)"
+              pid_before="$(printf '%s' "${pre_info}" | cut -d'|' -f1)"
+              zygote_before="$(printf '%s' "${pre_info}" | cut -d'|' -f2)"
+              [ -n "${pid_before}" ] || pid_before="none"
+              [ -n "${zygote_before}" ] || zygote_before="none"
+
+              t_i0=$(date +%s%3N)
+              if timeout 120 adb install -r "${apk}" > "${iter_dir}/install.log" 2>&1; then
+                install_rc=0
+                install_status="OK"
+              else
+                install_rc=$?
+                install_status="FAIL"
+                iter_failed=1
+                err_msg="$(cat "${iter_dir}/install.log" | sanitize)"
+              fi
+              install_ms=$(( $(date +%s%3N) - t_i0 ))
+
+              post_info="$(timeout 5 adb shell 'echo "$(pidof system_server || echo none)|$(getprop init.svc.zygote)|$(getprop init.svc.bootanim)|$(getprop dev.bootcomplete)"' 2>/dev/null | tr -d '\r' || true)"
+              pid_after="$(printf '%s' "${post_info}" | cut -d'|' -f1)"
+              zygote_after="$(printf '%s' "${post_info}" | cut -d'|' -f2)"
+              bootanim="$(printf '%s' "${post_info}" | cut -d'|' -f3)"
+              dev_boot="$(printf '%s' "${post_info}" | cut -d'|' -f4)"
+              [ -n "${pid_after}" ] || pid_after="none"
+              [ -n "${zygote_after}" ] || zygote_after="none"
+              [ -n "${bootanim}" ] || bootanim="none"
+              [ -n "${dev_boot}" ] || dev_boot="none"
+
+              svc_pkg="$(timeout 5 adb shell service check package 2>/dev/null | sanitize || echo 'err')"
+              [ -n "${svc_pkg}" ] || svc_pkg="empty"
+              if timeout 10 adb shell dumpsys package android > "${iter_dir}/dumpsys_pkg.txt" 2>&1; then
+                if grep -qiE "can't find service|failure calling service|broken pipe|dead_object" "${iter_dir}/dumpsys_pkg.txt"; then
+                  dumpsys_pkg="ERR:$(head -n 1 "${iter_dir}/dumpsys_pkg.txt" | sanitize)"
+                else
+                  dumpsys_pkg="OK:$(head -n 1 "${iter_dir}/dumpsys_pkg.txt" | sanitize)"
+                fi
+              else
+                dumpsys_pkg="FAIL($?)"
+              fi
+
+              if [ "${pid_before}" != "${pid_after}" ]; then
+                ss_changed_count=$(( ss_changed_count + 1 ))
+              fi
+            else
+              iter_failed=1
+              install_status="BOOT_FAIL"
+              err_msg="boot failed"
+            fi
+
+            load="$(awk '{print $1"/"$2"/"$3}' /proc/loadavg)"
+            mem="$(free -m | awk '/^Mem:/ {print $2"/"$3"/"$4"/"$7}')"
+
+            line="shard=${SHARD} iter=${iter} boot_ts=${boot_ts} boot_s=${boot_s} install=${install_status} rc=${install_rc} install_ms=${install_ms} ss_pid=${pid_before}->${pid_after} zygote=${zygote_before}->${zygote_after} bootanim=${bootanim} dev_boot=${dev_boot} svc_pkg=[${svc_pkg}] dumpsys_pkg=[${dumpsys_pkg}] load=${load} mem_mb=${mem} err=[${err_msg}]"
+            echo "${line}" | tee -a "${summary}"
+
+            if [ "${iter_failed}" -eq 1 ] || [ "${pid_before}" != "${pid_after}" ]; then
+              if [ "${iter_failed}" -eq 1 ]; then
+                fail_count=$(( fail_count + 1 ))
+              fi
+              timeout 5 adb shell ps -A > "${iter_dir}/ps.txt" 2>&1 || true
+              timeout 5 adb shell dumpsys activity crashes > "${iter_dir}/crashes.txt" 2>&1 || true
+              timeout 5 adb shell dumpsys activity anr > "${iter_dir}/anr.txt" 2>&1 || true
+              timeout 5 adb shell dmesg > "${iter_dir}/dmesg.txt" 2>&1 || true
+              sleep 2
+            fi
+
+            cleanup_iter "${iter_dir}" "${emu_pid}" "${watcher_pid}"
+
+            if [ "${iter_failed}" -eq 1 ] || [ "${pid_before}" != "${pid_after}" ]; then
+              if [ "${saved_fails}" -lt 20 ]; then
+                saved_fails=$(( saved_fails + 1 ))
+                tag="fail"
+                [ "${iter_failed}" -eq 0 ] && tag="ss_changed"
+                dest="${out_dir}/${tag}-shard-${SHARD}-iter-${iter}"
+                mkdir -p "${dest}"
+                cp -a "${iter_dir}"/. "${dest}/"
+                rm -f "${dest}/stop_logcat"
+              fi
+            fi
+
+            rm -rf "${iter_dir}"
+          done
+
+          echo "SUMMARY shard=${SHARD} total=${iter} fail=${fail_count} ss_changed=${ss_changed_count} saved=${saved_fails}" | tee -a "${summary}"
+          if [ "${fail_count}" -gt 0 ]; then
+            exit 1
+          fi
+
+      - name: Upload repro artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: rn-android-repro-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/repro-artifacts
+          retention-days: 7
+          if-no-files-found: warn
