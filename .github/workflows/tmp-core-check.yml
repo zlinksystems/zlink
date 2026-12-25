@@ -1,0 +1,28 @@
+name: Core test check (temporary)
+on:
+  push:
+    branches: ['tmp/56-core-mac-*']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: |
+          O=$(brew --prefix openssl@3)
+          cmake -S core -B b -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=ON \
+            -DBUILD_TESTS=ON -DZLINK_CXX_STANDARD=17 -DOPENSSL_ROOT_DIR=$O -DCMAKE_CXX_FLAGS=""
+          cmake --build b --target unittest_asio_closing_connections --parallel "$(sysctl -n hw.ncpu)"
+      - name: Run
+        run: |
+          set +e; bad=0
+          for i in $(seq 1 40); do
+            perl -e 'alarm 60; exec @ARGV' b/bin/unittest_asio_closing_connections > out.$i 2>&1; rc=$?
+            echo "round $i rc=$rc $(grep -c ':PASS' out.$i) pass"; grep -a ':FAIL' out.$i
+            if [ $rc -ne 0 ]; then bad=$((bad+1)); last=$i; fi
+          done
+          echo "bad=$bad"
+          if [ $bad -ne 0 ]; then echo "--- tail of round $last"; N=$(grep -an ':FAIL' out.$last | head -1 | cut -d: -f1); [ -z "$N" ] && N=$(wc -l < out.$last); head -n "$N" out.$last | tail -250 | cut -c1-240; exit 1; fi
