@@ -837,7 +837,9 @@ internal sealed class SettlementHost : IAsyncDisposable
         async Task RenewAsync(bool host_renew)
         {
             _ = host_renew;
-            var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var renewed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
             void OnRenewed(ZLinkOwnerLeaseRenewal _) => renewed.TrySetResult();
             _locations.OwnerLeaseRenewed += OnRenewed;
             try
