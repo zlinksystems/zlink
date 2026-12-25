@@ -312,7 +312,8 @@
         <Compile Include="Runtime/LocationResolverTests.cs"/>
         <Compile Include="Runtime/ActorRouteCacheConfirmationTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeQueryTests.cs"/>
-        <Compile Include="Runtime/InstanceSpotActivationJournalTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotActivationTests.cs"/>
+        <Compile Include="Runtime/InstanceSpotCreationRecordTests.cs"/>
         <Compile Include="Runtime/InstanceSpotRelocationReplayTests.cs"/>
         <Compile Include="Runtime/InstanceSpotRelocationCallerTests.cs"/>
         <Compile Include="Runtime/SameTargetInstanceActivationTests.cs"/>

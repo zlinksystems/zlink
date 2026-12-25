@@ -436,7 +436,8 @@ internal sealed record InstanceSpotActivationTerminal(
 
 internal interface IInstanceSpotActivationTarget
 {
-    ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+    /// <summary>Returns null for a repeated operation, which gets no answer.</summary>
+    ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
         InstanceSpotActivationOperation operation,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
