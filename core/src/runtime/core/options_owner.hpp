@@ -25,8 +25,7 @@ enum options_owner_t
 // turn options_t back into a central interpretation hub.
 enum options_bag_field_t
 {
-    options_bag_field_monitor_event_version = 0,
-    options_bag_field_hello_msg,
+    options_bag_field_hello_msg = 0,
     options_bag_field_disconnect_msg,
     options_bag_field_hiccup_msg,
     options_bag_field_busy_poll
