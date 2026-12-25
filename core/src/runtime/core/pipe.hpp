@@ -181,6 +181,20 @@ int pipepair (zlink::object_t *parents_[2],
               const bool conflate_[2],
               const pipepair_options_t &options_ = pipepair_options_t ());
 
+//  Peer properties exchanged when establishing an inproc connection.
+struct inproc_peer_t
+{
+    inproc_peer_t (const object_t *socket_, const options_t &options_);
+
+    uintptr_t instance;
+    int socket_type;
+    bool receives_routing_id;
+    //  Inbound limit of this socket; 0 means no limit.
+    uint64_t max_message_bytes;
+    unsigned char routing_id_size;
+    unsigned char routing_id[256];
+};
+
 struct i_pipe_events
 {
     virtual ~i_pipe_events () ZLINK_DEFAULT;
@@ -334,6 +348,9 @@ class pipe_t ZLINK_FINAL : public object_t,
     void set_peer_socket_type (int socket_type_);
     void set_inproc_socket_types (pipe_t *connector_, int connector_type_,
                                  int binder_type_);
+    //  Applies the peer's properties to this half of an inproc connection.
+    void set_inproc_peer (const inproc_peer_t &peer_, int local_socket_type_,
+                          unsigned char lane_count_);
     int get_peer_socket_type () const;
     void set_transport_peer_identity (const unsigned char *data_, size_t size_);
     const blob_t &get_transport_peer_identity () const;

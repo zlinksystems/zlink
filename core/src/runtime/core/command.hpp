@@ -51,6 +51,7 @@ struct command_t
         reap,
         reaped,
         inproc_connected,
+        inproc_accepted,
         conn_failed,
         done
     } type;
@@ -93,6 +94,13 @@ struct command_t
         {
             zlink::pipe_t *pipe;
         } bind;
+
+        //  Sent by the bind side to the connecting socket when an inproc
+        //  connect preceded its bind.
+        struct
+        {
+            struct inproc_accepted_t *accepted;
+        } inproc_accepted;
 
         //  Sent by pipe writer to inform dormant pipe reader that there
         //  are messages in the pipe.

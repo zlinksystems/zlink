@@ -11,6 +11,7 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/shutdown_linger.hpp"
 #include "runtime/streams/stream_host_service.hpp"
 #include "runtime/streams/stream_startup_test_probe.hpp"
 #include "runtime/streams/stream_runtime.hpp"
@@ -20,6 +21,7 @@
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/channels/channel_runtime.hpp"
+#include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <boost/beast/websocket.hpp>
 #include "../support/loopback_tcp_endpoint.hpp"
 
@@ -224,6 +226,8 @@ int shutdown_before_stream_bind_failure ()
     std::promise<std::weak_ptr<void>> acquired;
     std::promise<void> drain_release;
     std::promise<void> rolled_back;
+    using access_t = runtime::stream_host_service_test_access_t;
+    std::optional<std::chrono::milliseconds> closed_linger;
     auto bind_allowed = bind_release.get_future ();
     auto drain_allowed = drain_release.get_future ();
     const stream_startup_probe_scope_t probe (
@@ -239,6 +243,9 @@ int shutdown_before_stream_bind_failure ()
                   // Let the drain error path return before dereferencing expired storage.
                   if (listener.expired ())
                       throw std::logic_error ("Startup rollback destroyed the worker's listener");
+                  break;
+              case stream_startup_event_t::before_socket_close:
+                  closed_linger = access_t::core_linger (listener);
                   break;
               case stream_startup_event_t::rollback_complete:
                   rolled_back.set_value ();
@@ -283,8 +290,96 @@ int shutdown_before_stream_bind_failure ()
                   << " listener_released=" << listener.expired () << '\n';
         return 1;
     }
+    // The shutdown has fixed a deadline, but the start failed.
+    if (closed_linger != 0ms) {
+        std::cerr << "Failed Stream startup closed its socket with linger="
+                  << (closed_linger ? closed_linger->count () : -1) << " ms\n";
+        return 1;
+    }
     std::cout
       << "The Stream listener survived startup rollback and was released before run returned\n";
+    return 0;
+}
+
+class failing_start_service_t final : public hosted_service_t
+{
+  public:
+    failing_start_service_t (std::promise<void> &entered, std::shared_future<void> release) :
+        _entered (entered), _release (std::move (release))
+    {
+    }
+
+    task_t<void> start (service_provider_t &) override
+    {
+        _entered.set_value ();
+        _release.wait ();
+        throw std::runtime_error ("subsequent hosted service failed to start");
+    }
+
+    void stop () noexcept override {}
+
+  private:
+    std::promise<void> &_entered;
+    std::shared_future<void> _release;
+};
+
+int shutdown_before_subsequent_service_start_failure ()
+{
+    using namespace std::chrono_literals;
+    using access_t = runtime::stream_host_service_test_access_t;
+
+    auto app = app_t::create ();
+    auto control = std::make_shared<core_error_close_control_t> ();
+    app.advanced ().services ().add_factory<core_error_close_session_t> (
+      [control] (service_provider_t &) {
+          return std::make_unique<core_error_close_session_t> (control);
+      },
+      service_lifetime_t::scoped);
+    app.add_zlink_framework ()
+      .add_stream_node ("subsequent-startup-failure")
+      .bind (loopback_tcp_any_port)
+      .register_session<core_error_close_session_t> ();
+
+    std::promise<void> service_entered;
+    std::promise<void> service_release;
+    auto service_started = service_entered.get_future ();
+    app.add_hosted_service (std::make_unique<failing_start_service_t> (
+      service_entered, service_release.get_future ().share ()));
+
+    std::promise<void> drain_reached;
+    auto drained = drain_reached.get_future ();
+    std::optional<std::chrono::milliseconds> closed_linger;
+    const stream_startup_probe_scope_t probe (
+      [&] (stream_startup_event_t event, std::weak_ptr<void> listener) {
+          if (event == stream_startup_event_t::before_drain_listener)
+              drain_reached.set_value ();
+          else if (event == stream_startup_event_t::before_socket_close)
+              closed_linger = access_t::core_linger (listener);
+      });
+
+    auto running = std::async (std::launch::async, [&] { return app.run (0, nullptr); });
+    const bool service_reached = service_started.wait_for (3s) == std::future_status::ready;
+    if (!service_reached) {
+        service_release.set_value ();
+        (void) running.get ();
+        std::cerr << "Subsequent hosted service did not reach start\n";
+        return 1;
+    }
+    auto shutdown = app.shutdown (5s);
+    const bool drain_entered = drained.wait_for (3s) == std::future_status::ready;
+    service_release.set_value ();
+    const auto exit = running.get ();
+    const bool shutdown_completed =
+      shutdown.await_ready () && shutdown.result ()
+      && shutdown.result ().value ().outcome == termination_outcome_t::stopped;
+    if (!drain_entered || exit != 1 || !shutdown_completed || closed_linger != 0ms) {
+        std::cerr << "Subsequent service startup failure kept shutdown deadline: drain_entered="
+                  << drain_entered << " exit=" << exit
+                  << " shutdown_completed=" << shutdown_completed
+                  << " linger=" << (closed_linger ? closed_linger->count () : -1) << " ms\n";
+        return 1;
+    }
+    std::cout << "Subsequent service startup failure closed Stream socket with linger=0 ms\n";
     return 0;
 }
 
@@ -324,6 +419,98 @@ int stream_seal_before_start_prevents_accept ()
     std::cout << "Stream bind succeeded after seal without starting accept\n";
     return 0;
 }
+
+struct stream_lingers_t
+{
+    std::chrono::milliseconds running{-1};
+    std::chrono::milliseconds drained{-1};
+    std::chrono::milliseconds forced{-1};
+    std::chrono::milliseconds closed{-1};
+};
+
+// Reads the linger of a STREAM socket at each step of a stop. The arguments are the time left when
+// the sessions close and when the socket closes.
+stream_lingers_t observe_stream_lingers (std::chrono::milliseconds at_drain,
+                                         std::chrono::milliseconds at_close,
+                                         bool force = false)
+{
+    using access_t = runtime::stream_host_service_test_access_t;
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("linger").bind (loopback_tcp_any_port).register_session ("session");
+    auto stream_runtime = detail::stream_runtime_t::from (builder);
+    service_collection_t services;
+    auto provider = services.build_provider ();
+    core_error_close_session_t session (std::make_shared<core_error_close_control_t> ());
+    runtime::stream_host_service_t host (
+      std::make_shared<runtime::runtime_failure_collector_t> (), stream_runtime,
+      stream_runtime.snapshots (),
+      {{"session",
+        [&session] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
+      std::chrono::seconds (30));
+    stream_lingers_t lingers;
+    std::weak_ptr<void> listener;
+    const stream_startup_probe_scope_t probe (
+      [&] (stream_startup_event_t event, std::weak_ptr<void> observed) {
+          if (event == stream_startup_event_t::before_drain_listener) {
+              listener = observed;
+              lingers.running = access_t::core_linger (observed);
+          } else if (event == stream_startup_event_t::before_socket_close) {
+              lingers.closed = access_t::core_linger (observed);
+          }
+      });
+
+    host.start (provider).result ().value ();
+    const auto deadline = std::chrono::steady_clock::now () + at_drain;
+    host.begin_drain (deadline);
+    (void) host.drain_sessions_until (deadline);
+    lingers.drained = access_t::core_linger (listener);
+    host.begin_drain (std::chrono::steady_clock::now () + at_close);
+    if (force) {
+        host.force_close_sessions ();
+        lingers.forced = access_t::core_linger (listener);
+    }
+    host.stop ();
+    return lingers;
+}
+
+int stream_linger_follows_the_stop ()
+{
+    using namespace std::chrono_literals;
+    const auto report = [] (const char *stop, const stream_lingers_t &lingers) {
+        std::cerr << "Unexpected STREAM linger in the " << stop
+                  << " stop: running=" << lingers.running.count ()
+                  << " drained=" << lingers.drained.count ()
+                  << " forced=" << lingers.forced.count () << " closed=" << lingers.closed.count ()
+                  << " ms\n";
+        return 1;
+    };
+    const auto normal = observe_stream_lingers (60s, 60s);
+    if (normal.running != 1s || normal.drained != 1s || normal.closed != 1s)
+        return report ("normal", normal);
+    // The remaining time only shrinks, so a loaded machine can't exceed these bounds.
+    const auto late = observe_stream_lingers (900ms, 900ms);
+    if (late.running != 1s || late.drained < 0ms || late.drained > 900ms || late.closed < 0ms
+        || late.closed > 900ms)
+        return report ("late", late);
+    const auto expired = observe_stream_lingers (60s, 0ms);
+    if (expired.drained != 1s || expired.closed != 0ms)
+        return report ("expired", expired);
+    const auto forced = observe_stream_lingers (60s, 60s, true);
+    if (forced.drained != 1s || forced.forced != 0ms || forced.closed != 0ms)
+        return report ("forced", forced);
+
+    // The limit belongs to STREAM. Another listener keeps the whole remaining time.
+    zlink::context_t context;
+    zlink::router_socket_t router (context);
+    runtime::apply_shutdown_linger (router, std::chrono::steady_clock::now () + 60s);
+    const auto router_linger = router.options ().linger ();
+    if (router_linger <= 1s || router_linger > 60s) {
+        std::cerr << "Unexpected ROUTER linger=" << router_linger.count () << " ms\n";
+        return 1;
+    }
+    std::cout << "The STREAM linger followed the normal, late, expired and forced stops\n";
+    return 0;
+}
 #endif
 } // namespace
 
@@ -331,8 +518,10 @@ int stream_seal_before_start_prevents_accept ()
 int stream_startup_shutdown_cases ()
 {
     const auto rollback = shutdown_before_stream_bind_failure ();
+    const auto subsequent = shutdown_before_subsequent_service_start_failure ();
     const auto sealed = stream_seal_before_start_prevents_accept ();
-    return rollback | sealed;
+    const auto linger = stream_linger_follows_the_stop ();
+    return rollback | subsequent | sealed | linger;
 }
 #endif
 

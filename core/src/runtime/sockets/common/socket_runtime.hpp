@@ -160,6 +160,7 @@ class socket_inprocs_t
                   pipe_t *pipe_,
                   const std::shared_ptr<connection_attempt_result_t> &attempt_);
     bool has_endpoint (const std::string &) const;
+    bool has_other_endpoint (const std::string &) const;
     std::shared_ptr<connection_attempt_result_t> attempt_for_pipe (const pipe_t *) const;
     void collect_attempts (std::set<connection_attempt_result_t *> *) const;
     int erase_pipes (const std::string &endpoint_uri_str_,
@@ -740,6 +741,10 @@ struct socket_submit_progress_runtime_t
     // on the epoch/CV channel until that owner publishes progress or retires.
     bool public_command_wait_owner_active;
     uint64_t public_command_wait_owner_retirement_epoch;
+#ifdef ZLINK_BUILD_TESTS
+    // Protected by sync, which a sleeper gives up only inside cv.wait().
+    uint32_t test_sleepers = 0;
+#endif
 };
 
 class socket_lifecycle_coordinator_t

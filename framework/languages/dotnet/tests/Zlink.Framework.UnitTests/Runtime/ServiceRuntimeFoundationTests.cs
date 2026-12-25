@@ -4200,8 +4200,7 @@ public sealed class ServiceRuntimeFoundationTests
             ownerRid,
             3,
             owner.OwnerId,
-            checked((ulong)owner.LeaseGeneration),
-            null
+            checked((ulong)owner.LeaseGeneration)
         );
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await store.ReserveAsync(
@@ -4224,9 +4223,6 @@ public sealed class ServiceRuntimeFoundationTests
                         )
                     )
                 )
-                {
-                    ActivationRecovery = new("fixture-recovery", new byte[32], 0),
-                }
             )
         );
         var readyPayload = creating with { State = ZLinkInstanceSpotAuthorityState.Ready };

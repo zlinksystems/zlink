@@ -44,7 +44,9 @@ import java.util.logging.Logger;
  *   <li><b>Job memory</b> is {@code 4 KiB + payloadBytes * 2} per queued job, added when entering
  *       the owner queue and subtracted once when the permit is returned. Its limit is 5% of the
  *       minimum known positive Core memory limit and JVM max heap, floored, clamped to {@code [1,
- *       512 MiB]}, defaulting to {@code 512 MiB} when neither is known.
+ *       512 MiB]}, defaulting to {@code 512 MiB} when neither is known. A ClientServer reply that
+ *       waits for send space adds the same charge while it waits. It is not a job, so it does not
+ *       count in the pressure count.
  *   <li><b>Pausable sources</b> (RouteMesh ROUTER-ROUTER, ClientServer Server ROUTER, same-host
  *       created jobs) wait only while {@code jobMemory >= jobMemoryLimitBytes}.
  *   <li><b>Unpausable sources</b> (STREAM, PUB/SUB, Classic fanout) wait while {@code jobMemory >=
@@ -1060,6 +1062,31 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             }
             notifyPressureTransition(transition);
         }
+    }
+
+    /**
+     * Adds the job memory of one ClientServer reply that waits for send space. It never waits and
+     * never refuses: the handler already ran, and only new receives stop at the limit.
+     */
+    public void chargeWaitingReply(long payloadBytes) {
+        long after =
+                queuedState.addAndGet(
+                        jobMemoryHalfBytesForPayload(payloadBytes) << QUEUED_COUNT_BITS);
+        updateMax(peakJobMemoryBytes, jobMemoryBytes(after));
+    }
+
+    /** Returns the charge of {@link #chargeWaitingReply} and grants the sources it kept waiting. */
+    public void releaseWaitingReply(long payloadBytes) {
+        queuedState.addAndGet(-(jobMemoryHalfBytesForPayload(payloadBytes) << QUEUED_COUNT_BITS));
+        if (!slowReleaseRequired) {
+            return;
+        }
+        GrantPair granted;
+        synchronized (lock) {
+            granted = closed ? GrantPair.EMPTY : grantEligibleUnderLock();
+            updateSlowReleaseFlagUnderLock();
+        }
+        deliverGrants(granted.first(), granted.extra());
     }
 
     private void release(Permit permit) {

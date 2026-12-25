@@ -699,7 +699,9 @@ int zlink::lb_t::sendpipe_weighted_impl (msg_t *msg_,
         else if (any_hwm_blocked_pipe ())
             *admission_out_ = pipe_message_admission_hwm_full;
     }
-    if constexpr (Filtered)
+    if (_pipes.empty ())
+        errno = ENOTCONN;
+    else if constexpr (Filtered)
         errno =
           has_positive_weight_matching_pipe (filter_, filter_userdata_) ? EAGAIN : ECONNREFUSED;
     else
@@ -910,7 +912,9 @@ int zlink::lb_t::sendpipe (
               pipe_t::frame_accounted_bytes (msg_), true);
         if (admission_out_ && any_hwm_blocked_pipe ())
             *admission_out_ = pipe_message_admission_hwm_full;
-        errno = has_positive_weight_pipe () ? EAGAIN : ECONNREFUSED;
+        errno = _pipes.empty ()            ? ENOTCONN
+                : has_positive_weight_pipe () ? EAGAIN
+                                              : ECONNREFUSED;
         return -1;
     }
 
