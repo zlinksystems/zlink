@@ -22,6 +22,7 @@ source "../../runner-common.sh"
 zlink_sample_configure_port_pool kotlin
 
 pids=()
+location_container_id=""
 redis_container_id=""
 log_dir="build/sample-logs"
 ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="session-a.log session-b.log matchmaking.log api-a.log api-b.log play-a.log play-b.log"
@@ -87,7 +88,7 @@ build_framework_jars() {
     :zlink-framework-core:jar \
     :zlink-framework-spring-boot-starter:jar \
     :zlink-framework-kotlin:jar \
-    :zlink-framework-locations-redis:jar \
+    :zlink-framework-locations-etcd:jar \
     :zlink-framework-codec-protobuf:jar \
     :zlink-stream-connector:jar \
     --quiet
@@ -118,6 +119,7 @@ api_b_matchmaking_port="${api_b_matchmaking##*:}"
 matchmaking_router_host="${matchmaking_router%:*}"
 matchmaking_router_port="${matchmaking_router##*:}"
 bingo_redis_key_prefix="${BINGO_REDIS_KEY_PREFIX:-bingo:kotlin:${RANDOM}:$$:}"
+zlink_sample_start_location "zlink-location-kotlin-sample-bingo"
 zlink_redis_start_scoped_assign redis_container_id redis_port \
   "zlink-redis-kotlin-sample-bingo" "${ZLINK_REDIS_IMAGE:-redis:7.2-alpine}"
 BINGO_REDIS_ENDPOINT="127.0.0.1:${redis_port}"
@@ -139,6 +141,8 @@ sample.api-matchmaking-router-endpoint=tcp://$([[ "${role_value}" == "b" ]] && e
 sample.matchmaking-router-endpoint=tcp://${matchmaking_router_host}:${matchmaking_router_port}
 sample.session-a-stream-endpoint=tcp://${stream_a_host}:${stream_a_port}
 sample.session-b-stream-endpoint=tcp://${stream_b_host}:${stream_b_port}
+sample.location-endpoint=${location_endpoint}
+sample.location-namespace=${location_namespace}
 sample.redis-endpoint=${BINGO_REDIS_ENDPOINT}
 sample.redis-key-prefix=${bingo_redis_key_prefix}
 sample.log-directory=${flow_log_dir}
