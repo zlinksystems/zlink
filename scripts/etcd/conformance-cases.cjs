@@ -624,6 +624,196 @@ async function maximum(h, f, renew) {
 }
 cases["etcd.maximum-batch-renew-latency"] = (h, f) => maximum(h, f, true);
 cases["spi.maximum-atomic-batch"] = (h, f) => maximum(h, f, false);
+cases["etcd.concurrent-counter-limit"] = async (h, f) => {
+  const limit = 3n;
+  const deltas = [1n, 2n, 1n, 1n, 1n, 2n];
+  const providers = deltas.map(() => h.store(f.namespace, undefined, 30000));
+  const results = await Promise.all(
+    providers.map((store, i) =>
+      store.write({
+        conditions: [
+          {
+            kind: "sumAtMost",
+            keys: [key("counter")],
+            delta: deltas[i],
+            limit,
+          },
+        ],
+        mutations: [
+          { kind: "add", key: key("counter"), delta: deltas[i] },
+          { kind: "put", key: key(`marker/${i}`), bytes: Buffer.from(`m${i}`) },
+        ],
+      }),
+    ),
+  );
+  let appliedSum = 0n;
+  for (const [i, result] of results.entries()) {
+    assert.ok(
+      result.kind === "applied" || result.kind === "conflict",
+      `unexpected write result: ${result.kind}`,
+    );
+    if (result.kind === "applied") appliedSum += deltas[i];
+  }
+  assert.ok(appliedSum > 0n, "at least one batch must apply");
+  assert.ok(appliedSum <= limit, `applied sum ${appliedSum} exceeds ${limit}`);
+  assert.ok(
+    results.some((r) => r.kind === "conflict"),
+    "at least one batch must conflict",
+  );
+  const stored = await found(f.store, "counter");
+  const text = Buffer.from(stored.bytes).toString("utf8");
+  assert.match(text, /^(0|[1-9][0-9]*)$/);
+  assert.equal(BigInt(text), appliedSum);
+  assert.ok(BigInt(text) <= limit);
+  for (const [i, result] of results.entries()) {
+    if (result.kind === "applied") {
+      assert.deepEqual(
+        Buffer.from((await found(f.store, `marker/${i}`)).bytes),
+        Buffer.from(`m${i}`),
+      );
+    } else {
+      await missing(f.store, `marker/${i}`);
+    }
+  }
+};
+cases["etcd.concurrent-corrupt-counter-isolation"] = async (h, f) => {
+  await h.pair(f, "counter/bad", Buffer.from("01"));
+  await h.pair(f, "counter/good-b", Buffer.from("2"));
+  const [badResult, goodAResult, goodBResult] = await Promise.all([
+    f.store.write({
+      conditions: [
+        {
+          kind: "sumAtMost",
+          keys: [key("counter/bad")],
+          delta: 1n,
+          limit: 10n,
+        },
+      ],
+      mutations: [
+        { kind: "add", key: key("counter/bad"), delta: 1n },
+        { kind: "put", key: key("marker/bad"), bytes: Buffer.from("bad") },
+      ],
+    }),
+    f.store.write({
+      conditions: [
+        {
+          kind: "sumAtMost",
+          keys: [key("counter/good-a")],
+          delta: 1n,
+          limit: 10n,
+        },
+      ],
+      mutations: [
+        { kind: "add", key: key("counter/good-a"), delta: 1n },
+        { kind: "put", key: key("marker/good-a"), bytes: Buffer.from("a") },
+      ],
+    }),
+    f.store.write({
+      conditions: [
+        {
+          kind: "sumAtMost",
+          keys: [key("counter/good-b")],
+          delta: 1n,
+          limit: 10n,
+        },
+      ],
+      mutations: [
+        { kind: "add", key: key("counter/good-b"), delta: 1n },
+        { kind: "put", key: key("marker/good-b"), bytes: Buffer.from("b") },
+      ],
+    }),
+  ]);
+  assert.equal(badResult.kind, "corrupt");
+  assert.equal(goodAResult.kind, "applied");
+  assert.equal(goodBResult.kind, "applied");
+  await missing(f.store, "marker/bad");
+  assert.deepEqual(
+    Buffer.from((await found(f.store, "counter/bad")).bytes),
+    Buffer.from("01"),
+  );
+  assert.deepEqual(
+    Buffer.from((await found(f.store, "marker/good-a")).bytes),
+    Buffer.from("a"),
+  );
+  assert.equal(
+    Buffer.from((await found(f.store, "counter/good-a")).bytes).toString(),
+    "1",
+  );
+  assert.deepEqual(
+    Buffer.from((await found(f.store, "marker/good-b")).bytes),
+    Buffer.from("b"),
+  );
+  assert.equal(
+    Buffer.from((await found(f.store, "counter/good-b")).bytes).toString(),
+    "3",
+  );
+};
+cases["etcd.concurrent-cancel-isolation"] = async (h, f) => {
+  assert.notEqual(
+    h.language,
+    "cpp",
+    "cpp does not expose per-batch public cancellation",
+  );
+  await h.put(f, "cancel/existing", Buffer.from("keep"));
+  const proxy = await h.proxy(h.cluster.endpoints[0]);
+  const gate = proxy.arm({
+    boundary: "apply-before",
+    key: f.keys.metadata(Buffer.from("cancel/victim")),
+  });
+  const store = h.store(f.namespace, [proxy.endpoint], 30000);
+  const stop = new AbortController();
+  const victim = store.write(
+    putRequest("cancel/victim", Buffer.from("victim")),
+    stop.signal,
+  );
+  victim.catch(() => {});
+  const otherApplied = store.write(
+    putRequest("cancel/other-applied", Buffer.from("applied")),
+  );
+  otherApplied.catch(() => {});
+  const otherConflict = store.write({
+    conditions: [{ kind: "missing", key: key("cancel/existing") }],
+    mutations: putRequest("cancel/other-conflict", Buffer.from("conflict"))
+      .mutations,
+  });
+  otherConflict.catch(() => {});
+  try {
+    await untilGate(gate, victim);
+    stop.abort();
+  } finally {
+    gate.release();
+  }
+  const [victimResult, appliedResult, conflictResult] =
+    await Promise.allSettled([victim, otherApplied, otherConflict]);
+  if (victimResult.status === "fulfilled") {
+    assert.equal(victimResult.value.kind, "applied");
+  } else {
+    assert.equal(victimResult.reason.category, "store-failure");
+    assert.ok(
+      ["none", "unknown"].includes(victimResult.reason.commit),
+      `unexpected commit status: ${victimResult.reason.commit}`,
+    );
+    if (victimResult.reason.commit === "none")
+      await missing(f.store, "cancel/victim");
+  }
+  assert.equal(
+    appliedResult.status,
+    "fulfilled",
+    appliedResult.reason?.message,
+  );
+  applied(appliedResult.value);
+  assert.equal(
+    conflictResult.status,
+    "fulfilled",
+    conflictResult.reason?.message,
+  );
+  assert.equal(conflictResult.value.kind, "conflict");
+  assert.deepEqual(
+    Buffer.from((await found(f.store, "cancel/other-applied")).bytes),
+    Buffer.from("applied"),
+  );
+  await missing(f.store, "cancel/other-conflict");
+};
 cases["etcd.clock-updates-during-commit"] = async (h, f) => {
   await h.put(f, "subject", Buffer.from("same"), 60000);
   const before = await found(f.store, "subject");
