@@ -163,18 +163,60 @@ struct link_t
     }
 };
 
+struct fail_waits_guard_t
+{
+    explicit fail_waits_guard_t (zlink::socket_base_t *socket_) :
+        socket (socket_)
+    {
+    }
+    ~fail_waits_guard_t ()
+    {
+        if (socket)
+            socket->test_fail_all_blocking_send_waits (ENOENT);
+    }
+    void release () { socket = NULL; }
+    zlink::socket_base_t *socket;
+};
+
+bool wait_for_waiter_count (zlink::socket_base_t *socket_, size_t expected_)
+{
+    for (int i = 0; i != long_timeout_ms; ++i) {
+        if (socket_->test_record_credit_waiter_count () == expected_)
+            return true;
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+    return socket_->test_record_credit_waiter_count () == expected_;
+}
+
 // Sends one message from its own thread. The constructor returns once the wait
 // loop tries the message, with its timeout already read. That attempt holds the
 // socket turn until it is refused, so a send that starts now comes after it.
 struct waiting_send_t
 {
-    waiting_send_t (link_t &link_, size_t size_) :
+    waiting_send_t (link_t &link_, size_t size_, size_t part_count_ = 1) :
         refused (false), done (false), result (ZLINK_SUBMIT_INTERNAL_ERROR)
     {
         zlink::socket_base_t *const socket = as_socket_handle (link_.sender).socket;
         const uint64_t attempts = socket->test_admit_send_parts_scoped_count ();
-        thread = std::thread ([this, &link_, size_] {
-            result = link_.send (size_, ZLINK_SEND_FLAGS_NONE);
+        thread = std::thread ([this, &link_, size_, part_count_] {
+            if (part_count_ == 1) {
+                result = link_.send (size_, ZLINK_SEND_FLAGS_NONE);
+            } else {
+                zlink_msg_t parts[2];
+                const size_t first_size = size_ / 3;
+                const size_t second_size = size_ - first_size;
+                zlink_msg_init_size (&parts[0], first_size);
+                zlink_msg_init_size (&parts[1], second_size);
+                memset (zlink_msg_data (&parts[0]), 'a', first_size);
+                memset (zlink_msg_data (&parts[1]), 'b', second_size);
+                result = link_.target
+                           ? zlink_send_rid (link_.sender, link_.target, parts, 2,
+                                             ZLINK_SEND_FLAGS_NONE, NULL, NULL)
+                           : zlink_send (link_.sender, parts, 2,
+                                         ZLINK_SEND_FLAGS_NONE, NULL, NULL);
+                zlink_msg_close (&parts[0]);
+                zlink_msg_close (&parts[1]);
+            }
             done.store (true, std::memory_order_release);
         });
         for (int i = 0; i != long_timeout_ms && !refused; ++i) {
@@ -280,8 +322,60 @@ void test_failed_wait_after_refused_dontwait_keeps_wait ()
     }
 }
 
+// A refused DONTWAIT or zero-timeout send that occurs while a blocking send
+// already waits keeps the peer blocked after the blocking send ends.
+void test_dontwait_after_waiting_none_keeps_wait ()
+{
+    for (int mode = 0; mode != 2; ++mode) {
+        for (size_t i = 0; i != 3; ++i) {
+            link_t link (all_links[i]);
+            zlink::socket_base_t *const socket =
+              as_socket_handle (link.sender).socket;
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_SUBMIT_OK,
+              link.send (small_size, ZLINK_SEND_FLAGS_DONTWAIT));
+
+            set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, -1);
+            waiting_send_t waiting (link, over_hwm_size);
+            fail_waits_guard_t guard (socket);
+            TEST_ASSERT_TRUE (waiting.refused);
+            TEST_ASSERT_TRUE (wait_for_waiter_count (socket, 1));
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
+                                   link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
+
+            if (mode == 0) {
+                TEST_ASSERT_EQUAL_INT (
+                  ZLINK_SUBMIT_BACKPRESSURED,
+                  link.send (over_hwm_size, ZLINK_SEND_FLAGS_DONTWAIT));
+            } else {
+                set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, 0);
+                TEST_ASSERT_EQUAL_INT (
+                  ZLINK_SUBMIT_BACKPRESSURED,
+                  link.send (over_hwm_size, ZLINK_SEND_FLAGS_NONE));
+                set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, long_timeout_ms);
+            }
+
+            socket->test_fail_all_blocking_send_waits (ENOENT);
+            guard.release ();
+            waiting.thread.join ();
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_FOUND, waiting.result);
+            TEST_ASSERT_EQUAL_UINT64 (0, socket->test_record_credit_waiter_count ());
+            char msg[96];
+            snprintf (msg, sizeof (msg), "mode=%d link=%zu", mode, i);
+            TEST_ASSERT_EQUAL_INT_MESSAGE (
+              ZLINK_SUBMIT_BACKPRESSURED,
+              link.send (1, ZLINK_SEND_FLAGS_DONTWAIT), msg);
+            TEST_ASSERT_EQUAL_UINT64 (small_size, receive (link.receiver));
+            set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, long_timeout_ms);
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                                   link.send (1, ZLINK_SEND_FLAGS_NONE));
+            TEST_ASSERT_EQUAL_UINT64 (1, receive (link.receiver));
+        }
+    }
+}
+
 // When two large blocking sends wait on the same peer, the peer stays blocked
-// after the first times out and opens once the second ends too.
+// after the first ends and opens once the second ends too.
 void test_two_large_waiting_sends_keep_wait_until_both_end ()
 {
     for (size_t i = 0; i != 3; ++i) {
@@ -292,46 +386,40 @@ void test_two_large_waiting_sends_keep_wait_until_both_end ()
         set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, short_timeout_ms);
         waiting_send_t first (link, over_hwm_size);
         TEST_ASSERT_TRUE (first.refused);
+        TEST_ASSERT_TRUE (wait_for_waiter_count (socket, 1));
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
                                link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
 
-        set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, 350);
+        set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, -1);
         waiting_send_t second (link, hwm + hwm / 2);
+        fail_waits_guard_t guard (socket);
         TEST_ASSERT_TRUE (second.refused);
+        TEST_ASSERT_TRUE (wait_for_waiter_count (socket, 2));
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
                                link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
 
         const uint64_t progress_before = socket->observe_submit_progress ();
         first.thread.join ();
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, first.result);
-        const bool second_done_early = second.done.load (std::memory_order_acquire);
-        const uint64_t progress_after_first = socket->observe_submit_progress ();
-        const zlink_submit_result_t while_second_waits =
-          link.send (1, ZLINK_SEND_FLAGS_DONTWAIT);
-        second.thread.join ();
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, second.result);
-        const uint64_t progress_after_both = socket->observe_submit_progress ();
-        const zlink_submit_result_t after_both_end =
-          link.send (1, ZLINK_SEND_FLAGS_DONTWAIT);
+        TEST_ASSERT_FALSE (second.done.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_UINT64 (1, socket->test_record_credit_waiter_count ());
+        TEST_ASSERT_EQUAL_UINT64 (progress_before, socket->observe_submit_progress ());
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
+                               link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
 
-        char msg[160];
-        snprintf (msg, sizeof (msg),
-                  "link=%zu second_done_early=%d prog=%llu->%llu->%llu rc=%d",
-                  i, second_done_early ? 1 : 0,
-                  static_cast<unsigned long long> (progress_before),
-                  static_cast<unsigned long long> (progress_after_first),
-                  static_cast<unsigned long long> (progress_after_both),
-                  static_cast<int> (while_second_waits));
-        TEST_ASSERT_FALSE_MESSAGE (second_done_early, msg);
-        TEST_ASSERT_EQUAL_UINT64_MESSAGE (progress_before, progress_after_first, msg);
-        TEST_ASSERT_EQUAL_INT_MESSAGE (ZLINK_SUBMIT_BACKPRESSURED, while_second_waits, msg);
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, after_both_end);
+        socket->test_fail_all_blocking_send_waits (ENOENT);
+        guard.release ();
+        second.thread.join ();
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_FOUND, second.result);
+        TEST_ASSERT_EQUAL_UINT64 (0, socket->test_record_credit_waiter_count ());
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                               link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
         TEST_ASSERT_EQUAL_UINT64 (small_size, receive (link.receiver));
         TEST_ASSERT_EQUAL_UINT64 (1, receive (link.receiver));
     }
 }
 
-// When a smaller blocking send waits behind a larger one and times out first,
+// When a smaller blocking send waits behind a larger one and ends first,
 // the larger send's wait remains until it ends as well.
 void test_smaller_waiting_send_timeout_keeps_larger_wait ()
 {
@@ -340,44 +428,99 @@ void test_smaller_waiting_send_timeout_keeps_larger_wait ()
         zlink::socket_base_t *const socket = as_socket_handle (link.sender).socket;
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, link.send (small_size, ZLINK_SEND_FLAGS_DONTWAIT));
 
-        set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, 350);
+        set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, -1);
         waiting_send_t large (link, over_hwm_size);
+        fail_waits_guard_t guard (socket);
         TEST_ASSERT_TRUE (large.refused);
+        TEST_ASSERT_TRUE (wait_for_waiter_count (socket, 1));
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
                                link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
 
         set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, short_timeout_ms);
-        waiting_send_t small (link, 1);
-        TEST_ASSERT_TRUE (small.refused);
+        waiting_send_t small_wait (link, 1);
+        TEST_ASSERT_TRUE (small_wait.refused);
+        TEST_ASSERT_TRUE (wait_for_waiter_count (socket, 2));
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
                                link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
 
         const uint64_t progress_before = socket->observe_submit_progress ();
-        small.thread.join ();
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, small.result);
-        const bool large_done_early = large.done.load (std::memory_order_acquire);
-        const uint64_t progress_after_small = socket->observe_submit_progress ();
-        const zlink_submit_result_t while_large_waits =
-          link.send (1, ZLINK_SEND_FLAGS_DONTWAIT);
-        large.thread.join ();
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, large.result);
-        const zlink_submit_result_t after_large_ends =
-          link.send (1, ZLINK_SEND_FLAGS_DONTWAIT);
+        small_wait.thread.join ();
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, small_wait.result);
+        TEST_ASSERT_FALSE (large.done.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_UINT64 (1, socket->test_record_credit_waiter_count ());
+        TEST_ASSERT_EQUAL_UINT64 (progress_before, socket->observe_submit_progress ());
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
+                               link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
 
-        char msg[160];
-        snprintf (msg, sizeof (msg),
-                  "link=%zu large_done_early=%d prog=%llu->%llu rc=%d",
-                  i, large_done_early ? 1 : 0,
-                  static_cast<unsigned long long> (progress_before),
-                  static_cast<unsigned long long> (progress_after_small),
-                  static_cast<int> (while_large_waits));
-        TEST_ASSERT_FALSE_MESSAGE (large_done_early, msg);
-        TEST_ASSERT_EQUAL_UINT64_MESSAGE (progress_before, progress_after_small, msg);
-        TEST_ASSERT_EQUAL_INT_MESSAGE (ZLINK_SUBMIT_BACKPRESSURED, while_large_waits, msg);
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, after_large_ends);
+        socket->test_fail_all_blocking_send_waits (ENOENT);
+        guard.release ();
+        large.thread.join ();
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_FOUND, large.result);
+        TEST_ASSERT_EQUAL_UINT64 (0, socket->test_record_credit_waiter_count ());
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                               link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
         TEST_ASSERT_EQUAL_UINT64 (small_size, receive (link.receiver));
         TEST_ASSERT_EQUAL_UINT64 (1, receive (link.receiver));
     }
+}
+
+// A waiting multipart send keeps the wait for its full record size after a
+// smaller waiter behind it ends, even when room exists for its first part.
+void test_multipart_wait_keeps_full_record_size ()
+{
+    link_t link (link_pair);
+    zlink::socket_base_t *const socket = as_socket_handle (link.sender).socket;
+    const size_t queued_size = 3 * 1024;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                           link.send (queued_size, ZLINK_SEND_FLAGS_DONTWAIT));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                           link.send (queued_size, ZLINK_SEND_FLAGS_DONTWAIT));
+
+    // Total 12KB (> 8KB HWM); first part is 4KB, which does not fit in ~2KB
+    // remaining room but does fit once one 3KB message is drained.
+    set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, -1);
+    waiting_send_t multipart (link, hwm + hwm / 2, 2);
+    fail_waits_guard_t guard (socket);
+    TEST_ASSERT_TRUE (multipart.refused);
+    TEST_ASSERT_TRUE (wait_for_waiter_count (socket, 1));
+
+    set_int_option (link.sender, ZLINK_OPT_SNDTIMEO, short_timeout_ms);
+    waiting_send_t small_wait (link, 1);
+    TEST_ASSERT_TRUE (small_wait.refused);
+    TEST_ASSERT_TRUE (wait_for_waiter_count (socket, 2));
+    small_wait.thread.join ();
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, small_wait.result);
+    TEST_ASSERT_EQUAL_UINT64 (1, socket->test_record_credit_waiter_count ());
+
+    // Drain only the first 3KB: 5KB free fits the 4KB first part alone, not
+    // the 12KB complete record.
+    const uint64_t progress_before_partial = socket->observe_submit_progress ();
+    TEST_ASSERT_EQUAL_UINT64 (queued_size, receive (link.receiver));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
+                           link.send (1, ZLINK_SEND_FLAGS_DONTWAIT));
+    TEST_ASSERT_EQUAL_UINT64 (progress_before_partial,
+                              socket->observe_submit_progress ());
+
+    // Drain the remaining 3KB so the full multipart record can proceed.
+    TEST_ASSERT_EQUAL_UINT64 (queued_size, receive (link.receiver));
+    guard.release ();
+    multipart.thread.join ();
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, multipart.result);
+
+    zlink_msg_t parts[2];
+    zlink_msg_init (&parts[0]);
+    zlink_msg_init (&parts[1]);
+    const zlink_routing_id_t *rid = NULL;
+    size_t count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (link.receiver, &rid, parts, 2, &count, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT64 (2, count);
+    TEST_ASSERT_EQUAL_UINT64 ((hwm + hwm / 2) / 3, zlink_msg_size (&parts[0]));
+    TEST_ASSERT_EQUAL_UINT64 ((hwm + hwm / 2) - (hwm + hwm / 2) / 3,
+                              zlink_msg_size (&parts[1]));
+    zlink_msg_close (&parts[0]);
+    zlink_msg_close (&parts[1]);
 }
 
 // A waiting send that ends with a target removal rather than a timeout still
@@ -422,8 +565,9 @@ void test_messages_behind_a_refused_dontwait_message_wait ()
     }
 }
 
-// Nothing is read here: the room for the small message was there all along.
-void test_send_after_a_large_one_timed_out_takes_the_room ()
+// After a waiting send ends without succeeding, a later message is admitted
+// by its own size.
+void test_send_after_failed_wait_uses_own_size ()
 {
     for (size_t i = 0; i != 3; ++i) {
         link_t link (all_links[i]);
@@ -437,8 +581,9 @@ void test_send_after_a_large_one_timed_out_takes_the_room ()
     }
 }
 
-// The same for a send that already waits when the large one gives up.
-void test_waiting_send_takes_the_room_when_a_large_one_times_out ()
+// A send that waits behind an earlier one proceeds once the earlier wait ends
+// and room permits.
+void test_waiting_send_proceeds_after_earlier_wait_ends ()
 {
     for (size_t i = 0; i != 3; ++i) {
         link_t link (all_links[i]);
@@ -520,12 +665,14 @@ int main ()
     RUN_TEST (test_messages_behind_one_over_the_hwm_wait);
     RUN_TEST (test_messages_behind_one_as_large_as_the_hwm_wait);
     RUN_TEST (test_messages_behind_a_refused_dontwait_message_wait);
-    RUN_TEST (test_send_after_a_large_one_timed_out_takes_the_room);
-    RUN_TEST (test_waiting_send_takes_the_room_when_a_large_one_times_out);
+    RUN_TEST (test_send_after_failed_wait_uses_own_size);
+    RUN_TEST (test_waiting_send_proceeds_after_earlier_wait_ends);
     RUN_TEST (test_request_and_reply_that_timed_out_leave_the_room);
     RUN_TEST (test_failed_wait_after_refused_dontwait_keeps_wait);
+    RUN_TEST (test_dontwait_after_waiting_none_keeps_wait);
     RUN_TEST (test_two_large_waiting_sends_keep_wait_until_both_end);
     RUN_TEST (test_smaller_waiting_send_timeout_keeps_larger_wait);
+    RUN_TEST (test_multipart_wait_keeps_full_record_size);
     RUN_TEST (test_non_timeout_failure_releases_wait);
     return UNITY_END ();
 }

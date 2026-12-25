@@ -736,3 +736,26 @@ void zlink::socket_base_t::fail_all_blocking_send_waits (int terminal_errno_)
          wait != wait_runtime.logical_waits.end (); ++wait)
         fail_blocking_send_wait_state (&wait->second, terminal_errno_);
 }
+
+#ifdef ZLINK_BUILD_TESTS
+size_t zlink::socket_base_t::test_record_credit_waiter_count () const
+{
+    socket_public_send_scope_t turn (
+      const_cast<socket_base_t *> (this)->lifecycle_coordinator (), true,
+      socket_send_admission_complete);
+    if (!turn.acquired ())
+        return 0;
+    std::vector<pipe_t *> pipes;
+    const_cast<socket_base_t *> (this)->snapshot_attached_pipes (&pipes);
+    size_t count = 0;
+    for (size_t i = 0; i != pipes.size (); ++i) {
+        pipe_t *const pipe = pipes[i];
+        if (!pipe || pipe->get_transport_lane () != transport_lane_application)
+            continue;
+        const size_t current = pipe->test_record_credit_waiter_count ();
+        if (current > count)
+            count = current;
+    }
+    return count;
+}
+#endif

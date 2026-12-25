@@ -906,7 +906,7 @@ int zlink::stream_t::xsend (
               _current_out->check_write_admission ();
             if (write_admission != pipe_message_admission_ready) {
                 if (write_admission == pipe_message_admission_hwm_full)
-                    _current_out->record_blocked_none_credit_wait (
+                    _current_out->record_blocked_credit_wait (
                       pipe_t::frame_accounted_bytes (msg_), true);
                 if (admission_out_)
                     *admission_out_ = write_admission;

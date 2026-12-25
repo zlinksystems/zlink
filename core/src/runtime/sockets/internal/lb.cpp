@@ -334,7 +334,7 @@ int zlink::lb_t::sendpipe_to (
       pipe_->check_write_admission ();
     if (initial_admission != pipe_message_admission_ready) {
         if (initial_admission == pipe_message_admission_hwm_full)
-            pipe_->record_blocked_none_credit_wait (
+            pipe_->record_blocked_credit_wait (
               pipe_t::frame_accounted_bytes (msg_), true);
         deactivate (pipe_);
         if (admission_out_)
@@ -674,6 +674,25 @@ int zlink::lb_t::sendpipe_weighted_impl (msg_t *msg_,
 
     const bool request_limited = !_request_limited_scratch.empty ();
     restore_request_limited_pipes ();
+    if (!request_limited && _pipes.size () == 1
+        && _entries[0].weight > 0
+        && _pipes[0]->is_lifecycle_active ()) {
+        uint64_t record_bytes = 0;
+        if constexpr (CompleteRecord) {
+            for (size_t i = 0; i != part_count_; ++i) {
+                const uint64_t frame =
+                  pipe_t::frame_accounted_bytes (&parts_[i]);
+                record_bytes =
+                  frame == UINT64_MAX || UINT64_MAX - record_bytes < frame
+                    ? UINT64_MAX
+                    : record_bytes + frame;
+            }
+        } else if (msg_) {
+            record_bytes = pipe_t::frame_accounted_bytes (msg_);
+        }
+        if (record_bytes != 0)
+            _pipes[0]->record_blocked_credit_wait (record_bytes, true);
+    }
     if (admission_out_) {
         if (request_limited)
             *admission_out_ = pipe_message_admission_request_full;
@@ -885,6 +904,10 @@ int zlink::lb_t::sendpipe (
 
     //  If there are no pipes we cannot send the message.
     if (_active == 0) {
+        if (_pipes.size () == 1 && _entries[0].weight > 0
+            && _pipes[0]->is_lifecycle_active () && msg_)
+            _pipes[0]->record_blocked_credit_wait (
+              pipe_t::frame_accounted_bytes (msg_), true);
         if (admission_out_ && any_hwm_blocked_pipe ())
             *admission_out_ = pipe_message_admission_hwm_full;
         errno = has_positive_weight_pipe () ? EAGAIN : ECONNREFUSED;

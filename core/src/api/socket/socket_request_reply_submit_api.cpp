@@ -517,22 +517,32 @@ int send_public_router_reply_with_wait (
     {
         zlink::socket_base_t *socket;
         const reqrep::router_reply_target_t *target;
+        std::optional<zlink::socket_public_send_scope_t> *send_scope;
         zlink::pipe_record_credit_wait_owner_t *owner;
 
         ~reply_credit_wait_guard_t ()
         {
             if (!owner->registered || owner->owner_id == 0)
                 return;
-            const int saved_errno = errno;
-            zlink::pipe_t *const pipe =
-              reqrep::retain_reply_transport_pipe (*target);
-            if (pipe) {
-                socket->withdraw_record_credit_wait (pipe, owner->owner_id);
-                pipe->release_lifetime_ref ();
+            if (*send_scope && (*send_scope)->acquired ()) {
+                const int saved_errno = errno;
+                const bool relocked = !(*send_scope)->sync_locked ();
+                if (relocked)
+                    (*send_scope)->relock_sync ();
+                zlink::pipe_t *const pipe =
+                  reqrep::retain_reply_transport_pipe (*target);
+                if (pipe) {
+                    socket->withdraw_record_credit_wait (pipe, owner->owner_id);
+                    pipe->release_lifetime_ref ();
+                }
+                if (relocked)
+                    (*send_scope)->unlock_sync ();
+                errno = saved_errno;
+            } else {
+                socket->withdraw_record_credit_waits (owner->owner_id);
             }
-            errno = saved_errno;
         }
-    } withdraw_guard = {socket_, &target_, &wait_owner};
+    } withdraw_guard = {socket_, &target_, &send_scope_, &wait_owner};
 
     for (;;) {
         if (socket_->is_ctx_terminated ()) {

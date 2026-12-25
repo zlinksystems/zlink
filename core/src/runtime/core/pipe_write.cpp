@@ -330,26 +330,64 @@ void zlink::pipe_t::clear_record_credit_wait_sources_unlocked ()
     }
 }
 
-void zlink::pipe_t::record_blocked_none_credit_wait (
+void zlink::pipe_t::merge_sticky_credit_wait_unlocked (
+  uint64_t record_bytes_, bool allow_empty_pipe_exception_)
+{
+    uint64_t cur_req = 0;
+    uint64_t new_req = 0;
+    const bool have_sticky = _byte_credit_wait.sticky_record_bytes != 0;
+    const bool cur_ok =
+      have_sticky
+      && record_credit_requirement_unlocked (
+        _byte_credit_wait.sticky_record_bytes,
+        _byte_credit_wait.sticky_allow_empty_pipe_exception, cur_req);
+    const bool new_ok = record_credit_requirement_unlocked (
+      record_bytes_, allow_empty_pipe_exception_, new_req);
+    if (!have_sticky || (!cur_ok && new_ok)
+        || (cur_ok && new_ok
+            && (new_req > cur_req
+                || (new_req == cur_req
+                    && record_bytes_
+                         > _byte_credit_wait.sticky_record_bytes)))) {
+        _byte_credit_wait.sticky_record_bytes = record_bytes_;
+        _byte_credit_wait.sticky_allow_empty_pipe_exception =
+          allow_empty_pipe_exception_;
+    }
+}
+
+void zlink::pipe_t::record_blocked_credit_wait (
   uint64_t fallback_record_bytes_, bool allow_empty_pipe_exception_)
 {
     pipe_record_credit_wait_owner_t *const owner =
       pipe_record_credit_wait_scope_t::current ();
-    if (!owner)
-        return;
     const uint64_t record_bytes =
-      owner->record_bytes != 0 ? owner->record_bytes : fallback_record_bytes_;
+      owner && owner->record_bytes != 0
+        ? owner->record_bytes
+        : fallback_record_bytes_;
     if (record_bytes == 0)
         return;
     scoped_lock_t lock (_out_sync);
-    // Only record ownership when a record credit wait is already blocking this
-    // pipe; ordinary batched HWM waits stay unchanged.
+    // Only record ownership or sticky size when a record credit wait is
+    // already blocking this pipe; ordinary batched HWM waits stay unchanged.
     if (_state != active || _transport_pair_write_held
         || _out_active.load (std::memory_order_acquire)
         || _byte_credit_wait.record_bytes == 0)
         return;
-    upsert_owner_credit_wait_unlocked (
-      owner, record_bytes, allow_empty_pipe_exception_);
+    if (owner) {
+        upsert_owner_credit_wait_unlocked (
+          owner, record_bytes, allow_empty_pipe_exception_);
+    } else {
+        uint64_t required = 0;
+        const bool ok = record_credit_requirement_unlocked (
+          record_bytes, allow_empty_pipe_exception_, required);
+        if (ok
+            && (required == 0
+                || _peers_bytes_read.load (std::memory_order_acquire)
+                     >= required))
+            return;
+        merge_sticky_credit_wait_unlocked (
+          record_bytes, allow_empty_pipe_exception_);
+    }
     recompute_effective_record_credit_wait_unlocked ();
     publish_credit_wait_unlocked ();
 }
@@ -362,30 +400,15 @@ void zlink::pipe_t::arm_hwm_credit_wait_unlocked (
         pipe_record_credit_wait_owner_t *const owner =
           pipe_record_credit_wait_scope_t::current ();
         if (owner) {
+            const uint64_t owned_bytes =
+              owner->record_bytes > record_bytes_
+                ? owner->record_bytes
+                : record_bytes_;
             upsert_owner_credit_wait_unlocked (
-              owner, record_bytes_, allow_empty_pipe_exception_);
+              owner, owned_bytes, allow_empty_pipe_exception_);
         } else {
-            uint64_t cur_req = 0;
-            uint64_t new_req = 0;
-            const bool have_sticky =
-              _byte_credit_wait.sticky_record_bytes != 0;
-            const bool cur_ok =
-              have_sticky
-              && record_credit_requirement_unlocked (
-                _byte_credit_wait.sticky_record_bytes,
-                _byte_credit_wait.sticky_allow_empty_pipe_exception, cur_req);
-            const bool new_ok = record_credit_requirement_unlocked (
-              record_bytes_, allow_empty_pipe_exception_, new_req);
-            if (!have_sticky || (!cur_ok && new_ok)
-                || (cur_ok && new_ok
-                    && (new_req > cur_req
-                        || (new_req == cur_req
-                            && record_bytes_
-                                 > _byte_credit_wait.sticky_record_bytes)))) {
-                _byte_credit_wait.sticky_record_bytes = record_bytes_;
-                _byte_credit_wait.sticky_allow_empty_pipe_exception =
-                  allow_empty_pipe_exception_;
-            }
+            merge_sticky_credit_wait_unlocked (
+              record_bytes_, allow_empty_pipe_exception_);
         }
     }
     recompute_effective_record_credit_wait_unlocked ();
@@ -768,7 +791,7 @@ bool zlink::pipe_t::write (
         if (admission_out_)
             *admission_out_ = local_admission;
         if (local_admission == pipe_message_admission_hwm_full)
-            record_blocked_none_credit_wait (frame_accounted_bytes (msg_),
+            record_blocked_credit_wait (frame_accounted_bytes (msg_),
                                              true);
         return false;
     }
@@ -1134,7 +1157,7 @@ bool zlink::pipe_t::write_and_flush (
         if (admission_out_)
             *admission_out_ = local_admission;
         if (local_admission == pipe_message_admission_hwm_full)
-            record_blocked_none_credit_wait (frame_accounted_bytes (msg_),
+            record_blocked_credit_wait (frame_accounted_bytes (msg_),
                                              true);
         return false;
     }
@@ -1245,7 +1268,7 @@ bool zlink::pipe_t::write_no_recursive_hwm_check (
         if (admission_out_)
             *admission_out_ = local_admission;
         if (local_admission == pipe_message_admission_hwm_full)
-            record_blocked_none_credit_wait (frame_accounted_bytes (msg_),
+            record_blocked_credit_wait (frame_accounted_bytes (msg_),
                                              true);
         return false;
     }
@@ -1291,7 +1314,7 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
         if (admission_out_)
             *admission_out_ = local_admission;
         if (local_admission == pipe_message_admission_hwm_full)
-            record_blocked_none_credit_wait (frame_accounted_bytes (msg_),
+            record_blocked_credit_wait (frame_accounted_bytes (msg_),
                                              true);
         return false;
     }
@@ -1405,7 +1428,7 @@ bool zlink::pipe_t::write_message_observed (
             if (admission_out_)
                 *admission_out_ = local_admission;
             if (local_admission == pipe_message_admission_hwm_full)
-                record_blocked_none_credit_wait (frame_accounted_bytes (msg_),
+                record_blocked_credit_wait (frame_accounted_bytes (msg_),
                                                  true);
         }
         const bool more = (msg_->flags () & msg_t::more) != 0;

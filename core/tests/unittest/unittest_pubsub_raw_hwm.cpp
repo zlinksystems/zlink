@@ -145,9 +145,8 @@ void signal_credit_wait (void *userdata_)
     static_cast<std::promise<void> *> (userdata_)->set_value ();
 }
 
-// A publisher waits on a full pipe. The subscriber reads one frame, which is
-// too little to wake it, and another publish takes that room. When the
-// subscriber then reads everything, the first publisher must be sent too.
+// A blocking publish waits until the pipe has room again and completes once
+// the subscriber drains the queue, even when another publish runs meanwhile.
 void test_publish_that_takes_the_room_wakes_the_waiting_publisher ()
 {
     void *pub = test_context_socket (ZLINK_SOCKET_XPUB);

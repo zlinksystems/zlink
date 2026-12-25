@@ -1500,6 +1500,12 @@ class socket_base_t : public own_t,
     {
         fail_blocking_send_waits_for_logical_target (peer_rid_, result_);
     }
+    void test_fail_all_blocking_send_waits (int terminal_errno_)
+    {
+        fail_all_blocking_send_waits (terminal_errno_);
+        notify_submit_progress ();
+    }
+    size_t test_record_credit_waiter_count () const;
     uint64_t test_send_attempt_part_copy_count () const
     {
         return _test_send_attempt_part_copy_count.load (

@@ -459,10 +459,10 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  submits. Returns true when the pipe became writable and the caller has
     //  to publish that.
     bool withdraw_record_credit_wait (uint64_t owner_id_);
-    //  Registers the active blocking NONE submit when a write attempt is
-    //  refused because a record credit wait is already blocking this pipe.
-    void record_blocked_none_credit_wait (uint64_t fallback_record_bytes_,
-                                          bool allow_empty_pipe_exception_);
+    //  Records the active submission (or merges a non-blocking refusal size)
+    //  when a record credit wait is already blocking this pipe.
+    void record_blocked_credit_wait (uint64_t fallback_record_bytes_,
+                                     bool allow_empty_pipe_exception_);
 
     // Paired transports expose the Application route before both physical
     // lanes finish their handshake so a blocking send can wait on EAGAIN.
@@ -531,6 +531,11 @@ class pipe_t ZLINK_FINAL : public object_t,
                                          uint64_t lwm_hint_);
     //  Test-only: reports the send-blocker causes without evaluating any of
     //  them, so observing the pipe cannot change it.
+    size_t test_record_credit_waiter_count () const
+    {
+        return _byte_credit_wait.owner_wait_count.load (
+          std::memory_order_acquire);
+    }
     void test_flow_probe (bool *out_active_,
                           bool *hwm_full_,
                           bool *remote_paused_,
@@ -802,6 +807,8 @@ class pipe_t ZLINK_FINAL : public object_t,
       pipe_record_credit_wait_owner_t *owner_,
       uint64_t record_bytes_,
       bool allow_empty_pipe_exception_);
+    void merge_sticky_credit_wait_unlocked (uint64_t record_bytes_,
+                                            bool allow_empty_pipe_exception_);
     bool remove_owner_credit_wait_unlocked (uint64_t owner_id_);
     void recompute_effective_record_credit_wait_unlocked ();
     void clear_record_credit_wait_sources_unlocked ();
