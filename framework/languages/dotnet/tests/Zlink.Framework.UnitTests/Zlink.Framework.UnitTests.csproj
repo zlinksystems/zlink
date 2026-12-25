@@ -163,6 +163,7 @@
         <Compile Include="Runtime/ActorClientTests.cs"/>
         <Compile Include="Runtime/ActorLookupDeadlineTests.cs"/>
         <Compile Include="Runtime/CreationReservationDeadlineTests.cs"/>
+        <Compile Include="Runtime/CreationDeadlineTests.cs"/>
         <Compile Include="Runtime/StateLaneTests.cs"/>
         <Compile Include="Runtime/ProtobufNativePayloadTests.cs"/>
         <Compile Include="Runtime/MeshMailboxReadinessTests.cs"/>
