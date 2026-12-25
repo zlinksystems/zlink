@@ -183,7 +183,7 @@ class held_lease_repository_t final : public runtime::in_memory_location_reposit
         co_return result;
     }
     task_t<location_page_t<mesh_node_descriptor_t>>
-    list_mesh_nodes_core (std::string mesh_name, location_page_request_t page) override
+    list_mesh_nodes_core (std::string mesh_name, location_page_request_t page = {}) override
     {
         if (hold_discovery.exchange (false)) {
             discovery_requested.set_value ();
