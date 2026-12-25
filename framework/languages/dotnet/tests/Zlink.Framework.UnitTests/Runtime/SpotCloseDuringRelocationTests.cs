@@ -1135,93 +1135,67 @@ public sealed class SpotCloseDuringRelocationTests
     public async Task Closing_cleanup_failure_aborts_target_reservation_once()
     {
         var roots = new SynchronizedRelocationStore();
-        var reserveEntered = new TaskCompletionSource<string>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var releaseReserve = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var abortEntered = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var holdOneReserve = 1;
         var abortCalls = 0;
-        await using var source = await SpotCloseHost.StartAsync(
-            sharedStore: null,
-            registerInstanceFactory: true,
-            registerUserSpotFactory: false,
-            configureServer: static (_, server) =>
-            {
-                server.AddSpotFactory<SpotCloseProbeSpot>(
-                    SpotCloseHost.SpotType,
-                    static factory => factory.RecreateOnRelocation()
-                );
-            },
-            actorRelocationEnabled: true,
-            relocationStore: roots,
-            relocateInstances: true,
-            configureServices: services =>
-            {
-                services.Replace(
-                    ServiceDescriptor.Singleton<IZLinkSpotRetireTarget>(
-                        provider => new GatedSpotRetireTarget(
-                            provider.GetRequiredService<ZLinkSpotRetireTargetRuntime>(),
-                            async (inventory, cancellationToken) =>
-                            {
-                                if (Interlocked.Exchange(ref holdOneReserve, 0) == 1)
-                                {
-                                    reserveEntered.TrySetResult(inventory.SpotId);
-                                    await releaseReserve.Task.WaitAsync(cancellationToken);
-                                }
-                            },
-                            (_, _) =>
-                            {
-                                Interlocked.Increment(ref abortCalls);
-                                abortEntered.TrySetResult();
-                                throw new InvalidOperationException(
-                                    "Injected target abort failure."
-                                );
-                            }
-                        )
-                    )
-                );
-            }
-        );
+        await using var source = await StartHostAsync(store: null, roots);
         var (spotId, userSpot) = await CreateSpotAsync(source, instanceSpot: false);
+        var nodeRuntime = source.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        var activation = nodeRuntime.Catalog.Spots.Single(spot => spot.SpotId == spotId);
 
         await using var target = await StartHostAsync(source.Store, roots);
         using var deadline = new CancellationTokenSource(Wait);
         await source.WaitForPeerAsync(target, deadline.Token);
         await target.WaitForPeerAsync(source, deadline.Token);
 
-        var hostRuntime = source.Runtime.Services.GetRequiredService<IZLinkFrameworkRuntime>();
-        var closeTask = await BeginHeldCloseAsync(source, instanceSpot: false, spotId, userSpot);
-        var relocationTask = hostRuntime
-            .RelocateAsync(
-                new ZLinkFrameworkRelocationOptions
-                {
-                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
-                    Deadline = Wait,
-                }
-            )
-            .AsTask();
+        var targetRid = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node.RoutingId;
+        var store = source.Runtime.Registration.Locations.ResolveStore()!;
+        var nodes = await store.ListAllMeshNodesAsync(SpotCloseHost.MeshName, deadline.Token);
+        var targetDescriptor = nodes.Single(node => node.Rid == targetRid);
 
+        var scheduler = new ZLinkSpotRetireScheduler(
+            store,
+            source.Runtime.Registration.Locations.ResolveRelocationStore()!,
+            new GatedSpotRetireTarget(
+                source.Runtime.Services.GetRequiredService<IZLinkSpotRetireTarget>(),
+                static (_, _) => Task.CompletedTask,
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref abortCalls);
+                    throw new InvalidOperationException("Injected target abort failure.");
+                }
+            ),
+            source.Runtime,
+            nodeRuntime.Node
+        );
+        var selection = new ZLinkRelocationTargetSelection(
+            ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            targetDescriptor.ApplicationVersion
+        );
+
+        var closeTask = await BeginHeldCloseAsync(source, instanceSpot: false, spotId, userSpot);
         try
         {
-            Assert.Equal(spotId, await reserveEntered.Task.WaitAsync(Wait));
-            releaseReserve.TrySetResult();
-            await abortEntered.Task.WaitAsync(Wait);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                scheduler
+                    .TryRelocateAsync(
+                        activation,
+                        instanceSpot: false,
+                        selection,
+                        DateTimeOffset.UtcNow + Wait,
+                        static _ => ValueTask.CompletedTask,
+                        CancellationToken.None
+                    )
+                    .AsTask()
+                    .WaitAsync(Wait)
+            );
+            Assert.Equal("Injected target abort failure.", error.Message);
+            Assert.Equal(1, Volatile.Read(ref abortCalls));
+
             source.State.ReleaseOnClosing.TrySetResult();
             Assert.True(await closeTask.WaitAsync(Wait));
-
-            var result = await relocationTask.WaitAsync(Wait);
-            Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
-            Assert.Equal(1, Volatile.Read(ref abortCalls));
         }
         finally
         {
             source.State.ReleaseOnClosing.TrySetResult();
-            releaseReserve.TrySetResult();
             await AwaitIgnoringFailureAsync(closeTask);
         }
     }
