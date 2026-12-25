@@ -11,6 +11,7 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
+$LocationContainer = $null
 $RedisContainerId = $null
 $WaitAttempts = 300
 $WaitMilliseconds = 100
@@ -30,6 +31,9 @@ function Cleanup {
     for ($i = $Processes.Count - 1; $i -ge 0; $i--) {
         $process = $Processes[$i]
         Stop-ZlinkSampleProcessTree -Process $process
+    }
+    if ($LocationContainer) {
+        Remove-ZlinkSampleLocation $LocationContainer
     }
     if ($RedisContainerId) {
         Remove-ZlinkSampleRedis $RedisContainerId
@@ -205,6 +209,8 @@ try {
     $missionAHttp = Split-Endpoint $endpoints[6]
     $missionBHttp = Split-Endpoint $endpoints[7]
 
+    $location = Start-ZlinkSampleLocation "zlink-location-kotlin-sample-gamequest" -Language Kotlin
+    $LocationContainer = $location.ContainerId
     $redisInstance = Start-ZlinkSampleRedis "zlink-redis-kotlin-sample-gamequest" -Language Kotlin
     $RedisContainerId = $redisInstance.ContainerId
     $redisEndpoint = $redisInstance.Endpoint
@@ -228,10 +234,10 @@ try {
     $clientConfig = Join-Path $RunDir "client.properties"
     $controlDir = Join-Path $RunDir "control"
     New-Item -ItemType Directory -Force -Path $controlDir | Out-Null
-    Set-ZlinkSampleProperties -Path $missionAConfig -Value @("sample.instanceName=mission-a", "sample.logDirectory=$LogDir", "sample.channelEndpoint=$missionAChannelEndpoint", "sample.httpEndpoint=$missionAHttpEndpoint", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$redisKeyPrefix")
-    Set-ZlinkSampleProperties -Path $missionBConfig -Value @("sample.instanceName=mission-b", "sample.logDirectory=$LogDir", "sample.channelEndpoint=$missionBChannelEndpoint", "sample.httpEndpoint=$missionBHttpEndpoint", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$redisKeyPrefix")
-    Set-ZlinkSampleProperties -Path $apiAConfig -Value @("sample.instanceName=api-a", "sample.logDirectory=$LogDir", "sample.streamEndpoint=$apiAStreamEndpoint", "sample.httpEndpoint=$apiAHttpEndpoint", "sample.missionAChannelEndpoint=$missionAChannelEndpoint", "sample.missionBChannelEndpoint=$missionBChannelEndpoint", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$redisKeyPrefix")
-    Set-ZlinkSampleProperties -Path $apiBConfig -Value @("sample.instanceName=api-b", "sample.logDirectory=$LogDir", "sample.streamEndpoint=$apiBStreamEndpoint", "sample.httpEndpoint=$apiBHttpEndpoint", "sample.missionAChannelEndpoint=$missionAChannelEndpoint", "sample.missionBChannelEndpoint=$missionBChannelEndpoint", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$redisKeyPrefix")
+    Set-ZlinkSampleProperties -Path $missionAConfig -Value @("sample.instanceName=mission-a", "sample.logDirectory=$LogDir", "sample.channelEndpoint=$missionAChannelEndpoint", "sample.httpEndpoint=$missionAHttpEndpoint", "sample.locationEndpoint=$($location.Endpoint)", "sample.locationNamespace=$($location.Namespace)", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$redisKeyPrefix")
+    Set-ZlinkSampleProperties -Path $missionBConfig -Value @("sample.instanceName=mission-b", "sample.logDirectory=$LogDir", "sample.channelEndpoint=$missionBChannelEndpoint", "sample.httpEndpoint=$missionBHttpEndpoint", "sample.locationEndpoint=$($location.Endpoint)", "sample.locationNamespace=$($location.Namespace)", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$redisKeyPrefix")
+    Set-ZlinkSampleProperties -Path $apiAConfig -Value @("sample.instanceName=api-a", "sample.logDirectory=$LogDir", "sample.streamEndpoint=$apiAStreamEndpoint", "sample.httpEndpoint=$apiAHttpEndpoint", "sample.missionAChannelEndpoint=$missionAChannelEndpoint", "sample.missionBChannelEndpoint=$missionBChannelEndpoint", "sample.locationEndpoint=$($location.Endpoint)", "sample.locationNamespace=$($location.Namespace)", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$redisKeyPrefix")
+    Set-ZlinkSampleProperties -Path $apiBConfig -Value @("sample.instanceName=api-b", "sample.logDirectory=$LogDir", "sample.streamEndpoint=$apiBStreamEndpoint", "sample.httpEndpoint=$apiBHttpEndpoint", "sample.missionAChannelEndpoint=$missionAChannelEndpoint", "sample.missionBChannelEndpoint=$missionBChannelEndpoint", "sample.locationEndpoint=$($location.Endpoint)", "sample.locationNamespace=$($location.Namespace)", "sample.redisEndpoint=$redisEndpoint", "sample.redisKeyPrefix=$redisKeyPrefix")
     Set-ZlinkSampleProperties -Path $clientConfig -Value @("sample.apiAStreamEndpoint=$apiAStreamEndpoint", "sample.apiBStreamEndpoint=$apiBStreamEndpoint", "sample.apiAHttpEndpoint=$apiAHttpEndpoint", "sample.apiBHttpEndpoint=$apiBHttpEndpoint", "sample.missionAHttpEndpoint=$missionAHttpEndpoint", "sample.missionBHttpEndpoint=$missionBHttpEndpoint", "sample.controlDirectory=$controlDir")
     @($missionAConfig, $missionBConfig, $apiAConfig, $apiBConfig, $clientConfig) | ForEach-Object { Protect-ConfigFile $_ }
 
@@ -242,7 +248,7 @@ try {
         ":zlink-framework-core:jar",
         ":zlink-framework-kotlin:jar",
         ":zlink-framework-spring-boot-starter:jar",
-        ":zlink-framework-locations-redis:jar",
+        ":zlink-framework-locations-etcd:jar",
         ":zlink-stream-connector:jar",
         "--quiet")
 

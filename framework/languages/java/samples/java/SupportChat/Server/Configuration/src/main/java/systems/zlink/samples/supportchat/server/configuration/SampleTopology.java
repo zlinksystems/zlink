@@ -4,8 +4,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("sample")
 public record SampleTopology(
-        String redisEndpoint,
-        String redisKeyPrefix,
+        String locationEndpoint,
+        String locationNamespace,
         String logDirectory,
         String apiChannelEndpoint,
         String apiSpotRouterEndpoint,
@@ -18,8 +18,8 @@ public record SampleTopology(
 
     public Location location() {
         return new Location(
-                required(redisEndpoint, "redisEndpoint"),
-                required(redisKeyPrefix, "redisKeyPrefix"));
+                required(locationEndpoint, "locationEndpoint"),
+                required(locationNamespace, "locationNamespace"));
     }
 
     public String requiredLogDirectory() {
@@ -60,7 +60,7 @@ public record SampleTopology(
         return value;
     }
 
-    public record Location(String redisEndpoint, String redisKeyPrefix) {}
+    public record Location(String endpoint, String namespace) {}
 
     public record Api(String channelEndpoint, String spotRouterEndpoint, String httpEndpoint) {}
 

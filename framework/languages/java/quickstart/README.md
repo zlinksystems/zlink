@@ -27,7 +27,7 @@ Bash blocks run on Linux, macOS, and WSL; PowerShell blocks run on Windows Power
 - JDK 25 or newer. This project's toolchain is pinned to 25.
 - The Gradle wrapper included in this directory. It downloads Gradle and the packages from
   Maven Central on the first build.
-- No Redis or other external service.
+- No Location server or other external service.
 
 ## Download and install
 
@@ -229,5 +229,5 @@ run Server first and Client second. The Java main classes are
   non-web process.
 - The Client block: `channelName(...).client()`, `peerConnections().connect(...)`, and the
   `ZLinkRouteClient` call site.
-- A production service normally replaces the manual peer connection with a location store,
-  such as Redis. This quickstart omits that service dependency.
+- A production service normally replaces the manual peer connection with a Location Store
+  that uses the Location server. This quickstart omits that service dependency.

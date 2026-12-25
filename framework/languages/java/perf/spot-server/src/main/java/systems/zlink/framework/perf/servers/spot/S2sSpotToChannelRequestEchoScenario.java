@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
 // validated (after the turn is regained); driver time is kept apart as driver.latency.*. Streams
 // are assigned to SpotIds
 // round-robin, so no Actor queue takes part.
-// request; ordinary or yield x 1 or 16 Spots; payload 4096 bytes. Store: run Docker Redis (Spot
+// request; ordinary or yield x 1 or 16 Spots; payload 4096 bytes. Store: Location server (Spot
 // addresses and automatic
 // mesh). Null: physical connections, worker, Actor, fanout; suspended/resumed turns, resume latency
 // and mailbox depth have no

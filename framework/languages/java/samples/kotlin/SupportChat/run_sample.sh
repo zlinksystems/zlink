@@ -29,8 +29,7 @@ BUILD_LOG="${LOG_DIR}/build.log"
 mkdir -p "${LOG_DIR}" "${SAMPLE_LOG_DIR}"
 
 PIDS=()
-REDIS_CONTAINER=""
-redis_key_prefix="supportchat:kotlin:${RUN_ID}:"
+location_container_id=""
 
 on_exit() {
   local status="$?"
@@ -112,32 +111,29 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
-zlink_redis_start_scoped_assign REDIS_CONTAINER REDIS_PORT \
-  "zlink-redis-kotlin-sample-supportchat" "${ZLINK_REDIS_IMAGE:-redis:7.2-alpine}"
-redis_endpoint="127.0.0.1:${REDIS_PORT}"
-wait_port redis "tcp://${redis_endpoint}"
+zlink_sample_start_location "zlink-location-kotlin-sample-supportchat"
 
 api_config="${RUN_DIR}/api.properties"
 session_config="${RUN_DIR}/session.properties"
 support_config="${RUN_DIR}/support.properties"
 cat >"${api_config}" <<EOF
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.logDirectory=${SAMPLE_LOG_DIR}
 sample.apiChannelEndpoint=${api_channel_endpoint}
 sample.apiSpotRouterEndpoint=${api_router_endpoint}
 sample.apiHttpEndpoint=${api_http_endpoint}
 EOF
 cat >"${session_config}" <<EOF
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.logDirectory=${SAMPLE_LOG_DIR}
 sample.sessionRouterEndpoint=${session_router_endpoint}
 sample.streamEndpoint=${stream_endpoint}
 EOF
 cat >"${support_config}" <<EOF
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.logDirectory=${SAMPLE_LOG_DIR}
 sample.supportChannelEndpoint=${support_channel_endpoint}
 sample.supportSpotRouterEndpoint=${support_router_endpoint}

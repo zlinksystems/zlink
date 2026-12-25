@@ -1,0 +1,1 @@
+ghcr.io/zlinksystems/zlink-location:0.37.0
