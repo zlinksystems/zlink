@@ -71,7 +71,7 @@ class shared_message_memory_allocator
     // Adjust the visible decode window without changing allocation target.
     void resize (std::size_t new_size_);
 
-    // Update allocation target (used by stream/raw dynamic growth path).
+    // Update the target of the next allocate ().
     void set_allocation_size (std::size_t new_size_);
     std::size_t allocation_size () const { return _allocation_size; }
     std::size_t max_size () const { return _max_size; }

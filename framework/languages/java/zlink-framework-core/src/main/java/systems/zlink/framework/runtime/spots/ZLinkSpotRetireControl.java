@@ -107,6 +107,9 @@ final class ZLinkSpotRetireControl {
         }
 
         CompletionStage<Void> abort(StageRequest request);
+
+        /** The source of a finished relocation no longer passes messages on. */
+        default void messageFollowEnded(UUID relocationId) {}
     }
 
     record TargetProfile(StageRequest request, long actorSpotGeneration, int actorSpotKind) {

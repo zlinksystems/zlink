@@ -126,11 +126,8 @@ for (const phase of ['commit', 'after-reserve', 'shutdown', 'initialization']) {
         completeTerminal: async () => false
       });
       try {
-        const operation = runtime.activateMissingInstanceAsync(
-          record,
-          Buffer.from('{}'),
-          undefined,
-          () => assert.fail('Failure admitted.')
+        const operation = runtime.activateMissingInstanceAsync(record, () =>
+          assert.fail('Failure admitted.')
         );
         await assert.rejects(
           phase === 'initialization'
@@ -230,10 +227,9 @@ for (const kind of ['deadline', 'rejected', 'shutdown']) {
       await assert.rejects(
         runtime.activateMissingInstanceAsync(
           {
-            target: { targetSpotId: 'room', targetMeshName: 'mesh', stableType: 'Room' }
+            target: { targetSpotId: 'room', targetMeshName: 'mesh', stableType: 'Room' },
+            operation: { high: 1n, low: 1n }
           },
-          Buffer.alloc(0),
-          undefined,
           () => assert.fail('Failed activation was admitted.')
         ),
         (actual) => actual === error
@@ -276,6 +272,7 @@ for (const kind of ['deadline', 'rejected', 'shutdown']) {
         retain() {
           return this;
         },
+        countWaiting() {},
         close() {}
       };
       let ingress;
