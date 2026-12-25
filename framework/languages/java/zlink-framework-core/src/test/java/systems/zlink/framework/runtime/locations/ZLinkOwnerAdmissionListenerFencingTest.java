@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
 class ZLinkOwnerAdmissionListenerFencingTest {
 
     @Test
-    void ownerAdmissionListenerFiresFalseAtFencingDeadlineWhileStoreRenewHangsAndRecovers()
+    void ownerAdmissionListenerFiresFalseAfterAStallWhileStoreRenewHangsAndRecovers()
             throws Exception {
         AtomicLong now = new AtomicLong(1_000L);
         Clock fixedClock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
@@ -79,9 +79,8 @@ class ZLinkOwnerAdmissionListenerFencingTest {
                         ZLinkRegisteredLocationStores.fromUnified(store),
                         "fencing-listener-owner",
                         Duration.ofSeconds(30),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(60),
-                        Duration.ofSeconds(5),
+                        ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                        ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
                         now::get,
                         new ZLinkLocationFirstHeartbeatTest.RecordingScheduler());
         BlockingQueue<Boolean> transitions = new LinkedBlockingQueue<>();
@@ -106,9 +105,8 @@ class ZLinkOwnerAdmissionListenerFencingTest {
             CompletionStage<Boolean> inFlightRenew = runtime.renewOwnerLeaseOnce();
             assertFalse(inFlightRenew.toCompletableFuture().isDone());
 
-            // Advance monotonic clock past fencing deadline (TTL 30s - margin 5s = 25s).
-            now.addAndGet(Duration.ofSeconds(25).toNanos());
-            ZLinkTimerAdmissionTestRuntime.latch(runtime);
+            // No other renewal starts for longer than the renew interval plus its timeout.
+            ZLinkTimerAdmissionTestRuntime.stall(runtime, now);
 
             // Fencing notification must fire immediately even while the Store call is hung.
             assertEquals(Boolean.FALSE, transitions.poll(5, TimeUnit.SECONDS));
@@ -116,7 +114,7 @@ class ZLinkOwnerAdmissionListenerFencingTest {
             assertFalse(hungRenew.isDone());
             assertFalse(ranOnRuntimeStateLane.get());
 
-            // Repeating deadline check must not emit duplicate false notifications.
+            // Repeating the check must not emit duplicate false notifications.
             ZLinkTimerAdmissionTestRuntime.latch(runtime);
             assertNull(transitions.poll(100, TimeUnit.MILLISECONDS));
 
@@ -128,8 +126,8 @@ class ZLinkOwnerAdmissionListenerFencingTest {
 
             // Closing the subscription stops further notifications.
             subscription.close();
-            now.addAndGet(Duration.ofSeconds(30).toNanos());
-            ZLinkTimerAdmissionTestRuntime.latch(runtime);
+            ZLinkTimerAdmissionTestRuntime.stall(runtime, now);
+            assertFalse(runtime.isOwnerAdmissionOpen());
             assertNull(transitions.poll(100, TimeUnit.MILLISECONDS));
         }
     }
@@ -145,15 +143,13 @@ class ZLinkOwnerAdmissionListenerFencingTest {
                                 new ZLinkProviderLocationRepository(backing)),
                         "late-subscribe-owner",
                         Duration.ofSeconds(30),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(60),
-                        Duration.ofSeconds(5),
+                        ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                        ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
                         now::get,
                         new ZLinkLocationFirstHeartbeatTest.RecordingScheduler());
         try (runtime) {
             runtime.start(RoutingId.from("late-node")).toCompletableFuture().join();
-            now.addAndGet(Duration.ofSeconds(25).toNanos());
-            ZLinkTimerAdmissionTestRuntime.latch(runtime);
+            ZLinkTimerAdmissionTestRuntime.stall(runtime, now);
             assertFalse(runtime.isOwnerAdmissionOpen());
 
             // Subscribe AFTER fencing already happened: must immediately receive false so an
@@ -164,6 +160,42 @@ class ZLinkOwnerAdmissionListenerFencingTest {
                         Boolean.FALSE,
                         lateEvents.poll(2, TimeUnit.SECONDS),
                         "late subscriber must observe current fenced state immediately");
+            }
+        }
+    }
+
+    @Test
+    void everyListenerHearsEachChangeOnce() throws Exception {
+        AtomicLong now = new AtomicLong(1_000L);
+        ZLinkLocationRuntime runtime =
+                ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
+                        ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationStore()),
+                        Duration.ofSeconds(30),
+                        ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                        ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
+                        now);
+        try (runtime) {
+            runtime.start(RoutingId.from("listener-node")).toCompletableFuture().join();
+            BlockingQueue<Boolean> first = new LinkedBlockingQueue<>();
+            BlockingQueue<Boolean> second = new LinkedBlockingQueue<>();
+            try (AutoCloseable early = runtime.addOwnerAdmissionListener(first::add)) {
+                assertEquals(Boolean.TRUE, first.poll(5, TimeUnit.SECONDS));
+
+                // The second registration is the first to see that the time has passed.
+                now.addAndGet(ZLinkTimerAdmissionTestRuntime.STALL.toNanos());
+                try (AutoCloseable late = runtime.addOwnerAdmissionListener(second::add)) {
+                    assertEquals(Boolean.FALSE, first.poll(5, TimeUnit.SECONDS));
+                    assertEquals(Boolean.FALSE, second.poll(5, TimeUnit.SECONDS));
+
+                    assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+                    assertEquals(Boolean.TRUE, first.poll(5, TimeUnit.SECONDS));
+                    assertEquals(Boolean.TRUE, second.poll(5, TimeUnit.SECONDS));
+
+                    // The next change is also the next notification of both.
+                    ZLinkTimerAdmissionTestRuntime.stall(runtime, now);
+                    assertEquals(Boolean.FALSE, first.poll(5, TimeUnit.SECONDS));
+                    assertEquals(Boolean.FALSE, second.poll(5, TimeUnit.SECONDS));
+                }
             }
         }
     }

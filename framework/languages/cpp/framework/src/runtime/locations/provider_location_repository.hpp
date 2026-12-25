@@ -80,6 +80,8 @@ class provider_location_repository_t final : public location_repository_t
         task_t<store_read_result_t> read (store_key_t key,
                                           location_store_cancellation_t cancellation);
 
+        // Only the format preparation writes through the SPI form. Every other write goes through
+        // write_as, which first makes sure that the format of this Store has been judged.
         task_t<store_write_result_t> write (store_write_request_t request) override;
 
         task_t<store_write_result_t> write_as (store_write_request_t request,
@@ -91,6 +93,9 @@ class provider_location_repository_t final : public location_repository_t
                                           location_store_cancellation_t cancellation);
 
       private:
+        task_t<store_write_result_t> submit (store_write_request_t request,
+                                             const char *operation,
+                                             location_store_cancellation_t cancellation);
         [[noreturn]] void rethrow_provider_failure (const char *operation);
 
         store_call_boundary_t<location_store_t> _provider;
@@ -232,6 +237,11 @@ class provider_location_repository_t final : public location_repository_t
                                        location_store_cancellation_t cancellation = {});
 
     enum class stale_authority_reclaim_result_t;
+
+    // The reservation that this Reserve submitted before and that is still valid.
+    task_t<std::optional<object_reserved_t>>
+    own_reservation_async (const authority_snapshot_t &current,
+                           const object_reservation_fence_t &fence);
 
     task_t<object_reserve_result_t> reserve_once (const object_reserve_request_t &request,
                                                   std::stop_token cancellation,
@@ -673,9 +683,11 @@ class provider_location_repository_t final : public location_repository_t
     static placement_allocation_t decode_allocation (const json_t &value,
                                                      const location_owner_token_t &owner);
 
-    static json_t encode_pending (const std::optional<pending_object_creation_t> &value);
+    static json_t encode_pending (const std::optional<pending_object_creation_t> &value,
+                                  placement_object_kind_t kind);
 
-    static std::optional<pending_object_creation_t> decode_pending (const json_t &value);
+    static std::optional<pending_object_creation_t> decode_pending (const json_t &value,
+                                                                    placement_object_kind_t kind);
 
     friend std::vector<std::byte> encode_authority (const authority_snapshot_t &value,
                                                     std::string_view visible_version);

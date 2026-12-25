@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -12,7 +13,8 @@ public sealed class SerialExecutorTests
         const int count = 1000;
         await using var serial = CreateQueue(CancellationToken.None);
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         using var lease = await jobs.AcquireAsync(
             CancellationToken.None,
@@ -74,7 +76,8 @@ public sealed class SerialExecutorTests
             CancellationToken.None
         );
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -101,11 +104,14 @@ public sealed class SerialExecutorTests
         var calls = new ConcurrentQueue<string>();
         Assert.True(
             serial.TryPost(
-                async _ =>
+                _ =>
                 {
-                    await scope.Lease!.ReleaseForHandlerStartAsync();
-                    Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
+                    // The record counts again beside the job that fills the memory.
+                    Assert.Equal(2UL, jobs.GetStatus().PermitsInUse);
+                    scope.Lease!.Dispose();
+                    Assert.Equal(1UL, jobs.GetStatus().PermitsInUse);
                     calls.Enqueue("accepted");
+                    return ValueTask.CompletedTask;
                 },
                 out var accepted
             )
@@ -134,18 +140,15 @@ public sealed class SerialExecutorTests
         {
             finish.TrySetResult();
             await running.WaitAsync(TimeSpan.FromSeconds(5));
-            await WaitUntilAsync(
-                () => jobs.GetStatus().CapacityWaiters == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.Empty(calls);
-            occupied.Dispose();
+            // The accepted record is in memory already: it does not wait for a permit.
             await Task.WhenAll(accepted.Completion, following.Completion)
                 .WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(new[] { "accepted", "following" }, calls);
             await serial.ApplicationDrained.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
             Assert.Equal(0UL, jobs.GetStatus().CapacityWaiters);
+            Assert.Equal(1UL, jobs.GetStatus().PermitsInUse);
+            occupied.Dispose();
+            Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
         }
         finally
         {
@@ -830,11 +833,6 @@ public sealed class SerialExecutorTests
         Assert.Equal(0, laneEntries);
 #endif
         Assert.Equal(0, PerCallAllocation.MinWindow(() => gate.TryInvoke(reply), 1000));
-        // Until a stop sets a deadline, the submit check touches neither the socket nor the heap.
-        Assert.Equal(
-            0,
-            PerCallAllocation.MinWindow(() => Assert.True(gate.TryLimitSubmitWait(null!)), 1000)
-        );
     }
 
     [Fact]

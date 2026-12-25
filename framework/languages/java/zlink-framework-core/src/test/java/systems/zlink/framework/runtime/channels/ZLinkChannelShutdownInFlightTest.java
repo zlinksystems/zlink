@@ -542,21 +542,28 @@ final class ZLinkChannelShutdownInFlightTest {
         void replyThrough(ZLinkChannelRuntime runtime, ReplyPath path) {
             var replies = runtime.dispatchReporter;
             switch (path) {
-                case CLIENT_SERVER ->
-                        replies.replyRegisteredPayloadAndClose(
-                                clientServerRequest(),
-                                ZLinkChannelEnvelope.create(
-                                        ZLinkChannelEnvelope.KIND_REQUEST,
-                                        "orders",
-                                        "Late",
-                                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
-                                        null,
-                                        Map.of(),
-                                        null),
-                                ZLinkFrameworkMultipartView.owned(Message.from("late")),
-                                null,
-                                null,
-                                ZLinkDispatchErrorSurface.CHANNEL);
+                case CLIENT_SERVER -> {
+                    var request =
+                            ZLinkChannelEnvelope.create(
+                                    ZLinkChannelEnvelope.KIND_REQUEST,
+                                    "orders",
+                                    "Late",
+                                    ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                    null,
+                                    Map.of(),
+                                    null);
+                    replies.replyRawMessageAndClose(
+                            null,
+                            clientServerRequest(),
+                            replies.encodeRegisteredReply(
+                                    request,
+                                    ZLinkFrameworkMultipartView.owned(Message.from("late")),
+                                    null,
+                                    null,
+                                    ZLinkDispatchErrorSurface.CHANNEL),
+                            request,
+                            null);
+                }
                 case RECEIVED ->
                         replies.replyAndClose(
                                 socket, request(parts -> submit()), Message.from("late"));

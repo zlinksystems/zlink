@@ -52,6 +52,9 @@ service_liveness_registry_t::admit_owned (std::vector<std::uint8_t> node_routing
     if (found != _peers.end () && found->second->connection_id == connection_id)
         return found->second;
     auto peer = std::make_shared<peer_t> (std::move (connection_id), now, _peer_timeout);
+    // This peer cannot be read either, so none of its time passes until it is.
+    if (_receive_state.load (std::memory_order_relaxed) == receive_state_t::blocked)
+        pause_owned (*peer, now);
     _peers.insert_or_assign (std::move (node_routing_id), peer);
     // A new peer is due for its first probe at once.
     _next_due.store (unknown_due, std::memory_order_release);
@@ -200,6 +203,93 @@ void service_liveness_registry_t::set_admission_pending_owned (bool pending)
     publish_next_due_owned ();
 }
 
+void service_liveness_registry_t::pause_owned (peer_t &peer, clock_t::time_point now)
+{
+    // A deadline that already passed is an expiry, not a pause.
+    if (peer._paused.load (std::memory_order_relaxed)
+        || peer.deadline.load (std::memory_order_relaxed) <= now)
+        return;
+    peer._paused_at = now;
+    peer._paused.store (true, std::memory_order_release);
+}
+
+void service_liveness_registry_t::resume_owned (peer_t &peer, clock_t::time_point now)
+{
+    if (!peer._paused.load (std::memory_order_relaxed))
+        return;
+    const auto shift = std::max (now - peer._paused_at, clock_t::duration::zero ());
+    const auto latest = now + peer._timeout;
+    // A record of another lane can move the deadline at the same time; it
+    // never moves back, and never past a full timeout from now.
+    auto previous = peer.deadline.load (std::memory_order_relaxed);
+    while (previous < latest
+           && !peer.deadline.compare_exchange_weak (previous, std::min (previous + shift, latest),
+                                                    std::memory_order_relaxed)) {
+    }
+    peer._paused.store (false, std::memory_order_release);
+}
+
+bool service_liveness_registry_t::begin_receive_turn (bool readable, clock_t::time_point now)
+{
+    const auto state = _receive_state.load (std::memory_order_acquire);
+    if (readable && state != receive_state_t::blocked)
+        return state == receive_state_t::first_read;
+    if (!readable && state == receive_state_t::blocked)
+        return true;
+    _lane.run_sync ([this, readable, now] {
+        if (readable) {
+            ++_read_phase;
+            _receive_state.store (receive_state_t::first_read, std::memory_order_release);
+            return;
+        }
+        _receive_state.store (receive_state_t::blocked, std::memory_order_release);
+        for (const auto &[_, peer] : _peers)
+            pause_owned (*peer, now);
+        publish_next_due_owned ();
+    });
+    return true;
+}
+
+bool service_liveness_registry_t::received (peer_t &peer, clock_t::time_point now)
+{
+    if (_receive_state.load (std::memory_order_acquire) == receive_state_t::reading) {
+        peer.record_received (now);
+        return false;
+    }
+    return _lane.run_sync ([this, &peer, now] { return received_owned (peer, now); });
+}
+
+bool service_liveness_registry_t::received_owned (peer_t &peer, clock_t::time_point now)
+{
+    peer.record_received (now);
+    if (_receive_state.load (std::memory_order_relaxed) != receive_state_t::first_read)
+        return false;
+    // The deadline is now a full timeout away, later than the next probe that
+    // _next_due already covers.
+    resume_owned (peer, now);
+    return std::exchange (peer._read_phase, _read_phase) == _read_phase;
+}
+
+void service_liveness_registry_t::restart_first_read_owned ()
+{
+    ++_read_phase;
+}
+
+void service_liveness_registry_t::receive_drained (clock_t::time_point now)
+{
+    if (_receive_state.load (std::memory_order_acquire) != receive_state_t::first_read)
+        return;
+    _lane.run_sync ([this, now] { receive_drained_owned (now); });
+}
+
+void service_liveness_registry_t::receive_drained_owned (clock_t::time_point now)
+{
+    for (const auto &[_, peer] : _peers)
+        resume_owned (*peer, now);
+    _receive_state.store (receive_state_t::reading, std::memory_order_release);
+    publish_next_due_owned ();
+}
+
 bool service_liveness_registry_t::due (clock_t::time_point now) const noexcept
 {
     const auto next = _next_due.load (std::memory_order_acquire);
@@ -214,7 +304,9 @@ void service_liveness_registry_t::publish_next_due_owned () const
     auto next = admission_due;
     for (const auto &[_, peer] : _peers) {
         const auto candidate =
-          std::min (peer->deadline.load (std::memory_order_relaxed), peer->next_probe);
+          peer->_paused.load (std::memory_order_relaxed)
+            ? peer->next_probe
+            : std::min (peer->deadline.load (std::memory_order_relaxed), peer->next_probe);
         next = std::min (next, candidate.time_since_epoch ().count ());
     }
     _next_due.store (next, std::memory_order_release);
@@ -234,7 +326,11 @@ service_liveness_tick_t service_liveness_registry_t::tick_owned (clock_t::time_p
 
     service_liveness_tick_t result;
     for (auto entry = _peers.begin (); entry != _peers.end ();) {
-        if (entry->second->deadline.load (std::memory_order_relaxed) <= now) {
+        // A peer whose deadline had passed when the block began can be answered by a reply since.
+        if (_receive_state.load (std::memory_order_relaxed) == receive_state_t::blocked)
+            pause_owned (*entry->second, now);
+        if (!entry->second->_paused.load (std::memory_order_relaxed)
+            && entry->second->deadline.load (std::memory_order_relaxed) <= now) {
             result.timed_out_nodes.push_back (entry->first);
             entry = _peers.erase (entry);
             continue;

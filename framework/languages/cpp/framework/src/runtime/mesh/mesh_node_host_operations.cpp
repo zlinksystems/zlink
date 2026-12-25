@@ -47,6 +47,17 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     if (_nodes.empty ())
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::not_configured, "No object Client or Server Mesh is registered");
+    // Actor model §6.5: a turn that destroyed the Actor creates it again only after it ends.
+    for (const auto &registration : _registrations) {
+        if (!registration || !registration->spot_state)
+            continue;
+        if (co_await detail::spot_node_runtime_t (registration->spot_state)
+              .destroy_accepted_in_current_turn (stable_type, actor_id))
+            co_return result_t<actor_create_result_t>::failure (
+              exclusive ? framework_error_kind_t::already_exists
+                        : framework_error_kind_t::invalid_operation,
+              "This turn destroyed the Actor; it can be created after the turn ends");
+    }
     const auto deadline = std::chrono::steady_clock::now () + timeout;
     const auto operation_deadline = std::chrono::system_clock::now () + timeout;
     std::string selected_mesh;
@@ -86,23 +97,33 @@ mesh_node_host_service_t::create_actor (bool exclusive,
     // The terminal lookup below also serves submitted work, so it has no admission check of its own.
     _location_store->require_admission ();
     const auto terminal = co_await _location_store->read_creation_terminal (operation);
-    if (terminal || !exclusive) {
-        live_location_reader_t reader (*_location_store);
-        const auto current =
-          co_await reader.read_authority (actor_authority_key (actor_id.value ()));
-        const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
-        if (terminal)
-            co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-              *terminal, snapshot ? snapshot->allocation.target.node_rid : node_rid_t{},
-              stable_type, [this] (zlink::message_t raw) {
-                  return message_t::from_raw (std::move (raw), _serializers);
-              }));
-        if (snapshot && snapshot->allocation.state == placement_allocation_state_t::active) {
-            const auto owner_available = co_await reader.owner_available (snapshot->owner);
-            if (owner_available) {
-                if (auto existing = complete_existing (*snapshot))
-                    co_return std::move (*existing);
-            }
+    live_location_reader_t reader (*_location_store);
+    const auto authority_key = actor_authority_key (actor_id.value ());
+    const auto current = co_await reader.read_authority (authority_key);
+    const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
+    if (terminal)
+        co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
+          *terminal, snapshot ? snapshot->allocation.target.node_rid : node_rid_t{}, stable_type,
+          [this] (zlink::message_t raw) {
+              return message_t::from_raw (std::move (raw), _serializers);
+          }));
+    if (snapshot) {
+        const bool active = snapshot->allocation.state == placement_allocation_state_t::active;
+        bool owner_available = false;
+        if (active)
+            owner_available = co_await reader.owner_available (snapshot->owner);
+        if (owner_available) {
+            if (auto existing = complete_existing (*snapshot))
+                co_return std::move (*existing);
+        } else {
+            // Location runtime §6.1: an ended record is released before a target is chosen, so
+            // the release does not depend on a node that can take the new Actor.
+            object_reserve_request_t release{
+              .key = {placement_object_kind_t::actor, std::string (actor_id.value ())},
+              .intent = {.stable_type = stable_type},
+              .operation_deadline = operation_deadline};
+            (void) co_await _location_store->release_ended_reservation (
+              authority_key, snapshot->store_version, {}, std::move (release));
         }
     }
     auto refresh_candidates = [&] {

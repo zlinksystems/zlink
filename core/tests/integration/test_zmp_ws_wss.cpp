@@ -274,6 +274,53 @@ void test_zmp_ws_pair_message ()
     test_context_socket_close (server);
 }
 
+//  Many small messages of one connection stay open until their sockets are
+//  closed, and are read afterwards.
+void test_zmp_ws_messages_outlive_their_sockets ()
+{
+    enum { message_count = 300, message_size = 64 };
+
+    void *server = test_context_socket (ZLINK_SOCKET_PAIR);
+    void *client = test_context_socket (ZLINK_SOCKET_PAIR);
+    const int zero = 0;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (server, ZLINK_OPT_LINGER, &zero, sizeof (zero)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (client, ZLINK_OPT_LINGER, &zero, sizeof (zero)));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, "ws://127.0.0.1:*"));
+    char endpoint[256];
+    size_t endpoint_len = sizeof (endpoint);
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink_get_option (server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &endpoint_len));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint));
+
+    for (int i = 0; i != message_count; ++i) {
+        zlink_msg_t outgoing;
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&outgoing, message_size));
+        memset (zlink_msg_data (&outgoing), i % 251 + 1, message_size);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK, zlink_send (client, &outgoing, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    }
+
+    std::vector<zlink_msg_t> held (message_count);
+    for (int i = 0; i != message_count; ++i) {
+        size_t count = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK, zlink_recv (server, NULL, &held[i], 1, &count, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (1, count);
+    }
+
+    test_context_socket_close (client);
+    test_context_socket_close (server);
+
+    for (int i = 0; i != message_count; ++i) {
+        TEST_ASSERT_EQUAL_UINT64 (message_size, zlink_msg_size (&held[i]));
+        const unsigned char *const body =
+          static_cast<const unsigned char *> (zlink_msg_data (&held[i]));
+        for (int k = 0; k != message_size; ++k)
+            TEST_ASSERT_EQUAL_UINT8 (i % 251 + 1, body[k]);
+        zlink_multipart_close (&held[i], 1);
+    }
+}
+
 void test_zmp_ws_request_reply ()
 {
     void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
@@ -747,6 +794,7 @@ int main (void)
 
 #if defined ZLINK_HAVE_WS
     RUN_TEST (test_zmp_ws_pair_message);
+    RUN_TEST (test_zmp_ws_messages_outlive_their_sockets);
     RUN_TEST (test_zmp_ws_request_reply);
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO
     RUN_TEST (test_zmp_ws_binary_record_is_a_byte_carrier);

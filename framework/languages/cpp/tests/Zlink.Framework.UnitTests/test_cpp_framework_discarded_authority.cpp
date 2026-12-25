@@ -156,6 +156,8 @@ TEST (DiscardedAuthorityStore, IsolatesTheSameBrokenVersionOnceWithoutChangingTh
 {
     observed_store_t store;
     provider_location_repository_t repository (store);
+    ASSERT_TRUE (repository.ensure_store_format ({}).result ());
+    store.writes.clear ();
     const auto key = actor_authority_key ("broken");
     const store_key_t raw{std::string ("authority") + '\0' + "actor" + '\0' + "broken"};
     const std::vector<std::byte> bytes{std::byte{'{'}};
@@ -1238,28 +1240,19 @@ TEST_P (DiscardedAuthority, PreserveRejectsChangedDescriptorLifecycleOrOwner)
     EXPECT_EQ (read (actor_authority_key ("actor")).store_version, before.store_version);
 }
 
-TEST_P (DiscardedAuthority, CreationStillRequiresDisabledPolicyAfterReleaseWait)
+// Location runtime §6.1: a creation shares the wait that the cleanup observed, and the relocation
+// policy (Recreate in this fixture) does not decide the release.
+TEST_P (DiscardedAuthority, CreationReleasesAfterTheCleanupObservation)
 {
     const auto before = create ("actor");
     const auto next = replace_owner ();
     const auto key = actor_authority_key ("actor");
     auto r = request ("actor");
-    const auto refused =
-      repository->release_ended_reservation (key, before.store_version, {}, r).result ();
-    EXPECT_FALSE (refused.has_value ());
-    EXPECT_EQ (refused.error_kind (), framework_error_kind_t::unavailable);
-    EXPECT_EQ (read (key).store_version, before.store_version);
-    ASSERT_EQ (repository->remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, next)
-                 .result ()
-                 .value (),
-               location_write_status_t::stored);
-    ++descriptor.lifecycle_generation;
-    descriptor.object_capabilities.front ().policy = maintenance_policy_kind_t::disabled;
-    publish ();
-    r.target.node_lifecycle_generation = descriptor.lifecycle_generation;
-    r.target.owner = next;
+    ASSERT_EQ (descriptor.object_capabilities.front ().policy, maintenance_policy_kind_t::recreate);
     EXPECT_TRUE (
       repository->release_ended_reservation (key, before.store_version, {}, r).result ().value ());
+    EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
+      repository->read_authority (key).result ().value ()));
 }
 
 TEST_P (DiscardedAuthority, StaleSpotCleanupDoesNotReleaseAnyMember)

@@ -53,10 +53,10 @@ KEY="$("${KEY_GPG[@]}" --armor --export-secret-keys "$PRIMARY" | base64 -w0)"
 mapfile -t COMPONENTS < <(sed -n '/^artifact_ids=(/,/^)/{//!p}' "$SCRIPT" | tr -d ' ')
 [[ "${#COMPONENTS[@]}" -gt 0 ]] || fail "no artifact_ids in $SCRIPT"
 component_dir() { printf '%s/systems/zlink/%s/%s' "$STAGING" "$1" "$VERSION"; }
-# Gradle stages every module, so the staging repository also holds one that is not published.
-UNPUBLISHED="$(sed -n 's/^unpublished_ids=(\([^ )]*\).*/\1/p' "$SCRIPT")"
-[[ -n "$UNPUBLISHED" ]] || fail "no unpublished_ids in $SCRIPT"
-for component in "${COMPONENTS[@]}" "$UNPUBLISHED"; do
+# Gradle stages every module, so the staging repository also holds those that are not published.
+grep -q '^unpublished_ids=(' "$SCRIPT" || fail "no unpublished_ids in $SCRIPT"
+read -ra UNPUBLISHED < <(sed -n 's/^unpublished_ids=(\(.*\))$/\1/p' "$SCRIPT")
+for component in "${COMPONENTS[@]}" "${UNPUBLISHED[@]}"; do
     dir="$(component_dir "$component")"
     mkdir -p "$dir"
     for suffix in .jar -sources.jar -javadoc.jar .pom .module; do
@@ -104,7 +104,7 @@ mkdir "$TEST_ROOT/bundle"
 unzip -q "$TEST_ROOT/upload/bundle.zip" -d "$TEST_ROOT/bundle"
 pass 'a complete staging repository is uploaded'
 
-(cd "$STAGING" && find . -type f ! -name '*.md5' ! -name '*.sha*' ! -path "*/$UNPUBLISHED/*" | sort) \
+(cd "$STAGING" && find "${COMPONENTS[@]/#/./systems/zlink/}" -type f ! -name '*.md5' ! -name '*.sha*' | sort) \
     >"$TEST_ROOT/artifacts"
 while IFS= read -r artifact; do
     printf '%s\n' "$artifact" "$artifact.asc" "$artifact.md5" "$artifact.sha1"

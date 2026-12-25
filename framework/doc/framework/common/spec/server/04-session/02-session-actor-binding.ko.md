@@ -155,23 +155,16 @@ session owner lifecycle 안에서만 유효하다. 다른 MeshNode가 bind하거
 
 ## 5. Bind와 relay
 
-**같은 lifecycle의 lease 교체와 fence 사본.** Store 통신 실패 중
-[Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)의
-보존 실행에서는 기존 binding의 양쪽 fence 사본과 정확 일치 검사를 그대로 사용한다.
-기존 token이 유효한 복구에서는 같은 fence를 유지하고, 닫은 gate는 Location runtime §5.1의 확인·renew 뒤 다시 연다.
-정상 만료 뒤 새 claim과 객체별 token 교체 CAS가 성공한 경우에도 binding을 재생성하지 않는다.
-Actor owner는 기존 gate를 다시 열 때 자기 binding route의 Actor lease token을 새 token으로 갱신한다.
+**Store 장애와 fence 사본.** Store에 닿지 못하는 동안에는 기존 binding의 양쪽 fence 사본과 정확 일치 검사를 그대로 사용한다. 실행을
+계속하는지는 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)이 정하며, 같은 token의 갱신이 성공하면 fence도 그대로다. Actor owner가 lease를
+잃으면 그 Actor는 폐기되므로 Actor 쪽 fence를 새 token으로 바꾸지 않는다. Session owner는 다른 owner·incarnation·lifecycle 또는
+Location runtime §6.1의 해제 commit을 확인하면 Routing §3.2대로 route를 무효화한다.
 
-Session owner는 기존 Location `PollingInterval`의 descriptor 확인에서 bound Actor owner의
-lease token이 사본과 달라졌음을 관찰하면 해당 Actor authority와 owner lease를 exact read한다.
-같은 owner RID·`descriptorLifecycleGeneration`·`ObjectGeneration`·`AuthorityOwnerGeneration`이고
-현재 유효한 lease token이 authority와 descriptor에 모두 일치할 때 기존 binding 관리자가 execution
-gate에서 사본의 lease token만 갱신한다. Descriptor가 먼저 갱신되고 authority 교체 CAS가 아직
-확인되지 않았으면 사본을 바꾸지 않고 다음 기존 polling에서 같은 확인을 수행한다. Manual topology도
-같은 Location polling 경로를 사용하며 메시지마다 Store를 읽거나 새 timer·wire를 추가하지 않는다.
-다른 owner·incarnation·lifecycle 또는 §6.1 해제 commit을 확인하면 Routing §3.2대로 route를 무효화한다.
-Session owner 자신의 token이 바뀐 경우 Actor owner가 보관한 Session fence도 같은 descriptor 확인과
-owner lease exact read 경로로 갱신한다. 이쪽은 Session owner의 같은 RID·lifecycle을 검증한다.
+**Session owner의 lease가 바뀌면 fence를 갱신한다.** Session은 Location Store에 기록하는 객체가 아니므로, Session owner가 lease를 잃고
+같은 `OwnerId`로 다시 claim해도 client 연결과 binding은 남는다. 이때 Actor owner가 보관한 Session fence를 갱신한다. Actor owner는 기존
+Location `PollingInterval`의 descriptor 확인에서 Session owner의 lease token이 사본과 달라졌음을 관찰하면 그 owner lease를 exact read하고,
+같은 RID·lifecycle이면 기존 binding 관리자가 execution gate에서 사본의 lease token만 갱신한다. Manual topology도 같은 polling 경로를
+사용하며 메시지마다 Store를 읽거나 새 timer·wire를 추가하지 않는다.
 
 변경된 token을 관찰한 뒤 Store 확인 전에는 이전 fence로 새 control을 제출하지 않는다.
 갱신 후 relay와 command 42·51·54를 제출·수락한다. 이 command의 Session fence는
@@ -356,9 +349,8 @@ message를 보낼 때마다 Location Store를 다시 조회하지 않는다. 저
 유효하지 않으면 active Message Follow route로 정확히 한 번 전달하거나 `Unavailable`로
 끝낸다. 같은 message의 재제출 경계는 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)가 정의한다.
 
-저장한 route의 일반 수명은 current owner lease와 local admission deadline 안이다.
-이미 확정된 bound route의 장애 중 수명은 [Routing §3.2](../03-spot-actor/08-routing.ko.md#32-저장한-route로-message를-보낸다)를 따른다.
-이 보존은 Store lease나 일반 cache 수명을 연장하지 않으며 새 route를 추측하지 않는다.
+저장한 route의 수명은 [Routing §3.2](../03-spot-actor/08-routing.ko.md#32-저장한-route로-message를-보낸다)를 따른다.
+새 route를 추측하지 않는다.
 
 Target에 지정한 Actor가 없고 active committed Message Follow route가 있으면 original
 bind control request와 reply route를 해당 route의 target으로 relay한다. Message

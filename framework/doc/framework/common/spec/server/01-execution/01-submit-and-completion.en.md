@@ -413,7 +413,9 @@ timeout.
 the waiting transmission.** A withdrawn request is not sent when room appears. Otherwise requests whose callers already left
 would go out first whenever room appears, and new requests would fall behind while the target runs them. The Framework
 withdraws through the [binding's cancellation](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation) and does not take over resubmission.
-The caller gets its result only after the withdrawal is decided. That does not wait for Core's wait token to be taken out.
+The caller gets its result only after the withdrawal is decided. The withdrawal is decided once no new resubmission can start.
+If a resubmission has already started by then, the language's binding decides whether to wait for its result; in a language that
+does not wait, that message can be sent after the caller gets its result. The withdrawal does not wait for Core's wait token to be taken out.
 
 Even so, a timeout or cancellation does not mean that the request was not sent — a resubmission that the binding had already
 started at the moment of withdrawal can still be sent, and a reply the binding discards on a closed correlation is not delivered to the Framework. The resubmission boundary for a request after timeout or connection failure is defined by

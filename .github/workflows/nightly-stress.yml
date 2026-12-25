@@ -14,13 +14,20 @@ jobs:
       actions: write
       contents: read
     uses: ./.github/workflows/framework-cpp.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: nightly-stress-framework-cpp
       single_worker: true
 
   framework-dotnet:
     name: Framework .NET one-worker tests
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-dotnet.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: nightly-stress-framework-dotnet
       single_worker: true
@@ -28,7 +35,12 @@ jobs:
 
   framework-java:
     name: Framework Java one-worker tests
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-java.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: nightly-stress-framework-java
       full: true
@@ -36,7 +48,12 @@ jobs:
 
   framework-node:
     name: Framework Node one-worker tests
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-node.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: nightly-stress-framework-node
       single_worker: true
@@ -44,9 +61,8 @@ jobs:
 
   cpp-sanitizers:
     name: C++ Core and Framework ASan plus UBSan
-    # A repository variable (a JSON label list) can name a self-hosted runner: the hosted
-    # image needed over 100 minutes for 355 of the 556 Framework sanitizer build steps.
-    runs-on: ${{ vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    # Run on GitHub-hosted ubuntu-24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
       BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}

@@ -284,7 +284,7 @@ fn request_completion_reservation_exhaustion_preserves_tokenless_backpressure() 
             test_support::poll_once(&mut future),
             Poll::Ready(Err(ZlinkError::Submit(error)))
                 if error.code() == SubmitResult::Terminated
-                    && error.internal_errno() == libc::ESHUTDOWN
+                    && error.internal_errno() == test_support::ESHUTDOWN
         ));
     }
 }
@@ -521,7 +521,7 @@ fn closing_the_socket_fails_a_reply_that_continues_admission() {
             test_support::poll_once(&mut reply),
             Poll::Ready(Err(ZlinkError::Submit(error)))
                 if error.code() == SubmitResult::Terminated
-                    && error.internal_errno() == libc::ESHUTDOWN
+                    && error.internal_errno() == test_support::ESHUTDOWN
         ));
     }
 }

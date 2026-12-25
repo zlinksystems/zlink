@@ -234,6 +234,28 @@ public final class ZLinkServiceFrozenRecordCodec {
         return encode(header.setBody(body), payload);
     }
 
+    /**
+     * A publish one of this node's subscriptions has accepted. It has no operation or reply route,
+     * and {@code owner} is the node that gives it to the relocation.
+     */
+    public static WireRecord encodePublish(
+            ZLinkInternalMeshNode.PeerAuthorityFence owner,
+            String channelName,
+            String topic,
+            MetadataFrame metadata,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
+        var body =
+                ServiceWireV1.FrozenRecordBody.newBuilder()
+                        .setCase7(
+                                ServiceWireV1.FrozenRecordBody.Case7.newBuilder()
+                                        .setChannelName(channelName)
+                                        .setTopic(topic)
+                                        .setPayloadDescriptor(payload.descriptor()));
+        return encode(
+                header(sourceIdentity(owner, null, null, null), metadata, 0, 0).setBody(body),
+                payload);
+    }
+
     public static int instanceAcceptedRecordOverhead(
             ZLinkServiceM6BWireCodec.InstanceRouteFence target) {
         return ACCEPTED_RECORD_OVERHEAD_BYTES
@@ -347,6 +369,38 @@ public final class ZLinkServiceFrozenRecordCodec {
                             .setPayloadDescriptor(payload.descriptor()));
         }
         return encode(header.setBody(body), payload);
+    }
+
+    /**
+     * The same Spot or Actor operation, addressed to the generation its target has now. A publish
+     * names a subscription instead of a target, so it stays as it is.
+     */
+    public static WireRecord withAuthorityOwnerGeneration(WireRecord record, long generation) {
+        if (record.header().getBody().hasCase7()) return record;
+        var header = record.header().toBuilder();
+        var body = header.getBodyBuilder();
+        switch (body.getSelectedCaseCase()) {
+            case CASE_5 ->
+                    body.getCase5Builder()
+                            .getTargetSpotBuilder()
+                            .setExpectedAuthorityOwnerGeneration(generation);
+            case CASE_6 ->
+                    body.getCase6Builder()
+                            .getTargetSpotBuilder()
+                            .setExpectedAuthorityOwnerGeneration(generation);
+            case CASE_9 ->
+                    body.getCase9Builder()
+                            .getTargetActorBuilder()
+                            .setExpectedAuthorityOwnerGeneration(generation);
+            case CASE_10 ->
+                    body.getCase10Builder()
+                            .getTargetActorBuilder()
+                            .setExpectedAuthorityOwnerGeneration(generation);
+            default ->
+                    throw new IllegalArgumentException(
+                            "frozen record has no direct Spot or Actor target");
+        }
+        return new WireRecord(header.build(), record.payload());
     }
 
     public static WireRecord withActorMessageFollowHopCount(WireRecord record, int hop) {

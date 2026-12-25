@@ -21,15 +21,18 @@ bool verify_durable_head_owner_transitions ()
 {
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;
-    const auto jobs = std::make_shared<application_job_queue_t> (
-      application_job_queue_configuration_t{application_job_queue_profile_t::balanced, 1u, 1, 1});
+    // The held job reaches both limits, and a saved record still never waits.
+    auto configuration =
+      application_job_queue_configuration_t{application_job_queue_profile_t::balanced, 1u, 1, 1};
+    configuration.memory_limit_bytes = 1;
+    const auto jobs = std::make_shared<application_job_queue_t> (configuration);
     test::manual_internal_scheduler_t worker;
     auto source = std::make_shared<serial_execution_queue_t> (worker);
     auto target = std::make_shared<serial_execution_queue_t> (worker);
-    auto held = jobs->try_reserve_supply ();
+    auto held = jobs->try_reserve_supply (application_job_queue_t::source_kind_t::pausable);
     if (!held)
         return false;
-    held->mark_queued ();
+    held->mark_queued (0);
     auto record = std::make_shared<serial_application_record_t> ();
     record->payload ().emplace ();
     record->admission.jobs = jobs;
@@ -52,15 +55,14 @@ bool verify_durable_head_owner_transitions ()
     bool passed = source->adopt_application_prefix (prefix).result ().value ();
     std::cout << "head-owner checkpoint waiters=" << jobs->snapshot ().capacity_waiters
               << " started=" << started << " passed_before=" << passed << '\n';
-    passed = passed && jobs->snapshot ().capacity_waiters == 1 && started == 0;
-    // Keep the source grant queued until ownership has moved to target.
-    held.reset ();
+    passed = passed && jobs->snapshot ().capacity_waiters == 0 && started == 0;
+    // The source's drain is still queued when ownership moves to target.
     auto exported = source->take_application_suffix ().result ().value ();
     passed = passed && exported.size () == 1 && exported.front () == record;
     passed = target->adopt_application_prefix (prefix).result ().value () && passed;
     std::cout << "head-owner checkpoint waiters=" << jobs->snapshot ().capacity_waiters
               << " started=" << started << " passed_before=" << passed << '\n';
-    passed = passed && jobs->snapshot ().capacity_waiters == 1 && started == 0;
+    passed = passed && jobs->snapshot ().capacity_waiters == 0 && started == 0;
     worker.run_all ();
     const bool reached_terminal = started == 1;
     if (!reached_terminal) {
@@ -72,6 +74,7 @@ bool verify_durable_head_owner_transitions ()
     worker.run_all ();
     target->drain ();
     source->drain ();
+    held.reset ();
     passed = passed && started == 1 && cancelled == 0 && native_returns == 1
              && jobs->snapshot ().permits_in_use == 0 && jobs->snapshot ().capacity_waiters == 0;
     std::cout << "head-owner terminal=" << reached_terminal << " started=" << started
@@ -142,8 +145,8 @@ bool verify_durable_head_rejection_and_close ()
         queue->cancel_pending ();
         worker.drain ();
     }
-    // Isolated coordinator close must cancel its permit waiter before its
-    // scheduler is retired; the waiter otherwise retains the Actor owner.
+    // Isolated coordinator close must cancel a saved Actor head that waits behind a
+    // running Spot handler before its scheduler is retired.
     auto scheduler = std::make_shared<test::manual_internal_scheduler_t> ();
     state_lane_t lane (*scheduler);
     auto spot_queue = std::make_shared<serial_execution_queue_t> (
@@ -153,12 +156,17 @@ bool verify_durable_head_rejection_and_close ()
                                            spot_queue);
     auto jobs = std::make_shared<application_job_queue_t> (
       application_job_queue_configuration_t{application_job_queue_profile_t::balanced, 1u, 1, 1});
-    auto held = jobs->try_reserve_supply ();
-    held->mark_queued ();
+    auto held = jobs->try_reserve_supply (application_job_queue_t::source_kind_t::pausable);
+    held->mark_queued (0);
     auto record = std::make_shared<serial_application_record_t> ();
     record->payload ().emplace ();
     record->admission.jobs = jobs;
     auto queue = serial.actor_executor ("waiting-actor")->queue ();
+    serial_execution_queue_t::async_completion_t finish;
+    passed = spot_queue->try_post_async ("running-handler", [&] (auto complete) {
+        finish = std::move (complete);
+    }) && passed;
+    scheduler->run_all ();
     bool cancelled = false;
     auto adoption = queue->adopt_application_prefix ([&] {
         serial_prefix_work_t work;
@@ -177,6 +185,8 @@ bool verify_durable_head_rejection_and_close ()
         jobs->stop ();
         queue->cancel_pending ();
     }
+    if (finish)
+        finish ([] {});
     scheduler->run_all ();
     queue->drain ();
     const auto close_waiters_at_check = jobs->snapshot ().capacity_waiters;

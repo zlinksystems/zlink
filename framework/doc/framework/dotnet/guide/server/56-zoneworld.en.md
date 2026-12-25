@@ -260,7 +260,8 @@ and runtime status and drain by [Operations and Lifecycle](12-operations.en.md).
 
 ## 9. Running and Verifying
 
-One runner starts the Redis container, the server processes and the browser scenario together.
+One runner starts the Location server container, the Redis container that holds the maintenance state,
+the server processes and the browser scenario together.
 
 ```bash
 framework/languages/dotnet/samples/ZoneWorld/run_sample.sh

@@ -15,6 +15,8 @@ public final class ZLinkServiceRuntimeRules {
     public static final Duration OWNER_LEASE_TTL = Duration.ofSeconds(30);
     public static final Duration OWNER_LEASE_RENEW_TIMEOUT = Duration.ofSeconds(3);
     public static final Duration OWNER_LEASE_FENCING_MARGIN = Duration.ofSeconds(5);
+    // The default owner isolation timeout is the lease TTL plus this.
+    public static final Duration OWNER_ISOLATION_BEYOND_LEASE_TTL = Duration.ofSeconds(30);
 
     private ZLinkServiceRuntimeRules() {}
 }

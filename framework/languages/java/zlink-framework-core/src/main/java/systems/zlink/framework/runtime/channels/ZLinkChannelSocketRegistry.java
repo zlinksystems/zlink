@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkRequestCalls;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobReceiveFlowController;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
@@ -49,6 +50,9 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 final class ZLinkChannelSocketRegistry {
+    /** The stop budget when the caller gave no deadline. */
+    static final Duration DEFAULT_STOP_BUDGET = Duration.ofSeconds(30);
+
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkChannelSocketRegistry.class.getName());
     private final Map<String, ChannelRegistration> registrations = new ConcurrentHashMap<>();
@@ -128,20 +132,21 @@ final class ZLinkChannelSocketRegistry {
         }
     }
 
-    /**
-     * Lowers the reply wait; it never raises one that is already shorter. One thread at a time
-     * compares and writes, so a late drain step cannot restore a wait the forced stop ended. This
-     * is not a lane turn: the forced stop must not wait for a carrier.
-     */
-    synchronized void setClientServerSendTimeout(Duration timeout) {
-        Duration normalized = timeout == null || timeout.isNegative() ? Duration.ZERO : timeout;
+    /** Completes when no reply waits for send space, or at the deadline, which drops the rest. */
+    CompletionStage<Void> finishClientServerReplies(long deadlineNanos) {
+        return CompletableFuture.allOf(
+                clientServerServers.values().stream()
+                        .map(ZLinkClientServerServerState::replies)
+                        .filter(java.util.Objects::nonNull)
+                        .map(replies -> replies.finishBy(deadlineNanos).toCompletableFuture())
+                        .toArray(CompletableFuture[]::new));
+    }
+
+    /** Drops every reply that waits for send space, and each later one that would wait. */
+    void abandonClientServerReplies() {
         for (ZLinkClientServerServerState server : clientServerServers.values()) {
-            ZLinkBackendRouterSocket router = server.router();
-            if (router == null) continue;
-            Duration current = router.sendTimeout();
-            if (normalized.isZero() || current.isNegative() || current.compareTo(normalized) > 0) {
-                router.setSendTimeout(normalized);
-            }
+            ZLinkClientServerReplyQueue replies = server.replies();
+            if (replies != null) replies.abandon();
         }
     }
 
@@ -241,8 +246,16 @@ final class ZLinkChannelSocketRegistry {
     }
 
     void markClientServerDraining() {
+        markClientServerDraining(null);
+    }
+
+    void markClientServerDraining(Long deadlineNanos) {
         for (ZLinkClientServerServerState serverState : List.copyOf(clientServerServers.values())) {
             serverState.markDraining();
+            if (deadlineNanos != null) {
+                ZLinkClientServerReplyQueue replies = serverState.replies();
+                if (replies != null) replies.stopBy(deadlineNanos);
+            }
         }
         signalTopologyChanged();
     }
@@ -878,19 +891,9 @@ final class ZLinkChannelSocketRegistry {
 
     static Duration remainingServerLinger(Long deadlineNanos) {
         if (deadlineNanos == null) {
-            return Duration.ofSeconds(30);
+            return DEFAULT_STOP_BUDGET;
         }
-        long remainingNanos = deadlineNanos - System.nanoTime();
-        if (remainingNanos <= 0L) {
-            return Duration.ZERO;
-        }
-        long millis =
-                Math.max(
-                        1L,
-                        Math.min(
-                                (long) Integer.MAX_VALUE,
-                                (remainingNanos + 999_999L) / 1_000_000L));
-        return Duration.ofMillis(millis);
+        return ZLinkDrainDeadline.lingerMillis(deadlineNanos - System.nanoTime());
     }
 
     private void registerReceiveFlow(ZLinkBackendRouterSocket socket) {

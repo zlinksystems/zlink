@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscription;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
@@ -37,6 +38,7 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
     private final Queue<ZLinkBackendReceived> routes = new ConcurrentLinkedQueue<>();
     final Queue<ZLinkBackendTopicMessage> subscriptions = new ConcurrentLinkedQueue<>();
     private final Set<ZLinkBackendSubscription> subscriptionTargets = ConcurrentHashMap.newKeySet();
+    private volatile boolean subscriptionsClosed;
     private volatile String spotId;
     volatile ZLinkBackendSpotDispatchHandler dispatchHandler;
 
@@ -77,6 +79,21 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
         var subscription = ZLinkBackendSubscription.registration(channelName, topic);
         owner.requireSubscriptionChannel(channelName);
         subscriptionTargets.add(subscription);
+    }
+
+    @Override
+    public void closeSubscriptions() {
+        subscriptionsClosed = true;
+    }
+
+    @Override
+    public void openSubscriptions() {
+        subscriptionsClosed = false;
+    }
+
+    @Override
+    public WireRecord acceptedPublishRecord(ZLinkBackendTopicMessage message) {
+        return owner.acceptedPublishRecord(message);
     }
 
     @Override
@@ -217,7 +234,7 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
     }
 
     boolean accepts(ZLinkBackendSubscription subscription) {
-        return subscriptionTargets.contains(subscription);
+        return !subscriptionsClosed && subscriptionTargets.contains(subscription);
     }
 
     CompletionStage<Void> enqueueRoute(
@@ -244,6 +261,10 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
         }
         if (admission != null) admission.complete(null);
         return raise(ZLinkBackendSpotDispatchEvent.ROUTED_READABLE);
+    }
+
+    boolean holdPublishForRelocation(ZLinkBackendTopicMessage message) {
+        return owner.holdPublishForRelocation(this, message);
     }
 
     boolean enqueueTopic(ZLinkBackendTopicMessage message) {

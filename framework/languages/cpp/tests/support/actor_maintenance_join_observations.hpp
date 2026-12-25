@@ -116,6 +116,8 @@ struct observations_t
     std::atomic<fw::actor_client_t *> joined_sender{nullptr};
     std::function<fw::task_t<void> (fw::actor_id_t)> joined_view;
     std::function<fw::task_t<void> ()> join_completion_view;
+    std::function<fw::task_t<void> (fw::actor_context_t &, const fw::actor_join_completion_t &)>
+      on_join_completed_hook;
     bool fail_joined_callback = false;
     fw::task_completion_source_t<void> joined_callback_failed;
     std::function<fw::task_t<void> ()> before_room_probe_reply;

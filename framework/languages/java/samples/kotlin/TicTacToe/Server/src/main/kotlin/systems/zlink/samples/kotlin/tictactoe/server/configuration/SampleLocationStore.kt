@@ -1,15 +1,13 @@
 package systems.zlink.samples.kotlin.tictactoe.server.configuration
 
-import java.time.Duration
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 
 object SampleLocationStore {
-    fun create(settings: SampleSettings): ZLinkRedisLocationStore =
-        ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(settings.redisEndpoint)
-                .setKeyPrefix(settings.redisKeyPrefix + "locations:")
-                .setCommandTimeout(Duration.ofMillis(500))
+    fun create(settings: SampleSettings): ZLinkEtcdLocationStore =
+        ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(settings.locationEndpoint))
+                .setNamespace(settings.locationNamespace)
         )
 }

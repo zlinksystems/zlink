@@ -80,7 +80,6 @@ public sealed partial class SpotCloseConformanceTests
             );
             var target = new ZLinkInstanceSpotActivationTarget(
                 store,
-                host.Runtime.Registration.Locations.ResolveRelocationStore()!,
                 catalog,
                 node,
                 host.Runtime.Registration.SpotNodes[SpotCloseHost.MeshName],
@@ -116,7 +115,7 @@ public sealed partial class SpotCloseConformanceTests
                 new SpotCloseProbeRequest("pending-successor"),
                 host.Runtime.Registration.Codecs
             );
-            Task<InstanceSpotActivationTerminal> pending;
+            Task<InstanceSpotActivationTerminal?> pending;
             try
             {
                 pending = target
@@ -166,7 +165,7 @@ public sealed partial class SpotCloseConformanceTests
             Assert.True(await close.WaitAsync(Wait));
             Assert.Equal(RequestResult.Ok, (await retained.WaitAsync(Wait)).Result);
             var terminal = await pending.WaitAsync(Wait);
-            Assert.Equal(RequestResult.Ok, terminal.Result);
+            Assert.Equal(RequestResult.Ok, terminal!.Result);
             var reply = ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<SpotCloseInstanceReply>(
                 terminal.ReplyParts.Select(Message.From).ToArray(),
                 "empty",

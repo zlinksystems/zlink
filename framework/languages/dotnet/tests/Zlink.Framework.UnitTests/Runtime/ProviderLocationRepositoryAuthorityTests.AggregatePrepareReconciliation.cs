@@ -209,7 +209,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             return Task.CompletedTask;
         };
 
-        var repository = new ZLinkProviderLocationRepository(provider, time);
+        var repository = await StartedRepositoryAsync(provider, time);
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await repository
                 .PrepareAggregateAsync(request, caller.Token)
@@ -234,7 +234,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var time = new ControllableTimeProvider();
         using var caller = new CancellationTokenSource();
         var inspect = new InspectAuthorityBatchLocationStore(inner);
-        var repository = new ZLinkProviderLocationRepository(inspect, time);
+        var repository = await StartedRepositoryAsync(inspect, time);
         var aggregateKey = new ZLinkStoreKey(
             AggregatePrefix(
                 new ZLinkAggregateFence(request.AggregateId, request.AggregateGeneration)
@@ -321,7 +321,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             return Task.CompletedTask;
         };
 
-        var repository = new ZLinkProviderLocationRepository(provider, time);
+        var repository = await StartedRepositoryAsync(provider, time);
         var prepare = repository.PrepareAggregateAsync(request).AsTask();
         var testLimit = TimeSpan.FromSeconds(15);
 

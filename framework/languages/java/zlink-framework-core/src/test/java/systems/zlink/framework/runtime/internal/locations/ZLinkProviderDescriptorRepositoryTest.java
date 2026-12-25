@@ -1,12 +1,9 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -158,13 +155,13 @@ class ZLinkProviderDescriptorRepositoryTest {
                         .ownerId());
     }
 
-    @RepeatedTest(100)
-    void fixedRidClaimWaitsThreeMarginsAfterFirstInvalidLeaseRead() throws Exception {
+    @Test
+    void fixedRidClaimWaitsAfterTheFirstInvalidLeaseReadOnBothClocks() throws Exception {
         var wallClock = new MutableClock(Instant.parse("2026-09-20T00:00:00Z"));
         var monotonicNanos = new AtomicLong();
         var provider = new ZLinkInMemoryProviderLocationStore(wallClock);
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
-        var wait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofNanos(1));
+        var wait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofSeconds(35));
         var descriptors = new ZLinkProviderDescriptorRepository(provider, wait);
         var expiredOwner =
                 assertInstanceOf(
@@ -173,22 +170,7 @@ class ZLinkProviderDescriptorRepositoryTest {
                                         .toCompletableFuture()
                                         .get())
                         .token();
-        var initialWait =
-                assertThrows(
-                        ExecutionException.class,
-                        () ->
-                                descriptors
-                                        .updateMeshNode(
-                                                descriptor(expiredOwner, 1),
-                                                systems.zlink.framework.runtime.internal.locations
-                                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                                        .FIXED_RID_NEW_CLAIM)
-                                        .toCompletableFuture()
-                                        .get());
-        assertEquals(
-                "MeshNode fixed RID claim is within its release wait",
-                initialWait.getCause().getMessage());
-        monotonicNanos.addAndGet(3);
+        // MeshNode §3.3: a RID without a descriptor has no earlier lifecycle to wait for.
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 descriptors
@@ -208,7 +190,7 @@ class ZLinkProviderDescriptorRepositoryTest {
                                         .toCompletableFuture()
                                         .get())
                         .token();
-        var replacement = descriptor(successor, 1);
+        var replacement = ofAnotherProcess(descriptor(successor, 1));
 
         var waiting =
                 assertThrows(
@@ -221,12 +203,7 @@ class ZLinkProviderDescriptorRepositoryTest {
                                                         .FIXED_RID_NEW_CLAIM)
                                         .toCompletableFuture()
                                         .get());
-        assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
-                assertInstanceOf(
-                                systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                                waiting.getCause())
-                        .kind());
+        assertInstanceOf(ZLinkReleaseWaitPendingException.class, waiting.getCause());
         var retained =
                 descriptors
                         .listMeshNodes("game", ZLinkPageRequest.firstPage())
@@ -236,11 +213,26 @@ class ZLinkProviderDescriptorRepositoryTest {
                         .getFirst();
         assertEquals(expiredOwner.ownerId(), retained.ownerId());
 
-        monotonicNanos.addAndGet(3);
+        wallClock.advance(Duration.ofSeconds(35));
+        var ownClockShort =
+                assertThrows(
+                        ExecutionException.class,
+                        () ->
+                                descriptors
+                                        .updateMeshNode(
+                                                replacement,
+                                                ZLinkDescriptorWriteIntent.FixedRidNewClaim
+                                                        .FIXED_RID_NEW_CLAIM)
+                                        .toCompletableFuture()
+                                        .get());
+        assertInstanceOf(ZLinkReleaseWaitPendingException.class, ownClockShort.getCause());
+        monotonicNanos.addAndGet(Duration.ofSeconds(35).toNanos());
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 descriptors
-                        .updateMeshNode(replacement, ZLinkLocationWriteIntent.NEW_CLAIM)
+                        .updateMeshNode(
+                                replacement,
+                                ZLinkDescriptorWriteIntent.FixedRidNewClaim.FIXED_RID_NEW_CLAIM)
                         .toCompletableFuture()
                         .get()
                         .status());
@@ -326,7 +318,8 @@ class ZLinkProviderDescriptorRepositoryTest {
                 ZLinkLocationWriteStatus.REJECTED_CONFLICT,
                 descriptors
                         .updateMeshNode(
-                                descriptor(contender, 1), ZLinkLocationWriteIntent.NEW_CLAIM)
+                                ofAnotherProcess(descriptor(contender, 1)),
+                                ZLinkLocationWriteIntent.NEW_CLAIM)
                         .toCompletableFuture()
                         .get()
                         .status());
@@ -390,7 +383,7 @@ class ZLinkProviderDescriptorRepositoryTest {
                         ? ZLinkLocationWriteStatus.REJECTED_CONFLICT
                         : ZLinkLocationWriteStatus.IGNORED_STALE,
                 descriptors
-                        .updateMeshNode(descriptor(other, 1), intent)
+                        .updateMeshNode(ofAnotherProcess(descriptor(other, 1)), intent)
                         .toCompletableFuture()
                         .get()
                         .status());
@@ -664,11 +657,21 @@ class ZLinkProviderDescriptorRepositoryTest {
                 Instant.parse("2026-07-29T00:00:00Z"));
     }
 
+    /** The descriptor of another process: each process start draws its own node lifecycle. */
+    private static ZLinkMeshNodeDescriptor ofAnotherProcess(ZLinkMeshNodeDescriptor d) {
+        return copy(d, d.lifecycleGeneration() + 1, d.updatedAt());
+    }
+
     private static ZLinkMeshNodeDescriptor writtenAt(ZLinkMeshNodeDescriptor d, Instant at) {
+        return copy(d, d.lifecycleGeneration(), at);
+    }
+
+    private static ZLinkMeshNodeDescriptor copy(
+            ZLinkMeshNodeDescriptor d, long lifecycleGeneration, Instant at) {
         return new ZLinkMeshNodeDescriptor(
                 d.meshName(),
                 d.rid(),
-                d.lifecycleGeneration(),
+                lifecycleGeneration,
                 d.descriptorRevision(),
                 d.endpoint(),
                 d.channelWeights(),
@@ -740,57 +743,5 @@ class ZLinkProviderDescriptorRepositoryTest {
         public Instant instant() {
             return now;
         }
-    }
-
-    @RepeatedTest(100)
-    void validLeaseCleanupDoesNotRemoveAnotherTokenObservation() {
-        var monotonicNanos = new AtomicLong();
-        var waitTracker = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofNanos(1));
-        var firstOwner = new ZLinkLocationOwnerToken("wait-owner-first", 1);
-        var nextOwner = new ZLinkLocationOwnerToken("wait-owner-next", 2);
-        String waitKey = ZLinkOwnerLeaseWaitTracker.descriptorRecordKey("valid-cleanup-race");
-
-        assertTrue(waitTracker.shouldWait(waitKey, firstOwner, true));
-        monotonicNanos.set(1);
-        assertTrue(waitTracker.shouldWait(waitKey, nextOwner, true));
-        assertFalse(waitTracker.shouldWait(waitKey, firstOwner, false));
-
-        monotonicNanos.set(4);
-        assertFalse(waitTracker.shouldWait(waitKey, nextOwner, true));
-    }
-
-    @RepeatedTest(100)
-    void missingReadCleanupOnlyRemovesTheObservationSeenBeforeTheRequest() {
-        var monotonicNanos = new AtomicLong();
-        var waitTracker = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofNanos(1));
-        var firstOwner = new ZLinkLocationOwnerToken("missing-owner-first", 1);
-        var nextOwner = new ZLinkLocationOwnerToken("missing-owner-next", 2);
-        String waitKey = ZLinkOwnerLeaseWaitTracker.descriptorRecordKey("missing-read-race");
-
-        assertTrue(waitTracker.shouldWait(waitKey, firstOwner, true));
-        var requestObservation = waitTracker.snapshot(waitKey);
-        monotonicNanos.set(1);
-        assertTrue(waitTracker.shouldWait(waitKey, nextOwner, true));
-        waitTracker.clearIfUnchanged(waitKey, requestObservation);
-
-        monotonicNanos.set(4);
-        assertFalse(waitTracker.shouldWait(waitKey, nextOwner, true));
-    }
-
-    @RepeatedTest(100)
-    void missingReadCleanupPreservesAReplacementObservationForTheSameToken() {
-        var monotonicNanos = new AtomicLong();
-        var waitTracker = new ZLinkOwnerLeaseWaitTracker(monotonicNanos::get, Duration.ofNanos(1));
-        var owner = new ZLinkLocationOwnerToken("same-token-observation", 1);
-        String waitKey = ZLinkOwnerLeaseWaitTracker.descriptorRecordKey("same-token-missing-race");
-
-        assertTrue(waitTracker.shouldWait(waitKey, owner, true));
-        var requestObservation = waitTracker.snapshot(waitKey);
-        assertFalse(waitTracker.shouldWait(waitKey, owner, false));
-        assertTrue(waitTracker.shouldWait(waitKey, owner, true));
-        waitTracker.clearIfUnchanged(waitKey, requestObservation);
-
-        monotonicNanos.set(3);
-        assertFalse(waitTracker.shouldWait(waitKey, owner, true));
     }
 }

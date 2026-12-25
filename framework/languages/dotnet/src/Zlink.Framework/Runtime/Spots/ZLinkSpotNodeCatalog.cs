@@ -221,13 +221,17 @@ internal sealed class ZLinkSpotNodeCatalog(
                 if (_retireScheduler is null)
                     return Array.Empty<(ZLinkSpotActivation Activation, bool Instance)>();
                 return _spots
-                    .Values.Select(activation =>
+                    .Values.Where(static activation =>
+                        activation.GetRelocationDecision().Eligibility
+                        != ZLinkRelocationEligibility.Skip
+                    )
+                    .Select(activation =>
                         (activation, _instanceSpotTypes.ContainsKey(activation.SpotId))
                     )
                     .ToArray();
             })
             .ConfigureAwait(false);
-        if (units is null)
+        if (units is null || units.Length == 0 && _retireScheduler is not null)
             return null;
         if (_retireScheduler is null)
             return ZLinkFrameworkRelocationReason.RelocationDisabled;
@@ -254,7 +258,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                 if (_retireScheduler is null)
                     return Array.Empty<(ZLinkSpotActivation Activation, bool Instance)>();
                 return _spots
-                    .Values.Select(activation =>
+                    .Values.Where(static activation =>
+                        activation.GetRelocationDecision().Eligibility
+                        != ZLinkRelocationEligibility.Skip
+                    )
+                    .Select(activation =>
                         (
                             Activation: activation,
                             Instance: _instanceSpotTypes.ContainsKey(activation.SpotId)
@@ -320,7 +328,11 @@ internal sealed class ZLinkSpotNodeCatalog(
             : committedUnitCount != 0 ? ZLinkRelocationCommitKnowledge.Committed
             : ZLinkRelocationCommitKnowledge.NotCommitted;
         return new ZLinkSpotDrainResult(
-            results.All(static result => result.Outcome == ZLinkRelocationUnitOutcome.Completed),
+            results.All(static result =>
+                result.Outcome
+                    is ZLinkRelocationUnitOutcome.Completed
+                        or ZLinkRelocationUnitOutcome.Skipped
+            ),
             committedUnitCount,
             terminal.TerminalReason,
             commitKnowledge,
@@ -1231,8 +1243,8 @@ internal sealed class ZLinkSpotNodeCatalog(
     /// <summary>
     /// Opens the Spot whose Ready authority is committed. Nothing here can refuse it any more. If
     /// the lease ended or the node closed since the commit, or the Spot cannot open, it is
-    /// discarded with its authority like any other one (§5.1). The first two return false. An
-    /// Instance Spot runs nothing before the message that activated it.
+    /// discarded with its authority like any other one (§5.1). The first two return false. The
+    /// queue of an Instance Spot stays closed until <see cref="OpenInstanceAsync"/>.
     /// </summary>
     internal async ValueTask<bool> PublishReservedAsync(
         PreparedReservedSpot prepared,
@@ -1294,9 +1306,13 @@ internal sealed class ZLinkSpotNodeCatalog(
                                 ZLinkFrameworkErrorKind.Unavailable,
                                 $"SPOT '{activation.SpotId}' became visible before publication."
                             );
-                        AddActivationLocked(activation);
-                        if (instanceType is not null)
+                        if (instanceType is null)
+                            AddActivationLocked(activation);
+                        else
+                        {
+                            RegisterSpotLocked(activation.RuntimeSpotId, activation);
                             _instanceSpotTypes.Add(activation.SpotId, instanceType);
+                        }
                         return true;
                     })
                     .ConfigureAwait(false)
@@ -1320,12 +1336,32 @@ internal sealed class ZLinkSpotNodeCatalog(
             registration.SpotNodeName,
             instanceType is null ? "user" : "instance"
         );
-        await (
-            instanceType is null
-                ? activation._serial.FinishPublishedUserPreparationAsync()
-                : activation._serial.FinishActivationPreparation(waitForFirstTerminal: true)
-        ).ConfigureAwait(false);
+        if (instanceType is null)
+            await activation._serial.FinishPublishedUserPreparationAsync().ConfigureAwait(false);
         return true;
+    }
+
+    /// <summary>
+    /// Opens the queue of a published Instance Spot once it holds the message that activated it and
+    /// those that joined (Location runtime §7.1). Messages that already used the Ready route wait in
+    /// the native mailbox and enter behind them.
+    /// </summary>
+    internal async ValueTask OpenInstanceAsync(PreparedReservedSpot prepared, Task firstMessage)
+    {
+        if (prepared.Existing)
+            return;
+        var activation = prepared.Activation;
+        await _lane
+            .RunAsync(() =>
+            {
+                if (
+                    _spots.TryGetValue(activation.SpotId, out var current)
+                    && ReferenceEquals(current, activation)
+                )
+                    activation.AttachNativeDispatch();
+            })
+            .ConfigureAwait(false);
+        activation._serial.OpenAfterActivation(firstMessage);
     }
 
     internal ValueTask ValidateRelocatedReservedAsync(
@@ -1623,7 +1659,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                     {
                         operation = (
                             await turn.YieldFrameworkCallAsync(
-                                    _ => runtime.AdmitOperationAsync(),
+                                    _ => runtime.AdmitOperationAsync(allowDuringRelocation: true),
                                     ct
                                 )
                                 .ConfigureAwait(false)
@@ -1818,7 +1854,12 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     private void PublishActivationLocked(ZLinkSpotActivation activation)
     {
-        lifecycle?.EnsureOwnerAdmissionOpen();
+        if (
+            lifecycle is not null
+            && lifecycle.CheckExecutionTerm(activation.ExecutionTerm)
+                != ZLinkObjectExecutionStatus.Allowed
+        )
+            throw lifecycle.RuntimeOwnerAdmissionClosed();
         lifecycle?.EnsureSpotAvailable(activation.SpotId);
         AddActivationLocked(activation);
     }
@@ -1828,7 +1869,22 @@ internal sealed class ZLinkSpotNodeCatalog(
         // Ready includes the Location Store commit. Until publication the existing
         // Spot ingress queue owns multicast payloads without running handlers.
         activation.AttachNativeDispatch();
-        _spots.Add(activation.SpotId, activation);
+        RegisterSpotLocked(activation.RuntimeSpotId, activation);
+    }
+
+    private void RegisterSpotLocked(
+        ZLinkSpotId spotId,
+        ZLinkSpotActivation activation,
+        bool replace = false
+    )
+    {
+        activation.IsolationCreationRenewal = long.MaxValue;
+        if (replace)
+            _spots[spotId] = activation;
+        else
+            _spots.Add(spotId, activation);
+        Interlocked.MemoryBarrier();
+        activation.IsolationCreationRenewal = lifecycle?.CurrentIsolationRenewalSequence() ?? 0;
     }
 
     /// <summary>A created User Spot claims its authority before it becomes
@@ -2076,6 +2132,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         // Closing CAS 이후에는 원 incarnation을 Ready로 되돌리지 않는다.
         // CAS 전에 설정한 gate boundary를 유지하며 이미 시작한 호출만 완료한다.
         activation.BeginCommittedClose(closeSource);
+        runtime.NotifyRelocationWorkChanged();
         try
         {
             await activation.AwaitStartedCloseCallsAsync(cancellationToken).ConfigureAwait(false);
@@ -2161,7 +2218,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                                 if (outcome.Successor is { } successor)
                                 {
                                     lifecycle?.EnsureSpotAvailable(successor.SpotId);
-                                    _spots[activation.RuntimeSpotId] = successor;
+                                    RegisterSpotLocked(
+                                        activation.RuntimeSpotId,
+                                        successor,
+                                        replace: true
+                                    );
                                 }
                                 await ZLinkRuntimeTaskRunner
                                     .WithoutExecutionContextFlow(completeSuccessor)
@@ -2294,15 +2355,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         if (read is not ZLinkAuthorityReadResult.Found found)
             return false;
         ThrowIfOtherIncarnation(spotId, objectGeneration, found.Snapshot.ObjectGeneration);
-        if (
-            ZLinkUserSpotAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var user)
-                && user.State == ZLinkUserSpotAuthorityState.Closing
-            || ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-                found.Snapshot.Payload.Span,
-                out var instance
-            )
-                && instance.State == ZLinkInstanceSpotAuthorityState.Closing
-        )
+        if (ZLinkUserSpotAuthorityPayloadCodec.IsSpotClosing(found.Snapshot))
             return false;
         throw CloseMoving(
             $"User Spot '{spotId}' authority names an incarnation this owner does not host."
@@ -2405,6 +2458,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                 $"Spot '{spotId}' close fence is stale."
             );
         if (
+            userDecoded && authority.State == ZLinkUserSpotAuthorityState.Closing
+            || instanceDecoded && instance.State == ZLinkInstanceSpotAuthorityState.Closing
+        )
+            return new CloseAuthority(CloseAuthorityState.Closing, key, snapshot.StoreVersion);
+        if (
             !(
                 userDecoded && authority.State == ZLinkUserSpotAuthorityState.Ready
                 || instanceDecoded && instance.State == ZLinkInstanceSpotAuthorityState.Ready
@@ -2425,29 +2483,62 @@ internal sealed class ZLinkSpotNodeCatalog(
                 instance with
                 {
                     State = ZLinkInstanceSpotAuthorityState.Closing,
-                    ActivationRecovery = null,
                 }
             );
-        var exchanged = await store
-            .CompareExchangeAuthorityAsync(
-                key,
-                snapshot.StoreVersion,
-                new ZLinkAuthorityMutation.Put(
-                    payload,
-                    ZLinkAuthorityGenerationTransition.Preserve,
-                    null,
-                    null
-                ),
-                cancellationToken
+        ZLinkAuthorityCompareExchangeResult exchanged;
+        try
+        {
+            exchanged = await store
+                .CompareExchangeAuthorityAsync(
+                    key,
+                    snapshot.StoreVersion,
+                    new ZLinkAuthorityMutation.Put(
+                        payload,
+                        ZLinkAuthorityGenerationTransition.Preserve,
+                        null,
+                        null
+                    ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception failure)
+            when (ZLinkLocationStoreFailure.IsIndeterminate(failure, cancellationToken))
+        {
+            var confirm = await store
+                .ReadAuthorityAsync(key, cancellationToken)
+                .ConfigureAwait(false);
+            if (
+                confirm is not ZLinkAuthorityReadResult.Found confirmed
+                || !IsPublishedClosing(confirmed.Snapshot)
             )
-            .ConfigureAwait(false);
-        if (exchanged is not ZLinkAuthorityCompareExchangeResult.Stored stored)
-            throw new ZLinkFrameworkException(
+                throw;
+            exchanged = new ZLinkAuthorityCompareExchangeResult.Stored(confirmed.Snapshot);
+        }
+        var closing = exchanged switch
+        {
+            ZLinkAuthorityCompareExchangeResult.Stored stored => stored.Snapshot,
+            ZLinkAuthorityCompareExchangeResult.Conflict
+            {
+                Current: ZLinkAuthorityReadResult.Found conflictFound
+            } when IsPublishedClosing(conflictFound.Snapshot) => conflictFound.Snapshot,
+            _ => throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Spot '{spotId}' Ready-to-Closing authority exchange failed."
-            );
-        await RecordAuthorityWriteAsync(key, stored.Snapshot).ConfigureAwait(false);
-        return new CloseAuthority(CloseAuthorityState.Closing, key, stored.Snapshot.StoreVersion);
+            ),
+        };
+        await RecordAuthorityWriteAsync(key, closing).ConfigureAwait(false);
+        return new CloseAuthority(CloseAuthorityState.Closing, key, closing.StoreVersion);
+
+        bool IsPublishedClosing(ZLinkAuthoritySnapshot observed) =>
+            observed.StoreVersion != snapshot.StoreVersion
+            && observed.ObjectGeneration == snapshot.ObjectGeneration
+            && observed.AuthorityOwnerGeneration == snapshot.AuthorityOwnerGeneration
+            && observed.OwnerId == snapshot.OwnerId
+            && observed.OwnerLeaseGeneration == snapshot.OwnerLeaseGeneration
+            && observed.Allocation == snapshot.Allocation
+            && observed.Relocation is null
+            && observed.Payload.Span.SequenceEqual(payload);
     }
 
     // Close step 4 releases authority with the owner·generation fence that step 1
@@ -2743,6 +2834,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         {
             _spots.Remove(activation.SpotId);
             _instanceSpotTypes.Remove(activation.SpotId);
+            runtime.NotifyRelocationWorkChanged();
         }
     }
 

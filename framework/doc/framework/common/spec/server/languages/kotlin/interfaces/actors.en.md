@@ -64,8 +64,8 @@ selected `disableRelocation()` or `recreateOnRelocation()`. The `ByteArray`
 capture returns has no relocation-adapter-specific size cap. The framework splits the payload into chunks no
 larger than `relocationPayloadChunkLimitBytes`, transferring them directly
 over the source–target ordered mesh connection. Source memory is the
-restore origin, and the handoff payload isn't stored in the Relocation
-Store. Array ownership and lifetime follow [common membership §6](../../../03-spot-actor/05-spot-actor-membership.en.md#6-relocation-policy-shared-by-every-move-path). An empty `ByteArray` is also a valid preserved state. The
+restore origin, and the handoff payload isn't stored in a store.
+Array ownership and lifetime follow [common membership §6](../../../03-spot-actor/05-spot-actor-membership.en.md#6-relocation-policy-shared-by-every-move-path). An empty `ByteArray` is also a valid preserved state. The
 [factory](../../../00-foundation/02-glossary.en.md#factory) creates a fresh Actor
 instance per target attempt and doesn't reuse the source or a previous
 attempt's instance. Restore of the same attempt can be repeated. A

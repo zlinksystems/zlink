@@ -313,7 +313,7 @@ route_packet_dispatcher_t::dispatch_send (const route_received_packet_t &receive
                 auto event = message_dispatch_error_event_t{
                   dispatch_error_surface_t::route_mesh_channel,
                   dispatch_message_kind_t::send,
-                  dispatch_reason_from_error (dispatched.error_kind ()),
+                  dispatch_reason_from_error (detail::failure_kind (dispatched)),
                   dispatch_error_action_t::drop,
                   header.message_name,
                   router,
@@ -322,8 +322,7 @@ route_packet_dispatcher_t::dispatch_send (const route_received_packet_t &receive
                   std::nullopt,
                   received.source_node_rid.to_string (),
                   header.correlation_id,
-                  dispatched.error () ? std::make_exception_ptr (*dispatched.error ())
-                                      : std::exception_ptr{}};
+                  dispatched.exception ()};
                 event.flow_id = header.flow_id;
                 event.flow_origin = header.flow_origin;
                 event.mesh_name = router;
@@ -355,9 +354,9 @@ task_t<std::optional<route_dispatch_reply_t>> route_packet_dispatcher_t::dispatc
         && _internal_packets->can_handle_request (header.message_name)) {
         auto reply = _internal_packets->dispatch_request (received, header, *_services);
         if (!reply) {
-            framework_exception_t error (reply.error_kind (), reply.error ()
-                                                                ? reply.error ()->what ()
-                                                                : "route internal request failed");
+            framework_exception_t error (detail::failure_kind (reply),
+                                         reply.error () ? reply.error ()->what ()
+                                                        : "route internal request failed");
             return task_t<std::optional<route_dispatch_reply_t>> (reply_route_error (
               _dispatch_options, _router_channel_id, _submit_reply, received, header, error));
         }
@@ -392,9 +391,9 @@ task_t<std::optional<route_dispatch_reply_t>> route_packet_dispatcher_t::dispatc
 
     auto body = runtime::messaging::envelope_codec_t{}.decode_body (received.parts);
     if (!body) {
-        framework_exception_t error (body.error_kind (), body.error ()
-                                                           ? body.error ()->what ()
-                                                           : "route request body missing");
+        framework_exception_t error (detail::failure_kind (body), body.error ()
+                                                                    ? body.error ()->what ()
+                                                                    : "route request body missing");
         return task_t<std::optional<route_dispatch_reply_t>> (reply_route_error (
           _dispatch_options, _router_channel_id, _submit_reply, received, header, error));
     }
@@ -428,9 +427,9 @@ route_request_completion_t::operator() (const result_t<zlink::message_t> &reply,
                                         const framework::route_message_context_t &context) const
 {
     if (!reply) {
-        framework_exception_t error (reply.error_kind (), reply.error ()
-                                                            ? reply.error ()->what ()
-                                                            : "routed request handler failed");
+        framework_exception_t error (detail::failure_kind (reply),
+                                     reply.error () ? reply.error ()->what ()
+                                                    : "routed request handler failed");
         return reply_route_error (options, *context.mesh_name, submit_reply, received, header,
                                   error);
     }

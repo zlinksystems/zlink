@@ -174,7 +174,6 @@ internal static class ZLinkAuthorityCleanup
                     out var instance
                 )
                 || instance.State != ZLinkInstanceSpotAuthorityState.Ready
-                || instance.ActivationRecovery is not null
             )
         )
             throw new ZLinkFrameworkException(

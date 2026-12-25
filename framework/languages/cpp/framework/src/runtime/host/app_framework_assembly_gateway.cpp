@@ -47,7 +47,7 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
               const auto created = call.async ().result ();
               if (!created)
                   return result_t<actor_ref_t>::failure (
-                    created.error_kind (),
+                    detail::failure_kind (created),
                     created.error () ? created.error ()->what () : "Actor creation failed");
               if (const auto *existing = std::get_if<actor_create_existing_t> (&created.value ()))
                   return result_t<actor_ref_t>::success (existing->actor);

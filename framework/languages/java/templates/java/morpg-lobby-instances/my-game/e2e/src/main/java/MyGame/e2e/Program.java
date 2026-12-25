@@ -48,10 +48,29 @@ public final class Program {
             var scenario = scenarios.get(i);
             RunLogs.heading(scenario.id(), i + 1, scenarios.size());
             var scenarioLogs = attach ? logs : logs.resolve(scenario.id());
-            try (var nodes = new Nodes(root, scenarioLogs)) {
-                if (attach) nodes.attach(state);
-                else nodes.start();
-                Scenarios.run(scenario, nodes);
+            try {
+                var nodes = new Nodes(root, scenarioLogs);
+                var shutdown =
+                        new Thread(
+                                () -> {
+                                    try {
+                                        nodes.close();
+                                    } catch (Exception failure) {
+                                        failure.printStackTrace(System.err);
+                                    }
+                                },
+                                "e2e-shutdown");
+                Runtime.getRuntime().addShutdownHook(shutdown);
+                try (nodes) {
+                    if (attach) nodes.attach(state);
+                    else nodes.start();
+                    Scenarios.run(scenario, nodes);
+                } finally {
+                    try {
+                        Runtime.getRuntime().removeShutdownHook(shutdown);
+                    } catch (IllegalStateException ignored) {
+                    }
+                }
             } catch (Exception error) {
                 RunLogs.failure(logs, scenario.id(), error);
                 continue;

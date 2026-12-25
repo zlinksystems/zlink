@@ -115,6 +115,11 @@ internal sealed class ZLinkSpotActorJoinDispatcher(
                     )
                     .ConfigureAwait(false)
                 : ZLinkSpotActorJoinResult.Accept();
+            // Encoded before the Join is committed: a reply that cannot be is a handler failure.
+            result = result with
+            {
+                Reply = result.Reply?.Snapshot(runtime.Registration.Codecs),
+            };
         }
         catch (Exception ex)
         {

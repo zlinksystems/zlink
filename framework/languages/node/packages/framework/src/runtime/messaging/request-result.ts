@@ -102,15 +102,21 @@ export function mapZLinkRequestReply<TReply>(result: ZLinkRequestResult<TReply>)
   );
 }
 
+/** With `awaitedByShutdown`, the operation counts as a sent request from its admission on. */
 export function createZLinkRequest<TReply>(
   start: (onAdmitted: () => void) => ZLinkRequestResult<TReply>,
-  deliverReply?: (reply: Promise<TReply>) => Promise<TReply>
+  deliverReply?: (reply: Promise<TReply>) => Promise<TReply>,
+  awaitedByShutdown = false
 ): ZLinkRequest<TReply> {
   let admission: RequestAdmission | undefined;
-  const early = { admitted: false };
+  let operation: PendingOperation<TReply> | undefined;
+  let admittedEarly = false as boolean;
   const confirm = (): void => {
-    if (admission !== undefined) admission.confirm();
-    else early.admitted = true;
+    if (admission !== undefined) {
+      // Counted before the caller can hear of the admission.
+      operation?.markSent();
+      admission.confirm();
+    } else admittedEarly = true;
   };
   let pending: Promise<TReply>;
   try {
@@ -129,7 +135,8 @@ export function createZLinkRequest<TReply>(
       ) as ZLinkRequest<TReply>;
     }
     admission = new RequestAdmission();
-    if (early.admitted) admission.confirm();
+    if (awaitedByShutdown) operation = result.operation;
+    if (admittedEarly) confirm();
     const resolvedAdmission = admission;
     const onValue = (value: unknown): TReply => {
       try {
@@ -150,7 +157,7 @@ export function createZLinkRequest<TReply>(
       pending = result.operation.promise;
     } else pending = result.pending.then(onValue, onFailure);
   } catch (error) {
-    if (early.admitted) {
+    if (admittedEarly) {
       const reply = deliverReply?.(Promise.reject(error)) ?? Promise.reject(error);
       return Object.defineProperty(
         reply,

@@ -2,7 +2,6 @@ package systems.zlink.crosslanguage.host;
 
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.streams.ZLinkSession;
 import systems.zlink.framework.streams.ZLinkSessionContext;
@@ -28,18 +27,14 @@ import java.util.concurrent.TimeUnit;
 
 final class LoginAdmissionQueue {
     private static final String PACKET = LoginAdmission.setting("ZLINK_LOGIN_QUEUE_PACKET");
-    private static final Duration TIMEOUT = Duration.ofMillis(
-            LoginAdmission.number("ZLINK_LOGIN_QUEUE_TIMEOUT_MS"));
+    private static final Duration TIMEOUT =
+            Duration.ofMillis(LoginAdmission.number("ZLINK_LOGIN_QUEUE_TIMEOUT_MS"));
 
     private LoginAdmissionQueue() {}
 
     static void configure(
-            ZLinkFrameworkOptions options,
-            HostArgs args,
-            ZLinkLocationStore locationStore,
-            ZLinkRedisRelocationStore relocationStore) {
+            ZLinkFrameworkOptions options, HostArgs args, ZLinkLocationStore locationStore) {
         options.addLocationStore(Objects.requireNonNull(locationStore));
-        options.addRelocationStore(Objects.requireNonNull(relocationStore));
         var role = LoginAdmission.setting("ZLINK_LOGIN_QUEUE_ROLE");
         var objects =
                 options.addRouteMesh(args.require("mesh-name"))

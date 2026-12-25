@@ -63,6 +63,8 @@ manifest나 tarball이 없는 registry package는 원래 dependency 선언 전�
 언어마다 `framework/languages/<language>/templates/TEMPLATE_VERSIONS`가 소유한다
 (`ZLINK_TEMPLATE_FRAMEWORK_VERSION`, binding을 고정하는 .NET·Java·Node는
 `ZLINK_TEMPLATE_BINDING_VERSION`. Java 파일이 Java·Kotlin 템플릿을 함께 소유한다).
+Java 파일은 Location 서버 이미지의 version(`ZLINK_TEMPLATE_LOCATION_SERVER_VERSION`)도 소유하며, 이 값은 각 템플릿의
+`docker-compose.yml`에만 쓰인다.
 .NET 파일은 fps-entry-lobby의 opt-in Network Sync package 고정값도 소유한다
 (`ZLINK_TEMPLATE_NETWORK_SYNC_VERSION`, `ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION`).
 `--sync-versions`가 이 값을 템플릿의 package 설정과 README·AGENTS의 version 문장에 쓰고,
@@ -72,6 +74,9 @@ manifest나 tarball이 없는 registry package는 원래 dependency 선언 전�
 binding 고정값이 그 Framework 공개판이 요구한 binding과 같은지는
 `scripts/templates/check-template-bindings.py`가 `framework-<language>/v<version>` tag로
 확인한다. tag가 없으면 실패하므로 `git fetch --tags`가 필요하다.
+
+Location 서버 image의 version은 이 파일에서 고치지 않는다. `framework/location-server/VERSION`이 소유하고,
+`--sync-versions`가 그 값을 `ZLINK_TEMPLATE_LOCATION_SERVER_VERSION`과 샘플의 `location-server-image.txt`에 쓴다.
 
 ## 전체 빌드
 

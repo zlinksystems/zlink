@@ -9,6 +9,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
+import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import {
   isZLinkMessage,
   ZLinkMessage,
@@ -91,6 +92,19 @@ export function encodeFrameworkPayloadMessage(
   registry?: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer>,
   packetName?: string,
   contractPart: 'payload' | 'reply' = 'payload'
+): Message {
+  try {
+    return encodePayloadMessage(payload, registry, packetName, contractPart);
+  } catch (error) {
+    throw markPayloadEncodeFailure(error);
+  }
+}
+
+function encodePayloadMessage(
+  payload: unknown,
+  registry: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  packetName: string | undefined,
+  contractPart: 'payload' | 'reply'
 ): Message {
   let declaredType: Type | undefined;
   if (isZLinkMessage(payload)) {

@@ -68,7 +68,7 @@ The Actor adapter captures/restores application state as an opaque
 splits the payload into chunks no larger than
 `relocationPayloadChunkLimitBytes` and transfers them directly over the
 source–target ordered mesh connection. Source memory is the restore
-origin, and the handoff payload isn't stored in the Relocation Store. A
+origin, and the handoff payload isn't stored in a store. A
 public state DTO, `TState`,
 `stateContractId`, state class, and `ZLinkMessage` aren't put on the
 relocation surface. Array ownership and lifetime follow [common membership §6](../../../03-spot-actor/05-spot-actor-membership.en.md#6-relocation-policy-shared-by-every-move-path). A zero-length array is also a valid preserved state — it

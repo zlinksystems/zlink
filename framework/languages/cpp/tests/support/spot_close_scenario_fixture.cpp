@@ -523,8 +523,7 @@ class scenario_client_t final : public zf::hosted_service_t
 
         if (act == "timerDuringPreparedAuthorityWrite") {
             const bool instance = given.value ("instance", false);
-            const auto stage = given.at ("heldStage").get<std::string> ();
-            store.hold_prepared_authority_put = stage == "ready" ? 1 : stage == "cursor" ? 2 : 3;
+            store.hold_ready_put_once = true;
             auto held = store.commit_held.get_future ();
             auto creating = std::async (std::launch::async, [&] {
                 if (!instance) {
@@ -556,15 +555,8 @@ class scenario_client_t final : public zf::hosted_service_t
                 std::lock_guard lock (current ().mutex);
                 actual["timerCallsWhileHeld"] = current ().timer_calls;
                 actual["handlerCallsWhileHeld"] = current ().handler_calls;
-                if (given.value ("timerCloses", false) && stage != "ready") {
-                    actual["timerCloseRequestedWhileHeld"] =
-                      bool (current ().preparation_timer_close);
-                    actual["timerCloseCompletedWhileHeld"] =
-                      current ().preparation_timer_close
-                      && current ().preparation_timer_close->await_ready ();
-                }
             }
-            store.release_held_commit (given.value ("terminalConflict", false));
+            store.release_held_commit (false);
             actual["created"] = creating.get ();
             queue->drain ();
             if (timer->serial_queue)

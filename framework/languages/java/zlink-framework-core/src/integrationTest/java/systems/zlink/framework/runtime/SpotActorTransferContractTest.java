@@ -62,8 +62,7 @@ final class SpotActorTransferContractTest {
     void crossNodeDeferredJoinPreservesEmptyApplicationState(boolean withReply) throws Exception {
         includeJoinReply = withReply;
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
-        var sourceOptions = relocationOptions("join-source", locations, relocations, null);
+        var sourceOptions = relocationOptions("join-source", locations, null);
         try (var source =
                 RuntimeTestSupport.startFixedRidFramework(
                         sourceOptions, new ZLinkJavaBackendAdapterFactory())) {
@@ -79,7 +78,6 @@ final class SpotActorTransferContractTest {
                     relocationOptions(
                             "join-target",
                             locations,
-                            relocations,
                             source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint());
             try (var target =
                     RuntimeTestSupport.startFixedRidFramework(
@@ -126,14 +124,10 @@ final class SpotActorTransferContractTest {
     }
 
     private static DefaultZLinkFrameworkOptions relocationOptions(
-            String rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
-            String sourceEndpoint) {
+            String rid, ZLinkInMemoryLocationStore locations, String sourceEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         var node = options.addRouteMesh("game");
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(rid));
         node.objects()

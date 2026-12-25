@@ -51,12 +51,24 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
             ZLinkFlowOrigin.Application,
             runtime.Flow.CaptureEnabled
         );
-        var frame = CreateBoundSessionFrame(
-            packetName,
-            metadata,
-            message,
-            runtime.Registration.Codecs
+        var encoded = ZLinkOutboundEncoding.Encode(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.StreamSession,
+                ZLinkDispatchMessageKind.Send,
+                packetName,
+                ActorId: actorId,
+                SessionRid: route.SessionRid
+            ),
+            (message, runtime.Registration.Codecs),
+            static state =>
+                ZLinkStreamPacketPayloadCodec.Encode(
+                    state.message,
+                    state.message?.GetType() ?? typeof(TMessage),
+                    state.Codecs
+                )
         );
+        var frame = CreateBoundSessionFrame(packetName, metadata, encoded);
         var result = await SubmitFrameAsync(
                 actorId,
                 route,
@@ -168,18 +180,12 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
         };
     }
 
-    private static byte[] CreateBoundSessionFrame<TPayload>(
+    private static byte[] CreateBoundSessionFrame(
         string? packetName,
         IReadOnlyDictionary<string, string> metadata,
-        TPayload payload,
-        ZLinkCodecRegistryBuilder codecs
+        ZlinkStreamEncodedPayload encoded
     )
     {
-        var encoded = ZLinkStreamPacketPayloadCodec.Encode(
-            payload,
-            payload?.GetType() ?? typeof(TPayload),
-            codecs
-        );
         var header = new ZlinkStreamHeader(
             ZlinkStreamMessageKind.Send,
             encoded.Codec,

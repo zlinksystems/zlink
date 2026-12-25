@@ -1,15 +1,13 @@
 package systems.zlink.samples.kotlin.bingo.server.configuration
 
-import java.time.Duration
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 
 object SampleLocationStore {
-    fun create(topology: SampleTopology): ZLinkRedisLocationStore =
-        ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(topology.redisEndpoint)
-                .setKeyPrefix("${topology.redisKeyPrefix}locations:")
-                .setCommandTimeout(Duration.ofMillis(500))
+    fun create(topology: SampleTopology): ZLinkEtcdLocationStore =
+        ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(topology.locationEndpoint))
+                .setNamespace(topology.locationNamespace)
         )
 }

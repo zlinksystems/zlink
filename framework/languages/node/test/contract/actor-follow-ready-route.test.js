@@ -57,6 +57,7 @@ for (const operation of ['join', 'user_spot']) {
     const commitRoutes = [];
     const node = {
       status: () => ({ routingId: 'source', lifecycleGeneration: 3n }),
+      freezeSpotRelocationIngress: async () => [],
       sealSpotMessageFollowIngress: () => ({}),
       abortSpotMessageFollowIngress: () => true,
       commitSpotMessageFollowIngress: async () => true,

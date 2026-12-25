@@ -38,6 +38,15 @@ final class SampleReleaseGateContractTest {
     private static final String FORBIDDEN_SAMPLE_ASYNC_HELPER = "Sample" + "Async";
     private static final String FORBIDDEN_TICTACTOE_RESULT = "TicTacToeClient" + "Result";
 
+    private static final Set<String> SAMPLES_WITH_OWN_REDIS_DATA =
+            Set.of(
+                    "java/Bingo",
+                    "java/GameQuest",
+                    "java/ShoppingMall",
+                    "java/ZoneWorld",
+                    "kotlin/Bingo",
+                    "kotlin/GameQuest",
+                    "kotlin/ZoneWorld");
     private static final Set<String> REQUIRED_SAMPLES =
             Set.of(
                     "TicTacToe",
@@ -270,9 +279,28 @@ final class SampleReleaseGateContractTest {
     }
 
     @Test
-    void redisBackedSamplesCreateOneDedicatedContainerPerRun() throws IOException {
+    void samplesCreateDedicatedStoreContainersPerRun() throws IOException {
         Path commonRunner = samplesRoot().resolve("runner-common.sh");
         String helper = readSource(commonRunner);
+        String locationHelper = readSource(samplesRoot().resolve("location-common.sh"));
+        for (String needle :
+                List.of(
+                        "docker create",
+                        "127.0.0.1:${host_port}:2379",
+                        "docker cp",
+                        "docker start",
+                        "docker rm -fv",
+                        "zlink_location_wait_ready \"${attempt_id}\"",
+                        "\"${published_port}\" != \"${host_port}\"",
+                        "[[ \"${container_id}\" =~ ^[0-9a-f]{12,64}$ ]] || return 1",
+                        "/location-server-image.txt")) {
+            assertTrue(
+                    locationHelper.contains(needle),
+                    "Location server helper must contain " + needle);
+        }
+        assertTrue(
+                helper.contains("zlink_location_remove_by_id \"${location_container_id}\""),
+                "the shared cleanup must remove the Location server container of the run");
         for (String needle :
                 List.of(
                         "docker create",
@@ -324,17 +352,31 @@ final class SampleReleaseGateContractTest {
         }
         for (String poolBoundary :
                 List.of(
-                        "ZLINK_SAMPLE_REDIS_PORT_MIN=24000",
-                        "ZLINK_SAMPLE_REDIS_PORT_MAX=24099",
+                        "ZLINK_SAMPLE_LOCATION_PORT_MIN=24000",
+                        "ZLINK_SAMPLE_LOCATION_PORT_MAX=24099",
                         "ZLINK_SAMPLE_APP_PORT_MIN=24100",
                         "ZLINK_SAMPLE_APP_PORT_MAX=25999",
-                        "ZLINK_SAMPLE_REDIS_PORT_MIN=26000",
-                        "ZLINK_SAMPLE_REDIS_PORT_MAX=26099",
+                        "ZLINK_SAMPLE_LOCATION_PORT_MIN=26000",
+                        "ZLINK_SAMPLE_LOCATION_PORT_MAX=26099",
                         "ZLINK_SAMPLE_APP_PORT_MIN=26100",
                         "ZLINK_SAMPLE_APP_PORT_MAX=27999")) {
             assertTrue(
                     helper.contains(poolBoundary),
                     "Bash sample helper must define " + poolBoundary);
+        }
+
+        String powerShellLocationHelper = readSource(samplesRoot().resolve("location-common.ps1"));
+        for (String needle :
+                List.of(
+                        "\"create\", \"--name\", $name, \"-p\", \"127.0.0.1:${hostPort}:2379\"",
+                        "Wait-ZlinkSampleLocationReady -ContainerId $containerId",
+                        "Remove-ZlinkSampleLocationAttempt -ContainerId $containerId -Name $name",
+                        "$publishedPort -ne \"$hostPort\"",
+                        "^[0-9a-f]{12,64}$",
+                        "location-server-image.txt")) {
+            assertTrue(
+                    powerShellLocationHelper.contains(needle),
+                    "PowerShell Location server helper must contain " + needle);
         }
 
         String powerShellHelper = readSource(samplesRoot().resolve("redis-common.ps1"));
@@ -392,12 +434,12 @@ final class SampleReleaseGateContractTest {
                 "PowerShell Redis start timeout must remove the exact attempt");
         for (String poolBoundary :
                 List.of(
-                        "RedisMinimum = 24000",
-                        "RedisMaximum = 24099",
+                        "LocationMinimum = 24000",
+                        "LocationMaximum = 24099",
                         "ApplicationMinimum = 24100",
                         "ApplicationMaximum = 25999",
-                        "RedisMinimum = 26000",
-                        "RedisMaximum = 26099",
+                        "LocationMinimum = 26000",
+                        "LocationMaximum = 26099",
                         "ApplicationMinimum = 26100",
                         "ApplicationMaximum = 27999")) {
             assertTrue(
@@ -420,14 +462,20 @@ final class SampleReleaseGateContractTest {
                 Path runnerPath =
                         samplesRoot().resolve(language).resolve(sample).resolve("run_sample.sh");
                 String runner = readSource(runnerPath);
-                String expectedScope =
-                        "zlink-redis-" + language + "-sample-" + sample.toLowerCase(Locale.ROOT);
+                String scope = "-" + language + "-sample-" + sample.toLowerCase(Locale.ROOT) + "\"";
+                boolean ownsRedisData =
+                        SAMPLES_WITH_OWN_REDIS_DATA.contains(language + "/" + sample);
                 assertTrue(
-                        runner.contains("zlink_redis_start_scoped_assign"),
-                        language + "/" + sample + " must create its own Redis container");
-                assertTrue(
-                        runner.contains(expectedScope),
-                        language + "/" + sample + " must identify its Redis container scope");
+                        runner.contains("zlink_sample_start_location \"zlink-location" + scope),
+                        language + "/" + sample + " must create its own Location server container");
+                assertEquals(
+                        ownsRedisData,
+                        runner.contains("zlink_redis_start_scoped_assign")
+                                && runner.contains("\"zlink-redis" + scope),
+                        language
+                                + "/"
+                                + sample
+                                + " must create a Redis container only for its own data");
                 assertFalse(
                         Pattern.compile("(?m)^\\s*if\\s+\\[\\[[^\\n]*[A-Z]+_REDIS_ENDPOINT")
                                 .matcher(runner)
@@ -456,13 +504,23 @@ final class SampleReleaseGateContractTest {
                 if (Files.isRegularFile(powerShellRunnerPath)) {
                     String powerShellRunner = readSource(powerShellRunnerPath);
                     assertTrue(
-                            powerShellRunner.contains("Start-ZlinkSampleRedis")
+                            powerShellRunner.contains(
+                                            "Start-ZlinkSampleLocation \"zlink-location" + scope)
+                                    && powerShellRunner.contains("Remove-ZlinkSampleLocation"),
+                            language
+                                    + "/"
+                                    + sample
+                                    + " PowerShell runner must use the shared Location server"
+                                    + " lifecycle helper");
+                    assertEquals(
+                            ownsRedisData,
+                            powerShellRunner.contains(
+                                            "Start-ZlinkSampleRedis \"zlink-redis" + scope)
                                     && powerShellRunner.contains("Remove-ZlinkSampleRedis"),
                             language
                                     + "/"
                                     + sample
-                                    + " PowerShell runner must use the shared Redis lifecycle"
-                                    + " helper");
+                                    + " PowerShell runner must start Redis only for its own data");
                     assertFalse(
                             powerShellRunner.contains("& docker"),
                             language
@@ -539,13 +597,13 @@ final class SampleReleaseGateContractTest {
                                     + " PowerShell runner must use the shared OS bind-checked"
                                     + " application port allocator");
                     assertTrue(
-                            powerShellRunner.contains("Start-ZlinkSampleRedis")
+                            powerShellRunner.contains("Start-ZlinkSampleLocation")
                                     && powerShellRunner.contains("-Language " + powerShellLanguage),
                             language
                                     + "/"
                                     + sample
-                                    + " PowerShell runner must select its language-specific Redis"
-                                    + " port pool");
+                                    + " PowerShell runner must select its language-specific"
+                                    + " Location server port pool");
                     assertFalse(
                             powerShellRunner.contains("function Reserve-Ports")
                                     || powerShellRunner.contains("function Reserve-Endpoints")
@@ -3243,7 +3301,6 @@ final class SampleReleaseGateContractTest {
                         && playHostSource.contains("addHandlersFromPackageOf")
                         && playHostSource.contains(
                                 "addClientServerChannel(SampleNames.ApiChannel).client()")
-                        && playHostSource.contains("ZLinkRedisRelocationStore")
                         && playHostSource.contains("ZLinkUserSpotExecutionMode.SPOT_WIDE")
                         && playHostSource.contains(
                                 "ZLinkSpotRelocationCoordinationMode.APPLICATION_SIGNALED")
@@ -3288,17 +3345,17 @@ final class SampleReleaseGateContractTest {
                 "Bingo role entry points must not keep direct ZLink starts alive with"
                         + " CountDownLatch");
         assertTrue(
-                locationStoreSource.contains("ZLinkRedisLocationStore")
-                        && locationStoreSource.contains("ZLinkRedisLocationOptions")
-                        && apiHostSource.contains("ZLinkRedisLocationStore locationStore(")
-                        && playHostSource.contains("ZLinkRedisLocationStore locationStore(")
-                        && sessionHostSource.contains("ZLinkRedisLocationStore locationStore(")
+                locationStoreSource.contains("ZLinkEtcdLocationStore")
+                        && locationStoreSource.contains("ZLinkEtcdLocationOptions")
+                        && apiHostSource.contains("ZLinkEtcdLocationStore locationStore(")
+                        && playHostSource.contains("ZLinkEtcdLocationStore locationStore(")
+                        && sessionHostSource.contains("ZLinkEtcdLocationStore locationStore(")
                         && playHostSource.contains("configureLocations()")
                         && sessionHostSource.contains("configureLocations()")
                         && !apiHostSource.contains("ZLinkEmbeddedRegistryOptions")
                         && !playHostSource.contains("ZLinkEmbeddedRegistryOptions")
                         && !sessionHostSource.contains("ZLinkEmbeddedRegistryOptions"),
-                "Java Bingo roles must use the Redis location store extension instead of a Registry"
+                "Java Bingo roles must use the etcd location store extension instead of a Registry"
                         + " role");
         assertTrue(
                 apiHandlerSource.contains("@ZLinkHandlerGroup(SampleNames.ApiChannel)")
@@ -3600,7 +3657,6 @@ final class SampleReleaseGateContractTest {
                         && playHostSource.contains("addHandlersFromPackageOf")
                         && playHostSource.contains(
                                 "addClientServerChannel(SampleNames.ApiChannel).client()")
-                        && playHostSource.contains("ZLinkRedisRelocationStore")
                         && playHostSource.contains("ZLinkUserSpotExecutionMode.SPOT_WIDE")
                         && playHostSource.contains(
                                 "ZLinkSpotRelocationCoordinationMode.APPLICATION_SIGNALED")
@@ -3645,18 +3701,18 @@ final class SampleReleaseGateContractTest {
                 "Kotlin Bingo role entry points must not keep direct ZLink starts alive with"
                         + " CountDownLatch");
         assertTrue(
-                locationStoreSource.contains("ZLinkRedisLocationStore")
-                        && locationStoreSource.contains("ZLinkRedisLocationOptions")
+                locationStoreSource.contains("ZLinkEtcdLocationStore")
+                        && locationStoreSource.contains("ZLinkEtcdLocationOptions")
                         && apiHostSource.contains("fun locationStore(")
-                        && apiHostSource.contains("): ZLinkRedisLocationStore")
+                        && apiHostSource.contains("): ZLinkEtcdLocationStore")
                         && playHostSource.contains("fun locationStore(")
-                        && playHostSource.contains("): ZLinkRedisLocationStore")
+                        && playHostSource.contains("): ZLinkEtcdLocationStore")
                         && sessionHostSource.contains("fun locationStore(")
-                        && sessionHostSource.contains("): ZLinkRedisLocationStore")
+                        && sessionHostSource.contains("): ZLinkEtcdLocationStore")
                         && !apiHostSource.contains("ZLinkEmbeddedRegistryOptions")
                         && !playHostSource.contains("ZLinkEmbeddedRegistryOptions")
                         && !sessionHostSource.contains("ZLinkEmbeddedRegistryOptions"),
-                "Kotlin Bingo roles must use the Redis location store extension instead of a"
+                "Kotlin Bingo roles must use the etcd location store extension instead of a"
                         + " Registry role");
         assertTrue(
                 apiHandlerSource.contains("@ZLinkHandlerGroup(SampleNames.ApiChannel)")

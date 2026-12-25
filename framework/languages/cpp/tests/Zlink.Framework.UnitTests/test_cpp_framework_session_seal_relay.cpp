@@ -18,6 +18,7 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
+#include "runtime/streams/stream_header_codec.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
@@ -403,6 +404,10 @@ class seal_wire_session_t final : public packet_stream_session_t
         ++_handler_calls;
         EXPECT_EQ (context.metadata.find ("application.key"), "value");
         EXPECT_EQ (context.metadata.values ().size (), 1u);
+        if (!context.can_reply) {
+            co_await _bound.relay (payload);
+            co_return;
+        }
         auto request = _bound.relay_request (payload);
         request.timeout (2s);
         const auto response = co_await request.async ();
@@ -414,11 +419,35 @@ class seal_wire_session_t final : public packet_stream_session_t
     std::atomic_uint &_handler_calls;
 };
 
-void verify_native_fallback_header (stream_metadata_t reserved_metadata = {})
+// Counts the payloads that the Session host decompresses.
+class counting_compression_codec_t final : public stream_compression_codec_t
+{
+  public:
+    zlink::message_t compress (const zlink::message_t &payload) const override
+    {
+        return _lz4->compress (payload);
+    }
+    zlink::message_t decompress (const zlink::message_t &payload,
+                                 std::size_t max_decompressed_size) const override
+    {
+        ++decompressed;
+        return _lz4->decompress (payload, max_decompressed_size);
+    }
+
+    mutable std::atomic_uint decompressed{0};
+
+  private:
+    std::shared_ptr<const stream_compression_codec_t> _lz4 = lz4_stream_compression_codec ();
+};
+
+void verify_native_fallback_header (stream_metadata_t reserved_metadata = {},
+                                    bool compressed = false)
 {
     namespace host = zlink::framework::runtime::host;
     namespace mesh = zlink::framework::runtime::mesh;
     namespace messaging = zlink::framework::runtime::messaging;
+    const auto body = '"' + std::string (compressed ? 8192 : 7, 'p') + '"';
+    const auto compression = std::make_shared<counting_compression_codec_t> ();
     const auto target_rid = zlink::routing_id_t::from ("seal-wire-target");
     auto target = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       mesh::raw_mesh_node_options_t{
@@ -496,19 +525,33 @@ void verify_native_fallback_header (stream_metadata_t reserved_metadata = {})
           if (record.kind == host::record_kind_t::completion)
               return;
           messaging::message_parts_t encoded (std::move (parts));
-          const auto header =
-            decode_actor_packet_header (encoded, stream_message_kind_t::request, true);
+          const bool one_way = record.kind == host::record_kind_t::actor_send;
+          const auto header = decode_actor_packet_header (
+            encoded, one_way ? stream_message_kind_t::send : stream_message_kind_t::request, true);
           ASSERT_TRUE (header);
+          // The Session host relays the decompressed payload, so its header must not mark the
+          // payload as compressed. An Actor host in another language acts on that flag.
+          const auto wire_header =
+            decode_stream_header_view (encoded.part_bytes (0), false, [] (auto, auto) {});
+          ASSERT_TRUE (wire_header);
+          EXPECT_EQ (wire_header.value ().flags & stream_header_flags_t::payload_compressed,
+                     stream_header_flags_t::none);
+          EXPECT_EQ (encoded[1].to_string (), body);
           EXPECT_EQ (header.value ().correlation_id, "seal-wire-correlation");
           EXPECT_EQ (header.value ().flow_id, "0199a500-0000-7000-8000-000000000001");
           EXPECT_EQ (header.value ().flow_origin, flow_origin_t::inbound);
           ++target_receives;
           EXPECT_EQ (record.source_node_rid.to_bytes (), source_state->routing_id->to_bytes ());
+          if (one_way) {
+              if (record.complete_stateful_dispatch)
+                  record.complete_stateful_dispatch ();
+              return;
+          }
           EXPECT_NE (record.operation_id, host::call_id_t{});
           EXPECT_NE (record.reply_route_id, 0u);
           auto response = header.value ();
           response.kind = messaging::message_kind_t::response;
-          auto reply = encode_actor_reply (response, zlink::message_t::from ("reply"));
+          auto reply = encode_actor_reply (response, encoded[1]);
           EXPECT_EQ (host::reply (record.reply_token, reply.items ()), zlink::submit_result_t::ok);
       },
       progress);
@@ -541,8 +584,9 @@ void verify_native_fallback_header (stream_metadata_t reserved_metadata = {})
           return std::make_unique<seal_wire_session_t> (bound, handler_calls);
       },
       service_lifetime_t::scoped);
-    app.add_zlink_framework ([] (zlink_framework_options_t &options) {
+    app.add_zlink_framework ([&] (zlink_framework_options_t &options) {
         options.configure_dispatch ().message_flow (message_flow_log_mode_t::normal);
+        options.configure_stream_compression ().use (compression);
         options.add_stream_node ("seal-wire-stream")
           .bind ("tcp://127.0.0.1:0")
           .set_heartbeat (10s, 30s)
@@ -554,22 +598,38 @@ void verify_native_fallback_header (stream_metadata_t reserved_metadata = {})
     ASSERT_TRUE (endpoint);
     const auto wire = stream_runtime_t::from (app.advanced ().zlink ());
     zlink::framework::tests::stream_wire::wire_peer_t peer (*endpoint);
-    const auto send = [&] (std::uint64_t sequence, stream_metadata_t metadata) {
+    auto client_body = body;
+    if (compressed) {
+        client_body = compression->compress (zlink::message_t::from (body)).to_string ();
+        ASSERT_LT (client_body.size (), body.size ());
+    }
+    const auto send = [&] (std::optional<std::uint64_t> sequence, stream_metadata_t metadata) {
         metadata.with ("application.key", "value");
-        stream_header_t header (stream_message_kind_t::request, stream_codec_t::json,
-                                stream_header_flags_t::has_request_seq, sequence, "SealWireRequest",
-                                std::move (metadata));
+        stream_header_t header (
+          sequence ? stream_message_kind_t::request : stream_message_kind_t::send,
+          stream_codec_t::json,
+          (sequence ? stream_header_flags_t::has_request_seq : stream_header_flags_t::none)
+            | (compressed ? stream_header_flags_t::payload_compressed
+                          : stream_header_flags_t::none),
+          sequence, "SealWireRequest", std::move (metadata));
         header.with_flow ("0199a500-0000-7000-8000-000000000001", flow_origin_t::inbound);
         header.with_correlation_id ("seal-wire-correlation");
-        peer.send (wire, header, R"("payload")");
+        peer.send (wire, header, client_body);
     };
 
+    // One Session relays in order, so the reply below also proves the one-way delivery.
+    if (compressed)
+        send (std::nullopt, {});
     send (23, {});
     const auto reply = peer.read (wire);
     EXPECT_EQ (reply.header.kind (), stream_message_kind_t::response);
     EXPECT_EQ (reply.header.request_seq (), 23u);
-    EXPECT_EQ (handler_calls.load (), 1u);
-    EXPECT_EQ (target_receives.load (), 1u);
+    EXPECT_EQ (reply.header.flags () & stream_header_flags_t::payload_compressed,
+               stream_header_flags_t::none);
+    EXPECT_EQ (reply.payload, body);
+    EXPECT_EQ (handler_calls.load (), compressed ? 2u : 1u);
+    EXPECT_EQ (target_receives.load (), compressed ? 2u : 1u);
+    EXPECT_EQ (compression->decompressed.load (), compressed ? 2u : 0u);
     if (reserved_metadata.empty ())
         return;
 
@@ -586,6 +646,11 @@ void verify_native_fallback_header (stream_metadata_t reserved_metadata = {})
 TEST (FrameworkSessionSealRelay, public_request_preserves_wire_correlation_and_flow)
 {
     verify_native_fallback_header ();
+}
+
+TEST (FrameworkSessionSealRelay, compressed_stream_payload_is_relayed_without_compressed_flag)
+{
+    verify_native_fallback_header ({}, true);
 }
 
 TEST (FrameworkSessionSealRelay, stream_hides_client_handoff_metadata_from_handler)

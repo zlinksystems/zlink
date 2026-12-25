@@ -1,4 +1,5 @@
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
+import type { ServiceStatefulReplyTail } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import { admittedRouteMesh } from '../helpers/admitted-route-mesh';
 import { ZLinkStreamBindingRuntime } from '../../packages/framework/src/runtime/streams';
 import { goldenPath } from '../../scripts/wire-paths';
@@ -24,7 +25,6 @@ import {
   type ServiceWireValue
 } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import './m6b-execution-policy.contract';
@@ -119,10 +119,6 @@ import {
   encodeServiceInstanceAuthorityPayload
 } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import {
-  decodeInstanceActivationRecoveryEnvelope,
-  encodeInstanceActivationRecoveryEnvelope
-} from '../../packages/framework/src/runtime/foundation/service-instance-activation-recovery-codec';
-import {
   createServiceMetadata,
   type ServiceMetadataWire
 } from '../../packages/framework/src/runtime/foundation/service-metadata-codec';
@@ -134,14 +130,13 @@ import type {
   ZLinkAuthorityKey,
   ZLinkAuthoritySnapshot
 } from '../../packages/framework/src/contracts/Locations/Authority';
-import type { ZLinkAuthorityStore } from '../../packages/framework/src/runtime/locations/internal-store-contracts';
+import type {
+  ZLinkAuthorityStore,
+  ZLinkObjectCreationStore
+} from '../../packages/framework/src/runtime/locations/internal-store-contracts';
 import { ZLinkAuthorityScanCursor } from '../../packages/framework/src/contracts/Locations/Authority';
 import type { ZLinkBackendMeshNode } from '../../packages/framework/src/runtime/backend/contracts';
 import type { ZLinkBackendMessageLike } from '../../packages/framework/src/runtime/backend/runtime-values';
-import type {
-  ZLinkBlobReference,
-  ZLinkRelocationStore
-} from '../../packages/framework/src/contracts/Locations/RelocationStore';
 
 import {
   DefaultZLinkSpotManager,
@@ -1418,31 +1413,6 @@ test('authority payload bytes match the schema fixture shape and reject malforme
     state: 'coldActivating'
   });
   const ready = encodeServiceInstanceAuthorityPayload({ ...base, state: 'ready' });
-  const activationRecovery = {
-    reference: 'relocation:first-message',
-    sha256: Buffer.alloc(32, 0x5a),
-    encodedSize: 256,
-    inboxSequence: 1n,
-    replayCursor: 0n
-  };
-  const recoveringReady = encodeServiceInstanceAuthorityPayload({
-    ...base,
-    state: 'ready',
-    activationRecovery
-  });
-  assert.deepEqual(
-    decodeServiceReadySpotAuthority(recoveringReady)?.activationRecovery,
-    activationRecovery
-  );
-  assert.throws(
-    () =>
-      encodeServiceInstanceAuthorityPayload({
-        ...base,
-        state: 'coldActivating',
-        activationRecovery
-      }),
-    /Ready Instance Spot/
-  );
   assert.equal(
     cold.toString('hex'),
     '5a4c4155010000000000510102001d03001a0100170c54656e616e74576f726b6572' +
@@ -1463,112 +1433,15 @@ test('authority payload bytes match the schema fixture shape and reject malforme
   malformed.writeUInt32BE(crc32c(malformed.subarray(0, -4)), malformed.byteLength - 4);
   assert.equal(decodeServiceReadySpotAuthority(malformed), undefined);
 
-  const closeWithRecovery = Buffer.from(recoveringReady);
-  closeWithRecovery[11] = 3;
-  closeWithRecovery.writeUInt32BE(
-    crc32c(closeWithRecovery.subarray(0, -4)),
-    closeWithRecovery.byteLength - 4
-  );
-  assert.equal(decodeServiceReadySpotAuthority(closeWithRecovery), undefined);
-
-  const actorWithRecovery = Buffer.from(recoveringReady);
-  actorWithRecovery[12] = 1;
-  actorWithRecovery.writeUInt32BE(
-    crc32c(actorWithRecovery.subarray(0, -4)),
-    actorWithRecovery.byteLength - 4
-  );
-  assert.equal(decodeServiceReadySpotAuthority(actorWithRecovery), undefined);
-
-  const userSpotWithRecovery = Buffer.from(recoveringReady);
-  userSpotWithRecovery[15] = 2;
-  userSpotWithRecovery.writeUInt32BE(
-    crc32c(userSpotWithRecovery.subarray(0, -4)),
-    userSpotWithRecovery.byteLength - 4
-  );
-  assert.equal(decodeServiceReadySpotAuthority(userSpotWithRecovery), undefined);
-
-  const recoveryReferenceOffset = recoveringReady.indexOf(
-    Buffer.from(activationRecovery.reference)
-  );
-  assert.notEqual(recoveryReferenceOffset, -1);
-  const activationUnionOffset = recoveryReferenceOffset - 7;
-  const relocationUnionOffset = activationUnionOffset - 5;
-  const relocationWithRecovery = Buffer.from(recoveringReady);
-  relocationWithRecovery[relocationUnionOffset] = 1;
-  relocationWithRecovery.writeUInt32BE(
-    crc32c(relocationWithRecovery.subarray(0, -4)),
-    relocationWithRecovery.byteLength - 4
-  );
-  assert.equal(decodeServiceReadySpotAuthority(relocationWithRecovery), undefined);
-});
-
-test('Instance activation recovery envelope preserves the complete first operation', async () => {
-  const input = {
-    target: {
-      targetSpotId: 'tenant:42',
-      stableType: 'TenantWorker',
-      targetNodeRid: 'node-b',
-      targetNodeGeneration: 7n,
-      descriptorVersion: 'descriptor-v3'
-    },
-    targetMeshName: 'mesh-b',
-    sourceNodeRid: 'node-a',
-    sourceNodeGeneration: 5n,
-    sourceSpotId: 'source:spot',
-    operationKind: 'request' as const,
-    operation: { high: 5n, low: 19n },
-    replyRouteId: 23n,
-    deadlineUnixMs: 99_999n,
-    applicationPayloadFrame: encodeApplicationPayload({
-      packetName: 'TenantRequest',
-      contentType: 'application/octet-stream',
-      payload: Buffer.from('first')
-    })
-  };
-  const encoded = encodeInstanceActivationRecoveryEnvelope(input);
-  assert.deepEqual(decodeInstanceActivationRecoveryEnvelope(encoded), input);
-  const corrupted = Buffer.from(encoded);
-  corrupted[corrupted.byteLength - 1] ^= 0xff;
-  assert.throws(() => decodeInstanceActivationRecoveryEnvelope(corrupted), /crc32c/);
-});
-
-test('Instance activation recovery envelope matches the cross-language golden bytes', async () => {
-  const encoded = encodeInstanceActivationRecoveryEnvelope({
-    target: {
-      targetSpotId: 'spot-1',
-      stableType: 'quest',
-      targetNodeRid: 'target',
-      targetNodeGeneration: 7n,
-      descriptorVersion: 'descriptor-9'
-    },
-    targetMeshName: 'main',
-    sourceNodeRid: 'source',
-    sourceNodeGeneration: 3n,
-    sourceSpotId: 'entry',
-    operationKind: 'request',
-    operation: { high: 0n, low: 9n },
-    replyRouteId: 11n,
-    deadlineUnixMs: 1_700_000_000_000n,
-    metadataFrame: createServiceMetadata(new Map([['trace', 'abc']])),
-    applicationPayloadFrame: encodeApplicationPayload({
-      packetName: 'quest.start',
-      contentType: 'application/json',
-      payload: Buffer.from('{"x":1}')
-    })
-  });
-  const fixture = JSON.parse(
-    readFileSync(goldenPath('instance-activation-recovery-v2.json'), 'utf8')
-  ) as {
-    canonical: readonly { hex: string }[];
-    reject: readonly { hex: string }[];
-  };
-  assert.equal(encoded.toString('hex'), fixture.canonical[0]!.hex);
-  for (const malformed of fixture.reject) {
-    assert.throws(
-      () => decodeInstanceActivationRecoveryEnvelope(Buffer.from(malformed.hex, 'hex')),
-      /envelope|CRC|magic|format|length/i
-    );
-  }
+  // The bytes that an earlier version wrote: a Ready that names a stored first message.
+  const withRecovery = Buffer.concat([
+    ready.subarray(0, -9),
+    Buffer.from('0100000001ff', 'hex'),
+    Buffer.alloc(4)
+  ]);
+  withRecovery.writeUInt32BE(ready.readUInt32BE(7) + 1, 7);
+  withRecovery.writeUInt32BE(crc32c(withRecovery.subarray(0, -4)), withRecovery.byteLength - 4);
+  assert.equal(decodeServiceReadySpotAuthority(withRecovery), undefined);
 });
 
 test('Spot and Actor wire records preserve identity and reject malformed records', async () => {
@@ -3285,7 +3158,7 @@ test('confirmed Preserve publishes the affected Instance fence before local roll
       },
       primary,
       { ownerId: 'other-owner', ownerLeaseGeneration: 6n } as never,
-      () => true,
+      () => -Infinity,
       undefined
     );
     assert.equal(settlement, 'source');
@@ -3682,7 +3555,8 @@ test('target-owned Instance activation reserves before factory, commits before o
 
   assert.equal(await ingress(record), 'application');
   assert.deepEqual(events, ['read', 'reserve', 'commit', 'read']);
-  assert.equal(queued.length, 1);
+  // A message that arrives after Ready is an ordinary message of the existing Spot.
+  assert.equal(queued.length, 2);
   runtime.close();
 });
 
@@ -3743,10 +3617,10 @@ test('durable missing Instance authority discards a materialized orphan before r
   const originalDeadlineUnixMs = BigInt(Date.now() + 10_000);
   const authority: ServiceAsyncInstanceActivationAuthority = {
     read: async () => ({ kind: 'missing' }),
-    reserve: async (activation) => {
-      assert.equal(activation.deadlineUnixMs, originalDeadlineUnixMs);
+    reserve: async (target, deadlineUnixMs) => {
+      assert.equal(deadlineUnixMs, originalDeadlineUnixMs);
       events.push('reserve');
-      assert.equal(runtime.registry.spot(activation.target.targetSpotId)?.ref.generation, 1n);
+      assert.equal(runtime.registry.spot(target.targetSpotId)?.ref.generation, 1n);
       return {
         kind: 'reserved',
         reservation: {
@@ -3756,11 +3630,8 @@ test('durable missing Instance authority discards a materialized orphan before r
         }
       };
     },
-    resume: async () => assert.fail('Live activation must not resume a startup reservation'),
-    commit: async (_target, _reservation, spot, ...deadlines: unknown[]) => {
+    commit: async (_target, _reservation, spot) => {
       events.push('commit');
-      assert.equal(typeof deadlines[0], 'bigint');
-      assert.equal(deadlines[0], originalDeadlineUnixMs);
       assert.equal(spot.ref.generation, 2n);
       return {
         kind: 'committed',
@@ -3776,7 +3647,6 @@ test('durable missing Instance authority discards a materialized orphan before r
         }
       };
     },
-    complete: async () => assert.fail('The admitted message has not completed yet'),
     abort: async () => assert.fail('Successful activation must not abort')
   };
   runtime.registerAsyncInstanceActivationAuthority(authority);
@@ -3891,7 +3761,6 @@ test('Instance activation joins a Creating authority when local materialization 
         }
       };
     },
-    resume: async () => assert.fail('Live activation must not resume a startup reservation'),
     commit: async (_target, _reservation, spot) => {
       events.push('commit');
       return {
@@ -3908,7 +3777,6 @@ test('Instance activation joins a Creating authority when local materialization 
         }
       };
     },
-    complete: async () => assert.fail('The admitted message has not completed yet'),
     abort: async () => assert.fail('Successful activation must not abort')
   });
 
@@ -4015,7 +3883,6 @@ test('Instance activation joins a Creating authority after local materialization
         }
       };
     },
-    resume: async () => assert.fail('Live activation must not resume a startup reservation'),
     commit: async (_target, _reservation, spot) => {
       events.push('commit');
       return {
@@ -4032,7 +3899,6 @@ test('Instance activation joins a Creating authority after local materialization
         }
       };
     },
-    complete: async () => assert.fail('The admitted message has not completed yet'),
     abort: async () => assert.fail('Successful activation must not abort')
   });
 
@@ -4295,9 +4161,7 @@ for (const scenario of [
         }
       }),
       reserve: async () => assert.fail('Ready authority must not reserve'),
-      resume: async () => assert.fail('Ready authority must not resume'),
       commit: async () => assert.fail('Ready authority must not commit'),
-      complete: async () => assert.fail('Refused activation must not complete locally'),
       abort: async () => assert.fail('Ready authority must not abort')
     });
 
@@ -4407,9 +4271,7 @@ test('Missing Instance activation refuses a concurrent reservation after the pri
     reserve: async () => {
       throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, 'Reserve refused');
     },
-    resume: async () => assert.fail('Live activation must not resume a startup reservation'),
     commit: async () => assert.fail('A refused reservation must not commit'),
-    complete: async () => assert.fail('A refused reservation must not complete locally'),
     abort: async () => assert.fail('A refused reservation must not abort another owner')
   });
 
@@ -4482,9 +4344,7 @@ test('draining Instance owner rejects stale Missing activation before materializ
       reserved = true;
       throw new Error('draining owner must fence before reserve');
     },
-    resume: async () => assert.fail('A stale activation must not resume'),
     commit: async () => assert.fail('A stale activation must not commit'),
-    complete: async () => assert.fail('A stale activation must not complete'),
     abort: async () => assert.fail('A stale activation must not abort')
   });
 
@@ -4578,9 +4438,7 @@ test('stale local Instance projection refuses a newer remote Ready authority', a
   runtime.registerAsyncInstanceActivationAuthority({
     read: async () => ({ kind: 'ready', route }),
     reserve: async () => assert.fail('Remote Ready must not reserve'),
-    resume: async () => assert.fail('Remote Ready must not resume'),
     commit: async () => assert.fail('Remote Ready must not commit'),
-    complete: async () => assert.fail('Refused activation must not complete locally'),
     abort: async () => assert.fail('Remote Ready must not abort')
   });
 
@@ -4698,9 +4556,7 @@ test('stale local Instance projection reconciles a newer same-node Ready authori
       return { kind: 'ready', route };
     },
     reserve: async () => assert.fail('Ready authority must not reserve'),
-    resume: async () => assert.fail('Ready authority must not resume'),
     commit: async () => assert.fail('Ready authority must not commit'),
-    complete: async () => assert.fail('The admitted message has not completed yet'),
     abort: async () => assert.fail('Ready authority must not abort')
   });
 
@@ -4748,7 +4604,7 @@ test('stale local Instance projection reconciles a newer same-node Ready authori
   runtime.close();
 });
 
-test('Promise authority resumes the retained activation envelope after Store completion', async () => {
+test('Promise authority admits the retained activation message after Ready', async () => {
   let ingress!: (record: {
     readonly command: number;
 
@@ -4785,7 +4641,6 @@ test('Promise authority resumes the retained activation envelope after Store com
   const runtime = new ServiceStatefulRuntime(raw, 'target', 3n);
   const events: string[] = [];
   let committedRoute: ServiceInstanceRouteFence | undefined;
-  let completedRoute: ServiceInstanceRouteFence | undefined;
   let releaseRead!: () => void;
   const readBarrier = new Promise<void>((resolve) => {
     releaseRead = resolve;
@@ -4796,12 +4651,8 @@ test('Promise authority resumes the retained activation envelope after Store com
       await readBarrier;
       return { kind: 'missing' };
     },
-    reserve: async (activation) => {
+    reserve: async () => {
       events.push('reserve');
-      assert.deepEqual(
-        activation.metadataFrame,
-        createServiceMetadata(new Map([['trace', 'activation-1']]))
-      );
       return {
         kind: 'reserved',
         reservation: {
@@ -4811,7 +4662,6 @@ test('Promise authority resumes the retained activation envelope after Store com
         }
       };
     },
-    resume: async () => assert.fail('Live activation must not resume a startup reservation'),
     commit: async (_target, _reservation, spot) => {
       events.push('commit');
       const committed = {
@@ -4829,11 +4679,6 @@ test('Promise authority resumes the retained activation envelope after Store com
       } as const;
       committedRoute = committed.route;
       return committed;
-    },
-    complete: async (_target, route) => {
-      events.push('complete');
-      completedRoute = { ...route, storeVersion: '21' };
-      return completedRoute;
     },
     abort: async () => {
       assert.fail('successful activation must not abort');
@@ -4887,18 +4732,13 @@ test('Promise authority resumes the retained activation envelope after Store com
   const firstRecord = queued[0] as {
     readonly stateful?: {
       readonly applicationMetadata?: ServiceMetadataWire;
-      readonly onTerminalCompletion?: () => Promise<void>;
     };
   };
   assert.deepEqual(firstRecord.stateful?.applicationMetadata, activationMetadata);
-  assert.ok(firstRecord.stateful?.onTerminalCompletion);
-  await firstRecord.stateful!.onTerminalCompletion!();
-  assert.deepEqual(events, ['read', 'reserve', 'commit', 'complete']);
   if (committedRoute === undefined) throw new Error('Ready route was not committed.');
-  if (completedRoute === undefined) throw new Error('Terminal route was not committed.');
-  assert.deepEqual(runtime[inspectRuntime]().instanceRoute('tenant-async'), completedRoute);
+  assert.deepEqual(runtime[inspectRuntime]().instanceRoute('tenant-async'), committedRoute);
   const followingHeader = encodeInstanceSpotHeader(
-    completedRoute,
+    committedRoute,
     7n,
     'source',
     undefined,
@@ -6093,7 +5933,12 @@ test('active session bind replies only after the Actor binding control turn', as
         readonly sessionOwnerId?: string;
         readonly sessionOwnerLeaseGeneration?: bigint;
       };
-      reply(terminalResult: number, failureCode: number): boolean;
+      reply(
+        terminalResult: number,
+        failureCode: number,
+        payload?: undefined,
+        tail?: ServiceStatefulReplyTail
+      ): boolean;
     };
   }> = [];
   const replies: Buffer[][] = [];
@@ -6277,6 +6122,28 @@ test('active session bind replies only after the Actor binding control turn', as
     decodeStatefulReply(replies[3]![0]!, 45n, 'streamUnbind').terminalResult,
     RequestResult.Ok
   );
+
+  await ingress?.({
+    command: M6bServiceWireCommand.boundSessionBind,
+
+    sourceRoutingId: 'session-node',
+    requestSequence: 12n,
+    parts: [header]
+  });
+  const rejection = { kind: 'streamBindRejected', rejectionMessage: 'already signed in' } as const;
+  assert.equal(
+    mailbox
+      .shift()!
+      .stateful!.reply(RequestResult.Rejected, code.requestRejected, undefined, rejection),
+    true
+  );
+  assert.equal(runtime.registry.binding(actor.ref), undefined);
+  assert.deepEqual(decodeStatefulReply(replies[4]![0]!, 43n, 'streamBind'), {
+    correlation: 43n,
+    terminalResult: RequestResult.Rejected,
+    failureCode: code.requestRejected,
+    tail: rejection
+  });
   runtime.close();
 });
 
@@ -6471,62 +6338,6 @@ test('startup recovery scans steady authorities without publishing source routes
   assert.equal(node.forgottenIntents.length, 0);
 });
 
-test('local Instance publication rejects an older expected-current route', async () => {
-  const raw = {
-    topology: { peer: () => undefined },
-    observePeerRoute: () => ({ generation: 1n, ready: true }),
-    observePeerRouteChanged: () => () => {},
-    observePeerConnectionIntentRemoved() {
-      return () => {};
-    },
-    setServiceIngress() {},
-    sendService: () => true
-  } as unknown as RawServiceMeshRuntime;
-  const runtime = new ServiceStatefulRuntime(raw, 'node-a', 1n);
-  const routeV1: ServiceInstanceRouteFence = {
-    targetNodeRid: 'node-a',
-    targetNodeGeneration: 1n,
-    targetSpotId: 'tenant:race',
-    objectGeneration: 11n,
-    ownerId: 'owner-a',
-    authorityOwnerGeneration: 7n,
-    leaseGeneration: 5n,
-    storeVersion: 'store-v1'
-  };
-  const routeV2 = { ...routeV1, storeVersion: 'store-v2' };
-  const directV1 = {
-    spot: { spotId: routeV1.targetSpotId, generation: routeV1.objectGeneration },
-    targetNodeRid: routeV1.targetNodeRid,
-    targetNodeGeneration: routeV1.targetNodeGeneration,
-    authorityOwnerGeneration: routeV1.authorityOwnerGeneration,
-    ownerLeaseGeneration: routeV1.leaseGeneration,
-    storeVersion: routeV1.storeVersion
-  };
-  const directV2 = { ...directV1, storeVersion: routeV2.storeVersion };
-
-  runtime.registerInstanceIntent('TenantWorker', routeV1, null);
-  runtime.rememberSpotRoute(directV1, null);
-  // The live terminal completion advances the opaque StoreVersion.
-  runtime.registerInstanceIntent('TenantWorker', routeV2);
-  runtime.rememberSpotRoute(directV2);
-  // An older local completion must not replace the live v2 route.
-  runtime.registerInstanceIntent('TenantWorker', routeV1, routeV1);
-  runtime.rememberSpotRoute(directV1, directV1);
-  // An already-current route remains valid with the earlier expected fence.
-  runtime.registerInstanceIntent('TenantWorker', routeV2, routeV1);
-  runtime.rememberSpotRoute(directV2, directV1);
-
-  assert.equal(
-    runtime[inspectRuntime]().instanceRoute(routeV1.targetSpotId)?.storeVersion,
-    'store-v2'
-  );
-  assert.equal(
-    runtime[inspectRuntime]().directSpotRoute(routeV1.targetSpotId)?.storeVersion,
-    'store-v2'
-  );
-  runtime.close();
-});
-
 test('startup authority recovery refuses startup when the recovery scan expires', async () => {
   const store = new ReconcileAuthorityStore([]);
   store.scanExpired = true;
@@ -6540,155 +6351,7 @@ test('startup authority recovery refuses startup when the recovery scan expires'
   await assert.rejects(runtime.start(), /initial authority recovery scan expired/);
 });
 
-test('startup authority recovery restores the durable Instance inbox before startup returns', async () => {
-  const recoveryEnvelope = encodeInstanceActivationRecoveryEnvelope({
-    target: {
-      targetSpotId: 'tenant:recover',
-      stableType: 'TenantWorker',
-      targetNodeRid: 'node-a',
-      targetNodeGeneration: 1n,
-      descriptorVersion: '1'
-    },
-    targetMeshName: 'mesh-a',
-    sourceNodeRid: 'source-a',
-    sourceNodeGeneration: 2n,
-    operationKind: 'send',
-    operation: { high: 1n, low: 7n },
-    deadlineUnixMs: 99_999n,
-    applicationPayloadFrame: encodeApplicationPayload({
-      packetName: 'TenantRequest',
-      contentType: 'application/octet-stream',
-      payload: Buffer.from('recover')
-    })
-  });
-  const snapshot = instanceAuthoritySnapshot({
-    spotId: 'tenant:recover',
-    meshName: 'mesh-a',
-    nodeRid: 'node-a',
-    storeVersion: 'store-recovery',
-    authorityOwnerGeneration: 3n,
-    state: 'ready',
-    activationRecovery: {
-      reference: 'relocation:recover',
-      sha256: createHash('sha256').update(recoveryEnvelope).digest(),
-      encodedSize: recoveryEnvelope.byteLength,
-      inboxSequence: 1n,
-      replayCursor: 0n
-    }
-  });
-  const node = new RecordingAuthorityNode('mesh-a', 'node-a');
-  const runtime = new ZLinkStatefulAuthorityRouteRuntime({
-    store: new ReconcileAuthorityStore([['row:tenant:recover', snapshot]]),
-    relocationStore: {
-      put: async () => assert.fail('Recovery must not write a second root.'),
-      read: async () => foundBlob(recoveryEnvelope),
-      renew: async () => missingRenewal(),
-      delete: async () => assert.fail('The authority adapter owns root deletion.')
-    },
-    meshNodes: new Map([['mesh-a', node as unknown as ZLinkBackendMeshNode]]),
-    pageSize: 10,
-    reportError: (error) => {
-      throw error;
-    }
-  });
-
-  await runtime.start();
-  assert.equal(node.recovered.length, 1);
-  assert.equal(node.recovered[0]!.envelope.target.targetSpotId, 'tenant:recover');
-  assert.equal(node.recovered[0]!.route.storeVersion, 'store-recovery');
-
-  const staleDescriptorNode = new RecordingAuthorityNode('mesh-a', 'node-a', undefined, 2n);
-  const staleDescriptorRuntime = new ZLinkStatefulAuthorityRouteRuntime({
-    store: new ReconcileAuthorityStore([['row:tenant:recover', snapshot]]),
-    relocationStore: {
-      put: async () => assert.fail('Recovery must not write a second root.'),
-      read: async () => foundBlob(recoveryEnvelope),
-      renew: async () => missingRenewal(),
-      delete: async () => assert.fail('The authority adapter owns root deletion.')
-    },
-    meshNodes: new Map([['mesh-a', staleDescriptorNode as unknown as ZLinkBackendMeshNode]]),
-    pageSize: 10,
-    reportError: () => undefined
-  });
-  await staleDescriptorRuntime.start();
-  assert.equal(staleDescriptorNode.recovered.length, 0);
-  assert.equal(staleDescriptorNode.remembered.length, 0);
-  assert.equal(staleDescriptorNode.intents.length, 0);
-});
-
-test('startup authority recovery exact-reads Ready Instance activation recovery candidates', async () => {
-  const recovery = {
-    reference: 'relocation:stale-ready',
-    sha256: Buffer.alloc(32, 0x5a),
-    encodedSize: 256,
-    inboxSequence: 2n,
-    replayCursor: 1n
-  };
-  const scanSnapshot = instanceAuthoritySnapshot({
-    spotId: 'tenant:stale-ready',
-    meshName: 'mesh-a',
-    nodeRid: 'node-a',
-    storeVersion: 'store-scan',
-    authorityOwnerGeneration: 3n,
-    state: 'ready',
-    activationRecovery: recovery
-  });
-  const exactSnapshot = instanceAuthoritySnapshot({
-    spotId: 'tenant:stale-ready',
-    meshName: 'mesh-a',
-    nodeRid: 'node-a',
-    storeVersion: 'store-exact',
-    authorityOwnerGeneration: 4n,
-    state: 'ready'
-  });
-  const store = new ReconcileAuthorityStore([['row:tenant:stale-ready', exactSnapshot]]);
-  store.scanOverrides.set('row:tenant:stale-ready', scanSnapshot);
-  const node = new RecordingAuthorityNode('mesh-a', 'node-a');
-  const runtime = new ZLinkStatefulAuthorityRouteRuntime({
-    store,
-    relocationStore: {
-      put: async () => assert.fail('The exact Ready snapshot must not recover stale data.'),
-      read: async () => assert.fail('The exact Ready snapshot has no recovery pointer.'),
-      renew: async () => missingRenewal(),
-      delete: async () => assert.fail('The exact Ready snapshot has no recovery pointer.')
-    },
-    meshNodes: new Map([['mesh-a', node as unknown as ZLinkBackendMeshNode]]),
-    pageSize: 10,
-    reportError: (error) => {
-      throw error;
-    }
-  });
-
-  await runtime.start();
-
-  assert.deepEqual(store.readKeys, ['row:tenant:stale-ready']);
-  assert.equal(node.recovered.length, 0);
-  assert.equal(node.intents.length, 0);
-  assert.equal(node.remembered.length, 0);
-});
-
-test('startup authority recovery resumes an exact Pending Instance reservation', async () => {
-  const recoveryEnvelope = encodeInstanceActivationRecoveryEnvelope({
-    target: {
-      targetSpotId: 'tenant:pending',
-      stableType: 'TenantWorker',
-      targetNodeRid: 'node-a',
-      targetNodeGeneration: 1n,
-      descriptorVersion: '1'
-    },
-    targetMeshName: 'mesh-a',
-    sourceNodeRid: 'source-a',
-    sourceNodeGeneration: 2n,
-    operationKind: 'send',
-    operation: { high: 1n, low: 8n },
-    deadlineUnixMs: 99_999n,
-    applicationPayloadFrame: encodeApplicationPayload({
-      packetName: 'TenantRequest',
-      contentType: 'application/octet-stream',
-      payload: Buffer.from('pending')
-    })
-  });
-  const requestSha256 = createHash('sha256').update(recoveryEnvelope).digest();
+test('startup recovery leaves the reservation of its own node to the running activation', async () => {
   const snapshot = instanceAuthoritySnapshot({
     spotId: 'tenant:pending',
     meshName: 'mesh-a',
@@ -6696,23 +6359,12 @@ test('startup authority recovery resumes an exact Pending Instance reservation',
     storeVersion: 'store-pending',
     authorityOwnerGeneration: 3n,
     state: 'coldActivating',
-    pendingCreation: {
-      reservationId: 'reservation-pending',
-      requestContentReference: 'relocation:pending',
-      requestSha256,
-      requestEncodedSize: BigInt(recoveryEnvelope.byteLength)
-    }
+    pendingCreation: { reservationId: 'reservation-pending' }
   });
   const node = new RecordingAuthorityNode('mesh-a', 'node-a');
   const store = new ReconcileAuthorityStore([['row:tenant:pending', snapshot]]);
   const runtime = new ZLinkStatefulAuthorityRouteRuntime({
     store,
-    relocationStore: {
-      put: async () => assert.fail('Recovery must not write a second root.'),
-      read: async () => foundBlob(recoveryEnvelope),
-      renew: async () => missingRenewal(),
-      delete: async () => assert.fail('The authority adapter owns root deletion.')
-    },
     meshNodes: new Map([['mesh-a', node as unknown as ZLinkBackendMeshNode]]),
     pageSize: 10,
     reportError: (error) => {
@@ -6721,10 +6373,51 @@ test('startup authority recovery resumes an exact Pending Instance reservation',
   });
 
   await runtime.start();
-  assert.deepEqual(store.readKeys, ['row:tenant:pending']);
-  assert.equal(node.recoveredPending.length, 1);
-  assert.equal(node.recoveredPending[0]!.pending.reservationId, 'reservation-pending');
-  assert.equal(node.recoveredPending[0]!.envelope.target.targetSpotId, 'tenant:pending');
+  assert.equal(node.intents.length, 0);
+  assert.equal(node.remembered.length, 0);
+});
+
+test('startup recovery reports an unreadable Actor and still releases an ended reservation', async () => {
+  const ended = instanceAuthoritySnapshot({
+    spotId: 'tenant:ended',
+    meshName: 'mesh-a',
+    nodeRid: 'node-ended',
+    storeVersion: 'store-ended',
+    authorityOwnerGeneration: 3n,
+    state: 'coldActivating',
+    pendingCreation: { reservationId: 'reservation-ended' }
+  });
+  const actor: ZLinkAuthoritySnapshot = {
+    ...ended,
+    payload: Buffer.from('not an Actor'),
+    allocation: { ...ended.allocation, state: 'active', objectKind: 'actor' },
+    pendingCreation: undefined
+  };
+  const store = new ReconcileAuthorityStore([
+    ['row:actor', actor],
+    ['row:tenant:ended', ended]
+  ]);
+  const node = new RecordingAuthorityNode('mesh-a', 'node-a');
+  const released: string[] = [];
+  const errors: unknown[] = [];
+  const runtime = new ZLinkStatefulAuthorityRouteRuntime({
+    store,
+    creationStore: {
+      releaseEndedReservation: async (key: { readonly value: string }) => {
+        released.push(key.value);
+        return true;
+      }
+    } as unknown as ZLinkObjectCreationStore,
+    meshNodes: new Map([['mesh-a', node as unknown as ZLinkBackendMeshNode]]),
+    pageSize: 10,
+    reportError: (error) => void errors.push(error),
+    recoverActor: () => assert.fail('An unreadable Actor is not recovered.')
+  });
+
+  await runtime.start();
+  assert.equal(errors.length, 1);
+  assert.equal((errors[0] as ZLinkFrameworkException).kind, ZLinkFrameworkErrorKind.DataLost);
+  assert.deepEqual(released, ['row:tenant:ended']);
 });
 
 test('production Instance authority adapter writes schema ColdActivating then Ready payloads', async () => {
@@ -6733,48 +6426,17 @@ test('production Instance authority adapter writes schema ColdActivating then Re
     { isOwnerLive: () => true, isTargetLive: () => true },
     () => new Date(storeNow)
   );
-  const compareExchangeAuthority = store.compareExchangeAuthority.bind(store);
-  let preserveAttempts = 0;
-  store.compareExchangeAuthority = async (key, expected, mutation, signal) => {
-    preserveAttempts += 1;
-    if (preserveAttempts === 2) {
-      throw new Error('simulated crash before recovery pointer release');
-    }
-    return await compareExchangeAuthority(key, expected, mutation, signal);
-  };
-  let recordedRequestReference: string | undefined;
-  const reserve = store.reserve.bind(store);
-  store.reserve = async (request, signal) => {
-    recordedRequestReference =
-      'requestContentReference' in request.intent
-        ? request.intent.requestContentReference
-        : undefined;
-    return await reserve(request, signal);
-  };
-  let storedRequest: Uint8Array | undefined;
-  let requestReference: ZLinkBlobReference | undefined;
-  const relocationStore: ZLinkRelocationStore = {
-    put: async (reference, payload) => {
-      requestReference = reference;
-      storedRequest = Buffer.from(payload);
-      const now = new Date();
-      return {
-        kind: 'stored',
-        expiresAt: new Date(now.getTime() + 60_000),
-        storeNow: now
-      };
-    },
-    read: async () => (storedRequest === undefined ? missingBlob() : foundBlob(storedRequest)),
-    renew: async () => missingRenewal(),
-    delete: async () => {
-      throw new Error('simulated orphan cleanup failure');
-    }
-  };
+  let readyCallbackRoute: ServiceInstanceRouteFence | undefined;
+  let commitPromiseResolved = false;
   const authority = new ZLinkInstanceActivationAuthority({
     store,
-    relocationStore,
     meshName: 'mesh-a',
-    owner: () => ({ ownerId: 'owner-a', leaseGeneration: 5n })
+    owner: () => ({ ownerId: 'owner-a', leaseGeneration: 5n }),
+    onReady: (_readyTarget, route) => {
+      // Close tracking has the route before the commit resolves.
+      assert.equal(commitPromiseResolved, false);
+      readyCallbackRoute = route;
+    }
   });
   const target = {
     targetNodeRid: 'node-a',
@@ -6785,19 +6447,7 @@ test('production Instance authority adapter writes schema ColdActivating then Re
     descriptorVersion: 'descriptor-v1'
   };
   assert.deepEqual(await authority.read(target), { kind: 'missing' });
-  const reserved = await authority.reserve({
-    target,
-    sourceNodeRid: 'source-a',
-    sourceNodeGeneration: 2n,
-    operationKind: 'send',
-    operation: { high: 1n, low: 2n },
-    deadlineUnixMs: 99_999n,
-    applicationPayloadFrame: encodeApplicationPayload({
-      packetName: 'TenantRequest',
-      contentType: 'application/octet-stream',
-      payload: Buffer.from('create')
-    })
-  });
+  const reserved = await authority.reserve(target, BigInt(Date.now() + 10_000));
   assert.equal(reserved.kind, 'reserved');
   if (reserved.kind !== 'reserved') throw new Error('Instance reservation failed.');
   const creating = await store.readAuthority({
@@ -6812,43 +6462,10 @@ test('production Instance authority adapter writes schema ColdActivating then Re
     authorityOwnerGeneration: creating.authorityOwnerGeneration,
     authority: creating
   });
-  assert.ok(storedRequest !== undefined);
-  assert.equal(recordedRequestReference, requestReference?.value);
-  assert.equal(decodeInstanceActivationRecoveryEnvelope(storedRequest!).targetMeshName, 'mesh-a');
+  // Location runtime §3.4: the reservation names itself and nothing else.
+  assert.deepEqual(creating.pendingCreation, { reservationId: reserved.reservation.token });
 
-  let readyCallbackRoute: ServiceInstanceRouteFence | undefined;
-  let commitPromiseResolved = false;
-  const resumedAuthority = new ZLinkInstanceActivationAuthority({
-    store,
-    relocationStore,
-    meshName: 'mesh-a',
-    owner: () => ({ ownerId: 'owner-a', leaseGeneration: 5n }),
-    onReady: (_readyTarget, route) => {
-      // The route projection must be updated before commit resolves so the
-      // first application admission cannot observe a durable Ready without
-      // its local target intent.
-      assert.equal(commitPromiseResolved, false);
-      readyCallbackRoute = route;
-    }
-  });
-  const projection = creating.pendingCreation;
-  if (projection === undefined) throw new Error('Pending creation projection is missing.');
-  const resumed = await resumedAuthority.resume(target, {
-    reservationId: projection.reservationId,
-    storeVersion: creating.storeVersion.value,
-    objectGeneration: creating.objectGeneration,
-    authorityOwnerGeneration: creating.authorityOwnerGeneration,
-    ownerId: creating.ownerId,
-    ownerLeaseGeneration: creating.ownerLeaseGeneration,
-    meshName: creating.allocation.descriptor.meshName,
-    nodeRid: String(creating.allocation.descriptor.rid),
-    nodeGeneration: creating.allocation.descriptorLifecycleGeneration,
-    requestReference: projection.requestContentReference,
-    requestSha256: projection.requestSha256,
-    requestEncodedSize: projection.requestEncodedSize
-  });
-  assert.deepEqual(resumed, reserved.reservation);
-  const commitPromise = resumedAuthority.commit(target, resumed, {
+  const commitPromise = authority.commit(target, reserved.reservation, {
     kind: 'instance',
     stableType: 'TenantWorker',
     ref: { spotId: 'tenant:42', generation: reserved.reservation.attempt },
@@ -6865,97 +6482,14 @@ test('production Instance authority adapter writes schema ColdActivating then Re
   } as ZLinkAuthorityKey);
   assert.equal(committedSnapshot.kind, 'snapshot');
   if (committedSnapshot.kind !== 'snapshot') throw new Error('Ready authority is missing.');
-  assert.equal(
-    decodeServiceReadySpotAuthority(committedSnapshot.payload)?.activationRecovery?.reference,
-    requestReference?.value
-  );
-  const ready = await resumedAuthority.read(target);
+  assert.equal(committedSnapshot.pendingCreation, undefined);
+  assert.equal(decodeServiceReadySpotAuthority(committedSnapshot.payload)?.spotId, 'tenant:42');
+  const ready = await authority.read(target);
   assert.equal(ready.kind, 'ready');
   if (ready.kind === 'ready') {
     assert.equal(ready.route.targetSpotId, 'tenant:42');
     assert.equal(ready.route.storeVersion, committed.route.storeVersion);
   }
-  await assert.rejects(
-    resumedAuthority.complete(target, committed.route),
-    /simulated crash before recovery pointer release/
-  );
-  const terminalRecorded = await store.readAuthority({
-    value: encodeAuthorityKey('instance_spot', 'tenant:42').value
-  } as ZLinkAuthorityKey);
-  assert.equal(terminalRecorded.kind, 'snapshot');
-  if (terminalRecorded.kind !== 'snapshot') {
-    throw new Error('Terminal completion authority is missing.');
-  }
-  assert.deepEqual(decodeServiceReadySpotAuthority(terminalRecorded.payload)?.activationRecovery, {
-    reference: requestReference?.value,
-    sha256: createHash('sha256').update(storedRequest!).digest(),
-    encodedSize: storedRequest!.byteLength,
-    inboxSequence: 1n,
-    replayCursor: 1n
-  });
-  assert.ok(storedRequest !== undefined);
-
-  // A restarted authority observes the durable cursor and performs only the
-  // pointer release; it must not need to repeat the terminal handler.
-  store.compareExchangeAuthority = compareExchangeAuthority;
-  const restartedAuthority = new ZLinkInstanceActivationAuthority({
-    store,
-    relocationStore,
-    meshName: 'mesh-a',
-    owner: () => ({ ownerId: 'owner-a', leaseGeneration: 5n })
-  });
-  let recoveryReleaseCount = 0;
-  const recoveredLocal = new ServiceStatefulRuntime(
-    {
-      topology: {},
-      setServiceIngress() {}
-    } as unknown as RawServiceMeshRuntime,
-    'node-a',
-    1n
-  );
-  recoveredLocal.registerAsyncInstanceActivationAuthority(restartedAuthority);
-  const recoveryNode = new RecordingAuthorityNode(
-    'mesh-a',
-    'node-a',
-    async (recoveryTarget, route) => {
-      recoveryReleaseCount += 1;
-      const released = await recoveredLocal.completeRecoveredInstanceActivation(
-        recoveryTarget,
-        route,
-        null
-      );
-      assert.ok(released);
-      return released;
-    }
-  );
-  const recoveryRuntime = new ZLinkStatefulAuthorityRouteRuntime({
-    store,
-    relocationStore,
-    meshNodes: new Map([['mesh-a', recoveryNode as unknown as ZLinkBackendMeshNode]]),
-    pageSize: 10,
-    reportError: (error) => {
-      throw error;
-    }
-  });
-  await recoveryRuntime.start();
-  assert.equal(recoveryReleaseCount, 1);
-  assert.equal(recoveryNode.recovered.length, 0);
-  const releasedSnapshot = await store.readAuthority({
-    value: encodeAuthorityKey('instance_spot', 'tenant:42').value
-  } as ZLinkAuthorityKey);
-  assert.equal(releasedSnapshot.kind, 'snapshot');
-  if (releasedSnapshot.kind !== 'snapshot') throw new Error('Released authority is missing.');
-  assert.notEqual(releasedSnapshot.storeVersion.value, committed.route.storeVersion);
-  assert.equal(
-    recoveredLocal[inspectRuntime]().directSpotRoute('tenant:42')?.storeVersion,
-    releasedSnapshot.storeVersion.value
-  );
-  assert.equal(
-    decodeServiceReadySpotAuthority(releasedSnapshot.payload)?.activationRecovery,
-    undefined
-  );
-  assert.ok(storedRequest !== undefined);
-  recoveredLocal.close();
 });
 
 test('production Instance Ready commit Store rejection is exposed as RequestFailed with the original cause', async () => {
@@ -6963,29 +6497,8 @@ test('production Instance Ready commit Store rejection is exposed as RequestFail
     isOwnerLive: () => true,
     isTargetLive: () => true
   });
-  const requestPayloads = new Map<string, Uint8Array>();
-  const relocationStore: ZLinkRelocationStore = {
-    put: async (reference, payload) => {
-      requestPayloads.set(reference.value, Buffer.from(payload));
-      const now = new Date();
-      return {
-        kind: 'stored',
-        expiresAt: new Date(now.getTime() + 60_000),
-        storeNow: now
-      };
-    },
-    read: async (reference) => {
-      const payload = requestPayloads.get(reference.value);
-      return payload === undefined ? missingBlob() : foundBlob(payload);
-    },
-    renew: async () => missingRenewal(),
-    delete: async (reference) => {
-      requestPayloads.delete(reference.value);
-    }
-  };
   const authority = new ZLinkInstanceActivationAuthority({
     store,
-    relocationStore,
     meshName: 'mesh-a',
     owner: () => ({ ownerId: 'owner-a', leaseGeneration: 5n })
   });
@@ -6997,19 +6510,7 @@ test('production Instance Ready commit Store rejection is exposed as RequestFail
     targetMeshName: 'mesh',
     descriptorVersion: 'descriptor-v1'
   };
-  const reserved = await authority.reserve({
-    target,
-    sourceNodeRid: 'source-a',
-    sourceNodeGeneration: 2n,
-    operationKind: 'send',
-    operation: { high: 1n, low: 2n },
-    deadlineUnixMs: 99_999n,
-    applicationPayloadFrame: encodeApplicationPayload({
-      packetName: 'TenantRequest',
-      contentType: 'application/octet-stream',
-      payload: Buffer.from('create')
-    })
-  });
+  const reserved = await authority.reserve(target, BigInt(Date.now() + 10_000));
   assert.equal(reserved.kind, 'reserved');
   if (reserved.kind !== 'reserved') return;
   const creating = await store.readAuthority({
@@ -7044,36 +6545,13 @@ test('concurrent Instance activation CAS loser returns Unavailable without waiti
     isOwnerLive: () => true,
     isTargetLive: () => true
   });
-  const roots = new Map<string, Buffer>();
-  const relocationStore: ZLinkRelocationStore = {
-    put: async (reference, payload) => {
-      const bytes = Buffer.from(payload);
-      roots.set(reference.value, bytes);
-      const now = new Date();
-      return {
-        kind: 'stored',
-        expiresAt: new Date(now.getTime() + 60_000),
-        storeNow: now
-      };
-    },
-    read: async (reference) => {
-      const payload = roots.get(reference.value);
-      return payload === undefined ? missingBlob() : foundBlob(payload);
-    },
-    renew: async () => missingRenewal(),
-    delete: async () => {
-      throw new Error('simulated CAS-loser orphan cleanup failure');
-    }
-  };
   const winnerAuthority = new ZLinkInstanceActivationAuthority({
     store,
-    relocationStore,
     meshName: 'mesh-a',
     owner: () => ({ ownerId: 'owner-a', leaseGeneration: 1n })
   });
   const loserAuthority = new ZLinkInstanceActivationAuthority({
     store,
-    relocationStore,
     meshName: 'mesh-a',
     owner: () => ({ ownerId: 'owner-b', leaseGeneration: 1n })
   });
@@ -7090,29 +6568,12 @@ test('concurrent Instance activation CAS loser returns Unavailable without waiti
     targetNodeGeneration: 4n,
     descriptorVersion: 'loser-descriptor'
   };
-  const activation = {
-    sourceNodeRid: 'source',
-    sourceNodeGeneration: 7n,
-    operationKind: 'send' as const,
-    operation: { high: 9n, low: 1n },
-    deadlineUnixMs: BigInt(Date.now() + 2_000),
-    applicationPayloadFrame: encodeApplicationPayload({
-      packetName: 'FirstMessage',
-      contentType: 'application/octet-stream',
-      payload: Buffer.from('concurrent')
-    })
-  };
-  const winner = await winnerAuthority.reserve({
-    ...activation,
-    target: winnerTarget
-  });
+  const deadlineUnixMs = BigInt(Date.now() + 2_000);
+  const winner = await winnerAuthority.reserve(winnerTarget, deadlineUnixMs);
   assert.equal(winner.kind, 'reserved');
   if (winner.kind !== 'reserved') throw new Error('Winner did not reserve activation.');
 
-  const loser = loserAuthority.reserve({
-    ...activation,
-    target: loserTarget
-  });
+  const loser = loserAuthority.reserve(loserTarget, deadlineUnixMs);
   await assert.rejects(
     () => loser,
     (error: unknown) =>
@@ -7124,7 +6585,6 @@ test('concurrent Instance activation CAS loser returns Unavailable without waiti
   assert.equal(stillReserved.kind, 'snapshot');
   if (stillReserved.kind !== 'snapshot') throw new Error('Winner reservation is missing.');
   assert.equal(stillReserved.allocation.state, 'reserved');
-  assert.equal(roots.size, 2);
 });
 
 test('raw backend dispatches Spot requests and Actor sends through M6B owners', async () => {
@@ -8706,9 +8166,6 @@ function instanceAuthoritySnapshot(options: {
   readonly storeVersion: string;
   readonly authorityOwnerGeneration: bigint;
   readonly state: 'coldActivating' | 'ready';
-  readonly activationRecovery?: Parameters<
-    typeof encodeServiceInstanceAuthorityPayload
-  >[0]['activationRecovery'];
   readonly pendingCreation?: ZLinkAuthoritySnapshot['pendingCreation'];
 }): ZLinkAuthoritySnapshot {
   const payload = encodeServiceInstanceAuthorityPayload({
@@ -8719,10 +8176,7 @@ function instanceAuthoritySnapshot(options: {
     ownerLeaseGeneration: 5n,
     ownerMeshName: options.meshName,
     ownerNodeRid: options.nodeRid,
-    ownerNodeGeneration: 1n,
-    ...(options.activationRecovery === undefined
-      ? {}
-      : { activationRecovery: options.activationRecovery })
+    ownerNodeGeneration: 1n
   });
   if (options.state === 'ready') {
     assert.equal(decodeServiceReadySpotAuthority(payload)?.spotId, options.spotId);
@@ -8801,14 +8255,6 @@ class ReconcileAuthorityStore implements ZLinkAuthorityStore {
 }
 
 class RecordingAuthorityNode {
-  readonly recovered: Array<{
-    readonly envelope: Parameters<ZLinkNodeRawMeshBackend['recoverInstanceActivation']>[0];
-    readonly route: Parameters<ZLinkNodeRawMeshBackend['recoverInstanceActivation']>[1];
-  }> = [];
-  readonly recoveredPending: Array<{
-    readonly envelope: Parameters<ZLinkNodeRawMeshBackend['recoverPendingInstanceActivation']>[0];
-    readonly pending: Parameters<ZLinkNodeRawMeshBackend['recoverPendingInstanceActivation']>[1];
-  }> = [];
   readonly remembered: Array<{
     readonly route: Parameters<ZLinkNodeRawMeshBackend['rememberSpotRoute']>[0];
     readonly storeVersion: string;
@@ -8831,12 +8277,7 @@ class RecordingAuthorityNode {
 
   constructor(
     private readonly meshName: string,
-    private readonly nodeRid: string,
-    private readonly completeRecovery: (
-      target: Parameters<ZLinkNodeRawMeshBackend['completeRecoveredInstanceActivation']>[0],
-      route: Parameters<ZLinkNodeRawMeshBackend['completeRecoveredInstanceActivation']>[1]
-    ) => Promise<ServiceInstanceRouteFence> = async (_target, route) => route,
-    private readonly descriptorRevision = 1n
+    private readonly nodeRid: string
   ) {}
 
   status() {
@@ -8844,7 +8285,7 @@ class RecordingAuthorityNode {
       meshName: this.meshName,
       routingId: this.nodeRid,
       lifecycleGeneration: 1n,
-      descriptorRevision: this.descriptorRevision
+      descriptorRevision: 1n
     };
   }
 
@@ -8870,27 +8311,6 @@ class RecordingAuthorityNode {
     this.intents.push({ instanceType, route });
   }
 
-  async recoverInstanceActivation(
-    envelope: Parameters<ZLinkNodeRawMeshBackend['recoverInstanceActivation']>[0],
-    route: Parameters<ZLinkNodeRawMeshBackend['recoverInstanceActivation']>[1]
-  ): Promise<void> {
-    this.recovered.push({ envelope, route });
-  }
-
-  async recoverPendingInstanceActivation(
-    envelope: Parameters<ZLinkNodeRawMeshBackend['recoverPendingInstanceActivation']>[0],
-    pending: Parameters<ZLinkNodeRawMeshBackend['recoverPendingInstanceActivation']>[1]
-  ): Promise<void> {
-    this.recoveredPending.push({ envelope, pending });
-  }
-
-  async completeRecoveredInstanceActivation(
-    target: Parameters<ZLinkNodeRawMeshBackend['completeRecoveredInstanceActivation']>[0],
-    route: Parameters<ZLinkNodeRawMeshBackend['completeRecoveredInstanceActivation']>[1]
-  ): Promise<ServiceInstanceRouteFence> {
-    return await this.completeRecovery(target, route);
-  }
-
   forgetInstanceIntent(
     spotId: string,
     objectGeneration: bigint,
@@ -8904,30 +8324,6 @@ class RecordingAuthorityNode {
       storeVersion
     });
   }
-}
-
-function foundBlob(bytes: Uint8Array) {
-  const storeNow = new Date();
-  return {
-    kind: 'found' as const,
-    bytes: Buffer.from(bytes),
-    expiresAt: new Date(storeNow.getTime() + 60_000),
-    storeNow
-  };
-}
-
-function missingBlob() {
-  return {
-    kind: 'missing' as const,
-    storeNow: new Date()
-  };
-}
-
-function missingRenewal() {
-  return {
-    kind: 'missing' as const,
-    storeNow: new Date()
-  };
 }
 
 test('an unbound actor session fails at the send terminal, not while building the call', async () => {

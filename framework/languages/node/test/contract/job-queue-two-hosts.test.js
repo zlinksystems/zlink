@@ -61,7 +61,7 @@ async function startMeshPair(t, onWork) {
   const receiver = await start(
     framework.createFrameworkRegistration({
       applicationJobQueue: { maxQueuedApplicationJobs: 2n },
-      locations: { options: { ownerLeaseFencingMarginMs: 1 } },
+      locations: { options: { ownerLeaseFencingMarginMs: 1_100 } },
       spotNodes: {
         mesh: {
           router: { routingId: 'receiver', bind: ANY_LOOPBACK_PORT },
@@ -74,7 +74,7 @@ async function startMeshPair(t, onWork) {
   );
   const registration = framework.createFrameworkRegistration(
     framework.createFrameworkOptions((builder) => {
-      builder.configureLocations().ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
       const mesh = builder.addRouteMesh('mesh').listen(ANY_LOOPBACK_PORT).routingId('sender');
       mesh
         .peerConnections()

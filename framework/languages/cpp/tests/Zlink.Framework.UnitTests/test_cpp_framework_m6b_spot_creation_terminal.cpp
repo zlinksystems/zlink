@@ -8,7 +8,6 @@
 #include "../support/m6b_cases.hpp"
 #include <zlink/json.hpp>
 #include "../support/m6b_counting_location_repository.hpp"
-#include "../support/m6b_relocation_repository.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/stateful_object_sync.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -297,33 +296,25 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     }
     std::size_t instance_activation_count = 0;
     std::size_t instance_prepare_count = 0;
-    bool fail_recovery_dispatch_once = false;
+    bool fail_dispatch_once = false;
     std::optional<framework_error_kind_t> injected_activation_failure;
     dispatch_error_reason_t injected_failure_reason = dispatch_error_reason_t::handler_exception;
     bool close_during_instance_turn = false;
-    std::size_t recovery_barrier_finishes = 0;
-    std::size_t recovery_accepted_finishes = 0;
-    auto instance_relocations = std::make_shared<memory_relocation_repository_t> ();
     const std::weak_ptr<host::public_host_runtime_t> weak_target = target;
     target->configure_instance_spot_operations (
-      store, instance_relocations, [owner] { return owner->token; },
+      store, [owner] { return owner->token; },
       host::instance_spot_activation_materializer_t{
-        [&instance_prepare_count, &store, &recovery_barrier_finishes] (
+        [&instance_prepare_count] (
           const protocol::instance_spot_activation_header_t &activation,
-          const authority_snapshot_t &, std::function<task_t<void> (bool)> &preparation_terminal)
-          -> zlink::framework::task_t<bool> {
-            if (store->activation_recovery_write_observer)
-                preparation_terminal = [&recovery_barrier_finishes] (bool) {
-                    ++recovery_barrier_finishes;
-                    return task_t<void> (result_t<void>::success ());
-                };
+          const authority_snapshot_t &,
+          std::function<task_t<void> (bool)> &) -> zlink::framework::task_t<bool> {
             ++instance_prepare_count;
             assert (!activation.target.spot_id.empty ());
             co_return true;
         },
-        [&instance_activation_count, &store, &fail_recovery_dispatch_once,
-         &close_during_instance_turn, &recovery_accepted_finishes, &injected_activation_failure,
-         weak_target] (std::shared_ptr<const protocol::instance_activation_recovery_t> command,
+        [&instance_activation_count, &store, &fail_dispatch_once, &close_during_instance_turn,
+         &injected_activation_failure,
+         weak_target] (std::shared_ptr<const protocol::instance_activation_message_t> command,
                        std::function<task_t<zlink::message_t> (std::function<void ()> &)>,
                        std::function<void ()> accept_activation) {
             const auto &activation = command->activation;
@@ -352,16 +343,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             assert (authority_snapshot);
             assert ((metadata == std::map<std::string, std::string>{{"trace", "abc"}}));
             assert (application.packet_name () == "quest.start");
-            if (activation.target.spot_id == "instance-recover" && fail_recovery_dispatch_once) {
-                fail_recovery_dispatch_once = false;
-                throw std::runtime_error ("simulated process failure after Ready publication");
-            }
+            if (std::exchange (fail_dispatch_once, false))
+                throw std::runtime_error ("injected failure after Ready publication");
             std::function<void ()> accepted_turn_terminal;
-            if (store->activation_recovery_write_observer) {
-                accepted_turn_terminal = [&recovery_accepted_finishes] {
-                    ++recovery_accepted_finishes;
-                };
-            }
             if (close_during_instance_turn) {
                 const auto runtime = weak_target.lock ();
                 assert (runtime);
@@ -442,8 +426,6 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (instance_reply_payload->packet_name () == "quest.reply");
     assert (instance_prepare_count == 1);
     assert (instance_activation_count == 1);
-
-    assert (instance_relocations->size () == 0);
 
     const auto ready_authority = store
                                    ->read_authority (zlink::framework::runtime::spot_authority_key (
@@ -545,7 +527,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                 auto request = replay_instance_request;
                 request.has_metadata = false;
                 if (injected_activation_failure)
-                    request.target.spot_id = "instance-recover";
+                    request.target.spot_id = "instance-failing";
                 request.target.object_generation = ready.object_generation;
                 request.target.authority_owner_generation =
                   ready.authority_owner_generation + (injected_activation_failure ? 0 : 1);
@@ -733,8 +715,6 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (unchanged_ready->object_generation == instance_ready->object_generation);
     assert (unchanged_ready->authority_owner_generation
             == instance_ready->authority_owner_generation);
-    assert (instance_relocations->size () == 0);
-
     instance_reply_header.reset ();
     instance_reply_payload.reset ();
     assert (source
@@ -789,19 +769,19 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (instance_prepare_count == 3);
     assert (instance_activation_count == 3);
 
-    auto recovery_request = replay_instance_request;
-    recovery_request.target.spot_id = "instance-recover";
-    recovery_request.operation = {123, 457};
-    recovery_request.target.deadline_unix_ms =
+    auto failing_request = replay_instance_request;
+    failing_request.target.spot_id = "instance-failing";
+    failing_request.operation = {123, 457};
+    failing_request.target.deadline_unix_ms =
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                     std::chrono::system_clock::now ().time_since_epoch () + 5s)
                                     .count ());
-    fail_recovery_dispatch_once = true;
+    fail_dispatch_once = true;
     instance_reply_header.reset ();
     instance_reply_payload.reset ();
     assert (source
               ->activate_instance_spot_remote (
-                target->status ().routing_id (), recovery_request,
+                target->status ().routing_id (), failing_request,
                 std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
@@ -821,67 +801,27 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (instance_reply_header
             && instance_reply_header->terminal_result
                  == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
-    assert (instance_relocations->size () == 1);
     assert (instance_prepare_count == 4);
     assert (instance_activation_count == 4);
 
-    const auto recovery_authority_key =
-      zlink::framework::runtime::spot_authority_key ("instance-recover");
-    const auto before_recovery = store->read_authority (recovery_authority_key).result ().value ();
-    const auto *before_recovery_snapshot = std::get_if<authority_snapshot_t> (&before_recovery);
-    assert (before_recovery_snapshot);
-    const auto before_recovery_payload =
-      zlink::framework::runtime::decode_instance_spot_authority_payload (
-        before_recovery_snapshot->payload);
-    assert (before_recovery_payload && before_recovery_payload->activation_recovery
-            && before_recovery_payload->activation_recovery->inbox_sequence == 1
-            && before_recovery_payload->activation_recovery->replay_cursor == 0);
-    store->activation_recovery_write_observer = [&] (const authority_key_t &key, const auto &) {
-        assert (key.value == recovery_authority_key.value);
-        assert (recovery_barrier_finishes == 0 && recovery_accepted_finishes == 0);
-        throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                     "injected startup recovery cursor Store failure");
-    };
-    try {
-        (void) target->recover_instance_spot_activations ().result ().value ();
-        assert (false);
-    }
-    catch (const framework_exception_t &error) {
-        assert (error.kind () == framework_error_kind_t::internal_failure);
-    }
-    assert (recovery_barrier_finishes == 1 && recovery_accepted_finishes == 1);
-    assert (instance_relocations->size () == 1);
-    recovery_barrier_finishes = 0;
-    recovery_accepted_finishes = 0;
-    store->activation_recovery_write_observer = [&] (const authority_key_t &key, const auto &) {
-        assert (key.value == recovery_authority_key.value);
-        assert (recovery_barrier_finishes == 0 && recovery_accepted_finishes == 0);
-    };
-    store->clear_activation_recovery_writes ();
-    assert (target->recover_instance_spot_activations ().result ().value () == 1);
-    store->activation_recovery_write_observer = {};
-    assert (recovery_barrier_finishes == 1 && recovery_accepted_finishes == 1);
-    assert (instance_relocations->size () == 0);
-    assert (instance_prepare_count == 6);
-    assert (instance_activation_count == 6);
-    const auto recovery_writes = store->activation_recovery_write_snapshot ();
-    assert (recovery_writes.size () == 2);
-    assert (recovery_writes[0].first == recovery_authority_key.value
-            && recovery_writes[0].second == std::optional<std::uint64_t>{1});
-    assert (recovery_writes[1].first == recovery_authority_key.value && !recovery_writes[1].second);
-    const auto after_recovery = store->read_authority (recovery_authority_key).result ().value ();
-    const auto *after_recovery_snapshot = std::get_if<authority_snapshot_t> (&after_recovery);
-    assert (after_recovery_snapshot);
-    const auto after_recovery_payload =
-      zlink::framework::runtime::decode_instance_spot_authority_payload (
-        after_recovery_snapshot->payload);
-    assert (after_recovery_payload && !after_recovery_payload->activation_recovery);
+    // Location runtime §7.1: the first message lives in memory only. The record stays Ready and
+    // the scan at host start runs no handler for it.
+    const auto kept_ready =
+      store->read_authority (zlink::framework::runtime::spot_authority_key ("instance-failing"))
+        .result ()
+        .value ();
+    const auto *kept_ready_snapshot = std::get_if<authority_snapshot_t> (&kept_ready);
+    assert (kept_ready_snapshot
+            && kept_ready_snapshot->allocation.state == placement_allocation_state_t::active);
+    assert (target->release_ended_instance_spots ().result ().value () == 0);
+    assert (instance_prepare_count == 4);
+    assert (instance_activation_count == 4);
 
     instance_reply_header.reset ();
     instance_reply_payload.reset ();
     assert (source
               ->activate_instance_spot_remote (
-                target->status ().routing_id (), recovery_request,
+                target->status ().routing_id (), failing_request,
                 std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
@@ -901,8 +841,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (instance_reply_header
             && instance_reply_header->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_reply_payload && instance_reply_payload->packet_name () == "quest.reply");
-    assert (instance_prepare_count == 7);
-    assert (instance_activation_count == 7);
+    assert (instance_prepare_count == 5);
+    assert (instance_activation_count == 5);
 
     // 이 Ready authority는 아래 turn 안의 Close가 정상 Release한다.
     const auto released_read =
@@ -976,7 +916,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                     dispatch_error_reason_t::handler_exception}}) {
         injected_activation_failure = kind;
         injected_failure_reason = reason;
-        verify_ready_route_cases ("Ready", *after_recovery_snapshot);
+        verify_ready_route_cases ("Ready", *kept_ready_snapshot);
     }
     injected_activation_failure.reset ();
 

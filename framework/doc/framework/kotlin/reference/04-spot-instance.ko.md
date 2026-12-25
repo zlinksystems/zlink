@@ -146,7 +146,8 @@ override fun configure() {
 ## `leaveActor` / `close` / `destroyActor` / `relocationReady().defer()` (Spot 코드 안)
 
 Java `ZLinkSpotContext`/`ZLinkEntrySpotContext`/`ZLinkInstanceSpotContext`의 같은 이름 메서드를
-그대로 호출한다(`suspend`가 아니라 Java `CompletionStage` 반환 — 필요하면 `.await()`로 잇는다).
+그대로 호출한다(`suspend`가 아니라 Java `CompletionStage` 반환 — 필요하면 `.await()`로 잇는다). 단 자기 Spot의
+handler나 timer callback 안에서 `close()`를 `.await()`하면 서로를 기다려 끝나지 않으므로 요청만 한다.
 `relocationReady().defer()`도 Java와 동일하며, `onRelocationReadyCompletedSuspending(...)`이
 completion을 받는다. 완료 규칙은
 [Java 레퍼런스 04번](../../java/reference/04-spot-instance.ko.md)의 해당 항목과 같다.

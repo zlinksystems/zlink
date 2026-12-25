@@ -166,6 +166,126 @@ var ZlinkStreamConnectorBundle = (() => {
     }
   }
 
+  // packages/stream-wire/src/internal/utf8.ts
+  var STRING_CHUNK_UNITS = 4096;
+  var REPLACEMENT_CHARACTER = 65533;
+  var ManagedUtf8Decoder = class {
+    constructor(_label, options) {
+      __publicField(this, "fatal");
+      __publicField(this, "ignoreBOM");
+      this.fatal = (options == null ? void 0 : options.fatal) === true;
+      this.ignoreBOM = (options == null ? void 0 : options.ignoreBOM) === true;
+    }
+    decode(bytes) {
+      const length = bytes.length;
+      let index = !this.ignoreBOM && bytes[0] === 239 && bytes[1] === 187 && bytes[2] === 191 ? 3 : 0;
+      let text = "";
+      let units = [];
+      while (index < length) {
+        const lead = bytes[index++];
+        if (lead < 128) {
+          units.push(lead);
+        } else {
+          let needed = 0;
+          let codePoint = 0;
+          let lower = 128;
+          let upper = 191;
+          if (lead >= 194 && lead <= 223) {
+            needed = 1;
+            codePoint = lead & 31;
+          } else if (lead >= 224 && lead <= 239) {
+            needed = 2;
+            codePoint = lead & 15;
+            if (lead === 224) lower = 160;
+            else if (lead === 237) upper = 159;
+          } else if (lead >= 240 && lead <= 244) {
+            needed = 3;
+            codePoint = lead & 7;
+            if (lead === 240) lower = 144;
+            else if (lead === 244) upper = 143;
+          }
+          let valid = needed > 0;
+          for (; needed > 0; needed -= 1) {
+            const next = index < length ? bytes[index] : 0;
+            if (next < lower || next > upper) {
+              valid = false;
+              break;
+            }
+            codePoint = codePoint << 6 | next & 63;
+            lower = 128;
+            upper = 191;
+            index += 1;
+          }
+          if (!valid) {
+            if (this.fatal) throw new TypeError("The encoded data was not valid UTF-8.");
+            units.push(REPLACEMENT_CHARACTER);
+          } else if (codePoint < 65536) {
+            units.push(codePoint);
+          } else {
+            codePoint -= 65536;
+            units.push(55296 | codePoint >>> 10, 56320 | codePoint & 1023);
+          }
+        }
+        if (units.length >= STRING_CHUNK_UNITS) {
+          text += String.fromCharCode.apply(null, units);
+          units = [];
+        }
+      }
+      return text + String.fromCharCode.apply(null, units);
+    }
+  };
+  var PlatformTextDecoder = selectTextDecoder(
+    globalThis.TextDecoder
+  );
+  function selectTextDecoder(candidate) {
+    return candidate !== void 0 && conforms(candidate) ? candidate : ManagedUtf8Decoder;
+  }
+  function conforms(candidate) {
+    try {
+      const probe = new Uint8Array([
+        122,
+        239,
+        187,
+        191,
+        240,
+        159,
+        152,
+        65,
+        237,
+        160,
+        128,
+        192,
+        128,
+        240,
+        159,
+        152,
+        128
+      ]).subarray(1);
+      const decoded = "\uFFFDA\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\u{1F600}";
+      return [
+        void 0,
+        { ignoreBOM: true },
+        { fatal: true },
+        { fatal: true, ignoreBOM: true }
+      ].every((options) => {
+        const decoder2 = new candidate("utf-8", options);
+        const mark = (options == null ? void 0 : options.ignoreBOM) === true ? "\uFEFF" : "";
+        if ((options == null ? void 0 : options.fatal) !== true) return decoder2.decode(probe) === mark + decoded;
+        return rejects(decoder2, [226, 130]) && rejects(decoder2, [237, 160, 128]) && rejects(decoder2, [192, 128]) && decoder2.decode(new Uint8Array([239, 187, 191, 226, 130, 172])) === `${mark}\u20AC`;
+      });
+    } catch {
+      return false;
+    }
+  }
+  function rejects(decoder2, bytes) {
+    try {
+      decoder2.decode(new Uint8Array(bytes));
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
   // packages/stream-wire/src/index.ts
   var ZlinkStreamCodec = /* @__PURE__ */ ((ZlinkStreamCodec3) => {
     ZlinkStreamCodec3[ZlinkStreamCodec3["Raw"] = 0] = "Raw";
@@ -204,8 +324,8 @@ var ZlinkStreamConnectorBundle = (() => {
   })(ZlinkStreamCloseReasonCode || {});
   var unicodeWhiteSpaceOnly = /^\p{White_Space}*$/u;
   var utf8Encoder = new TextEncoder();
-  var utf8Decoder = new TextDecoder();
-  var controlTextDecoder = new TextDecoder("utf-8", { fatal: true });
+  var utf8Decoder = new PlatformTextDecoder();
+  var controlTextDecoder = new PlatformTextDecoder("utf-8", { fatal: true });
   var validMessageKinds = new Set(
     Object.values(ZlinkStreamMessageKind).filter((value) => typeof value === "number")
   );
@@ -1488,8 +1608,7 @@ var ZlinkStreamConnectorBundle = (() => {
 
   // packages/stream-connector/src/Contracts/ZlinkStreamJsonCodec.ts
   var zlinkStreamJsonCodecName = "json";
-  var encoder = new TextEncoder();
-  var decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  var decoder = new PlatformTextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   var codecOptions = {};
   var zlinkStreamJsonCodec = {
     configure(options) {
@@ -1507,7 +1626,7 @@ var ZlinkStreamConnectorBundle = (() => {
     const type = messageType != null ? messageType : inferMessageType(value);
     return {
       codec: 1 /* Json */,
-      payload: encoder.encode(
+      payload: utf8Encode(
         stringifyFrameworkJsonV1(
           value,
           type === void 0 ? void 0 : (_a = readFrameworkPacketJsonContract(type)) == null ? void 0 : _a.payload,
@@ -1596,12 +1715,6 @@ var ZlinkStreamConnectorBundle = (() => {
       };
       signal == null ? void 0 : signal.addEventListener("abort", onAbort, { once: true });
     });
-  }
-  function utf8Encode2(value) {
-    return new TextEncoder().encode(value);
-  }
-  function utf8Decode2(value) {
-    return new TextDecoder().decode(value);
   }
 
   // packages/stream-connector/src/Runtime/ZlinkStreamAssertions.ts
@@ -2121,7 +2234,7 @@ var ZlinkStreamConnectorBundle = (() => {
   function decodeAdmissionQueue(codec, payload, name) {
     try {
       if (codec === 1 /* Json */) {
-        const value = JSON.parse(utf8Decode2(payload()));
+        const value = JSON.parse(utf8Decode(payload()));
         if (value !== null && typeof value === "object") {
           if (name !== ADMISSION_POSITION && value.position === void 0 && value.estimatedWaitMs === void 0 && typeof value.ticket === "string" && admissionTicketPattern.test(value.ticket) && integer(value.expiresInMs, 1)) {
             return { ticket: value.ticket, expiresInMs: value.expiresInMs };
@@ -2351,13 +2464,112 @@ var ZlinkStreamConnectorBundle = (() => {
     }
   };
 
+  // packages/stream-connector/src/Runtime/Transport/ZlinkStreamUrlHost.ts
+  var hostDecoder = new PlatformTextDecoder("utf-8", { ignoreBOM: true });
+  var ignoredCodePoints = /[\u00ad\u034f\u180b-\u180d\u180f\u200b\u2060\u2064\ufe00-\ufe0f\ufeff\u{e0100}-\u{e01ef}]/gu;
+  var disallowedCodePoints = /(?![\u200c\u200d])[\p{C}\p{Z}\ufffd]/u;
+  var misplacedJoiner = /(?:^|[^\p{M}])\u200d|(?:^|[^\p{M}\p{L}])\u200c/u;
+  function isUrlHost(host, opaque) {
+    if (host.startsWith("[")) return host.endsWith("]") && isIpv6(host.slice(1, -1));
+    if (opaque) return !hasForbiddenCharacter(host, false);
+    const domain = mapDomain(percentDecode(host));
+    if (domain === "" || hasForbiddenCharacter(domain, true)) return false;
+    return domain.split(".").every(isDomainLabel) && (!endsInNumber(domain) || isIpv4(domain));
+  }
+  function hasForbiddenCharacter(host, domain) {
+    for (let index = 0; index < host.length; index += 1) {
+      const code = host.charCodeAt(index);
+      if (code === 0 || code === 32 || "#/:<>?@[\\]^|".includes(host[index])) return true;
+      if (domain && (code < 32 || code === 127 || code === 37)) return true;
+    }
+    return false;
+  }
+  function percentDecode(host) {
+    if (!host.includes("%")) return host;
+    const bytes = [];
+    const source = utf8Encode(host);
+    for (let index = 0; index < source.length; index += 1) {
+      const hex = source[index] === 37 ? String.fromCharCode(source[index + 1], source[index + 2]) : "";
+      if (/^[0-9a-f]{2}$/i.test(hex)) {
+        bytes.push(parseInt(hex, 16));
+        index += 2;
+      } else {
+        bytes.push(source[index]);
+      }
+    }
+    return hostDecoder.decode(new Uint8Array(bytes));
+  }
+  function isAscii(text) {
+    for (let index = 0; index < text.length; index += 1) {
+      if (text.charCodeAt(index) > 127) return false;
+    }
+    return true;
+  }
+  function mapDomain(domain) {
+    if (isAscii(domain)) return domain.toLowerCase();
+    return domain.replace(ignoredCodePoints, "").normalize("NFKC").toLowerCase().normalize("NFKC").replace(/\u3002/g, ".");
+  }
+  function isDomainLabel(label) {
+    return isAscii(label) || !(label.startsWith("xn--") || /^\p{M}/u.test(label) || disallowedCodePoints.test(label) || misplacedJoiner.test(label));
+  }
+  function ipv4Parts(domain) {
+    const parts = domain.split(".");
+    if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+    return parts;
+  }
+  function ipv4Number(part) {
+    if (/^0x[0-9a-f]*$/.test(part)) return part.length === 2 ? 0 : parseInt(part.slice(2), 16);
+    if (/^0[0-7]*$/.test(part)) return parseInt(part, 8);
+    return /^[1-9][0-9]*$/.test(part) ? Number(part) : NaN;
+  }
+  function endsInNumber(domain) {
+    const parts = ipv4Parts(domain);
+    const last = parts[parts.length - 1];
+    return /^[0-9]+$/.test(last) || !Number.isNaN(ipv4Number(last));
+  }
+  function isIpv4(domain) {
+    const numbers = ipv4Parts(domain).map(ipv4Number);
+    if (numbers.length > 4) return false;
+    return numbers.every(
+      (value, index) => index < numbers.length - 1 ? value <= 255 : value < 256 ** (5 - numbers.length)
+    );
+  }
+  function isIpv6(address) {
+    const halves = address.split("::");
+    if (halves.length > 2) return false;
+    let pieces = 0;
+    for (let half = 0; half < halves.length; half += 1) {
+      if (halves[half] === "" && halves.length === 2) continue;
+      const groups = halves[half].split(":");
+      for (let index = 0; index < groups.length; index += 1) {
+        const last = half === halves.length - 1 && index === groups.length - 1;
+        if (/^[0-9a-f]{1,4}$/i.test(groups[index])) pieces += 1;
+        else if (last && isDottedQuad(groups[index])) pieces += 2;
+        else return false;
+      }
+    }
+    return halves.length === 2 ? pieces <= 7 : pieces === 8;
+  }
+  function isDottedQuad(text) {
+    const parts = text.split(".");
+    return parts.length === 4 && parts.every((part) => /^(?:0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
+  }
+
   // packages/stream-connector/src/Runtime/Transport/ZlinkStreamEndpoint.ts
+  var PORT_MAX = 65535;
   function inferTransport(endpoint) {
-    const url = parseEndpoint(endpoint);
-    switch (url.protocol) {
-      case "ws:":
+    const scheme = validUrlScheme(endpoint);
+    if (scheme === void 0) {
+      throw connectorError(
+        "configurationError" /* ConfigurationError */,
+        "Endpoint is invalid.",
+        new TypeError("Invalid URL")
+      );
+    }
+    switch (scheme) {
+      case "ws":
         return "webSocket" /* WebSocket */;
-      case "wss:":
+      case "wss":
         return "webSocketSecure" /* WebSocketSecure */;
       default:
         throw connectorError(
@@ -2366,12 +2578,47 @@ var ZlinkStreamConnectorBundle = (() => {
         );
     }
   }
-  function parseEndpoint(endpoint) {
-    try {
-      return new URL(endpoint);
-    } catch (cause) {
-      throw connectorError("configurationError" /* ConfigurationError */, "Endpoint is invalid.", cause);
+  function validUrlScheme(endpoint) {
+    var _a, _b;
+    const parts = /^([a-z][a-z0-9+.-]*):([\s\S]*)$/i.exec(withoutIgnoredCharacters(endpoint));
+    if (parts === null) return void 0;
+    const scheme = parts[1].toLowerCase();
+    const rest = parts[2];
+    let valid;
+    switch (scheme) {
+      case "ws":
+      case "wss":
+      case "http":
+      case "https":
+      case "ftp":
+        valid = isAuthority(/^[/\\]*([^/\\?#]*)/.exec(rest)[1], false);
+        break;
+      case "file": {
+        const host = (_a = /^[/\\]{2}([^/\\?#]+)/.exec(rest)) == null ? void 0 : _a[1];
+        valid = host === void 0 || /^[a-z][:|]$/i.test(host) || isUrlHost(host, false);
+        break;
+      }
+      default: {
+        const authority = (_b = /^\/\/([^/?#]*)/.exec(rest)) == null ? void 0 : _b[1];
+        valid = authority === void 0 || authority === "" || isAuthority(authority, true);
+      }
     }
+    return valid ? scheme : void 0;
+  }
+  function withoutIgnoredCharacters(endpoint) {
+    let start = 0;
+    let end = endpoint.length;
+    while (start < end && endpoint.charCodeAt(start) <= 32) start += 1;
+    while (end > start && endpoint.charCodeAt(end - 1) <= 32) end -= 1;
+    return endpoint.slice(start, end).replace(/[\t\n\r]/g, "");
+  }
+  function isAuthority(authority, opaqueHost) {
+    const hostAndPort = authority.slice(authority.lastIndexOf("@") + 1);
+    const parts = /^((?:\[[^\]]*(?:\]|$)|[^:[])*)(?::([\s\S]*))?$/.exec(hostAndPort);
+    if (parts === null || parts[1] === "") return false;
+    const port = parts[2];
+    if (port !== void 0 && !(/^[0-9]*$/.test(port) && Number(port) <= PORT_MAX)) return false;
+    return isUrlHost(parts[1], opaqueHost);
   }
 
   // packages/stream-connector/src/Runtime/ZlinkStreamConnectorOptions.ts
@@ -3059,15 +3306,22 @@ var ZlinkStreamConnectorBundle = (() => {
      *   connection it was watching ended before a message matched (spec
      *   stream-connector 32 §10.1.1: "연결이 끝나 대기를 이어갈 수 없으면
      *   `Disconnected`다", released when that connection ends).
+     * @param expireIfDue Ends the wait and returns true when its deadline has
+     *   passed. An arriving message asks it first, because a suspended
+     *   application runs the timer of the wait late (spec §2.2).
      */
-    observe(name, observer, onConnectionEnded) {
+    observe(name, observer, onConnectionEnded, expireIfDue) {
       validateName(name);
       let set = this.observers.get(name);
       if (set === void 0) {
         set = /* @__PURE__ */ new Set();
         this.observers.set(name, set);
       }
-      const registration = { consume: observer, onConnectionEnded };
+      const registration = {
+        consume: observer,
+        onConnectionEnded,
+        expireIfDue
+      };
       set.add(registration);
       queueMicrotask(() => {
         var _a;
@@ -3142,7 +3396,7 @@ var ZlinkStreamConnectorBundle = (() => {
       var _a, _b;
       this.receivedCounts.set(message.name, ((_a = this.receivedCounts.get(message.name)) != null ? _a : 0) + 1);
       for (const registration of Array.from((_b = this.observers.get(message.name)) != null ? _b : [])) {
-        if (registration.consume(message)) {
+        if (!registration.expireIfDue() && registration.consume(message)) {
           return;
         }
       }
@@ -3819,7 +4073,7 @@ var ZlinkStreamConnectorBundle = (() => {
   function decodeRemoteError(decodedPayload) {
     let decoded;
     try {
-      decoded = JSON.parse(utf8Decode2(decodedPayload));
+      decoded = JSON.parse(utf8Decode(decodedPayload));
     } catch (cause) {
       throw connectorError(
         "frameDecodeFailed" /* FrameDecodeFailed */,
@@ -4598,11 +4852,10 @@ var ZlinkStreamConnectorBundle = (() => {
   async function waitForOpen(socket, connectTimeoutMs, signal) {
     throwIfAborted(signal);
     await new Promise((resolve, reject) => {
-      const timeout = setTimeout(
-        () => finish(connectorError("connectTimeout" /* ConnectTimeout */, "Connect timed out.")),
-        connectTimeoutMs
-      );
-      const onOpen = () => finish();
+      const deadline = performance.now() + connectTimeoutMs;
+      const onTimeout = () => finish(connectorError("connectTimeout" /* ConnectTimeout */, "Connect timed out."));
+      const timeout = setTimeout(onTimeout, connectTimeoutMs);
+      const onOpen = () => performance.now() < deadline ? finish() : onTimeout();
       const onClose = () => finish(connectorError("disconnected" /* Disconnected */, "Connect closed before opening."));
       const onError = () => finish(connectorError("disconnected" /* Disconnected */, "Connect failed."));
       const onAbort = () => finish(connectorError("disconnected" /* Disconnected */, "Connect canceled."));
@@ -4615,6 +4868,7 @@ var ZlinkStreamConnectorBundle = (() => {
         if (error === void 0) {
           resolve();
         } else {
+          socket.addEventListener("open", () => socket.close(), { once: true });
           socket.close();
           reject(error);
         }
@@ -4639,7 +4893,7 @@ var ZlinkStreamConnectorBundle = (() => {
   }
 
   // packages/stream-connector/src/Runtime/ZlinkStreamConnector.ts
-  var admissionEnqueuePayload = { codec: 1 /* Json */, payload: utf8Encode2("{}") };
+  var admissionEnqueuePayload = { codec: 1 /* Json */, payload: utf8Encode("{}") };
   var DefaultZlinkStreamConnector = class {
     constructor(options) {
       __publicField(this, "receivedMessages");
@@ -4898,6 +5152,7 @@ var ZlinkStreamConnectorBundle = (() => {
             resolve(message);
           }
         };
+        const deadline = performance.now() + timeoutMs;
         timer = setTimeout(() => finish(), timeoutMs);
         signal == null ? void 0 : signal.addEventListener("abort", onAbort, { once: true });
         disposable = this.receivedMessages.observe(
@@ -4927,7 +5182,11 @@ var ZlinkStreamConnectorBundle = (() => {
               "disconnected" /* Disconnected */,
               `The connection this wait for '${name}' observed has ended.`
             )
-          )
+          ),
+          () => {
+            if (performance.now() >= deadline) finish();
+            return done;
+          }
         );
       });
     }

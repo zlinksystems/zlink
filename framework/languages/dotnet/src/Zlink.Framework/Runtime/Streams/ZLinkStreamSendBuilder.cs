@@ -14,6 +14,8 @@ internal sealed class ZLinkStreamSendBuilder<TMessage>(
 
     public bool CompressionEnabled => _compress;
 
+    public string MessageName => _messageName;
+
     private readonly string _messageName = MessageNameResolver.Resolve(typeof(TMessage));
     private ZlinkStreamMetadata _metadata = ZlinkStreamMetadata.Empty;
 
@@ -36,10 +38,11 @@ internal sealed class ZLinkStreamSendBuilder<TMessage>(
             ZlinkStreamHeader
         > createHeader,
         Func<Message, bool> write,
-        string errorMessage
+        string errorMessage,
+        ZLinkMessageFlowTracer flow
     )
     {
-        using var frame = Build(createHeader, out var header);
+        using var frame = Build(createHeader, flow, default, out var header);
         if (!write(frame))
             throw new InvalidOperationException(errorMessage);
         return header;
@@ -53,26 +56,40 @@ internal sealed class ZLinkStreamSendBuilder<TMessage>(
             ZlinkStreamMetadata,
             ZlinkStreamHeader
         > createHeader,
+        ZLinkMessageFlowTracer flow,
+        in ZLinkOutboundMessage outbound,
         out ZlinkStreamHeader header
     )
     {
         if (Interlocked.Exchange(ref _executed, 1) != 0)
             throw new InvalidOperationException("Stream send builders can be executed only once.");
 
-        var encoded = ZLinkStreamPacketPayloadCodec.Encode(message, typeof(TMessage), codecs);
-        var payload = encoded.Payload;
-        var flags = ZlinkStreamHeaderFlags.None;
-        if (_compress)
-        {
-            payload = ZLinkStreamProtocolDefaults.Compress(compressionCodec, payload);
-            flags |= ZlinkStreamHeaderFlags.PayloadCompressed;
-        }
+        var (codec, payload) = ZLinkOutboundEncoding.Encode(
+            flow,
+            outbound,
+            this,
+            static builder => builder.EncodePayload()
+        );
+        var flags = _compress
+            ? ZlinkStreamHeaderFlags.PayloadCompressed
+            : ZlinkStreamHeaderFlags.None;
 
-        header = createHeader(encoded.Codec, flags, _messageName, _metadata);
+        header = createHeader(codec, flags, _messageName, _metadata);
         var frame = ZLinkStreamFrameCodec.Encode(
             ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
             payload.Span
         );
         return Message.From(frame);
+    }
+
+    private (ZlinkStreamCodec Codec, ReadOnlyMemory<byte> Payload) EncodePayload()
+    {
+        var encoded = ZLinkStreamPacketPayloadCodec.Encode(message, typeof(TMessage), codecs);
+        return (
+            encoded.Codec,
+            _compress
+                ? ZLinkStreamProtocolDefaults.Compress(compressionCodec, encoded.Payload)
+                : encoded.Payload
+        );
     }
 }

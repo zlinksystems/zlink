@@ -25,6 +25,7 @@ import {
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
 import { validateStoreWriteRequest } from './provider-store-input';
 import { deleteVersionedStoreItems, readStoreCounter } from './provider-write-request';
+import { isCurrentStoreId, storeIdCondition, type ZLinkStoreId } from './store-id';
 import {
   AGGREGATE_PREFIX,
   decodeLegacyAggregate,
@@ -37,7 +38,11 @@ import {
 
 const FORMAT_KEY = storeKey('zlink:v12:format');
 export const GENERATION_FLOOR_KEY = storeKey('zlink:v12:generation-floor');
-const CONVERTED = Buffer.from('converted');
+const SINGLE_STORE = Buffer.from('single-store');
+// Framework 0.36 and earlier wrote this marker.
+const EARLIER_VERSION = Buffer.from('converted');
+const EARLIER_VERSION_ERROR =
+  'The Location Store was used by Framework 0.36 or earlier. Stop every server, empty the store, and start again.';
 const AGGREGATE_CHILD_PREFIX = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'aggregate-';
 const LEGACY_CAPACITY = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'capacity:';
 const LEGACY_OBJECT_COUNTER = storeKey(PROVIDER_STORAGE_NAMESPACE_PREFIX + 'object-counter');
@@ -50,16 +55,50 @@ type ConversionRecords = {
   prefix(mesh: string): string;
   routingIdHex(bytes: Uint8Array): string;
   ownerLeaseIsLive(aggregate: LegacyAggregate): Promise<boolean>;
-  settleParticipants(root: ZLinkStoreScanItem, aggregate: LegacyAggregate): Promise<boolean>;
+  settleParticipants(
+    root: ZLinkStoreScanItem,
+    aggregate: LegacyAggregate,
+    write: FormatWrite
+  ): Promise<boolean>;
   authorityKey(logicalKey: string): ZLinkStoreKey;
 };
+export type FormatWrite = (
+  request: ZLinkStoreWriteRequest
+) => Promise<'applied' | 'conflict' | ZLinkFrameworkException>;
 
-/** Owns the one-time startup conversion over the opaque Location Store SPI (§8.1). */
+/** The namespace no longer holds the Store ID that this conversion started with. */
+export class ZLinkStoreChangedError extends Error {
+  constructor() {
+    super('The Location Store changed during its format conversion.');
+    this.name = 'ZLinkStoreChangedError';
+  }
+}
+
+/** Checks an existing format marker before identifying the Store so nothing is written on refusal. */
+export async function validateStoreFormatMarker(
+  provider: ZLinkLocationStore,
+  signal?: AbortSignal
+): Promise<void> {
+  const marker = await provider.read(FORMAT_KEY, signal);
+  if (marker.kind === 'found') validateFormatMarker(marker.value.bytes);
+}
+
+function validateFormatMarker(bytes: Uint8Array): void {
+  if (SINGLE_STORE.equals(bytes)) return;
+  throw new ZLinkConfigurationException(
+    EARLIER_VERSION.equals(bytes)
+      ? EARLIER_VERSION_ERROR
+      : 'The Location Store format is unrecognized.'
+  );
+}
+
+/** Owns the one-time startup conversion over the opaque Location Store SPI (§8.2). */
 export class ZLinkLocationStoreFormat {
   private readonly descriptorRids = new Map<string, Map<string, Set<string>>>();
 
   constructor(
     private readonly provider: ZLinkLocationStore,
+    private readonly storeId: ZLinkStoreId,
     private readonly records: ConversionRecords,
     private readonly signal?: AbortSignal
   ) {}
@@ -72,7 +111,7 @@ export class ZLinkLocationStoreFormat {
     if (raced !== undefined) return raced;
     const floor = await this.ensureFloor();
     await this.moveCapacity();
-    this.validateMarker(await this.putMissing(FORMAT_KEY, CONVERTED));
+    this.validateMarker(await this.putMissing(FORMAT_KEY, SINGLE_STORE));
     return floor;
   }
 
@@ -90,9 +129,12 @@ export class ZLinkLocationStoreFormat {
   }
 
   private validateMarker(bytes: Uint8Array): void {
-    if (!CONVERTED.equals(bytes)) {
-      throw new ZLinkConfigurationException('The Location Store format is unrecognized.');
-    }
+    if (SINGLE_STORE.equals(bytes)) return;
+    throw new ZLinkConfigurationException(
+      EARLIER_VERSION.equals(bytes)
+        ? EARLIER_VERSION_ERROR
+        : 'The Location Store format is unrecognized.'
+    );
   }
 
   private async settleAggregates(): Promise<bigint | undefined> {
@@ -224,7 +266,10 @@ export class ZLinkLocationStoreFormat {
     if (release === undefined) return;
 
     // An unreadable participant still references the aggregate and its stored payload.
-    if (!(await this.records.settleParticipants(root, aggregate))) return;
+    const settled = await this.records.settleParticipants(root, aggregate, (request) =>
+      this.write(request)
+    );
+    if (!settled) return;
     const suffix = root.key.value.slice(AGGREGATE_PREFIX.length);
     const prefix = AGGREGATE_CHILD_PREFIX;
     if (aggregate.layout === 'cpp') {
@@ -428,7 +473,7 @@ export class ZLinkLocationStoreFormat {
         mutations: [...puts, { kind: 'delete', key }]
       };
       try {
-        validateStoreWriteRequest(request);
+        validateStoreWriteRequest(this.guarded(request));
       } catch (error) {
         if (!(error instanceof RangeError)) throw error;
         throw new ZLinkConfigurationException(
@@ -499,12 +544,20 @@ export class ZLinkLocationStoreFormat {
     return this.provider.scan({ prefix, cursor, limit: ZLINK_PROVIDER_MAX_PAGE_SIZE }, this.signal);
   }
 
-  private async write(
-    request: ZLinkStoreWriteRequest
-  ): Promise<'applied' | 'conflict' | ZLinkFrameworkException> {
+  /** No owner lease exists yet, so every batch holds the Store ID instead (runtime §6.1). */
+  private guarded(request: ZLinkStoreWriteRequest): ZLinkStoreWriteRequest {
+    return { ...request, conditions: [...request.conditions, storeIdCondition(this.storeId)] };
+  }
+
+  private async write(request: ZLinkStoreWriteRequest): ReturnType<FormatWrite> {
     this.signal?.throwIfAborted();
     try {
-      const result = await this.provider.write(request, this.signal);
+      const result = await this.provider.write(this.guarded(request), this.signal);
+      if (
+        result.kind === 'conflict' &&
+        !(await isCurrentStoreId(this.provider, this.storeId, this.signal))
+      )
+        throw new ZLinkStoreChangedError();
       if (result.kind !== 'corrupt') return result.kind;
       throw new ZLinkConfigurationException('The Location Store rejected a conversion batch.');
     } catch (error) {

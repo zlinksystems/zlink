@@ -164,8 +164,9 @@ struct evidence_t
     std::mutex mutex;
     std::promise<void> closing_entered;
     zf::task_completion_source_t<void> closing_release;
-    std::promise<void> journal_clear_entered;
-    zf::task_completion_source_t<void> journal_clear_release;
+    // cold_activation_close: the first handler asked to close its own Spot and still runs.
+    std::promise<void> first_handler_entered;
+    zf::task_completion_source_t<void> first_handler_release;
     // late_intent: the Store holds the release Delete that Close step 3 decided.
     std::optional<std::promise<void>> release_delete_entered{std::in_place};
     std::optional<std::promise<void>> physical_refusal_observed{std::in_place};
@@ -244,46 +245,6 @@ class observed_store_t final : public zf::location_store_t
                         missing && missing->key.value == _evidence->authority_provider_key)
                         ++_evidence->missing_placement_calls;
         }
-        bool clears_terminal_journal = false;
-        if (_evidence->branch == branch_t::cold_activation_close) {
-            std::optional<zf::runtime::instance_spot_authority_payload_t> previous;
-            {
-                std::lock_guard lock (_evidence->mutex);
-                if (_evidence->last_authority)
-                    previous = zf::runtime::decode_instance_spot_authority_payload (
-                      _evidence->last_authority->payload);
-            }
-            if (previous && previous->activation_recovery
-                && previous->activation_recovery->replay_cursor
-                     == previous->activation_recovery->inbox_sequence) {
-                for (const auto &mutation : request.mutations) {
-                    const auto *put = std::get_if<zf::store_put_t> (&mutation);
-                    if (!put)
-                        continue;
-                    const auto *begin = reinterpret_cast<const char *> (put->bytes.data ());
-                    const auto record =
-                      nlohmann::json::parse (begin, begin + put->bytes.size (), nullptr, false);
-                    if (record.is_discarded ()
-                        || !record.contains (zf::runtime::location_record_fields::objectGeneration)
-                        || !record.contains (zf::runtime::location_record_fields::payload))
-                        continue;
-                    const auto payload = zf::runtime::decode_instance_spot_authority_payload (
-                      zf::runtime::base64_decode (
-                        record.at (zf::runtime::location_record_fields::payload)
-                          .get<std::string> ()));
-                    clears_terminal_journal =
-                      payload && payload->spot_id == spot_id
-                      && payload->state == zf::runtime::instance_spot_authority_state_t::ready
-                      && !payload->activation_recovery;
-                    if (clears_terminal_journal)
-                        break;
-                }
-            }
-        }
-        if (clears_terminal_journal) {
-            _evidence->journal_clear_entered.set_value ();
-            co_await _evidence->journal_clear_release.task ();
-        }
         bool holds_release = false;
         if (_evidence->branch == branch_t::late_intent
             || _evidence->branch == branch_t::late_intent_follow) {
@@ -313,34 +274,32 @@ class observed_store_t final : public zf::location_store_t
             auto observed_task = observed->task ();
             // Concurrent writes observe the authority in turn, so a read taken
             // before a later write never replaces that write's evidence.
-            if (!zf::detail::submit_blocking_call ([inner = _inner, evidence = _evidence,
-                                                    observation = _observation, observed,
-                                                    clears_terminal_journal] {
-                    try {
-                        std::lock_guard observing (*observation);
-                        zf::runtime::provider_location_repository_t repository (*inner);
-                        auto read =
-                          repository.read_authority (zf::runtime::spot_authority_key (spot_id))
-                            .result ();
-                        if (read)
-                            record_observation (*evidence, read.value (), clears_terminal_journal);
-                        observed->complete (std::move (read));
-                    }
-                    catch (const zf::framework_exception_t &error) {
-                        observed->complete (
-                          zf::detail::result_access_t::failure<zf::authority_read_result_t> (
-                            error));
-                    }
-                    catch (const std::exception &error) {
-                        observed->complete (zf::result_t<zf::authority_read_result_t>::failure (
-                          zf::framework_error_kind_t::internal_failure, error.what ()));
-                    }
-                    catch (...) {
-                        observed->complete (zf::result_t<zf::authority_read_result_t>::failure (
-                          zf::framework_error_kind_t::internal_failure,
-                          "Store observation failed"));
-                    }
-                })) {
+            const auto observe = [inner = _inner, evidence = _evidence, observation = _observation,
+                                  observed] {
+                try {
+                    std::lock_guard observing (*observation);
+                    zf::runtime::provider_location_repository_t repository (*inner);
+                    auto read =
+                      repository.read_authority (zf::runtime::spot_authority_key (spot_id))
+                        .result ();
+                    if (read)
+                        record_observation (*evidence, read.value ());
+                    observed->complete (std::move (read));
+                }
+                catch (const zf::framework_exception_t &error) {
+                    observed->complete (
+                      zf::detail::result_access_t::failure<zf::authority_read_result_t> (error));
+                }
+                catch (const std::exception &error) {
+                    observed->complete (zf::result_t<zf::authority_read_result_t>::failure (
+                      zf::framework_error_kind_t::internal_failure, error.what ()));
+                }
+                catch (...) {
+                    observed->complete (zf::result_t<zf::authority_read_result_t>::failure (
+                      zf::framework_error_kind_t::internal_failure, "Store observation failed"));
+                }
+            };
+            if (!zf::detail::submit_blocking_call (observe)) {
                 observed->complete (zf::result_t<zf::authority_read_result_t>::failure (
                   zf::framework_error_kind_t::shutting_down,
                   "Store observation executor is stopping"));
@@ -360,14 +319,10 @@ class observed_store_t final : public zf::location_store_t
     }
 
   private:
-    static void record_observation (evidence_t &evidence,
-                                    const zf::authority_read_result_t &read,
-                                    bool clears_terminal_journal)
+    static void record_observation (evidence_t &evidence, const zf::authority_read_result_t &read)
     {
         const auto *snapshot = std::get_if<zf::authority_snapshot_t> (&read);
         std::lock_guard lock (evidence.mutex);
-        if (clears_terminal_journal)
-            evidence.order.push_back ("activationJournalCleared");
         const auto &previous = evidence.last_authority;
         if (snapshot && (!previous || previous->store_version != snapshot->store_version)) {
             if (previous && previous->object_generation != snapshot->object_generation)
@@ -468,12 +423,20 @@ class reincarnating_spot_t final : public zf::instance_spot_t
         co_await _evidence->closing_release.task ();
     }
     reply_t warm (const warm_request_t &) { return reply (); }
-    reply_t close (const close_request_t &)
+    zf::task_t<reply_t> close (const close_request_t &)
     {
-        auto operation = _context.close ();
-        std::lock_guard lock (_evidence->mutex);
-        _evidence->close_completion.emplace (std::move (operation));
-        return reply ();
+        {
+            auto operation = _context.close ();
+            std::lock_guard lock (_evidence->mutex);
+            _evidence->close_completion.emplace (std::move (operation));
+        }
+        if (_evidence->branch == branch_t::cold_activation_close) {
+            _evidence->first_handler_entered.set_value ();
+            co_await _evidence->first_handler_release.task ();
+            std::lock_guard lock (_evidence->mutex);
+            _evidence->order.push_back ("firstHandlerEnded");
+        }
+        co_return reply ();
     }
     reply_t intent (const intent_request_t &)
     {
@@ -506,9 +469,7 @@ class reincarnating_spot_t final : public zf::instance_spot_t
         std::lock_guard lock (_evidence->mutex);
         _evidence->business_generations.push_back (_context.object_generation ());
         _evidence->business_packets.push_back (std::move (packet));
-        _evidence->order.push_back (_evidence->branch == branch_t::cold_activation_close
-                                      ? "clearHeldApplicationMarker"
-                                      : "pendingIntentMessagesExecuted");
+        _evidence->order.push_back ("pendingIntentMessagesExecuted");
         return reply ();
     }
     zf::instance_spot_context_t _context;
@@ -626,7 +587,7 @@ class exercise_t final : public zf::hosted_service_t
             }
             catch (const std::exception &error) {
                 failure = error.what ();
-                _evidence->journal_clear_release.complete (zf::result_t<void>::success ());
+                _evidence->first_handler_release.complete (zf::result_t<void>::success ());
                 _evidence->closing_release.complete (zf::result_t<void>::success ());
                 _evidence->initializer_release.complete (zf::result_t<void>::failure (
                   zf::framework_error_kind_t::internal_failure, "conformance initializer aborted"));
@@ -651,10 +612,8 @@ class exercise_t final : public zf::hosted_service_t
     std::optional<zf::authority_snapshot_t> final_authority;
     std::optional<zf::placement_capacity_t> original_capacity;
     std::optional<zf::placement_capacity_t> final_capacity;
-    bool close_pending_at_clear = false;
-    int closing_calls_at_clear = 0;
-    bool journal_present_at_clear = false;
-    std::optional<reply_t> clear_marker_reply;
+    bool close_pending_during_first_handler = false;
+    int closing_calls_during_first_handler = 0;
     std::optional<zf::result_t<bool>> close_result;
     std::optional<zf::result_t<bool>> successor_close_result;
     bool close_pending_during_initializer = false;
@@ -670,7 +629,7 @@ class exercise_t final : public zf::hosted_service_t
     {
         auto route = _app->advanced ().zlink ().route_client (
           services.get_required<zf::serializer_registry_t> ());
-        auto clear_entered = _evidence->journal_clear_entered.get_future ();
+        auto handler_entered = _evidence->first_handler_entered.get_future ();
         auto closing = _evidence->closing_entered.get_future ();
         auto activation = std::async (std::launch::async, [&] {
             auto task = route.request_to_spot (zf::spot_id_t (spot_id), close_request_t{})
@@ -681,36 +640,17 @@ class exercise_t final : public zf::hosted_service_t
               .result ();
         });
         try {
-            require_ready (clear_entered,
-                           "activation terminal journal clear did not enter the Store");
+            require_ready (handler_entered, "first handler of the cold activation did not run");
             const auto held = _store->inspect_authority ().result ().value ();
-            const auto &authority = std::get<zf::authority_snapshot_t> (held);
-            original_authority = authority;
-            const auto payload =
-              zf::runtime::decode_instance_spot_authority_payload (authority.payload);
-            journal_present_at_clear = payload && payload->activation_recovery
-                                       && payload->activation_recovery->replay_cursor
-                                            == payload->activation_recovery->inbox_sequence;
-            // Close was enqueued by the cold handler before this application marker.
-            // Lifecycle priority makes an old, unguarded Close run before the marker;
-            // the deferred journal barrier permits only the application marker here.
-            auto marker_task =
-              route.request_to_spot (zf::spot_id_t (spot_id), no_intent_request_t{})
-                .timeout (request_timeout)
-                .async<reply_t> ();
-            const auto marker = count_completion (std::move (marker_task), _evidence,
-                                                  no_intent_request_t::packet_name)
-                                  .result ();
-            if (!marker)
-                throw std::runtime_error ("application marker failed while journal clear was held");
-            clear_marker_reply = marker.value ();
+            original_authority = std::get<zf::authority_snapshot_t> (held);
+            // The Spot owner has nothing else to run, so an unguarded Close starts here.
+            EXPECT_EQ (std::future_status::timeout, closing.wait_for (100ms));
             {
                 std::lock_guard lock (_evidence->mutex);
-                closing_calls_at_clear = _evidence->closing_calls;
-                close_pending_at_clear =
-                  _evidence->close_completion && !_evidence->close_completion->await_ready ();
+                closing_calls_during_first_handler = _evidence->closing_calls;
+                close_pending_during_first_handler = !_evidence->close_completion->await_ready ();
             }
-            _evidence->journal_clear_release.complete (zf::result_t<void>::success ());
+            _evidence->first_handler_release.complete (zf::result_t<void>::success ());
             const auto result = activation.get ();
             if (!result)
                 throw std::runtime_error ("original cold activation terminal did not succeed");
@@ -723,7 +663,7 @@ class exercise_t final : public zf::hosted_service_t
                 final_authority = *snapshot;
         }
         catch (...) {
-            _evidence->journal_clear_release.complete (zf::result_t<void>::success ());
+            _evidence->first_handler_release.complete (zf::result_t<void>::success ());
             _evidence->closing_release.complete (zf::result_t<void>::success ());
             throw;
         }
@@ -1746,7 +1686,7 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, IntentAfterReleaseDecisionFollow
                evidence->business_generations.front ());
 }
 
-TEST (ZLinkFrameworkSpotReincarnateConformance, ColdActivationCloseWaitsForJournalTerminalClear)
+TEST (ZLinkFrameworkSpotReincarnateConformance, CloseWaitsUntilTheFirstHandlerEnds)
 {
     auto evidence = std::make_shared<evidence_t> (branch_t::cold_activation_close);
     auto store = std::make_shared<observed_store_t> (evidence);
@@ -1758,14 +1698,10 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, ColdActivationCloseWaitsForJourn
     app.add_hosted_service (std::move (runner));
     (void) app.run (0, nullptr);
     ASSERT_TRUE (exercise->failure.empty ()) << exercise->failure;
-    EXPECT_TRUE (exercise->journal_present_at_clear);
-    EXPECT_TRUE (exercise->close_pending_at_clear);
-    EXPECT_EQ (0, exercise->closing_calls_at_clear);
+    EXPECT_TRUE (exercise->close_pending_during_first_handler);
+    EXPECT_EQ (0, exercise->closing_calls_during_first_handler);
     ASSERT_TRUE (exercise->original_reply);
     ASSERT_TRUE (exercise->original_authority);
-    ASSERT_TRUE (exercise->clear_marker_reply);
-    EXPECT_EQ (exercise->original_authority->object_generation,
-               exercise->clear_marker_reply->generation);
     EXPECT_EQ (exercise->original_authority->object_generation,
                exercise->original_reply->generation);
     ASSERT_TRUE (exercise->close_result);
@@ -1775,9 +1711,7 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, ColdActivationCloseWaitsForJourn
     std::lock_guard lock (evidence->mutex);
     EXPECT_EQ (1, evidence->closing_calls);
     EXPECT_EQ (1, evidence->terminals[close_request_t::packet_name]);
-    EXPECT_EQ (1, evidence->terminals[no_intent_request_t::packet_name]);
-    EXPECT_EQ ((std::vector<std::string>{"clearHeldApplicationMarker", "activationJournalCleared",
-                                         "onClosing", "authorityReleased"}),
+    EXPECT_EQ ((std::vector<std::string>{"firstHandlerEnded", "onClosing", "authorityReleased"}),
                evidence->order);
 }
 } // namespace

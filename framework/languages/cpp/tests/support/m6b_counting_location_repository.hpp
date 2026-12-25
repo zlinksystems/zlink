@@ -78,58 +78,11 @@ class counting_location_repository_t final
                                                                   cancellation);
     }
 
-    zlink::framework::task_t<zlink::framework::authority_compare_exchange_result_t>
-    compare_exchange_authority_core (
-      zlink::framework::authority_key_t key,
-      std::string expected_store_version,
-      zlink::framework::authority_mutation_t mutation,
-      zlink::framework::location_store_cancellation_t cancellation = {}) override
-    {
-        const std::vector<std::byte> *payload = nullptr;
-        if (const auto *put = std::get_if<zlink::framework::authority_put_t> (&mutation))
-            payload = &put->payload;
-        else if (const auto *restore =
-                   std::get_if<zlink::framework::authority_restore_t> (&mutation))
-            payload = &restore->payload;
-        if (payload) {
-            const auto decoded =
-              zlink::framework::runtime::decode_instance_spot_authority_payload (*payload);
-            if (decoded) {
-                if (activation_recovery_write_observer)
-                    activation_recovery_write_observer (key, *decoded);
-                const std::lock_guard lock (activation_recovery_writes_mutex);
-                activation_recovery_writes.emplace_back (
-                  key.value, decoded->activation_recovery
-                               ? std::make_optional (decoded->activation_recovery->replay_cursor)
-                               : std::nullopt);
-            }
-        }
-        return in_memory_location_repository_t::compare_exchange_authority_core (
-          std::move (key), std::move (expected_store_version), std::move (mutation), cancellation);
-    }
-
-    void clear_activation_recovery_writes ()
-    {
-        const std::lock_guard lock (activation_recovery_writes_mutex);
-        activation_recovery_writes.clear ();
-    }
-
-    std::vector<std::pair<std::string, std::optional<std::uint64_t>>>
-    activation_recovery_write_snapshot ()
-    {
-        const std::lock_guard lock (activation_recovery_writes_mutex);
-        return activation_recovery_writes;
-    }
-
     std::atomic<std::size_t> authority_reads{0};
     std::atomic<std::size_t> mesh_node_reads{0};
     std::atomic<std::size_t> owner_lease_reads{0};
     std::optional<zlink::framework::owner_lease_read_result_t> owner_lease_override;
     std::atomic<std::size_t> reservation_calls{0};
-    std::function<void (const zlink::framework::authority_key_t &,
-                        const zlink::framework::runtime::instance_spot_authority_payload_t &)>
-      activation_recovery_write_observer;
-
     std::function<void (const std::string &, std::optional<std::vector<std::byte>> &)>
       creation_request_read_fault;
 
@@ -143,8 +96,5 @@ class counting_location_repository_t final
             creation_request_read_fault (reservation_id, bytes);
         co_return std::move (bytes);
     }
-
-    std::mutex activation_recovery_writes_mutex;
-    std::vector<std::pair<std::string, std::optional<std::uint64_t>>> activation_recovery_writes;
 };
 }

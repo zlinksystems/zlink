@@ -1,6 +1,5 @@
 package systems.zlink.framework.kotlin
 
-import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.logging.FileHandler
@@ -115,7 +114,6 @@ class KotlinRecreatedActorRoutingTest {
     ): ZLinkFrameworkLifecycle {
         val options = DefaultZLinkFrameworkOptions()
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
         options.addLocationStore(locations)
         val mesh = options.addRouteMesh(MESH)
         mesh.listen("tcp://127.0.0.1:0")

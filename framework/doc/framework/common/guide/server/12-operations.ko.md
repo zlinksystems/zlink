@@ -147,7 +147,7 @@ Framework의 계기와 message-flow 기록은 언어별 collector에 연결한�
 | `zlink.fanout.published` | classic fanout publish 누계 |
 | `zlink.fanout.received` | classic fanout receive 누계 |
 | `zlink.fanout.dropped` | Framework가 원인을 확인한 classic fanout drop 누계 |
-| `zlink.location.store.errors` | Redis read·write·lease failure 누계 |
+| `zlink.location.store.errors` | Location Store의 read·write·lease failure 누계 |
 | `zlink.location.owner_lease.renew.failures` | owner lease 갱신 실패 누계 |
 | `zlink.location.owner_lease.renew.lateness` | 예정 시각 대비 owner lease 갱신 지연 |
 | `zlink.observability.events.overflow` | monitoring·trace observer queue overflow 누계 |
@@ -436,8 +436,8 @@ Kubernetes 배포에 연결하면 다음 개념이 된다.
 
 **호출자 취소는 그 호출만 끝낸다.** 공유하고 있는 operation 자체는 취소되지 않는다.
 
-**`Shutdown`은 막히지 않는다.** target이 없어도, capacity가 부족해도, Relocation Store가
-없어도 진행한다. 그래서 `Relocate`를 기다리는 중에 `Shutdown`이 확정되면 기다리던 쪽이
+**`Shutdown`은 막히지 않는다.** target이 없어도, capacity가 부족해도
+진행한다. 그래서 `Relocate`를 기다리는 중에 `Shutdown`이 확정되면 기다리던 쪽이
 `Blocked`로 끝난다 — **먼저 옮기고 성공을 확인한 뒤 종료한다**는 순서를 지켜야 하는
 이유다.
 
@@ -809,12 +809,12 @@ readiness를 판정하지 않고, 시작이 성공한 뒤 공개 runtime 상태�
 배포 절차는 이전 서버의 정상 종료 결과를 확인한 뒤 replacement를 시작한다. 강제 종료했다면
 이전 owner lease가 만료된 뒤 새 process를 시작한다. Owner lease TTL의 기본값은 30초이며
 설정에 따라 달라진다. 재시작한 node는 이전 lease 무효를 처음 관찰한 뒤 Location runtime §6.1의
-`3·margin`(기본값 예시 15초)을 스스로 기다리고 같은 RID를 재claim한다. Host 시작 호출은 끝나도
-그동안 runtime은 `Preparing`이다. 정상 종료 뒤 재시작도 같은 대기를 거친다
+해제 대기(기본값 35초)를 스스로 기다리고 같은 RID를 재claim한다. Host 시작 호출은 끝나도
+그동안 runtime은 `Preparing`이다. 이전 process가 정상 종료했거나 처음 시작하는 것이면 기다리지 않는다
 ([MeshNode §3.3](../../../common/spec/server/03-spot-actor/03-mesh-node.ko.md#33-fixed-rid)).
 강제 종료 뒤 이전 lease가 유효한 동안 시작하면 startup error로 끝나며, supervisor의 재시작은
-lease 만료 뒤에야 성공할 수 있다. 그 lifecycle은 다시 `3·margin`(기본값 예시 15초)을 기다린다.
-기본값과 정상 시계에서 종료부터 `Serving`까지 보통 40~45초가 걸리며, 관찰 지연·재시작은 더
+lease 만료 뒤에야 성공할 수 있다. 그 lifecycle은 다시 해제 대기(기본값 35초)를 기다린다.
+기본값과 정상 시계에서 종료부터 `Serving`까지 보통 60~65초가 걸리며, 관찰 지연·재시작은 더
 늦출 수 있다([Location runtime §6.1](../../../common/spec/server/05-location-relocation/01-location-runtime.ko.md#61-read와-cas)).
 같은 시작 operation 안에서 유효 lease의 충돌을 재시도하거나 다른 RoutingId로 바꾸지 않는다.
 두 process가 동시에 같은 fixed RoutingId를 사용하는지도 확인한다.

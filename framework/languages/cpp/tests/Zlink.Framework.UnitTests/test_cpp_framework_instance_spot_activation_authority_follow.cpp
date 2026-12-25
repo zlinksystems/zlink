@@ -24,9 +24,12 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/dispatch/application_job_queue.hpp"
+#include "runtime/host/app_test_access.hpp"
 #include <gtest/gtest.h>
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime_context_hooks_environment.hpp"
+#include "runtime/spots/instance_spot_application.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -114,6 +117,37 @@ class gated_instance_spot_t final : public zlink::framework::instance_spot_t
   private:
     zlink::framework::instance_spot_context_t _context;
     std::atomic_int &_received_events;
+};
+
+class counted_instance_spot_t final : public zlink::framework::instance_spot_t
+{
+  public:
+    counted_instance_spot_t (zlink::framework::instance_spot_context_t context,
+                             std::function<void ()> entered) :
+        _context (std::move (context)), _entered (std::move (entered))
+    {
+    }
+
+    zlink::framework::instance_spot_context_t &context () noexcept override { return _context; }
+    const zlink::framework::instance_spot_context_t &context () const noexcept override
+    {
+        return _context;
+    }
+    void configure () override
+    {
+        _context.handlers ().add_handler<&counted_instance_spot_t::on_request> ();
+    }
+
+    framework_instance_spot_activation_fixture::traced_reply_t
+    on_request (const framework_instance_spot_activation_fixture::traced_request_t &request)
+    {
+        _entered ();
+        return {request.value + 1};
+    }
+
+  private:
+    zlink::framework::instance_spot_context_t _context;
+    std::function<void ()> _entered;
 };
 
 class creating_repository_t final
@@ -314,6 +348,201 @@ TEST (ZLinkFrameworkInstanceSpotActivation, ResolverPreservesPendingCreationAuth
                address.value ()->authority_state);
     EXPECT_EQ (zlink::routing_id_t::from ("creation-owner"), address.value ()->node_rid);
     EXPECT_EQ (29u, address.value ()->node_generation);
+}
+
+// Application Job Queue: the message that creates an Instance Spot never waits
+// for a permit, but its job and memory count until its handler starts.
+TEST (ZLinkFrameworkInstanceSpotActivation, FirstRequestCountsWithoutWaitingForPermit)
+{
+    using namespace std::chrono_literals;
+    namespace fw = zlink::framework;
+    using queue_t = fw::runtime::application_job_queue_t;
+    struct count_t
+    {
+        std::uint32_t jobs = 0;
+        std::uint64_t memory = 0;
+        bool operator== (const count_t &) const = default;
+    };
+    struct observed_t
+    {
+        std::mutex mutex;
+        std::vector<count_t> paused;
+        std::vector<count_t> entered;
+    };
+    auto observed = std::make_shared<observed_t> ();
+    auto jobs = std::make_shared<std::shared_ptr<queue_t>> ();
+    const auto count = [jobs] {
+        return count_t{(*jobs)->snapshot ().queued_application_jobs,
+                       (*jobs)->memory_bytes_in_use ()};
+    };
+
+    auto app = fw::app_t::create ();
+    auto &options = app.add_zlink_framework ();
+    options.configure_locations ().owner_lease_renew_interval = 10ms;
+    options.configure_locations ().owner_lease_fencing_margin = 1s;
+    options.configure_locations ().polling_interval = 5ms;
+    // One waiting job already pauses the peers, and this limit gives 5% to jobs.
+    options.configure_inbound_dispatch ()
+      .set_max_queued_application_jobs (1)
+      .set_core_hwm_memory_limit_bytes (std::uint64_t{1} << 30);
+    options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+    options.add_relocation_store (std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    options.add_route_mesh ("counted-first")
+      .set_object_role (fw::object_role_t::server)
+      .set_routing_id (zlink::routing_id_t::from ("counted-first-node"))
+      .listen ("tcp://127.0.0.1:0")
+      .add_instance_spot_factory<counted_instance_spot_t> (
+        "counted-player",
+        [observed, count] (fw::instance_spot_context_t context) {
+            return std::make_shared<counted_instance_spot_t> (
+              std::move (context), [observed, count] {
+                  std::lock_guard lock (observed->mutex);
+                  observed->entered.push_back (count ());
+              });
+        },
+        [] (auto &factory) { factory.disable_relocation (); });
+    {
+        // Applying the configuration creates the repository whose clock the startup claim reads.
+        app.add_zlink_framework ([] (auto &) {});
+        auto services = app.advanced ().services ().build_provider ();
+        fw::location_reclaim_test_access_t clock;
+        clock.bind (services.get_required<fw::location_repository_t> (),
+                    [clock] { clock.advance (15s); });
+    }
+    char command[] = "counted-first";
+    char *argv[] = {command};
+    std::atomic_int exit_code{-1};
+    std::thread host ([&] { exit_code = app.run (1, argv); });
+    auto cleanup = std::unique_ptr<void, std::function<void (void *)>> (
+      reinterpret_cast<void *> (1), [&] (void *) {
+          app.stop ();
+          host.join ();
+      });
+    const auto ready_deadline = std::chrono::steady_clock::now () + 5s;
+    while (!app.is_ready () && std::chrono::steady_clock::now () < ready_deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (app.is_ready ()) << "state=" << static_cast<int> (app.runtime_state ())
+                                  << " exit=" << exit_code;
+    *jobs = fw::detail::app_test_access_t::application_jobs (app);
+    ASSERT_TRUE (*jobs);
+    // The queue tells its receive sockets on the thread that counted the job.
+    auto flow = (*jobs)->register_receive_flow_socket (
+      [observed, count] (fw::application_job_queue_pressure_state_t state) {
+          if (state == fw::application_job_queue_pressure_state_t::paused) {
+              std::lock_guard lock (observed->mutex);
+              observed->paused.push_back (count ());
+          }
+          return fw::runtime::receive_flow_state_apply_result_t::applied;
+      });
+
+    auto provider = app.advanced ().services ().build_provider ();
+    fw::location_reclaim_test_access_t::restore_steady_clock (
+      provider.get_required<fw::location_repository_t> ());
+    auto &client = provider.get_required<fw::route_client_t> ();
+    const auto request = [&] (const char *id) {
+        return client.request_to_spot (id, traced_request_t{8})
+          .instance_spot ("counted-player")
+          .in_mesh ("counted-first")
+          .timeout (5s)
+          .async<traced_reply_t> ()
+          .result_for (6s);
+    };
+    {
+        const auto reply = request ("counted-1");
+        ASSERT_TRUE (reply && *reply) << (reply && reply->error () ? reply->error ()->what () : "");
+        EXPECT_EQ (9, reply->value ().value);
+        std::lock_guard lock (observed->mutex);
+        ASSERT_EQ (1u, observed->paused.size ());
+        EXPECT_EQ (1u, observed->paused.front ().jobs);
+        EXPECT_GT (observed->paused.front ().memory,
+                   fw::runtime::application_job_memory_base_bytes);
+        EXPECT_EQ (std::vector<count_t>{count_t{}}, observed->entered);
+    }
+    {
+        // Both limits are reached, so every job that waits for a permit waits now.
+        auto held = (*jobs)->acquire_without_waiting (queue_t::source_kind_t::pausable,
+                                                      std::uint64_t{1} << 30);
+        (*jobs)->publish_pressure ();
+        const auto full = count ();
+        const auto reply = request ("counted-2");
+        ASSERT_TRUE (reply && *reply) << (reply && reply->error () ? reply->error ()->what () : "");
+        std::lock_guard lock (observed->mutex);
+        ASSERT_EQ (2u, observed->entered.size ());
+        EXPECT_EQ (full, observed->entered.back ());
+        held.release_without_handler ();
+        (*jobs)->publish_pressure ();
+    }
+    {
+        // The same message form can reach a Spot that another caller created meanwhile.
+        namespace rt = fw::runtime;
+        const auto native =
+          fw::detail::spot_node_runtime_t (
+            fw::detail::mesh_node_runtime_t::registrations (app.advanced ().zlink ())
+              .front ()
+              ->spot_state)
+            .native_node ();
+        const auto authority = provider.get_required<fw::location_repository_t> ()
+                                 .read_authority (rt::spot_authority_key ("counted-1"))
+                                 .result ()
+                                 .value ();
+        const auto &snapshot = std::get<fw::authority_snapshot_t> (authority);
+        const auto local = native->status ();
+        const auto expires = std::chrono::system_clock::now () + 5s;
+        const rt::protocol::instance_spot_activation_header_t activation{
+          .target = {.target_node_routing_id = local.routing_id ().to_bytes (),
+                     .target_node_generation = local.lifecycle_generation (),
+                     .spot_id = "counted-1",
+                     .mesh_name = "counted-first",
+                     .stable_type = "counted-player",
+                     .descriptor_version = "1",
+                     .deadline_unix_ms = static_cast<std::uint64_t> (
+                       std::chrono::duration_cast<std::chrono::milliseconds> (
+                         expires.time_since_epoch ())
+                         .count ()),
+                     .object_generation = snapshot.object_generation,
+                     .authority_owner_generation = snapshot.authority_owner_generation,
+                     .owner_id = snapshot.owner.owner_id,
+                     .owner_lease_generation =
+                       static_cast<std::uint64_t> (snapshot.owner.lease_generation),
+                     .store_version = snapshot.store_version,
+                     .instance_intent = true},
+          .source_node_generation = local.lifecycle_generation (),
+          .source_node_routing_id = local.routing_id ().to_bytes (),
+          .request = true,
+          .operation = {1571, 1},
+          .reply_route_id = 1};
+        const auto payload = rt::messaging::encode_instance_spot_application (
+          {.kind = rt::messaging::message_kind_t::request,
+           .message_name = traced_request_t::packet_name,
+           .content_type = "application/json"},
+          zlink::message_t::from (std::string ("{\"value\":8}")));
+        std::size_t paused = 0;
+        {
+            std::lock_guard lock (observed->mutex);
+            paused = observed->paused.size ();
+        }
+        std::promise<std::uint32_t> replied;
+        auto terminal = replied.get_future ();
+        ASSERT_TRUE (
+          native
+            ->activate_instance_spot_remote (
+              local.routing_id (), activation, std::nullopt, payload, 5s,
+              [&] (auto, auto header, auto) { replied.set_value (header.terminal_result); })
+            .result ());
+        ASSERT_EQ (std::future_status::ready, terminal.wait_for (6s));
+        EXPECT_EQ (static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_OK),
+                   terminal.get ());
+        std::lock_guard lock (observed->mutex);
+        std::string seen;
+        for (const auto &at : observed->paused)
+            seen += " " + std::to_string (at.jobs) + "/" + std::to_string (at.memory);
+        ASSERT_EQ (paused + 1, observed->paused.size ()) << "jobs/memory at each pause:" << seen;
+        EXPECT_EQ (1u, observed->paused.back ().jobs);
+        EXPECT_GT (observed->paused.back ().memory, rt::application_job_memory_base_bytes);
+        ASSERT_EQ (3u, observed->entered.size ());
+        EXPECT_EQ (count_t{}, observed->entered.back ());
+    }
+    EXPECT_EQ (count_t{}, count ());
 }
 
 TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcrossObjectServers)

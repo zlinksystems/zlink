@@ -15,8 +15,8 @@ The sample is split into standalone Spring role projects:
 - `Server`: starts one Spring Boot role per process. Use `play` or `api` to run
   a role. The API role exposes the `/games` HTTP endpoint plus
   `AuthenticatePlayer` channel handler. The Play role owns the STREAM endpoint,
-  actor runtime, entry Spot, game Spot, and Redis-backed framework location
-  store used for remote Spot routing. This sample keeps only the common spec
+  actor runtime, entry Spot, game Spot, and the framework Location
+  Store used for remote Spot routing. This sample keeps only the common spec
   flow.
 - `Shared`: holds the message contracts used by the client, API role, Play
   role, and STREAM messages.
@@ -34,7 +34,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\run_sample.ps1
 ```
 
 The executable documented path is the sample runner. It creates the per-run
-endpoint and Redis configuration, starts the API and Play processes, runs the
+endpoint and Location Store configuration, starts the API and Play processes, runs the
 client, checks the stream and flow markers, and removes the resources it
 created:
 
@@ -43,5 +43,5 @@ created:
 ```
 
 The sample does not provide a checked-in `application.properties`; a manual
-role launch without the runner would not have the required endpoint and Redis
-settings.
+role launch without the runner would not have the required endpoint and
+Location Store settings.

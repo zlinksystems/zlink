@@ -64,14 +64,12 @@ timeouts are defined by the documents in §4.
 
 | Document | Covers | Layer |
 |---|---|---|
-| [01. Location Runtime](01-location-runtime.en.md) | Location Store usage order, the generation scheme, Redis record interoperability | Contract |
-| [02. Location Store (Redis)](02-location-store-redis.en.md) | Location Store provider SPI and the official Redis implementation | Contract + Implementation Spec |
-| [03. Relocation Store (Redis)](03-relocation-store-redis.en.md) | Relocation Store provider SPI and the official Redis implementation | Contract + Implementation Spec |
+| [01. Location Runtime](01-location-runtime.en.md) | Location Store usage order, the generation scheme, record interoperability across languages | Contract |
+| [02. Location Store](02-location-store.en.md) | Location Store provider SPI and generation counters | Contract |
 | [04. Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md) | The single handoff protocol for moving one Actor/Spot — owner switch, message processing order, and failure rules | Contract + Implementation Spec |
 | [05. Complete Host Relocation Flow](05-host-relocation-flow.en.md) | How Host `Relocate`/`Shutdown` applies the flow from 04 to multiple units, coordinated at the host level | Contract |
 | [06. Failure Handling And Failover Scope](06-failure-failover-policy.en.md) | The scope in which the framework automatically continues the same work on failure | Contract |
 | [07. Location Store (etcd)](07-location-store-etcd.en.md) | The official etcd provider that replicates by consensus and doesn't roll back after failover — deployment, storage format, Store time | Contract + implementation spec |
-| [08. Location and Relocation Store (PostgreSQL)](08-location-store-postgresql.en.md) | The official provider that keeps both Stores in synchronously replicated PostgreSQL — deployment, table format, lock order, Store time | Contract + implementation spec |
 | [09. JSON Storage Formats](09-json-storage-formats.en.md) | The storage formats not moved to protobuf — the authority key format, an index of the sections owning stored JSON formats, and the bytes values whose format did not change | Contract |
 
 ## 5. Find by Question
@@ -80,8 +78,8 @@ timeouts are defined by the documents in §4.
 |---|---|
 | How does the framework find an object's current location | [01. Location Runtime](01-location-runtime.en.md)'s overview |
 | What does the Location Store own | [01. Location Runtime](01-location-runtime.en.md)'s roles and responsibilities section |
-| What must a direct implementation of the Location Store/Relocation Store guarantee | [02. Location Store (Redis)](02-location-store-redis.en.md) · [03. Relocation Store (Redis)](03-relocation-store-redis.en.md) |
-| What should be used so that the Location Store doesn't roll back after failover | [07. Location Store (etcd)](07-location-store-etcd.en.md), [08. PostgreSQL](08-location-store-postgresql.en.md) |
+| What must a direct implementation of the Location Store guarantee | [02. Location Store](02-location-store.en.md) |
+| What should be used so that the Location Store doesn't roll back after failover | [07. Location Store (etcd)](07-location-store-etcd.en.md) |
 | Which storage formats were not moved to protobuf, and which document owns each | [09. JSON Storage Formats](09-json-storage-formats.en.md) |
 | How is an object re-created with the same ID distinguished from an object with a changed owner | [01. Location Runtime](01-location-runtime.en.md)'s re-creation vs. owner-change section |
 | What is the normal order for moving an Actor/Spot to another node | [04. Complete Actor And Spot Relocation Flow "4. Normal Processing Order"](04-relocation-flow.en.md#4-normal-processing-order) |
@@ -98,16 +96,15 @@ timeouts are defined by the documents in §4.
 
 1. Read §1–§3 of this document to get the whole picture.
 2. Read [01. Location Runtime](01-location-runtime.en.md)'s overview and roles
-   section for what each of the two Stores is responsible for.
+   section for what the Location Store is responsible for.
 3. Read §1–§4 of [04. Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md)
    for the normal handoff sequence.
 
 **Developer porting to a new language** — the normal processing order and
 verification requirements sections of
 [04. Complete Actor And Spot Relocation Flow](04-relocation-flow.en.md) hold the
-rules every runtime must follow with the same structure. The provider SPI and
-official Redis key formats in [02](02-location-store-redis.en.md) and
-[03](03-relocation-store-redis.en.md) are required reading when implementing a new
+rules every runtime must follow with the same structure. The provider SPI in
+[02](02-location-store.en.md) and the storage format in [07](07-location-store-etcd.en.md) are required reading when implementing a new
 provider backed by a different store.
 
 **Operator/SRE** — read [05. Complete Host Relocation Flow](05-host-relocation-flow.en.md)

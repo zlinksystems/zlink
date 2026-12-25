@@ -361,8 +361,28 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                             : Result(ZLinkDrainForceReason.TeardownFailed);
                     if (workloads.Completed)
                         break;
-                    await Task.Delay(_locationOptions.PollingInterval, deadlineToken)
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        await Task.Delay(_locationOptions.PollingInterval, deadlineToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested)
+                    {
+                        return committedUnitCount == 0
+                                ? await RollBackBlockedRetireAsync(
+                                        ZLinkFrameworkRelocationReason.DeadlineExceeded,
+                                        relocationFence
+                                    )
+                                    .ConfigureAwait(false)
+                            : !workloads.HasUnknownCommit && workloads.SourceTerminalized
+                                ? await RestorePartialRelocationAsync(
+                                        relocationFence,
+                                        committedUnitCount,
+                                        ZLinkFrameworkRelocationReason.DeadlineExceeded
+                                    )
+                                    .ConfigureAwait(false)
+                            : Result(ZLinkDrainForceReason.DeadlineExceeded);
+                    }
                 }
 
                 Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -380,7 +400,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             // closing callbacks.
             ShutdownStep("drain_stream_sessions");
             var streamSessionsDrained = await _operations
-                .DrainStreamSessions(deadlineToken)
+                .DrainStreamSessions(deadlineToken, monotonicDeadline)
                 .ConfigureAwait(false);
             if (!streamSessionsDrained)
             {
@@ -555,7 +575,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
 
     private async ValueTask<ZLinkDrainExecutionResult> RestorePartialRelocationAsync(
         ZLinkRelocationAdmissionFence? relocationFence,
-        ulong committedUnitCount
+        ulong committedUnitCount,
+        ZLinkFrameworkRelocationReason reason = ZLinkFrameworkRelocationReason.RelocationFailed
     )
     {
         if (ShutdownRequested())
@@ -633,10 +654,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             }
         }
 
-        return ZLinkDrainExecutionResult.Blocked(
-            ZLinkFrameworkRelocationReason.RelocationFailed,
-            committedUnitCount
-        );
+        return ZLinkDrainExecutionResult.Blocked(reason, committedUnitCount);
 
         bool ShutdownRequested() => ShutdownDeadline is not null;
     }
@@ -830,7 +848,7 @@ internal sealed record ZLinkDrainExecutionOperations(
         ZLinkRelocationWorkloadDrainControl,
         ValueTask<ZLinkRelocationWorkloadDrainResult>
     > DrainRelocationWorkloads,
-    Func<CancellationToken, ValueTask<bool>> DrainStreamSessions,
+    Func<CancellationToken, TimeSpan, ValueTask<bool>> DrainStreamSessions,
     Func<CancellationToken, ValueTask> FreezeOwnerWrites,
     Func<CancellationToken, ValueTask> CleanupOwner,
     Func<ZLinkDrainRemainderCounts> GetRemainderCounts,

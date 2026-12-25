@@ -480,7 +480,8 @@ void client_server_location_runtime_t::start ()
           .get ();
         _wake_timer->attach (*_transport_poller);
         _application_supply = std::make_unique<application_supply_slot_t> (
-          _application_jobs, [wake = _wake_timer] { wake->signal (); });
+          _application_jobs, [wake = _wake_timer] { wake->signal (); },
+          application_job_queue_t::source_kind_t::pausable);
         for (const auto &channel : _channels) {
             if (_server_owners->path_for (channel) == server_owner_registry_t::path_t::store)
                 start_server (channel, owner);

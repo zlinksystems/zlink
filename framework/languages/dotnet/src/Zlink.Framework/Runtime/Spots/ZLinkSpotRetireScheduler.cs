@@ -194,7 +194,8 @@ internal sealed class ZLinkSpotRetireScheduler(
     {
         foreach (var unit in units)
         {
-            var inventory = CreateInventory(unit.Activation, unit.Instance);
+            if (TryCreateInventory(unit.Activation, unit.Instance) is not { } inventory)
+                continue;
             if (
                 inventory.RequiredCapabilities.Any(static capability =>
                     capability.Policy == ZLinkObjectMaintenancePolicyKind.Disabled
@@ -210,6 +211,26 @@ internal sealed class ZLinkSpotRetireScheduler(
                 return ZLinkFrameworkRelocationReason.TargetUnavailable;
         }
         return null;
+    }
+
+    private static ZLinkSpotRetireInventory? TryCreateInventory(
+        ZLinkSpotActivation activation,
+        bool instanceSpot,
+        IReadOnlyList<string>? actorIds = null,
+        bool perActorShell = false
+    )
+    {
+        if (activation.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip)
+            return null;
+        try
+        {
+            return CreateInventory(activation, instanceSpot, actorIds, perActorShell);
+        }
+        catch (Exception)
+            when (activation.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip)
+        {
+            return null;
+        }
     }
 
     private static ZLinkSpotRetireInventory CreateInventory(
@@ -246,10 +267,24 @@ internal sealed class ZLinkSpotRetireScheduler(
         CancellationToken cancellationToken
     )
     {
-        var policy =
-            activation.ResolveSpotRelocationRegistrationForRetire().PolicyKind == 2
-                ? ZLinkRelocationMetricPolicy.Snapshot
-                : ZLinkRelocationMetricPolicy.Recreate;
+        if (
+            await activation.WaitForRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+            == ZLinkRelocationEligibility.Skip
+        )
+            return ZLinkRelocationUnitResult.Skipped();
+        ZLinkRelocationMetricPolicy policy;
+        try
+        {
+            policy =
+                activation.ResolveSpotRelocationRegistrationForRetire().PolicyKind == 2
+                    ? ZLinkRelocationMetricPolicy.Snapshot
+                    : ZLinkRelocationMetricPolicy.Recreate;
+        }
+        catch (Exception)
+            when (activation.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip)
+        {
+            return ZLinkRelocationUnitResult.Skipped();
+        }
         var metric = ZLinkRuntimeMetrics.CreateRelocation(
             activation.MeshName,
             instanceSpot
@@ -257,7 +292,6 @@ internal sealed class ZLinkSpotRetireScheduler(
                 : ZLinkRelocationMetricObjectKind.UserSpot,
             policy
         );
-        metric.Start();
         try
         {
             var result = await TryRelocateCoreAsync(
@@ -307,18 +341,43 @@ internal sealed class ZLinkSpotRetireScheduler(
         using var sourceStop = runtime.CreateSourceStopDeadline();
         var sourceStopToken = sourceStop.Token;
 
+        if (
+            await activation.WaitForRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+            == ZLinkRelocationEligibility.Skip
+        )
+            return ZLinkRelocationUnitResult.Skipped();
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"relocation_begin spot={activation.SpotId} instance={instanceSpot}"
         );
         var perActorShell =
             !instanceSpot && activation.ExecutionMode == ZLinkUserSpotExecutionMode.PerActor;
-        var actorIds = perActorShell ? Array.Empty<string>() : activation.SnapshotActorIds();
-        var inventory = CreateInventory(
-            activation,
-            instanceSpot,
-            perActorShell ? activation.SnapshotActorIds() : actorIds,
-            perActorShell
-        );
+        IReadOnlyList<string> actorIds;
+        if (perActorShell)
+            actorIds = [];
+        else
+        {
+            var snapshotActorIds = activation.SnapshotActorIds();
+            var eligibleActorIds = new List<string>(snapshotActorIds.Count);
+            foreach (var actorId in snapshotActorIds)
+                if (
+                    await runtime
+                        .GetOrCreateActorState(actorId)
+                        .WaitForRelocationDecisionAsync(cancellationToken)
+                        .ConfigureAwait(false) != ZLinkRelocationEligibility.Skip
+                )
+                    eligibleActorIds.Add(actorId);
+            actorIds = eligibleActorIds.ToArray();
+        }
+        if (
+            TryCreateInventory(
+                activation,
+                instanceSpot,
+                perActorShell ? activation.SnapshotActorIds() : actorIds,
+                perActorShell
+            )
+            is not { } inventory
+        )
+            return ZLinkRelocationUnitResult.Skipped();
         var reservation = await target
             .TryReserveAsync(inventory, selection, cancellationToken)
             .ConfigureAwait(false);
@@ -339,9 +398,9 @@ internal sealed class ZLinkSpotRetireScheduler(
         var spotKey = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(activation.SpotId);
         var sealedSessionRoutes = new Dictionary<ZLinkActorId, ZLinkRemoteActorBoundSessionRoute>();
         var sessionRelocationContext = default(ZLinkSessionRelocationContext);
+        ZLinkSpotRelocationSeal? admittedSeal;
         try
         {
-            ZLinkSpotRelocationSeal admittedSeal;
             try
             {
                 // Relocation 04 §4.1: the Session owner seals each bound member's
@@ -412,7 +471,10 @@ internal sealed class ZLinkSpotRetireScheduler(
                             .WaitForRelocationReadyTurnAsync(cancellationToken)
                             .ConfigureAwait(false)
                         : await activation
-                            .SealRelocationAsync(allowActorClaims: perActorShell, cancellationToken)
+                            .SealRelocationForRetireAsync(
+                                allowActorClaims: perActorShell,
+                                cancellationToken
+                            )
                             .ConfigureAwait(false);
             }
             catch (Exception exception)
@@ -423,8 +485,34 @@ internal sealed class ZLinkSpotRetireScheduler(
                 await failures
                     .CaptureAsync(() => target.AbortAsync(reservation, fence: null))
                     .ConfigureAwait(false);
+                if (
+                    cancellationToken.IsCancellationRequested
+                    || exception is ZLinkAuthorityGenerationExhaustedException
+                    || failures.BuildException() is AggregateException
+                )
+                    failures.ThrowIfAny();
+                if (
+                    activation.GetRelocationDecision().Eligibility
+                    == ZLinkRelocationEligibility.Skip
+                )
+                    return ZLinkRelocationUnitResult.Skipped();
+                return ZLinkRelocationUnitResult.Terminal(
+                    MapFailureReason(exception, committed: false),
+                    ZLinkRelocationCommitKnowledge.NotCommitted,
+                    sourceTerminalized: true
+                );
+            }
+
+            if (admittedSeal is null)
+            {
+                var failures = new ZLinkFailureCollector();
+                failures.Capture(activation.CancelRelocationReadyWait);
+                await failures.CaptureAsync(AbortSealedSessionRoutesAsync).ConfigureAwait(false);
+                await failures
+                    .CaptureAsync(() => target.AbortAsync(reservation, fence: null))
+                    .ConfigureAwait(false);
                 failures.ThrowIfAny();
-                throw;
+                return ZLinkRelocationUnitResult.Skipped();
             }
 
             ZLinkFrameworkDebugLog.SpotDiscovery($"relocation_sealed spot={activation.SpotId}");
@@ -453,17 +541,36 @@ internal sealed class ZLinkSpotRetireScheduler(
             try
             {
                 // The seal read the membership once and captured exactly those
-                // members; it must be the inventory fixed at relocation_begin.
+                // members; any member excluded as Skip drops from this unit.
                 var sealedActorIds = admittedSeal
                     .CapturedMembers.Select(static state => state.ActorId)
-                    .Order(StringComparer.Ordinal);
-                if (
-                    !perActorShell
-                    && !sealedActorIds.SequenceEqual(actorIds, StringComparer.Ordinal)
-                )
-                    throw new InvalidOperationException(
-                        $"SPOT '{activation.SpotId}' participant inventory changed before the relocation seal."
-                    );
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+                if (!perActorShell)
+                {
+                    if (sealedActorIds.Any(id => !actorIds.Contains(id, StringComparer.Ordinal)))
+                        throw new InvalidOperationException(
+                            $"SPOT '{activation.SpotId}' participant inventory changed before the relocation seal."
+                        );
+                    if (sealedActorIds.Length != actorIds.Count)
+                    {
+                        var kept = sealedActorIds.ToHashSet(StringComparer.Ordinal);
+                        foreach (var excluded in actorIds.Where(id => !kept.Contains(id)))
+                        {
+                            var excludedKey = ZLinkActorId.FromBoundary(excluded, nameof(excluded));
+                            if (sealedSessionRoutes.Remove(excludedKey, out var excludedRoute))
+                                await activation
+                                    .AbortActorBoundSessionRouteSealForRetireAsync(
+                                        excluded,
+                                        excludedRoute,
+                                        sessionRelocationContext,
+                                        sourceStopToken
+                                    )
+                                    .ConfigureAwait(false);
+                        }
+                        actorIds = sealedActorIds;
+                    }
+                }
                 // The seal started every member's handoff capture
                 // (ZLinkSpotActivation.SealRelocationAsync).
                 var sourceActorStates = actorIds.Select(runtime.GetOrCreateActorState).ToArray();
@@ -511,6 +618,15 @@ internal sealed class ZLinkSpotRetireScheduler(
                     throw new ZLinkRelocationDataLostException(
                         "SPOT authority changed before source capture."
                     );
+                if (
+                    activation.GetRelocationDecision(spot).Eligibility
+                    == ZLinkRelocationEligibility.Skip
+                )
+                {
+                    await AbortUncommittedAsync().ConfigureAwait(false);
+                    return ZLinkRelocationUnitResult.Skipped();
+                }
+                metric.Start();
 
                 var sealedInventory = new ZLinkAggregateParticipant[actorIds.Count + 1];
                 sealedInventory[0] = SourceParticipant(spotKey, spot);

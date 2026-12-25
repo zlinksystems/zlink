@@ -36,7 +36,6 @@ class KotlinShutdownPendingChannelCallTest {
         // The listener accepts the TCP connection and never answers the handshake.
         ServerSocket(0, 16, InetAddress.getLoopbackAddress()).use { silent ->
             val options = DefaultZLinkFrameworkOptions()
-            options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
             options.addLocationStore(ZLinkInMemoryLocationStore())
             val mesh = options.addRouteMesh("kotlin-pending-call")
             mesh.listen("tcp://127.0.0.1:0")

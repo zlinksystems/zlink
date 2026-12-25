@@ -27,7 +27,6 @@ import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
@@ -835,9 +834,7 @@ final class ZLinkActorDestroyContractTest {
             ZLinkBackendAdapterProvider backend,
             DefaultZLinkFrameworkOptions options)
             throws Exception {
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
-        options.addRelocationStore(new InMemoryRelocationStore());
         var node = options.addRouteMesh(MESH).setActorCapacity(1);
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(rid));
         if (peerEndpoint == null) {

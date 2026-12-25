@@ -74,6 +74,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
     service_mailbox_record_t ingress;
     auto *received = &ingress;
     if (!port->receive_if_ready (received->receive_target (), zlink::poll_event_flag_t::pollin)) {
+        _liveness.receive_drained (now);
         return raw_mesh_pump_result_t::no_data;
     }
     _last_pump_bytes.store (raw_received_bytes (*received), std::memory_order_relaxed);
@@ -179,8 +180,12 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             return raw_mesh_pump_result_t::infrastructure;
         }
         received->source_routing_id = admitted->descriptor.node_routing_id;
-        if (admitted->liveness)
-            admitted->liveness->record_received (now);
+        if (admitted->liveness && _liveness.received (*admitted->liveness, now)) {
+            // Every peer had its turn unless a route changed since; then the count starts over.
+            (void) apply_route_snapshot (zlink::poll_event_flag_t::pollroute);
+            if (_liveness.received (*admitted->liveness, now))
+                _liveness.receive_drained (now);
+        }
         if (header.kind == protocol::service_command_t::kLivenessProbe || acknowledgment) {
             const auto record = protocol::service_liveness (control);
             std::array<std::uint8_t, sizeof (received->route_generation ())> connection_id;

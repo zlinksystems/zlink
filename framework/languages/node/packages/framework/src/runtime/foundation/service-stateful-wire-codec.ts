@@ -222,6 +222,8 @@ export interface ServiceWireFrozenRecord {
       };
   readonly applicationPayload?: NonNullable<ServiceMaintenanceReplyRelay['payload']>;
   readonly instanceSpot?: ServiceReadyInstanceRecord;
+  readonly publish?: { readonly channelName: string; readonly topic: string };
+  readonly sourceSpotId?: string;
   readonly metadataFrame?: ServiceMetadataWire;
   readonly wire: ServiceWireValue;
   /** Exact protobuf FrozenRecord body from the sender. */
@@ -2296,6 +2298,30 @@ export function freezeReadyInstanceSpot(
   );
 }
 
+/** Freezes a publish that a relocating User Spot accepted and did not run. */
+export function freezeSpotPublish(
+  source: ServiceWireRequestSourceFence,
+  value: Extract<ServiceStatefulWireRecord, { readonly kind: 'logicalMulticast' }>,
+  payload: ServiceApplicationPayload,
+  metadataFrame?: ServiceMetadataWire
+): ServiceWireFrozenRecord {
+  const { channelName, topic, sourceSpotId } = value;
+  return projectFrozenRecord(
+    {
+      source: { case_2: { ...toGeneratedRequestSourceFence(source), sourceSpotId } },
+      metadata: metadataFrame,
+      body: {
+        case_7: {
+          channelName,
+          topic,
+          payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType }
+        }
+      }
+    },
+    payload.payload
+  );
+}
+
 export function projectRelocationSavedWork(
   record: ServiceWireValue,
   payload: Uint8Array,
@@ -2387,6 +2413,10 @@ function projectFrozenRecord(
           applicationPayload: { ...descriptor, bytes: payload }
         }),
     ...(instanceSpot?.activation === 'ready' ? { instanceSpot } : {}),
+    ...(recordCase === 'case_7'
+      ? { publish: { channelName: record.channelName as string, topic: record.topic as string } }
+      : {}),
+    ...(sourceSpotId === undefined ? {} : { sourceSpotId }),
     wire,
     ...(recordBytes === undefined ? {} : { recordBytes }),
     ...(payload === undefined ? {} : { rawPayload: payload }),

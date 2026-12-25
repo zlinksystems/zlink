@@ -409,7 +409,7 @@ function committedInstanceSendScenario(scenario) {
         .addLocationStore(locationStore)
         .addRelocationStore(relocationStore);
       builder.configureDispatch().messageFlow('normal');
-      builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().pollingIntervalMs(20).ownerLeaseFencingMarginMs(1_100);
       const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
       route.channel(mesh).server();
       class App {}
@@ -761,7 +761,6 @@ function committedInstanceSendScenario(scenario) {
     if (validResult === 'application' || validResult === 'infrastructure')
       await wait(delivered.promise);
     if (stagedSerial !== undefined) await wait(stagedSerial.whenIdle());
-    await wait(current.node.waitForInstanceApplicationQuiescence(spotId));
     await wait(telemetry.observed());
     assert.deepEqual(
       { previous: handled.previous, target: handled.target, drops: validDrops },

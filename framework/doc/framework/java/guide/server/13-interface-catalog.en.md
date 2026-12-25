@@ -157,15 +157,14 @@ Worker-related types are `ZLinkWorkerCall<T>`, `ZLinkWorkerTask<T>` (sync),
 
 | Interface | Nature |
 | --- | --- |
-| `ZLinkLocationStore` · `ZLinkRelocationStore` | Implement directly or use a provided implementation |
-| `ZLinkRedisLocationStore` · `ZLinkRedisLocationOptions` | The Redis implementation and its settings |
-| `ZLinkRedisRelocationStore` · `ZLinkRedisRelocationOptions` | Same, for relocation |
+| `ZLinkLocationStore` | Implement directly or use a provided implementation |
+| `ZLinkEtcdLocationStore` · `ZLinkEtcdLocationOptions` | The etcd (Location server) implementation and its settings |
 | `ZLinkLocationOptions` | Behavior values ([16. Options](16-options.en.md) §5) |
 | `ZLinkLocationReadiness` | Whether the required peers are Ready |
 | `ZLinkLocationRuntimeQuery` | Status and topology queries |
 
-Implementing a store yourself is rare. You'll only look at the `ZLinkStore*` /
-`ZLinkBlob*` family then.
+Implementing a store yourself is rare. You'll only look at the `ZLinkStore*`
+family then.
 
 ## 7. Host And Observation
 

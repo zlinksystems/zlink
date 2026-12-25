@@ -35,7 +35,7 @@ Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/kot
 
 Run one scenario with `./run-e2e.sh --scenario matchmaking`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-This Kotlin project runs a Session node, play nodes A and B (match), and a Redis Location Store. Entry Spots forward players to the fixed Matchmaking User Spot; same-mode players join dynamic Room User Spots. Public Framework and connector packages are pinned in `build.gradle.kts`. The [README](README.md) owns execution, deployment, FPS rules, and known issues; [zlink.structure.json](zlink.structure.json) describes the initial topology and ordered scenarios.
+This Kotlin project runs a Session node, play nodes A and B (match), and a Location server. Entry Spots forward players to the fixed Matchmaking User Spot; same-mode players join dynamic Room User Spots. Public Framework and connector packages are pinned in `build.gradle.kts`. The [README](README.md) owns execution, deployment, FPS rules, and known issues; [zlink.structure.json](zlink.structure.json) describes the initial topology and ordered scenarios.
 
 Run from this project root with Docker Compose v2 and Linux containers:
 

@@ -11,6 +11,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Streams;
+using Zlink.Framework.Tests.Common;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -60,7 +61,8 @@ public sealed class CoverageCriticalRuntimeTests
                 capturedFrame = message.ToArray();
                 return true;
             },
-            "send failed"
+            "send failed",
+            new ZLinkMessageFlowTracer(new ZLinkDispatchOptionsModel())
         );
 
         Assert.NotNull(capturedHeader);
@@ -223,8 +225,7 @@ public sealed class CoverageCriticalRuntimeTests
             ulong budgetBytes
         ) { }
 
-        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() =>
-            throw new NotSupportedException();
+        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => EmptyCoreHwmBudget.Snapshot;
 
         public void ResetCoreHwmBudgetMetrics() => throw new NotSupportedException();
 
@@ -233,6 +234,8 @@ public sealed class CoverageCriticalRuntimeTests
         public IDealerSocket CreateDealerSocket() => throw new NotSupportedException();
 
         public IRouterSocket CreateRouterSocket() => throw new NotSupportedException();
+
+        public void Shutdown() { }
 
         public IPubSocket CreatePublisherSocket() => throw new NotSupportedException();
 

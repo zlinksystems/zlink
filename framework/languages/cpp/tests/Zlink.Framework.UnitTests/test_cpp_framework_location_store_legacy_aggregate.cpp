@@ -95,7 +95,7 @@ TEST_F (LegacyAggregateConversion, SettlesFreshStagingAndReturnsPreparedPending)
 
     ASSERT_NO_THROW (start ());
     ASSERT_TRUE (std::holds_alternative<store_found_t> (read (format_key)));
-    EXPECT_EQ (std::get<store_found_t> (read (format_key)).value.bytes, bytes ("converted"));
+    EXPECT_EQ (std::get<store_found_t> (read (format_key)).value.bytes, bytes ("single-store"));
     for (const auto &key : {staging, prepared, committed, inventory, legacy_capacity_key})
         EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (key))) << key.value;
 
@@ -393,7 +393,7 @@ TEST_F (LegacyAggregateConversion, SettlesAbortedJavaBinaryWithoutReturningPendi
 
     ASSERT_NO_THROW (start ());
     const auto marker = std::get<store_found_t> (read (format_key));
-    EXPECT_EQ (marker.value.bytes, bytes ("converted"));
+    EXPECT_EQ (marker.value.bytes, bytes ("single-store"));
     for (const auto &key : {root, inventory, payload})
         EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (key))) << key.value;
     const auto normalized = json_t::parse (std::get<store_found_t> (read (authority)).value.bytes);

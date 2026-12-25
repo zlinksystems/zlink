@@ -56,7 +56,6 @@ final class ZLinkNodeDirectBeforeHandshakeTest {
         var targetRid = RoutingId.from("descriptor-wait-target");
         var timeout = connectBeforeDeadline ? Duration.ofSeconds(5) : Duration.ofMillis(500);
         var targetOptions = new DefaultZLinkFrameworkOptions();
-        targetOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         targetOptions
                 .addRouteMesh(mesh)
                 .listen("tcp://127.0.0.1:0")

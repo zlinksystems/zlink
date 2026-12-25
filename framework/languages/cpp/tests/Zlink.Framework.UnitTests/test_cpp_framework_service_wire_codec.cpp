@@ -762,24 +762,6 @@ int main (int argc, char **argv)
           },
           "instanceIntent");
     }
-    const protocol::instance_activation_recovery_t instance_recovery{
-      instance_activation,
-      instance_metadata,
-      {"quest.start", "application/json", {'{', '"', 'x', '"', ':', '1', '}'}}};
-    const auto recovery_fixture = nlohmann::json::parse (
-      std::ifstream (zlink::framework::test::wire_golden ("instance-activation-recovery-v2.json")));
-    const auto golden_instance_recovery =
-      from_hex (recovery_fixture.at ("canonical").at (0).at ("hex").get<std::string> ());
-    assert (protocol::encode_instance_activation_recovery (instance_recovery)
-            == golden_instance_recovery);
-    assert (protocol::decode_instance_activation_recovery (golden_instance_recovery)
-            == instance_recovery);
-    auto without_metadata = instance_recovery;
-    without_metadata.metadata.reset ();
-    without_metadata.activation.has_metadata = false;
-    assert (protocol::decode_instance_activation_recovery (
-              protocol::encode_instance_activation_recovery (without_metadata))
-            == without_metadata);
     auto empty_metadata = instance_ingress.record;
     empty_metadata.mutable_instance_spot ()->mutable_metadata ()->clear_items ();
     expect_wire_rejection (
@@ -788,16 +770,6 @@ int main (int argc, char **argv)
           return read_ingress_head (protocol::message_bytes (head), true, 3);
       },
       "metadata-entry-total");
-    auto corrupt_instance_recovery = golden_instance_recovery;
-    corrupt_instance_recovery.back () ^= 1;
-    bool rejected_instance_recovery = false;
-    try {
-        (void) protocol::decode_instance_activation_recovery (corrupt_instance_recovery);
-    }
-    catch (const protocol::service_wire_error_t &) {
-        rejected_instance_recovery = true;
-    }
-    assert (rejected_instance_recovery);
     const protocol::user_spot_close_header_t user_spot_close{
       correlation,
       {6, 7},

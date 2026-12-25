@@ -13,7 +13,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.*;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -44,10 +43,8 @@ final class ZLinkRelocatedTimerOutcomeTest {
             throws Exception {
         scenario = new Scenario(callback);
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         try (var source =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options("source", locations, relocations, null))) {
+                ZLinkFrameworkRuntimeTestAccess.start(options("source", locations, null))) {
             awaitInitialFixedRidRetry(source);
             source.spotManager()
                     .getOrCreate("room", "room")
@@ -57,7 +54,7 @@ final class ZLinkRelocatedTimerOutcomeTest {
             String endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target =
                             ZLinkFrameworkRuntimeTestAccess.start(
-                                    options("target", locations, relocations, endpoint));
+                                    options("target", locations, endpoint));
                     var sourceReady = new Ready(source.routeMeshRuntime().observe(MESH, 8));
                     var targetReady = new Ready(target.routeMeshRuntime().observe(MESH, 8))) {
                 awaitInitialFixedRidRetry(target);
@@ -129,14 +126,9 @@ final class ZLinkRelocatedTimerOutcomeTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            String rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
-            String peer) {
+            String rid, ZLinkInMemoryLocationStore locations, String peer) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node =
                 options.addRouteMesh(MESH)

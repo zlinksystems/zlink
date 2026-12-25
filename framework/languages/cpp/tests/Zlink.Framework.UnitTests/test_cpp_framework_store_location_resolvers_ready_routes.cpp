@@ -222,7 +222,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, CorruptActiveSpotAuthorityIsDataLost
                                                                 generation, "mesh-a", node, 1})
                          : encode_instance_spot_authority_payload (
                              {instance_spot_authority_state_t::ready, "room", "spot-a",
-                              owner.owner_id, generation, "mesh-a", node, 1, std::nullopt});
+                              owner.owner_id, generation, "mesh-a", node, 1});
         const auto key = spot_authority_key ("spot-a");
         authority_snapshot_t snapshot{.store_version = "1",
                                       .payload = std::move (payload),

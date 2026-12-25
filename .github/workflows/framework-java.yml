@@ -66,6 +66,9 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -78,12 +81,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-runner:
+    name: Select Linux runner
+    if: ${{ !inputs.skip_tests }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      reason: ${{ steps.select.outputs.reason }}
+    steps:
+      - name: Checkout runner selector script
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Choose Linux runner
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
+          ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_LINUX_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_LINUX_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SINGLE_WORKER: ${{ inputs.single_worker && 'true' || 'false' }}
+        run: python3 scripts/ci/select_linux_runner.py
+
   framework-java:
     name: ${{ matrix.target.name }} ${{ matrix.group }} / Java 25
-    # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
-    # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+    if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.select-runner.result == 'success') }}
+    needs: select-runner
+    # select-runner defaults linux-x64 to ubuntu-24.04 and routes to an overflow runner only when
+    # queued runs meet the threshold and an eligible runner is online and idle (never on PRs/forks).
+    # ZLINK_WINDOWS_RUNNER moves win-x64; arm64 and macOS stay hosted.
+    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || inputs.skip_tests && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && needs.select-runner.outputs.runner && fromJSON(needs.select-runner.outputs.runner)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -259,14 +296,9 @@ jobs:
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-install.sh
 
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-redis
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ steps.plan.outputs.postgres == 'true' }}
-        uses: ./.github/actions/test-postgres
+      - name: Start etcd for the tests that need a real one
+        if: ${{ steps.plan.outputs.etcd == 'true' }}
+        uses: ./.github/actions/test-etcd
 
       # STREAM connect token tests issue tokens with the Core UDP issuer. Without
       # ZLINK_UDP_NATIVE_DIR they skip and the TLS/WSS stream node cannot start, so build the
@@ -278,8 +310,7 @@ jobs:
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           # --no-upgrade: the image has libssl-dev, and a newer one is most of the download.
-          sudo apt-get install --yes --no-upgrade libssl-dev redis-server
-          redis-server --version
+          sudo apt-get install --yes --no-upgrade libssl-dev
           native="${RUNNER_TEMP}/zlink-udp-native"
           bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
           echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
@@ -292,7 +323,6 @@ jobs:
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
           ZLINK_CI_TEST_PROGRESS: "true"
-          ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '0' }}
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
 
       # The samples are compiled on another machine, or after the save. Without this the cache lacks
@@ -377,22 +407,20 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+      - name: Stop the Store clock and etcd
+        if: always() && env.ZLINK_TEST_ETCD_CONTAINER != ''
         shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
+        run: |
+          if [[ -n "${ZLINK_TEST_ETCD_CLOCK_PID}" ]]; then kill "${ZLINK_TEST_ETCD_CLOCK_PID}" || true; fi
+          docker rm -f "${ZLINK_TEST_ETCD_CONTAINER}"
 
   framework-java-compare:
     name: Compare Linux and Windows Java results
-    runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.select-runner.outputs.runner && fromJSON(needs.select-runner.outputs.runner) || 'ubuntu-24.04' }}
     if: always() && !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only
-    needs: framework-java
+    needs:
+      - select-runner
+      - framework-java
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

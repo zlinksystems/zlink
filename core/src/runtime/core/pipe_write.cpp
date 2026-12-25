@@ -197,12 +197,221 @@ void zlink::pipe_t::publish_credit_wait_unlocked ()
     std::atomic_thread_fence (std::memory_order_seq_cst);
 }
 
+namespace
+{
+std::atomic<uint64_t> next_record_credit_wait_owner_id (1);
+thread_local zlink::pipe_record_credit_wait_owner_t *
+  tls_record_credit_wait_owner = NULL;
+
+uint64_t allocate_record_credit_wait_owner_id ()
+{
+    uint64_t id =
+      next_record_credit_wait_owner_id.fetch_add (1, std::memory_order_relaxed);
+    if (unlikely (id == 0))
+        id = next_record_credit_wait_owner_id.fetch_add (
+          1, std::memory_order_relaxed);
+    return id;
+}
+}
+
+zlink::pipe_record_credit_wait_scope_t::pipe_record_credit_wait_scope_t (
+  pipe_record_credit_wait_owner_t *owner_) :
+    _prev (tls_record_credit_wait_owner)
+{
+    tls_record_credit_wait_owner = owner_;
+}
+
+zlink::pipe_record_credit_wait_scope_t::~pipe_record_credit_wait_scope_t ()
+{
+    tls_record_credit_wait_owner = _prev;
+}
+
+zlink::pipe_record_credit_wait_owner_t *
+zlink::pipe_record_credit_wait_scope_t::current ()
+{
+    return tls_record_credit_wait_owner;
+}
+
+void zlink::pipe_t::upsert_owner_credit_wait_unlocked (
+  pipe_record_credit_wait_owner_t *owner_,
+  uint64_t record_bytes_,
+  bool allow_empty_pipe_exception_)
+{
+    if (!owner_ || record_bytes_ == 0)
+        return;
+    if (owner_->owner_id == 0)
+        owner_->owner_id = allocate_record_credit_wait_owner_id ();
+    owner_->registered = true;
+    for (size_t i = 0; i != _byte_credit_wait.owner_waits.size (); ++i) {
+        owned_byte_credit_wait_t &entry = _byte_credit_wait.owner_waits[i];
+        if (entry.owner_id == owner_->owner_id) {
+            entry.record_bytes = record_bytes_;
+            entry.allow_empty_pipe_exception = allow_empty_pipe_exception_;
+            return;
+        }
+    }
+    owned_byte_credit_wait_t entry;
+    entry.owner_id = owner_->owner_id;
+    entry.record_bytes = record_bytes_;
+    entry.allow_empty_pipe_exception = allow_empty_pipe_exception_;
+    _byte_credit_wait.owner_waits.push_back (entry);
+    _byte_credit_wait.owner_wait_count.store (
+      _byte_credit_wait.owner_waits.size (), std::memory_order_release);
+}
+
+bool zlink::pipe_t::remove_owner_credit_wait_unlocked (uint64_t owner_id_)
+{
+    for (size_t i = 0; i != _byte_credit_wait.owner_waits.size (); ++i) {
+        if (_byte_credit_wait.owner_waits[i].owner_id == owner_id_) {
+            _byte_credit_wait.owner_waits.erase (
+              _byte_credit_wait.owner_waits.begin () + i);
+            _byte_credit_wait.owner_wait_count.store (
+              _byte_credit_wait.owner_waits.size (), std::memory_order_release);
+            return true;
+        }
+    }
+    return false;
+}
+
+void zlink::pipe_t::recompute_effective_record_credit_wait_unlocked ()
+{
+    uint64_t best_bytes = 0;
+    bool best_allow_empty = false;
+    uint64_t best_required = 0;
+    bool have_best = false;
+
+    const auto consider = [&] (uint64_t bytes_, bool allow_empty_) {
+        if (bytes_ == 0)
+            return;
+        uint64_t req = 0;
+        const bool ok =
+          record_credit_requirement_unlocked (bytes_, allow_empty_, req);
+        const uint64_t cand_req = ok ? req : credit_wait_batched;
+        if (!have_best) {
+            have_best = true;
+            best_bytes = bytes_;
+            best_allow_empty = allow_empty_;
+            best_required = cand_req;
+            return;
+        }
+        if (best_required == credit_wait_batched && ok) {
+            best_bytes = bytes_;
+            best_allow_empty = allow_empty_;
+            best_required = req;
+        } else if (ok && best_required != credit_wait_batched
+                   && (cand_req > best_required
+                       || (cand_req == best_required && bytes_ > best_bytes))) {
+            best_bytes = bytes_;
+            best_allow_empty = allow_empty_;
+            best_required = cand_req;
+        }
+    };
+
+    consider (_byte_credit_wait.sticky_record_bytes,
+              _byte_credit_wait.sticky_allow_empty_pipe_exception);
+    for (size_t i = 0; i != _byte_credit_wait.owner_waits.size (); ++i) {
+        const owned_byte_credit_wait_t &entry = _byte_credit_wait.owner_waits[i];
+        consider (entry.record_bytes, entry.allow_empty_pipe_exception);
+    }
+
+    _byte_credit_wait.record_bytes = best_bytes;
+    _byte_credit_wait.allow_empty_pipe_exception = best_allow_empty;
+}
+
+void zlink::pipe_t::clear_record_credit_wait_sources_unlocked ()
+{
+    _byte_credit_wait.record_bytes = 0;
+    _byte_credit_wait.allow_empty_pipe_exception = false;
+    _byte_credit_wait.sticky_record_bytes = 0;
+    _byte_credit_wait.sticky_allow_empty_pipe_exception = false;
+    if (!_byte_credit_wait.owner_waits.empty ()) {
+        _byte_credit_wait.owner_waits.clear ();
+        _byte_credit_wait.owner_wait_count.store (0, std::memory_order_release);
+    }
+}
+
+void zlink::pipe_t::merge_sticky_credit_wait_unlocked (
+  uint64_t record_bytes_, bool allow_empty_pipe_exception_)
+{
+    uint64_t cur_req = 0;
+    uint64_t new_req = 0;
+    const bool have_sticky = _byte_credit_wait.sticky_record_bytes != 0;
+    const bool cur_ok =
+      have_sticky
+      && record_credit_requirement_unlocked (
+        _byte_credit_wait.sticky_record_bytes,
+        _byte_credit_wait.sticky_allow_empty_pipe_exception, cur_req);
+    const bool new_ok = record_credit_requirement_unlocked (
+      record_bytes_, allow_empty_pipe_exception_, new_req);
+    if (!have_sticky || (!cur_ok && new_ok)
+        || (cur_ok && new_ok
+            && (new_req > cur_req
+                || (new_req == cur_req
+                    && record_bytes_
+                         > _byte_credit_wait.sticky_record_bytes)))) {
+        _byte_credit_wait.sticky_record_bytes = record_bytes_;
+        _byte_credit_wait.sticky_allow_empty_pipe_exception =
+          allow_empty_pipe_exception_;
+    }
+}
+
+void zlink::pipe_t::record_blocked_credit_wait (
+  uint64_t fallback_record_bytes_, bool allow_empty_pipe_exception_)
+{
+    pipe_record_credit_wait_owner_t *const owner =
+      pipe_record_credit_wait_scope_t::current ();
+    const uint64_t record_bytes =
+      owner && owner->record_bytes != 0
+        ? owner->record_bytes
+        : fallback_record_bytes_;
+    if (record_bytes == 0)
+        return;
+    scoped_lock_t lock (_out_sync);
+    // Only record ownership or sticky size when a record credit wait is
+    // already blocking this pipe; ordinary batched HWM waits stay unchanged.
+    if (_state != active || _transport_pair_write_held
+        || _out_active.load (std::memory_order_acquire)
+        || _byte_credit_wait.record_bytes == 0)
+        return;
+    if (owner) {
+        upsert_owner_credit_wait_unlocked (
+          owner, record_bytes, allow_empty_pipe_exception_);
+    } else {
+        uint64_t required = 0;
+        const bool ok = record_credit_requirement_unlocked (
+          record_bytes, allow_empty_pipe_exception_, required);
+        if (ok
+            && (required == 0
+                || _peers_bytes_read.load (std::memory_order_acquire)
+                     >= required))
+            return;
+        merge_sticky_credit_wait_unlocked (
+          record_bytes, allow_empty_pipe_exception_);
+    }
+    recompute_effective_record_credit_wait_unlocked ();
+    publish_credit_wait_unlocked ();
+}
+
 void zlink::pipe_t::arm_hwm_credit_wait_unlocked (
   uint64_t record_bytes_, bool allow_empty_pipe_exception_)
 {
     _out_active.store (false, std::memory_order_release);
-    _byte_credit_wait.record_bytes = record_bytes_;
-    _byte_credit_wait.allow_empty_pipe_exception = allow_empty_pipe_exception_;
+    if (record_bytes_ != 0) {
+        pipe_record_credit_wait_owner_t *const owner =
+          pipe_record_credit_wait_scope_t::current ();
+        if (owner) {
+            const uint64_t owned_bytes =
+              owner->record_bytes > record_bytes_
+                ? owner->record_bytes
+                : record_bytes_;
+            upsert_owner_credit_wait_unlocked (
+              owner, owned_bytes, allow_empty_pipe_exception_);
+        } else {
+            merge_sticky_credit_wait_unlocked (
+              record_bytes_, allow_empty_pipe_exception_);
+        }
+    }
+    recompute_effective_record_credit_wait_unlocked ();
     publish_credit_wait_unlocked ();
 #ifdef ZLINK_BUILD_TESTS
     if (credit_wait_test_hook)
@@ -255,7 +464,7 @@ bool zlink::pipe_t::credit_wait_ready_unlocked () const
 
 void zlink::pipe_t::discard_credit_wait_unlocked ()
 {
-    _byte_credit_wait.record_bytes = 0;
+    clear_record_credit_wait_sources_unlocked ();
     _byte_credit_wait.required.store (credit_wait_none,
                                       std::memory_order_release);
 }
@@ -320,6 +529,27 @@ bool zlink::pipe_t::take_hwm_credit_recovery ()
     if (recovery && _out_active.load (std::memory_order_acquire))
         discard_credit_wait_unlocked ();
     return recovery;
+}
+
+bool zlink::pipe_t::withdraw_record_credit_wait (uint64_t owner_id_)
+{
+    if (owner_id_ == 0
+        || _byte_credit_wait.owner_wait_count.load (std::memory_order_acquire)
+             == 0)
+        return false;
+    scoped_lock_t lock (_out_sync);
+    if (!remove_owner_credit_wait_unlocked (owner_id_))
+        return false;
+    if (_state != active || _transport_pair_write_held
+        || _out_active.load (std::memory_order_acquire))
+        return false;
+    recompute_effective_record_credit_wait_unlocked ();
+    publish_credit_wait_unlocked ();
+    refresh_peer_credit_snapshot_unlocked ();
+    if (!credit_wait_ready_unlocked ())
+        return false;
+    clear_hwm_credit_wait_unlocked ();
+    return !remote_flow_blocked_unlocked ();
 }
 
 bool zlink::pipe_t::take_request_correlation_recovery ()
@@ -556,8 +786,15 @@ bool zlink::pipe_t::write (
     // Hot path: PAIR/DEALER steady-state send reaches this path for every
     // message. The socket lifecycle turn (or session I/O owner) is this
     // endpoint's sole C2 writer, so it needs no per-message mutex.
-    if (unlikely (!admit_write_unlocked (admission_out_)))
+    pipe_message_admission_t local_admission = pipe_message_admission_invalid;
+    if (unlikely (!admit_write_unlocked (&local_admission))) {
+        if (admission_out_)
+            *admission_out_ = local_admission;
+        if (local_admission == pipe_message_admission_hwm_full)
+            record_blocked_credit_wait (frame_accounted_bytes (msg_),
+                                             true);
         return false;
+    }
 
     return write_message_unlocked (msg_, write_mode_, admission_out_);
 }
@@ -779,10 +1016,10 @@ bool zlink::pipe_t::dispatch_pending_inproc_controls_unlocked ()
     const uint64_t source_connection_id = get_transport_connection_id ();
     // Do not take the peer's outbound lock while holding ours. Pair identity
     // and connection id are immutable/atomic; the destination command checks
-    // lifecycle on its owner thread before applying the control.
+    // lifecycle on its owner thread before applying the control. The peer may
+    // still have the command that carries the negotiated lane count ahead of
+    // this control in the same mailbox.
     const bool exact_peer = peer->get_transport_lane () == _transport_lane
-                            && peer->get_transport_lane_count ()
-                                 == get_transport_lane_count ()
                             && peer->get_transport_pair_id ()
                                  == _transport_pair_id
                             && peer->get_transport_pair_generation ()
@@ -915,8 +1152,15 @@ bool zlink::pipe_t::write_and_flush (
   const msg_t *msg_, pipe_message_admission_t *admission_out_,
   pipe_write_mode_t write_mode_)
 {
-    if (unlikely (!admit_write_unlocked (admission_out_)))
+    pipe_message_admission_t local_admission = pipe_message_admission_invalid;
+    if (unlikely (!admit_write_unlocked (&local_admission))) {
+        if (admission_out_)
+            *admission_out_ = local_admission;
+        if (local_admission == pipe_message_admission_hwm_full)
+            record_blocked_credit_wait (frame_accounted_bytes (msg_),
+                                             true);
         return false;
+    }
 
     const bool more = (msg_->flags () & msg_t::more) != 0;
     if (!write_message_unlocked (msg_, write_mode_, admission_out_))
@@ -1019,8 +1263,15 @@ void zlink::pipe_t::write_admitted_record_unlocked (const msg_t *parts_,
 bool zlink::pipe_t::write_no_recursive_hwm_check (
   const msg_t *msg_, pipe_message_admission_t *admission_out_)
 {
-    if (unlikely (!admit_write_unlocked (admission_out_)))
+    pipe_message_admission_t local_admission = pipe_message_admission_invalid;
+    if (unlikely (!admit_write_unlocked (&local_admission))) {
+        if (admission_out_)
+            *admission_out_ = local_admission;
+        if (local_admission == pipe_message_admission_hwm_full)
+            record_blocked_credit_wait (frame_accounted_bytes (msg_),
+                                             true);
         return false;
+    }
 
     return write_message_unlocked (msg_, pipe_write_final, admission_out_);
 }
@@ -1058,8 +1309,15 @@ zlink::pipe_t::check_admitted_publish_frame_size (const msg_t *msg_) const
 bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
   const msg_t *msg_, pipe_message_admission_t *admission_out_)
 {
-    if (unlikely (!write_state_ready_unlocked (admission_out_)))
+    pipe_message_admission_t local_admission = pipe_message_admission_invalid;
+    if (unlikely (!write_state_ready_unlocked (&local_admission))) {
+        if (admission_out_)
+            *admission_out_ = local_admission;
+        if (local_admission == pipe_message_admission_hwm_full)
+            record_blocked_credit_wait (frame_accounted_bytes (msg_),
+                                             true);
         return false;
+    }
     const uint64_t max_message_bytes =
       _max_message_bytes.load (std::memory_order_acquire);
     const uint64_t hwm = _out_planned_hwm->load (std::memory_order_acquire);
@@ -1163,7 +1421,16 @@ bool zlink::pipe_t::write_message_observed (
     bool written = false;
     bool committed = false;
     {
-        written = admit_write_unlocked (admission_out_);
+        pipe_message_admission_t local_admission =
+          pipe_message_admission_invalid;
+        written = admit_write_unlocked (&local_admission);
+        if (!written) {
+            if (admission_out_)
+                *admission_out_ = local_admission;
+            if (local_admission == pipe_message_admission_hwm_full)
+                record_blocked_credit_wait (frame_accounted_bytes (msg_),
+                                                 true);
+        }
         const bool more = (msg_->flags () & msg_t::more) != 0;
         if (written)
             written = write_message_unlocked (

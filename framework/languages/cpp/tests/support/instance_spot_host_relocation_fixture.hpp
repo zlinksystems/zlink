@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#pragma once
 #include "owner_lease_options.hpp"
 #include "../support/instance_spot_activation_messages.hpp"
 #include "../support/spot_host_relocation_fixture.hpp"

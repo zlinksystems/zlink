@@ -93,6 +93,12 @@ def framework_versions() -> dict[str, str]:
     }
 
 
+def location_server_version() -> str:
+    return package_version(
+        "framework/location-server/VERSION", "ZLINK_LOCATION_SERVER_VERSION"
+    )
+
+
 def file_sha256(relative: str) -> str:
     return hashlib.sha256((REPO_ROOT / relative).read_bytes()).hexdigest()
 
@@ -959,6 +965,15 @@ TEMPLATE_DOTNET_NETWORK_SYNC_KEYS = {
     "ZLINK_TEMPLATE_NETWORK_SYNC_VERSION": "network_sync",
     "ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION": "network_sync_binding",
 }
+# The Location server image is released separately. docker-compose.yml of each Java and Kotlin
+# template is the only file that names it, so documents mention no image version.
+TEMPLATE_JAVA_LOCATION_SERVER_KEYS = {
+    "ZLINK_TEMPLATE_LOCATION_SERVER_VERSION": "location_server",
+}
+TEMPLATE_EXTRA_KEYS = {
+    "dotnet": TEMPLATE_DOTNET_NETWORK_SYNC_KEYS,
+    "java": TEMPLATE_JAVA_LOCATION_SERVER_KEYS,
+}
 # C++ templates take the binding from the Framework prebuilt, so they pin no binding.
 TEMPLATE_BINDING_LANGUAGES = ("dotnet", "java", "node")
 
@@ -1001,7 +1016,7 @@ def template_versions() -> dict[str, dict[str, str]]:
         language: read_template_versions(
             template_versions_path(language),
             language in TEMPLATE_BINDING_LANGUAGES,
-            TEMPLATE_DOTNET_NETWORK_SYNC_KEYS if language == "dotnet" else None,
+            TEMPLATE_EXTRA_KEYS.get(language),
         )
         for language in FRAMEWORK_LANGUAGES
     }
@@ -1048,6 +1063,11 @@ TEMPLATE_CONFIG_FIELDS = {
             "build.gradle.kts",
             "binding",
             rf'(extra\["bindingVersion"\] = ")(?P<version>{SEMVER})(")',
+        ),
+        TemplateField(
+            "docker-compose.yml",
+            "location_server",
+            rf'(ghcr\.io/zlinksystems/zlink-location:)(?P<version>{SEMVER})',
         ),
     ),
     "node": (
@@ -1250,6 +1270,8 @@ def synchronize_templates(sync: Synchronizer, pins: dict[str, dict[str, str]]) -
         previous: dict[str, set[str]] = {"framework": set(), "binding": set()}
         for template in templates:
             for field in fields:
+                if field.kind not in previous:
+                    continue
                 source = (REPO_ROOT / template / "my-game" / field.relative).read_text(
                     encoding="utf-8"
                 )
@@ -1364,6 +1386,27 @@ def synchronize_connector_examples(sync: Synchronizer, pins: dict[str, str], loc
         )
         sync.transform(relative, lambda source: update(source, pins))
         synchronize_node_lock(sync, relative, regenerate=not local_packages)
+
+
+def synchronize_location_server(sync: Synchronizer, version: str) -> None:
+    """Every sample and template starts the server image of this version."""
+    for path in sorted(REPO_ROOT.glob("framework/languages/*/location-server-image.txt")):
+        sync.regex(
+            path.relative_to(REPO_ROOT).as_posix(),
+            rf"\A(?P<prefix>ghcr\.io/zlinksystems/zlink-location:){SEMVER}\n\Z",
+            rf"\g<prefix>{version}\n",
+            1,
+        )
+    for path in sorted(REPO_ROOT.glob("framework/languages/*/templates/TEMPLATE_VERSIONS")):
+        sync.transform(
+            path.relative_to(REPO_ROOT).as_posix(),
+            lambda source: re.sub(
+                r"^(ZLINK_TEMPLATE_LOCATION_SERVER_VERSION=).*$",
+                rf"\g<1>{version}",
+                source,
+                flags=re.M,
+            ),
+        )
 
 
 def synchronize_template_versions(
@@ -1777,6 +1820,8 @@ def synchronize(
     )
     framework_sync = Synchronizer(write)
     synchronize_framework(framework_sync, frameworks, local_packages)
+    # Before the templates, which take the version from their TEMPLATE_VERSIONS.
+    synchronize_location_server(framework_sync, location_server_version())
     templates, template_changed = synchronize_template_versions(write, local_packages)
     node_lock = "framework/languages/node/package-lock.json"
     node_lock_path = REPO_ROOT / node_lock
@@ -1847,7 +1892,7 @@ def main() -> int:
         if framework_changed:
             print(
                 "Framework versions must be synchronized "
-                f"(Framework={frameworks}):",
+                f"(Framework={frameworks}, Location server={location_server_version()}):",
                 file=sys.stderr,
             )
             for path in framework_changed:

@@ -292,10 +292,20 @@ task_t<store_read_result_t> provider_location_repository_t::provider_boundary_t:
 task_t<store_write_result_t>
 provider_location_repository_t::provider_boundary_t::write (store_write_request_t request)
 {
-    return write_as (std::move (request), "compare_exchange");
+    return submit (std::move (request), "compare_exchange", {});
 }
 
 task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t::write_as (
+  store_write_request_t request, const char *operation, location_store_cancellation_t cancellation)
+{
+    // Location Store §8.1: nothing is written to a Store before its format is judged. A host that
+    // started without the Store gets here before its heartbeat has prepared the format.
+    if (_repository._generation_floor.load (std::memory_order_relaxed) == 0)
+        co_await _repository.ensure_store_format (cancellation.token);
+    co_return co_await submit (std::move (request), operation, cancellation);
+}
+
+task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t::submit (
   store_write_request_t request, const char *operation, location_store_cancellation_t cancellation)
 {
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
@@ -1043,6 +1053,8 @@ provider_location_repository_t::reserve_core (object_reserve_request_t request,
                                               std::stop_token cancellation)
 {
     object_reservation_fence_t fence;
+    fence.reservation_id =
+      request.attempt ? request.attempt->reservation_id : detail::new_uuid_v4 ();
     std::optional<std::string> reclaim_version;
     for (;;) {
         bool retry_reclaim = false;
@@ -1154,6 +1166,22 @@ provider_location_repository_t::append_user_membership_conditions (
     co_return std::nullopt;
 }
 
+task_t<std::optional<object_reserved_t>>
+provider_location_repository_t::own_reservation_async (const authority_snapshot_t &current,
+                                                       const object_reservation_fence_t &fence)
+{
+    auto own = reservation_fence (current);
+    if (!own || own->reservation_id != fence.reservation_id)
+        co_return std::nullopt;
+    const auto target = co_await read_target_descriptor_async (own->target);
+    if (!target)
+        co_return std::nullopt;
+    const bool live = co_await owner_is_live_async (current.owner);
+    if (!live)
+        co_return std::nullopt;
+    co_return object_reserved_t{std::move (*own), current};
+}
+
 task_t<object_reserve_result_t>
 provider_location_repository_t::reserve_once (const object_reserve_request_t &request,
                                               std::stop_token cancellation,
@@ -1164,8 +1192,7 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     if (cancellation.stop_requested ())
         co_return detail::result_access_t::failure<object_reserve_result_t> (
           detail::make_cancellation_exception ("location store operation was cancelled"));
-    if (request.intent.request_encoded_size > location_store_limits::value_bytes
-        || request.creation_request.size () > location_store_limits::value_bytes)
+    if (request.creation_request.size () > location_store_limits::value_bytes)
         throw std::invalid_argument ("object reservation payload exceeds 1 MiB");
     if (!bundle_matches (request.capacity_bundle, request.key.kind, request.intent.stable_type))
         throw std::invalid_argument (
@@ -1187,6 +1214,9 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
         decoded_current = std::move (observed->snapshot);
         if (!authority_matches_creation_type (*decoded_current, request))
             co_return object_reserve_result_t{object_type_mismatch_t{std::move (*decoded_current)}};
+        // Location runtime §7.1: an earlier submission without an answer can have landed.
+        if (auto own = co_await own_reservation_async (*decoded_current, fence))
+            co_return object_reserve_result_t{std::move (*own)};
     }
     if (const auto *found = std::get_if<store_found_t> (&authority)) {
         auto current = std::move (*decoded_current);
@@ -1280,8 +1310,6 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     // The authority write assigns the opaque version.  The returned
     // fence receives it after the write; pendingCreation is the durable
     // reservation identity while the row remains reserved.
-    if (fence.reservation_id.empty ())
-        fence.reservation_id = detail::new_uuid_v4 ();
     fence.expected_store_version = aggregate_status::pending;
     fence.object_generation = *object_generation;
     fence.authority_owner_generation = *owner_generation;
@@ -1321,7 +1349,12 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
     if (!capacity.reserve (creation_target, request.capacity_bundle, target->descriptor))
         co_return object_reserve_result_t{object_placement_capacity_exhausted_t{}};
     capacity.append_to (write_request);
-    auto written = co_await write_async (std::move (write_request));
+    const auto submitted = co_await await_result (write_async (std::move (write_request)));
+    // Corrupt is an answer of the Store: nothing was written.
+    if (request.attempt)
+        request.attempt->unanswered =
+          !submitted && submitted.error_kind () != framework_error_kind_t::data_lost;
+    const auto &written = submitted.value ();
     const auto *applied = std::get_if<store_write_applied_t> (&written);
     if (!applied) {
         *retry_reclaim = co_await conflict_qualification_unchanged (
@@ -1342,6 +1375,14 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
             }
         }
         auto observed = co_await read_authority_value_async (object_key (request.key));
+        // The earlier submission can also land before the resubmission, which then only
+        // reports a conflict.
+        if (const auto *current = std::get_if<authority_snapshot_t> (&observed)) {
+            if (auto own = co_await own_reservation_async (*current, fence)) {
+                *retry_reclaim = false;
+                co_return object_reserve_result_t{std::move (*own)};
+            }
+        }
         co_return object_reserve_result_t{object_reserve_conflict_t{std::move (observed)}};
     }
     creating.store_now = applied->store_now;
@@ -1390,32 +1431,11 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
       current.allocation.target.mesh_name,
       zlink::routing_id_t::from (std::string (current.allocation.target.node_rid.value ())));
     std::optional<store_condition_t> descriptor_condition;
-    std::optional<store_condition_t> target_descriptor_condition;
     std::vector<authority_entry_t> members;
     if (active) {
         if (current.aggregate || (actor && actor->has_relocation_state))
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Object authority requires relocation recovery");
-        if (!discarded && !closing_actor) {
-            const auto target_key = key_mesh (
-              request->target.mesh_name,
-              zlink::routing_id_t::from (std::string (request->target.node_rid.value ())));
-            const auto read = co_await _store.read (target_key);
-            const auto *found = std::get_if<store_found_t> (&read);
-            std::optional<mesh_node_descriptor_t> target_descriptor;
-            if (found) {
-                const auto record =
-                  parse_canonical_record (found->value.bytes, "MeshNode descriptor");
-                target_descriptor =
-                  decode_mesh_descriptor (record.at (location_record_fields::descriptor));
-                auto &condition = target_key.value == descriptor_key.value
-                                    ? descriptor_condition
-                                    : target_descriptor_condition;
-                condition = version_condition (target_key, found->value.version);
-            }
-            require_disabled_creation_policy (*request,
-                                              target_descriptor ? &*target_descriptor : nullptr);
-        }
         if (!discarded && !closing_actor
             && current.allocation.object_kind == placement_object_kind_t::actor
             && (!actor || actor->state != actor_authority_state_t::ready
@@ -1468,7 +1488,7 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
                    && current.allocation.object_kind == placement_object_kind_t::instance_spot) {
             const auto spot = decode_instance_spot_authority_payload (current.payload);
             if (!spot || spot->state != instance_spot_authority_state_t::ready
-                || spot->activation_recovery || spot->spot_id != request->key.global_id
+                || spot->spot_id != request->key.global_id
                 || spot->stable_type != request->intent.stable_type)
                 throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "Instance Spot is not steady Ready");
@@ -1506,8 +1526,6 @@ provider_location_repository_t::try_reclaim_reserved_authority_async (
        std::move (stale_owner_condition), std::move (*descriptor_condition)},
       {store_delete_t{authority_key}}};
     add_creation_request_delete (write_request, current);
-    if (target_descriptor_condition)
-        write_request.conditions.push_back (std::move (*target_descriptor_condition));
     // §6.1: each ended-owner member is released in the same batch, fenced by its
     // authority version and the observed (invalid) state of its own owner lease.
     std::map<std::string, store_read_result_t> member_owners{{current.owner.owner_id, owner}};
@@ -3176,7 +3194,7 @@ task_t<bool> provider_location_repository_t::prepare_isolated_release (const sto
         || record.contains (location_record_fields::visibleStoreVersion)
         || !record.contains (location_record_fields::payload)
         || !bundle_matches (capacity, allocation.object_kind, allocation.stable_type)
-        || encode_pending (snapshot.pending_creation)
+        || encode_pending (snapshot.pending_creation, allocation.object_kind)
              != record.at (location_record_fields::pendingCreation)
         || (snapshot.pending_creation && snapshot.pending_creation->reservation_id.empty ())
         || encode_allocation (allocation) != record.at (location_record_fields::allocation)
@@ -4161,10 +4179,12 @@ provider_location_repository_t::decode_allocation (const json_t &value,
 }
 
 provider_location_repository_t::json_t provider_location_repository_t::encode_pending (
-  const std::optional<pending_object_creation_t> &value)
+  const std::optional<pending_object_creation_t> &value, placement_object_kind_t kind)
 {
     if (!value)
         return nullptr;
+    if (!stores_creation_request_record (kind))
+        return json_t::object ({{location_record_fields::reservationId, value->reservation_id}});
     return {{location_record_fields::reservationId, value->reservation_id},
             {location_record_fields::requestContentReference, value->request_content_reference},
             {location_record_fields::requestSha256, hex (value->request_sha256)},
@@ -4173,10 +4193,17 @@ provider_location_repository_t::json_t provider_location_repository_t::encode_pe
 }
 
 std ::optional<pending_object_creation_t>
-provider_location_repository_t::decode_pending (const json_t &value)
+provider_location_repository_t::decode_pending (const json_t &value, placement_object_kind_t kind)
 {
     if (value.is_null ())
         return std::nullopt;
+    if (!stores_creation_request_record (kind)) {
+        // Location runtime §3.4: any further field makes the Instance Spot record unreadable.
+        if (!value.is_object () || value.size () != 1)
+            throw std::invalid_argument ("Instance Spot pendingCreation fields are invalid");
+        return pending_object_creation_t{
+          .reservation_id = value.at (location_record_fields::reservationId).get<std::string> ()};
+    }
     return pending_object_creation_t{
       value.at (location_record_fields::reservationId).get<std::string> (),
       value.at (location_record_fields::requestContentReference).get<std::string> (),
@@ -4211,7 +4238,8 @@ std::vector<std::byte> encode_authority (const authority_snapshot_t &value,
       {location_record_fields::ownerLeaseGeneration,
        codec::generation_string (value.owner.lease_generation)},
       {location_record_fields::allocation, codec::encode_allocation (value.allocation)},
-      {location_record_fields::pendingCreation, codec::encode_pending (value.pending_creation)}};
+      {location_record_fields::pendingCreation,
+       codec::encode_pending (value.pending_creation, value.allocation.object_kind)}};
     if (value.aggregate)
         encoded[location_record_fields::aggregate] = value.aggregate->encoded;
     if (!visible_version.empty ())
@@ -4233,6 +4261,9 @@ authority_snapshot_t provider_location_repository_t::decode_authority_metadata (
                                                  location_record_fields::ownerLeaseGeneration)};
     if (owner.owner_id.empty ())
         throw std::invalid_argument ("authority ownerId is empty");
+    auto allocation = decode_allocation (value.at (location_record_fields::allocation), owner);
+    auto pending_creation =
+      decode_pending (value.at (location_record_fields::pendingCreation), allocation.object_kind);
     return {std::move (provider_version),
             {},
             static_cast<std::uint64_t> (decode_authority_generation<std::int64_t> (
@@ -4241,8 +4272,8 @@ authority_snapshot_t provider_location_repository_t::decode_authority_metadata (
               value, location_record_fields::authorityOwnerGeneration)),
             owner,
             store_now,
-            decode_allocation (value.at (location_record_fields::allocation), owner),
-            decode_pending (value.at (location_record_fields::pendingCreation)),
+            std::move (allocation),
+            std::move (pending_creation),
             value.contains (location_record_fields::aggregate)
               ? authority_aggregate_codec::read (value.at (location_record_fields::aggregate))
               : nullptr};

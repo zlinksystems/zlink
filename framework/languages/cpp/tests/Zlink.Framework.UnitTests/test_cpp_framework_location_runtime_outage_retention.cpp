@@ -377,6 +377,7 @@ TEST_P (StoreOutage, ClosedHostRefusesNewStoreWork)
     EXPECT_FALSE (bound->try_post ("cached-bound-message", [&] { ++handlers; }));
     scheduler.run_all ();
     forbid_io (true);
+    store_location_resolvers_t resolvers (store (), options);
     const auto check = [] (const auto &result) {
         EXPECT_FALSE (result);
         if (!result) {
@@ -387,6 +388,9 @@ TEST_P (StoreOutage, ClosedHostRefusesNewStoreWork)
     };
     check (store ().read_authority ({"uncached-route"}).result ());
     check (store ().list_mesh_nodes ("uncached-mesh").result ());
+    check (resolvers.resolve_spot_address ("uncached-mesh", "uncached-spot").result ());
+    check (resolvers.resolve_actor_address ("uncached-actor").result ());
+    check (resolvers.list_live_mesh_nodes ("uncached-mesh").result ());
     check (store ().prepare_aggregate ({}).result ());
     check (store ().reserve ({}).result ());
     check (store ().commit ({}).result ());

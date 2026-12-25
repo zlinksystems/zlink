@@ -231,7 +231,6 @@ export class ZLinkRoutedSpotPacketDispatch {
             current.serial.currentTurn?.ensureExecutionAllowed();
             resolveFirstHandlerTurn?.();
             resolveFirstHandlerTurn = undefined;
-            context.activationRecord?.onHandlerTurnStarted?.();
             releaseApplicationJobPermitBeforeHandler();
             response = await handler.handle(current.spot, payload, handlerContext);
           }

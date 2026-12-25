@@ -23,7 +23,7 @@ public sealed class ZLinkLocationOptions
  = TimeSpan.FromSeconds(5);
  public TimeSpan OwnerLeaseTtl { get; set; }
  = TimeSpan.FromSeconds(30);
- public bool StoreOutageRetention { get; set; } = false;
+ public TimeSpan? OwnerIsolationTimeout { get; set; }
  public TimeSpan PollingInterval { get; set; }
  = TimeSpan.FromSeconds(1);
  public TimeSpan StoreFailureGrace { get; set; }
@@ -49,14 +49,16 @@ public sealed class ZLinkLocationOptions
 }
 ```
 
-`StoreOutageRetention` is a startup-only bool option, default `false`.
-Retention eligibility, the admission bound when `false`, and domain-wide identical settings follow
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage).
+`OwnerIsolationTimeout` is the time until a host that can't reach the
+Location Store and isn't connected to any other host closes new work. It is set only at startup. If
+omitted, it is the owner lease TTL plus 30 seconds.
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+defines the allowed range and the condition that hosts in the same namespace must meet together.
 
-The signature of the root's `AddLocationStore(...)`,
-`AddRelocationStore(...)`, and `ConfigureLocations()` is owned by
+The signature of the root's `AddLocationStore(...)` and
+`ConfigureLocations()` is owned by
 [Topology Configuration](03-configuration-topology.en.md#2-registration-interface).
-Exactly one Store is registered per role. Registering the same role twice
+Exactly one Store is registered. Registering a second one
 fails startup with `ZLinkConfigurationException` before socket bind.
 
 Lease and polling options must be greater than 0. Every Location host

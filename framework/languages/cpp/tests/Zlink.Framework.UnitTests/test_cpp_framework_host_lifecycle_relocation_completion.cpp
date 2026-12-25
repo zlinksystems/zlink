@@ -696,4 +696,140 @@ bool verify_application_signaled_relocation (bool shutdown_during_move)
     }
     return passed;
 }
+
+bool verify_relocation_closed_admission_is_store_unavailable ()
+{
+    constexpr auto ready_timeout = std::chrono::seconds (7);
+    constexpr auto shutdown_timeout = std::chrono::seconds (5);
+    relocation_ready_spot_t::readiness_entered =
+      std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    relocation_ready_spot_t::readiness_release =
+      std::make_shared<zlink::framework::task_completion_source_t<void>> ();
+    relocation_ready_adapter_t::capture_entered.reset ();
+    relocation_ready_adapter_t::capture_release.reset ();
+
+    auto location_store =
+      std::make_shared<zlink::framework::runtime::in_memory_location_store_t> ();
+    auto relocation_store =
+      std::make_shared<zlink::framework::runtime::in_memory_relocation_store_t> ();
+    auto submit_ready = std::make_shared<std::atomic_bool> (false);
+
+    auto source = zlink::framework::app_t::create ();
+    configure_relocation_app (source, location_store, relocation_store,
+                              "zz-closed-admission-source");
+    auto source_service = std::make_unique<relocation_source_service_t> (source, submit_ready);
+    auto *source_service_view = source_service.get ();
+    source.add_hosted_service (std::move (source_service));
+    char source_program[] = "relocation-closed-admission-source";
+    char *source_arguments[] = {source_program, nullptr};
+    int source_exit_code = -1;
+    std::thread source_thread ([&] { source_exit_code = source.run (1, source_arguments); });
+    if (!wait_until (
+          [&] {
+              return source.is_ready ()
+                     && source_service_view->created_spot.load (std::memory_order_acquire);
+          },
+          ready_timeout)) {
+        std::cerr << "source app failed to start for closed-admission relocation test: error="
+                  << source_service_view->error << '\n';
+        relocation_ready_spot_t::readiness_release->complete (
+          zlink::framework::result_t<void>::success ());
+        source.request_stop ();
+        source_thread.join ();
+        relocation_ready_spot_t::readiness_entered.reset ();
+        relocation_ready_spot_t::readiness_release.reset ();
+        return false;
+    }
+
+    auto target = zlink::framework::app_t::create ();
+    configure_relocation_app (target, location_store, relocation_store,
+                              "aa-closed-admission-target");
+    char target_program[] = "relocation-closed-admission-target";
+    char *target_arguments[] = {target_program, nullptr};
+    int target_exit_code = -1;
+    std::thread target_thread ([&] { target_exit_code = target.run (1, target_arguments); });
+    if (!wait_until ([&] { return target.is_ready (); }, ready_timeout)) {
+        std::cerr << "target app failed to start for closed-admission relocation test\n";
+        relocation_ready_spot_t::readiness_release->complete (
+          zlink::framework::result_t<void>::success ());
+        target.request_stop ();
+        source.request_stop ();
+        target_thread.join ();
+        source_thread.join ();
+        relocation_ready_spot_t::readiness_entered.reset ();
+        relocation_ready_spot_t::readiness_release.reset ();
+        return false;
+    }
+
+    auto source_services = source.advanced ().services ().build_provider ();
+    auto &source_repository =
+      source_services.get_required<zlink::framework::location_repository_t> ();
+    const bool peers_ready = wait_until (
+      [&] {
+          const auto listed =
+            source_repository.list_mesh_nodes (host_relocation_mesh_name).result ();
+          return listed && listed.value ().items.size () >= 2;
+      },
+      ready_timeout);
+
+    // Pause on_ready before defer() so run_shared_relocation waits after entering relocating and
+    // hits require_admission() on its first target lookup once admission closes.
+    submit_ready->store (true, std::memory_order_release);
+    const bool readiness_accepted =
+      wait_until ([] { return relocation_ready_spot_t::readiness_entered->task ().await_ready (); },
+                  ready_timeout);
+    auto relocation =
+      source.relocate ({.mode = zlink::framework::relocation_mode_t::planned_maintenance,
+                        .deadline = std::chrono::seconds (5)});
+    const bool relocating =
+      wait_until (
+        [&] {
+            return source.runtime_state ()
+                     == zlink::framework::framework_runtime_state_t::relocating
+                   || relocation.await_ready ();
+        },
+        ready_timeout)
+      && source.runtime_state () == zlink::framework::framework_runtime_state_t::relocating;
+
+    std::atomic_int admit_denied{0};
+    auto closed_access = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    closed_access->admit = [&admit_denied] {
+        admit_denied.fetch_add (1, std::memory_order_acq_rel);
+        return false;
+    };
+    source_repository.configure_access (closed_access);
+    relocation_ready_spot_t::readiness_release->complete (
+      zlink::framework::result_t<void>::success ());
+    const auto moved = relocation.result ().value ();
+    source_repository.configure_access ({});
+    source_services.close ();
+
+    const auto target_stopped = target.shutdown (shutdown_timeout).result ().value ();
+    const auto source_stopped = source.shutdown (shutdown_timeout).result ().value ();
+    target_thread.join ();
+    source_thread.join ();
+    relocation_ready_spot_t::readiness_entered.reset ();
+    relocation_ready_spot_t::readiness_release.reset ();
+
+    const bool passed =
+      peers_ready && readiness_accepted && relocating
+      && admit_denied.load (std::memory_order_acquire) > 0
+      && moved.outcome == zlink::framework::relocation_outcome_t::blocked
+      && moved.reason == zlink::framework::relocation_reason_t::store_unavailable
+      && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+      && source_stopped.outcome == zlink::framework::termination_outcome_t::stopped
+      && target_exit_code == 0 && source_exit_code == 0;
+    if (!passed) {
+        std::cerr << "relocation-closed-admission peers=" << peers_ready
+                  << " readiness=" << readiness_accepted << " relocating=" << relocating
+                  << " admit-denied=" << admit_denied.load ()
+                  << " outcome=" << static_cast<int> (moved.outcome)
+                  << " reason=" << static_cast<int> (moved.reason)
+                  << " target-stop=" << static_cast<int> (target_stopped.outcome)
+                  << " source-stop=" << static_cast<int> (source_stopped.outcome)
+                  << " target-exit=" << target_exit_code << " source-exit=" << source_exit_code
+                  << '\n';
+    }
+    return passed;
+}
 }

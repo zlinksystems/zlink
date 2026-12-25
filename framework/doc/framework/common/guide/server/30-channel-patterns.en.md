@@ -521,8 +521,8 @@ subscriber was not connected is not delivered later.
 ### 6.1 Location Store — Where Who-Is-Where Is Written Down
 
 The **Location Store** that keeps appearing in the table above is a store kept outside the
-Framework. It is a component of the system, used by running processes to find one another. The
-tutorials and samples use Redis.
+Framework. It is a component of the system, used by running processes to find one another. We
+recommend the Location server that ZLink provides, and you can also register a store you implement yourself.
 
 <iframe class="zlink-diagram" src="/common/diagrams/30-location-store-en.html" title="Location Store — where who-is-where is written down" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/30-location-store-en.html" target="_blank">↗ View larger</a></p>
@@ -552,25 +552,18 @@ The registration code is in [Location](25-location.en.md#store-setup),
 and the operational queries are in
 [Operations and Lifecycle](12-operations.en.md#6-location-readiness-and-operational-queries).
 
-**There are two stores.** The Location Store handles the atomic changes to small location records;
-the Relocation Store holds what remains after a move — the record of an Instance Spot's first
-activation and the terminal record of a request that completes after a move. The moving state, the
-queue and the timers themselves do not pass through a store; they go straight from the departing
-node to the arriving node over the mesh connection.
+**There is one Store, and it is registered exactly once.** It is required on a MeshNode whose object role is
+client or server. Missing a required one or registering more than one is a configuration error before a
+socket opens. The framework does not build a substitute store inside the process when one is absent —
+**it fails rather than quietly running as a single node.**
 
-| Store | When it is required |
-| --- | --- |
-| Location Store | **Required** on a MeshNode whose object role is client or server. Without it, startup fails as a configuration error before a socket is opened |
-| Relocation Store | **Required whenever even one** factory carries a relocation policy or an Instance Spot factory exists. It may be omitted only when relocation is off everywhere and there is no Instance Spot factory |
+When a request that was accepted before a move completes after it, the record needed to deliver the reply is also
+kept in this Store. The moving state, the queue and
+the timers themselves do not pass through it; they go straight from the departing node to the arriving node
+over the mesh connection ([Relocation](37-relocation.en.md)).
 
-**Each is registered exactly once.** There is no surface that bundles the two into one registration
-call, and missing a required one or registering more than one is a configuration error before a
-socket opens. The framework does not build a substitute store inside the process when one is absent
-— **it fails rather than quietly running as a single node.**
-
-Choose Redis or Redis with etcd in [Store plugin setup](25-location.en.md#store-setup). The Redis choice places both Stores on one server with distinct key prefixes. After
-registering a store, the application neither calls the provider's operations directly nor disposes
-of it — the framework manages the store's lifetime and call order.
+After registering the Store, the application neither calls the provider's operations directly nor disposes
+of it — the framework manages the Store's lifetime and call order.
 
 ### 6.2 The Owner Lease — the Mark That Ownership Is Alive
 

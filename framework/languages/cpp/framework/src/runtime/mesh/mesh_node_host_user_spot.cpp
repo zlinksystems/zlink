@@ -177,24 +177,10 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                 owner_unavailable = !owner_available;
             }
             if (reservation_pending || owner_unavailable) {
-                if (current->allocation.state == placement_allocation_state_t::active) {
-                    if (!placement_target) {
-                        placement_target = co_await select_user_spot_target_t::run (
-                          this, selected_mesh, stable_type, source, deadline, excluded_targets,
-                          *spot_id);
-                        if (placement_target)
-                            use_target ();
-                    }
-                    if (!placement_target)
-                        co_return result_t<spot_create_result_t>::failure (
-                          framework_error_kind_t::unavailable,
-                          "User Spot authority cannot be released after its owner ended");
-                }
                 const auto released = co_await _location_store->release_ended_reservation (
                   spot_authority_key (*spot_id), current->store_version, {}, reserve_request);
                 if (released)
                     continue;
-                placement_target.reset ();
                 auto after_release =
                   co_await _location_store->read_authority (spot_authority_key (*spot_id));
                 const auto *same = std::get_if<authority_snapshot_t> (&after_release);
@@ -357,7 +343,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                 return;
             (void) cleanup_source_created_reservation (store, key, fence, true);
             completion->complete (result_t<spot_create_result_t>::failure (
-              result ? framework_error_kind_t::rejected : result.error_kind (),
+              result ? framework_error_kind_t::rejected : detail::failure_kind (result),
               result && !result.value ()
                 ? "User Spot create operation was not admitted"
                 : (result.error () ? result.error ()->what ()
@@ -447,7 +433,7 @@ mesh_node_host_service_t::close_user_spot (std::shared_ptr<detail::mesh_node_run
         if (result && result.value ())
             return;
         completion->complete (result_t<bool>::failure (
-          result ? framework_error_kind_t::rejected : result.error_kind (),
+          result ? framework_error_kind_t::rejected : detail::failure_kind (result),
           result && !result.value ()
             ? "User Spot close operation was not admitted"
             : (result.error () ? result.error ()->what () : "User Spot close submission failed")));

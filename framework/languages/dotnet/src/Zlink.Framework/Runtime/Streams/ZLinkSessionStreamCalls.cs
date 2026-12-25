@@ -66,6 +66,14 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
                         ? created
                         : route.UnreliableHeader(created, unreliableChannel!.Value, 0);
                 },
+                context.Runtime.Flow,
+                new ZLinkOutboundMessage(
+                    ZLinkDispatchErrorSurface.StreamSession,
+                    MessageKind,
+                    _builder.MessageName,
+                    SessionRid: context.RoutingId ?? default,
+                    CorrelationId: CorrelationId(context.CurrentDispatchContext)
+                ),
                 out header
             );
         }
@@ -81,6 +89,11 @@ internal abstract class ZLinkSessionStreamCallBase<TMessage>(
             context.TraceWritten(header);
         return result;
     }
+
+    protected abstract ZLinkDispatchMessageKind MessageKind { get; }
+
+    // A push gets its own id with its header, after the payload is encoded.
+    protected virtual string? CorrelationId(ZLinkSessionDispatchContext? currentDispatch) => null;
 
     protected abstract ZlinkStreamHeader CreateHeader(
         ZlinkStreamCodec codec,
@@ -129,6 +142,8 @@ internal sealed class ZLinkSessionSendCall<TMessage>(ZLinkSessionContext context
         return ExecuteAsync(_unreliableChannel).EnsureAcceptedAsync("Session send");
     }
 
+    protected override ZLinkDispatchMessageKind MessageKind => ZLinkDispatchMessageKind.Send;
+
     protected override ZlinkStreamHeader CreateHeader(
         ZlinkStreamCodec codec,
         ZlinkStreamHeaderFlags flags,
@@ -164,6 +179,11 @@ internal sealed class ZLinkSessionReplyCall<TMessage>(ZLinkSessionContext contex
         ClaimSubmission();
         return ExecuteAsync().EnsureAcceptedAsync("Session reply");
     }
+
+    protected override ZLinkDispatchMessageKind MessageKind => ZLinkDispatchMessageKind.Response;
+
+    protected override string? CorrelationId(ZLinkSessionDispatchContext? currentDispatch) =>
+        (currentDispatch?.RuntimeState as ZlinkStreamHeader)?.CorrelationId;
 
     protected override ZlinkStreamHeader CreateHeader(
         ZlinkStreamCodec codec,

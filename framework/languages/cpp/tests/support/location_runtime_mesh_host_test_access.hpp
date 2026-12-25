@@ -58,6 +58,12 @@ struct mesh_node_host_service_test_access_t
         service._descriptor_publish_mutex.unlock ();
         return true;
     }
+    static bool wait_for_receive_idle (const mesh_node_host_service_t &service,
+                                       std::chrono::steady_clock::time_point deadline)
+    {
+        return service._application_dispatch
+               && service._application_dispatch->wait_for_idle_until (deadline);
+    }
     // This adapter also compiles against the original synchronous implementation
     // for the RED run. Only its return shape is normalized, never its scheduling.
     template <typename Service>

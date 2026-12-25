@@ -12,7 +12,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 final class ZLinkUserSpotRetireRuntimePreflightTest {
     @Test
@@ -23,7 +27,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         var timeout = new java.util.concurrent.TimeoutException("original deadline");
         var starts = new AtomicInteger();
         var failed =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         plan,
                         ignored -> CompletableFuture.completedFuture(null),
                         ignored -> CompletableFuture.completedFuture(null),
@@ -41,7 +45,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         // spec/server/05-location-relocation/05-host-relocation-flow.ko.md:763:
         // Shutdown ends the relocation waiter as Blocked/ShutdownRequested.
         var shutdown =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                                 plan,
                                 ignored -> CompletableFuture.completedFuture(null),
                                 ignored -> CompletableFuture.completedFuture(null),
@@ -75,7 +79,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
                 assertThrows(
                         CompletionException.class,
                         () ->
-                                ZLinkUserSpotRetireRuntime.executePlan(
+                                executePlan(
                                                 plan,
                                                 spotId -> {
                                                     events.add("preflight:" + spotId);
@@ -122,7 +126,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
                 new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                         List.of(), List.of("actor-c"), List.of("spot-a", "spot-b"));
 
-        ZLinkUserSpotRetireRuntime.executePlan(
+        executePlan(
                         plan,
                         spotId -> {
                             events.add("preflight:" + spotId);
@@ -162,7 +166,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         var events = new ArrayList<String>();
         var publication = new CompletableFuture<Void>();
         var completion =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                                 List.of(), List.of(), List.of("spot-a")),
                         spotId -> CompletableFuture.completedFuture(null),
@@ -191,7 +195,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         var actorTerminal = new CompletableFuture<Void>();
         var prepareStarts = new AtomicInteger();
         var completion =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                                 List.of(), List.of("entry-actor"), List.of("spot-wide")),
                         spotId -> CompletableFuture.completedFuture(null),
@@ -220,7 +224,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         var startedActors = new ArrayList<String>();
         var prepareStarts = new AtomicInteger();
         var completion =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                                 List.of(), List.of("entry-a", "entry-b"), List.of("spot-wide")),
                         spotId -> CompletableFuture.completedFuture(null),
@@ -258,7 +262,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
     void spotWideFailurePreservesEntryActorCommitInHostOutcome() {
         var rejected = new IllegalStateException("SpotWide PREPARE rejected");
         var completion =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                                 List.of(), List.of("entry-actor"), List.of("spot-wide")),
                         spotId -> CompletableFuture.completedFuture(null),
@@ -283,7 +287,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         var first = new CompletableFuture<Void>();
         var events = new ArrayList<String>();
         var completion =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                                 List.of(), List.of(), List.of("spot-a", "spot-b", "spot-c")),
                         spotId -> CompletableFuture.completedFuture(null),
@@ -317,7 +321,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         spotIds.add("ready");
 
         var completion =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                                 List.of(), List.of(), List.copyOf(spotIds)),
                         spotId -> CompletableFuture.completedFuture(null),
@@ -353,7 +357,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
         var settled = new ArrayList<String>();
 
         var completion =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                                 List.of(), List.of(), List.of("spot-a", "spot-b")),
                         spotId -> CompletableFuture.completedFuture(null),
@@ -389,7 +393,7 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
     @Test
     void executePlanKeepsTheFirstFailureWhenNoUnitCommitted() {
         var completion =
-                ZLinkUserSpotRetireRuntime.executePlan(
+                executePlan(
                         new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                                 List.of(), List.of(), List.of("spot-a", "spot-b")),
                         spotId -> CompletableFuture.completedFuture(null),
@@ -406,5 +410,75 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
                 assertThrows(
                         CompletionException.class, () -> completion.toCompletableFuture().join());
         assertEquals("first", failure.getCause().getMessage());
+    }
+
+    private static CompletionStage<Void> executePlan(
+            ZLinkUserSpotRetireRuntime.RelocationPlan<String> plan,
+            Function<String, CompletionStage<Void>> spotPreflight,
+            Function<String, CompletionStage<Void>> actorPreflight,
+            Runnable onPreflightPassed,
+            BooleanSupplier stopBeforeNextUnit,
+            Function<String, CompletionStage<Void>> spotRelocation,
+            Function<String, CompletionStage<Void>> actorRelocation) {
+        return executePlan(
+                plan,
+                spotPreflight,
+                actorPreflight,
+                () -> {
+                    onPreflightPassed.run();
+                    return CompletableFuture.completedFuture(null);
+                },
+                stopBeforeNextUnit,
+                spotRelocation,
+                actorRelocation);
+    }
+
+    /** Runs a workload that does not change through the preflight and then through its batches. */
+    private static CompletionStage<Void> executePlan(
+            ZLinkUserSpotRetireRuntime.RelocationPlan<String> plan,
+            Function<String, CompletionStage<Void>> spotPreflight,
+            Function<String, CompletionStage<Void>> actorPreflight,
+            Supplier<CompletionStage<Void>> onPreflightPassed,
+            BooleanSupplier stopBeforeNextUnit,
+            Function<String, CompletionStage<Void>> spotRelocation,
+            Function<String, CompletionStage<Void>> actorRelocation) {
+        var units = new ArrayList<>(plan.shellSpotIds());
+        units.addAll(plan.aggregateSpotIds());
+        units.addAll(plan.actorIds());
+        var workload =
+                new ZLinkRelocationPreflight.Workload<String>() {
+                    @Override
+                    public List<String> read(boolean settledOnly) {
+                        return units;
+                    }
+
+                    @Override
+                    public void closePlacement() {}
+
+                    @Override
+                    public CompletionStage<Void> awaitAccepted() {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        // The caller's thread runs the whole plan, so the tests read its order without waiting.
+        return new ZLinkRelocationPreflight<>(
+                        workload,
+                        () -> CompletableFuture.completedFuture(null),
+                        unit ->
+                                plan.actorIds().contains(unit)
+                                        ? actorPreflight.apply(unit)
+                                        : spotPreflight.apply(unit),
+                        new CompletableFuture<>(),
+                        Runnable::run)
+                .run()
+                .thenCompose(ignored -> onPreflightPassed.get())
+                .thenCompose(
+                        ignored ->
+                                ZLinkUserSpotRetireRuntime.executePlan(
+                                        plan,
+                                        stopBeforeNextUnit,
+                                        id -> spotRelocation.apply(id).thenApply(done -> true),
+                                        id -> actorRelocation.apply(id).thenApply(done -> true),
+                                        () -> CompletableFuture.completedFuture(null)));
     }
 }

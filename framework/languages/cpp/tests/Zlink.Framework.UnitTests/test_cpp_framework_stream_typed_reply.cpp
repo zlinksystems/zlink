@@ -149,7 +149,7 @@ template <typename TStream> task_t<void> reply_with_session_info (TStream &strea
     }
 }
 
-class session_t final : public packet_stream_session_t
+class typed_reply_session_t final : public packet_stream_session_t
 {
   public:
     task_t<void> on_connected (stream_t &) override { co_return; }
@@ -212,7 +212,7 @@ int main (int, char **)
     if (!check_bound_session_send_name (serializers))
         return 8;
     auto stream = runtime.open_session ("typed-reply");
-    session_t session;
+    typed_reply_session_t session;
     detail::stream_header_t request (detail::stream_message_kind_t::request, stream_codec_t::json,
                                      detail::stream_header_flags_t::has_request_seq, 17,
                                      "SessionInfoRequest", {});

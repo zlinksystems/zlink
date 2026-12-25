@@ -2,7 +2,7 @@
 
 [레퍼런스 목차](README.ko.md)
 
-Store 등록(`addLocationStore`/`addRelocationStore`), `configureLocations()`, `isPeerReady`는 Java
+Store 등록(`addLocationStore`), `configureLocations()`, `isPeerReady`는 Java
 타입과 builder를 그대로 사용한다 — 정확한 signature와 옵션 표는
 [Java 레퍼런스 07. Location authority](../../java/reference/07-location-authority.ko.md)를 그대로
 따른다. Kotlin이 추가하는 것은 운영 조회(`ZLinkLocationRuntimeQuery`)에 대한 suspend 확장과

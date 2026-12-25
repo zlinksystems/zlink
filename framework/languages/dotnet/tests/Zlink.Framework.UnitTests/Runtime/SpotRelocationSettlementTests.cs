@@ -420,10 +420,12 @@ public sealed class SpotRelocationSettlementTests
 
         internal void ReleaseTargetWrite() => _targetWriteReleased.TrySetResult();
 
-        internal void EndSourceLease() =>
-            LeaseClock!.AdvanceMonotonicOnly(
-                Source.Runtime.Registration.Locations.Options.OwnerLeaseTtl
-            );
+        internal void EndSourceLease()
+        {
+            var locations = Source.Services.GetRequiredService<ZLinkLocationRuntime>();
+            if (locations.TryGetLiveOwnerToken(out var owner))
+                locations.ExecutionRight.LeaseLost(owner);
+        }
 
         internal async Task AssertSourceTookTheSpotBackAsync()
         {

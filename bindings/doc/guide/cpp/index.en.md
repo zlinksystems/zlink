@@ -49,10 +49,10 @@ installation path.
 accepts only the Core version listed with it below.
 
 ```bash
-curl -fLO https://github.com/zlinksystems/zlink/releases/download/core/v1.34.1/libzlink-linux-x64.tar.gz
-curl -fLO https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.1/zlink-cpp-1.34.1.tar.gz
+curl -fLO https://github.com/zlinksystems/zlink/releases/download/core/v1.34.3/libzlink-linux-x64.tar.gz
+curl -fLO https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.3/zlink-cpp-1.34.3.tar.gz
 tar -xzf libzlink-linux-x64.tar.gz
-tar -xzf zlink-cpp-1.34.1.tar.gz
+tar -xzf zlink-cpp-1.34.3.tar.gz
 ```
 
 On another platform, replace every `linux-x64` in this section with
@@ -62,7 +62,7 @@ On another platform, replace every `linux-x64` in this section with
 **3. Build the binding and install it into the `zlink-cpp` folder.**
 
 ```bash
-cmake -S zlink-cpp-1.34.1 -B build-zlink-cpp -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/libzlink-linux-x64" "-DCMAKE_INSTALL_PREFIX=$PWD/zlink-cpp"
+cmake -S zlink-cpp-1.34.3 -B build-zlink-cpp -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/libzlink-linux-x64" "-DCMAKE_INSTALL_PREFIX=$PWD/zlink-cpp"
 cmake --build build-zlink-cpp --config Release
 cmake --install build-zlink-cpp --config Release
 ```

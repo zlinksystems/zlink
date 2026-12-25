@@ -167,14 +167,16 @@ class provider_location_repository_t::store_format_t
 
         const auto floor = co_await ensure_floor ();
         co_await move_capacity ();
-        const auto marker = co_await put_missing (format_key, to_bytes (converted));
+        const auto marker = co_await put_missing (format_key, to_bytes (single_store));
         validate_marker (marker);
         co_return floor;
     }
 
   private:
     inline static const store_key_t format_key{"zlink:v12:format"};
-    static constexpr std::string_view converted = "converted";
+    static constexpr std::string_view single_store = "single-store";
+    // Framework 0.36 and earlier left this value.
+    static constexpr std::string_view before_single_store = "converted";
     static constexpr std::string_view legacy_capacity = "zlink:v11:capacity:";
 
     [[noreturn]] static void invalid_format (std::string message)
@@ -241,7 +243,11 @@ class provider_location_repository_t::store_format_t
 
     static void validate_marker (const std::vector<std::byte> &bytes)
     {
-        if (to_string (bytes) != converted)
+        const auto value = to_string (bytes);
+        if (value == before_single_store)
+            invalid_format ("The Location Store was used by Framework 0.36 or earlier. Stop every "
+                            "server, empty the store, and start again.");
+        if (value != single_store)
             invalid_format ("The Location Store format is unrecognized");
     }
 
@@ -1254,7 +1260,7 @@ class provider_location_repository_t::store_format_t
     static bool applied (const result_t<store_write_result_t> &result)
     {
         if (!result) {
-            if (result.error_kind () == framework_error_kind_t::unavailable)
+            if (detail::failure_kind (result) == framework_error_kind_t::unavailable)
                 return false;
             (void) result.value ();
         }

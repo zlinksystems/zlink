@@ -5,6 +5,24 @@
 #include "sockets/common/socket_runtime.hpp"
 #include "core/control_runtime.hpp"
 
+#ifdef ZLINK_BUILD_TESTS
+namespace
+{
+std::atomic<zlink::monitor_enqueue_test_hook_fn> g_monitor_enqueue_hook (NULL);
+std::atomic<void *> g_monitor_enqueue_userdata (NULL);
+}
+
+void zlink::test_set_monitor_enqueue_hook (monitor_enqueue_test_hook_fn hook_,
+                                           void *userdata_)
+{
+    if (!hook_)
+        g_monitor_enqueue_hook.store (NULL, std::memory_order_release);
+    g_monitor_enqueue_userdata.store (userdata_, std::memory_order_release);
+    if (hook_)
+        g_monitor_enqueue_hook.store (hook_, std::memory_order_release);
+}
+#endif
+
 namespace
 {
 std::string make_monitor_ready_key (const zlink::endpoint_uri_pair_t &endpoint_uri_pair_,
@@ -192,31 +210,27 @@ void zlink::socket_monitor_runtime_t::complete_worker_event ()
     zlink_assert (queue_accounted_bytes >= event_accounted_bytes);
     queue.pop_front ();
     queue_accounted_bytes -= event_accounted_bytes;
-    queue_cv.broadcast ();
 }
 
 void zlink::socket_monitor_runtime_t::enqueue_worker_event (
   const socket_monitor_event_record_t &record_, control_runtime_t *runtime_)
 {
+#ifdef ZLINK_BUILD_TESTS
+    const monitor_enqueue_test_hook_fn hook =
+      g_monitor_enqueue_hook.load (std::memory_order_acquire);
+    if (hook)
+        hook (g_monitor_enqueue_userdata.load (std::memory_order_acquire));
+#endif
     scoped_lock_t lock (queue_sync);
-    bool has_capacity = queue_accounted_bytes == 0
-                        || (event_accounted_bytes <= queue_hwm_bytes
-                            && queue_accounted_bytes
-                                 <= queue_hwm_bytes - event_accounted_bytes);
-    while (!queue_stop && !lossy.load (std::memory_order_acquire)
-           && !has_capacity) {
-        (void) queue_cv.wait (&queue_sync, -1);
-        has_capacity = queue_accounted_bytes == 0
-                       || (event_accounted_bytes <= queue_hwm_bytes
-                           && queue_accounted_bytes
-                                <= queue_hwm_bytes - event_accounted_bytes);
-    }
-    if (!queue_stop && has_capacity) {
-        queue.push_back (record_);
-        queue_accounted_bytes += event_accounted_bytes;
-        schedule_worker_task_locked (runtime_, 0);
-        queue_cv.broadcast ();
-    }
+    const bool has_capacity = queue_accounted_bytes == 0
+                              || (event_accounted_bytes <= queue_hwm_bytes
+                                  && queue_accounted_bytes
+                                       <= queue_hwm_bytes - event_accounted_bytes);
+    if (queue_stop || !has_capacity)
+        return;
+    queue.push_back (record_);
+    queue_accounted_bytes += event_accounted_bytes;
+    schedule_worker_task_locked (runtime_, 0);
 }
 
 uint64_t zlink::socket_monitor_runtime_t::retire_task ()
@@ -227,7 +241,6 @@ uint64_t zlink::socket_monitor_runtime_t::retire_task ()
     queue_stop = true;
     const uint64_t retired = task_id;
     task_id = 0;
-    queue_cv.broadcast ();
     return retired;
 }
 

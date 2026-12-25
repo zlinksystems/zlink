@@ -239,22 +239,31 @@ sealed class ProviderAdapter
                 .GetProperty("conditions")
                 .EnumerateArray()
                 .Select<JsonElement, ZLinkStoreCondition>(condition =>
-                {
-                    var key = new ZLinkStoreKey(String(condition, "key"));
-                    return String(condition, "kind") switch
+                    String(condition, "kind") switch
                     {
-                        "missing" => new ZLinkStoreCondition.Missing(key),
+                        "missing" => new ZLinkStoreCondition.Missing(new(String(condition, "key"))),
                         "version" => new ZLinkStoreCondition.Version(
-                            key,
+                            new(String(condition, "key")),
                             new(String(condition, "version"))
                         ),
                         "value" => new ZLinkStoreCondition.Value(
-                            key,
+                            new(String(condition, "key")),
                             Bytes(condition.GetProperty("bytesBase64"))
                         ),
+                        "sumAtMost" => new ZLinkStoreCondition.SumAtMost(
+                            condition
+                                .GetProperty("keys")
+                                .EnumerateArray()
+                                .Select(item => new ZLinkStoreKey(
+                                    item.GetString() ?? throw new FormatException("Expected key.")
+                                ))
+                                .ToArray(),
+                            Decimal(condition.GetProperty("delta")),
+                            Decimal(condition.GetProperty("limit"))
+                        ),
                         _ => throw new FormatException("Unknown condition kind."),
-                    };
-                })
+                    }
+                )
                 .ToArray(),
             request
                 .GetProperty("mutations")
@@ -265,6 +274,10 @@ sealed class ProviderAdapter
                     return String(mutation, "kind") switch
                     {
                         "delete" => new ZLinkStoreMutation.Delete(key),
+                        "add" => new ZLinkStoreMutation.Add(
+                            key,
+                            Decimal(mutation.GetProperty("delta"))
+                        ),
                         "put" => new ZLinkStoreMutation.Put(
                             key,
                             Bytes(mutation.GetProperty("bytesBase64")),
@@ -313,6 +326,11 @@ sealed class ProviderAdapter
             {
                 kind = "conflict",
                 storeNowMs = Milliseconds(conflict.StoreNow),
+            },
+            ZLinkStoreWriteResult.Corrupt corrupt => new
+            {
+                kind = "corrupt",
+                storeNowMs = Milliseconds(corrupt.StoreNow),
             },
             ZLinkStoreWriteResult.Applied applied => new
             {

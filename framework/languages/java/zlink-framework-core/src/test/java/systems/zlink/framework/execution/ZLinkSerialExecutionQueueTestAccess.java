@@ -28,7 +28,8 @@ public final class ZLinkSerialExecutionQueueTestAccess {
     /** Tells whether an accepted application entry waits in the queue, published or not. */
     public static boolean retainsApplication(ZLinkSerialExecutionQueue queue) {
         synchronized (queue) {
-            return !queue.applicationPending.isEmpty() || !queue.publishedApplication.isEmpty();
+            return !queue.applicationPending.isEmpty()
+                    || queue.publishedApplication != null && !queue.publishedApplication.isEmpty();
         }
     }
 }

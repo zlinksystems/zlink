@@ -165,12 +165,7 @@ public sealed partial class ActorManagerProductionTests
         var ownerStore = new DestroyLocationStore(key, holdAuthorityRead: false, store);
         var repository = new ZLinkProviderLocationRepository(store);
         await using var owner = BuildServer(ownerStore, endpoint);
-        await using var caller = BuildClient(
-            store,
-            endpoint,
-            TimeSpan.FromSeconds(2),
-            ownerLeaseFencingMargin: TimeSpan.FromMilliseconds(100)
-        );
+        await using var caller = BuildClient(store, endpoint, TimeSpan.FromSeconds(2));
         var ownerRuntime = owner.GetRequiredService<ZLinkFrameworkRuntime>();
         var callerRuntime = caller.GetRequiredService<ZLinkFrameworkRuntime>();
         await FrameworkHost(owner).StartAsync(CancellationToken.None);

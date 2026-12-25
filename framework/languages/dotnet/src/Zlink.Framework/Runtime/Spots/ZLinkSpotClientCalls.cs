@@ -155,7 +155,16 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
                     ZLinkMessageNameResolver.ResolveFromMessage(message)
                 );
                 var metadata = ZLinkCallMetadata.Encode(_metadata);
-                var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+                var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+                    runtime.Flow,
+                    new ZLinkOutboundMessage(
+                        ZLinkDispatchErrorSurface.InstanceSpot,
+                        ZLinkDispatchMessageKind.Send,
+                        header.MessageName,
+                        MeshName: target.MeshName,
+                        SpotId: target.SpotId,
+                        InstanceSpotType: target.InstanceSpotType
+                    ),
                     header,
                     message,
                     registration.Codecs
@@ -175,7 +184,12 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
             }
         }
 
-        var call = new ZLinkRouteSpotSendCall<TMessage>(runtime, handle, message, _instanceIntent);
+        var call = new ZLinkRouteSpotSendCall<TMessage>(
+            runtime,
+            handle,
+            message,
+            _instanceIntent ? target.InstanceSpotType : null
+        );
         call.Metadata(ZLinkCallMetadata.Snapshot(_metadata));
         await call.Async().ConfigureAwait(false);
     }
@@ -350,7 +364,17 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
                     activationTimeout
                 );
                 var metadata = ZLinkCallMetadata.Encode(_metadata);
-                var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+                var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+                    runtime.Flow,
+                    new ZLinkOutboundMessage(
+                        ZLinkDispatchErrorSurface.InstanceSpot,
+                        ZLinkDispatchMessageKind.Request,
+                        header.MessageName,
+                        MeshName: target.MeshName,
+                        SpotId: target.SpotId,
+                        InstanceSpotType: target.InstanceSpotType,
+                        CorrelationId: header.CorrelationId
+                    ),
                     header,
                     request,
                     runtime.Registration.Codecs
@@ -417,7 +441,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
             runtime,
             handle,
             request,
-            _instanceIntent
+            _instanceIntent ? target.InstanceSpotType : null
         );
         call.Timeout(timeout);
         call.Metadata(ZLinkCallMetadata.Snapshot(_metadata));
@@ -584,7 +608,7 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
                 metadata: metadata.Header
             );
             terminal?.SetCorrelation(header.CorrelationId);
-            var parts = activation.OutboundEndpoint.EncodeChannelCall(header, request);
+            var parts = activation.OutboundEndpoint.EncodeChannelCall(header, request, terminal);
             var submitTimeout = timeout;
             if (clientServer)
             {

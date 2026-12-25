@@ -601,6 +601,7 @@ for (const peerOrder of ['none', 'before failure', 'after failure', 'lost comman
       }),
       meshNode: () => ({
         status: () => ({ routingId: 'source', lifecycleGeneration: 2n }),
+        freezeSpotRelocationIngress: async () => [],
         sealSpotMessageFollowIngress() {
           events.push('spot:follow-seal');
           return { spotId: 'spot' };
@@ -1166,6 +1167,7 @@ test('aggregate reaches coordinator with both Actors and membership but only the
     }),
     meshNode: () => ({
       status: () => ({ routingId: 'source', lifecycleGeneration: 2n }),
+      freezeSpotRelocationIngress: async () => [],
       sealSpotMessageFollowIngress: () => ({ spotId: 'spot' }),
       abortSpotMessageFollowIngress: () => true,
       commitSpotMessageFollowIngress() {}

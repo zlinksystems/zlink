@@ -7,6 +7,7 @@ use crate::contracts::errors::errors::{SubmitError, SubmitResult};
 use crate::contracts::messaging::message::RoutingId;
 use crate::contracts::messaging::operations::{Empty, ReplyOp, ReplyOpStorage};
 use crate::internal::MessageParts;
+use crate::runtime::errors::native_errors::ESHUTDOWN;
 use crate::runtime::native::ffi;
 
 use super::send_ops::{check_submit_result, submit_owned_message};
@@ -42,7 +43,7 @@ impl ReplyOpStorage {
         }
         let handle = op.routed.handle();
         if handle.is_null() {
-            return Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN));
+            return Err(SubmitError::new(SubmitResult::Terminated, ESHUTDOWN));
         }
         let target = op.target.as_raw() as *const _;
         let value = op.token.value();

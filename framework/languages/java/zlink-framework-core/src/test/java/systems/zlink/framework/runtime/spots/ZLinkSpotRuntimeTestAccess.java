@@ -59,6 +59,11 @@ public final class ZLinkSpotRuntimeTestAccess {
                 || runtime.instanceSpotActivations.containsKey(spotId);
     }
 
+    /** Runs before each Instance Spot whose Ready is tracked is registered for its messages. */
+    public static void beforeInstanceRegistration(ZLinkSpotRuntime runtime, Runnable callback) {
+        runtime.setBeforeInstanceRegistrationForTest(callback);
+    }
+
     public static ThreadPoolExecutor multicastExecutor(ZLinkSpotRuntime runtime) {
         return runtime.publishers.multicastExecutor;
     }
@@ -304,5 +309,14 @@ public final class ZLinkSpotRuntimeTestAccess {
                                 resolver,
                                 requestAdmission),
                 Message::closeAll);
+    }
+
+    /** How many stages follow the Close of a User Spot that runs now. */
+    public static int closeFollowers(ZLinkSpotRuntime spots, String spotId) {
+        return spots.spotLifecycle().userSpotActivations().stream()
+                .filter(activation -> activation.context.spotId().equals(spotId))
+                .map(SpotActivationBase::existingCloseCoordinator)
+                .mapToInt(close -> close.attempt.getNumberOfDependents())
+                .sum();
     }
 }

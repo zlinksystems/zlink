@@ -50,6 +50,7 @@ export interface ZLinkSpotActivationOptions {
   readonly nativeSpot?: ZLinkBackendSpot;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly executionBarrier?: ZLinkExecutionBarrier;
+  readonly createdInTerm?: number;
   actorDispatch?: ZLinkSpotActorJoinDispatch;
 }
 
@@ -71,6 +72,7 @@ export class ZLinkSpotActivation {
   readonly handlers: DefaultZLinkSpotHandlerRegistry;
   readonly nativeSpot?: ZLinkBackendSpot;
   readonly executionBarrier: ZLinkExecutionBarrier;
+  readonly createdInTerm?: number;
   actorDispatch?: ZLinkSpotActorJoinDispatch;
   actorPacketDispatch?: ZLinkSpotActorPacketDispatch;
 
@@ -78,6 +80,7 @@ export class ZLinkSpotActivation {
   private readonly departedActorIds = new Set<string>();
   private readonly externalActorCount: () => number;
   private closeRequested = false;
+  private closed = false;
   private idleEvictionRequested = false;
   private relocationReadyWaiter?: {
     readonly resolve: () => void;
@@ -114,6 +117,7 @@ export class ZLinkSpotActivation {
     this.handlers = options.handlers;
     this.externalActorCount = options.externalActorCount ?? (() => 0);
     this.nativeSpot = options.nativeSpot;
+    this.createdInTerm = options.createdInTerm;
     this.actorDispatch = options.actorDispatch;
   }
 
@@ -375,6 +379,14 @@ export class ZLinkSpotActivation {
 
   requestClose(): void {
     this.closeRequested = true;
+  }
+
+  markClosed(): void {
+    this.closed = true;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
   }
 
   beginIdleEviction(): boolean {

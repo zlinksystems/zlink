@@ -6,6 +6,7 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 
 final class ZLinkSessionOwnerLeaseFenceTest {
     private static void assertRawOwnerFence(
@@ -38,12 +39,12 @@ final class ZLinkSessionOwnerLeaseFenceTest {
     @RepeatTest(100)
     void onlyCurrentAndImmediatelyPreviousClaimOfThisLifecycleAreAcceptedWithoutStoreReads() {
         for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new ZLinkOwnerLeaseOutageRecoveryTest.Fixture(provider, true)) {
+            try (var f = new ZLinkOwnerLeaseOutageRecoveryTest.Fixture(provider)) {
                 long first = f.original.leaseGeneration();
                 assertTrue(f.runtime.acceptsSessionOwnerLease("owner", first, first));
                 f.outage();
                 f.at(Duration.ofSeconds(35).toNanos());
-                assertTrue(f.runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+                f.recover();
                 long second = f.runtime.currentOwnerToken().leaseGeneration();
                 int reads = f.store.reads;
                 assertRawOwnerFence(f, provider, second, first, second + 1);
@@ -65,10 +66,21 @@ final class ZLinkSessionOwnerLeaseFenceTest {
                 assertTrue(f.runtime.acceptsSessionOwnerLease("owner", third, second));
                 assertEquals(reads, f.store.reads);
                 f.at(Duration.ofSeconds(100).toNanos());
-                assertFalse(f.runtime.acceptsSessionOwnerLease("owner", third, second));
+                assertTrue(
+                        f.runtime.acceptsSessionOwnerLease("owner", third, second),
+                        "only the Store decides that the lease has expired (§5.1 rule 2)");
                 assertEquals(reads, f.store.reads);
+
+                f.store.claim =
+                        CompletableFuture.failedFuture(
+                                new IllegalStateException("Store unavailable"));
+                f.store.exact =
+                        CompletableFuture.failedFuture(
+                                new IllegalStateException("Store unavailable"));
+                assertFalse(f.runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+                assertFalse(f.runtime.acceptsSessionOwnerLease("owner", third, second));
             }
-            try (var restarted = new ZLinkOwnerLeaseOutageRecoveryTest.Fixture(provider, true)) {
+            try (var restarted = new ZLinkOwnerLeaseOutageRecoveryTest.Fixture(provider)) {
                 assertNull(restarted.runtime.recoveryPreviousOwnerToken());
                 assertFalse(restarted.runtime.acceptsSessionOwnerLease("owner", 1, 2));
             }

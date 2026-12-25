@@ -79,7 +79,7 @@ struct activation_application_identity_t
 };
 
 activation_application_identity_t
-activation_application_identity (const protocol::instance_activation_recovery_t &command)
+activation_application_identity (const protocol::instance_activation_message_t &command)
 {
     const auto decoded = messaging::decode_instance_spot_application (
       command.application_payload,
@@ -486,19 +486,16 @@ void public_host_runtime_t::configure_actor_join_operations (actor_join_operatio
 
 void public_host_runtime_t::configure_instance_spot_operations (
   std::shared_ptr<zlink::framework::location_repository_t> store,
-  std::shared_ptr<stateful::relocation_store_port_t> relocations,
   std::function<std::optional<location_owner_token_t> ()> owner,
   instance_spot_activation_materializer_t materializer)
 {
-    if (!store || !relocations || !owner || !materializer)
-        throw std::invalid_argument ("Instance Spot operations require Location and Relocation "
-                                     "Stores, an owner lease resolver, and a materializer");
+    if (!store || !owner || !materializer)
+        throw std::invalid_argument ("Instance Spot operations require a Location Store, "
+                                     "an owner lease resolver, and a materializer");
     _lifecycle_configuration_lane.run_sync ([&] {
         if (_started)
             throw std::logic_error ("Instance Spot operations must be configured before start");
         _user_spot_store = std::move (store);
-        _session_relocations = relocations;
-        _instance_spot_relocations = std::move (relocations);
         _instance_spot_owner = std::move (owner);
         for (const auto &type : materializer.metric_types)
             _instance_admission_metrics.emplace (
@@ -829,14 +826,15 @@ public_host_runtime_t::create_reserved_actor_async (std::string actor_type,
 }
 
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
-  protocol::instance_activation_recovery_t command,
+  protocol::instance_activation_message_t command,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> mailbox_record,
   std::function<void (instance_spot_activation_result_t)> done,
-  std::optional<mesh::service_mailbox_t::claim_handle_t> slot)
+  std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
+  bool replaced)
 {
     auto lifetime = shared_from_this ();
     auto owned_command =
-      std::make_shared<protocol::instance_activation_recovery_t> (std::move (command));
+      std::make_shared<protocol::instance_activation_message_t> (std::move (command));
     const auto started = _instance_activation_metrics.enabled ()
                            ? std::chrono::steady_clock::now ()
                            : std::chrono::steady_clock::time_point{};
@@ -998,6 +996,13 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     const auto spot_id = owned_command->activation.target.spot_id;
     std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission;
     std::shared_ptr<instance_activation_operation_t> previous;
+    const auto &header = owned_command->activation;
+    const auto operation_key =
+      header.operation == protocol::wire_operation_id_t{}
+        ? std::string{}
+        : wire_operation_key (header.source_node_routing_id, header.source_node_generation,
+                              header.operation);
+    bool duplicate = false;
     try {
         previous = co_await _lifecycle_configuration_lane.run_task ([&] {
             if (_closing || !_started
@@ -1007,11 +1012,24 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
             const auto found = _instance_spot_activation_admissions.find (spot_id);
             const auto pending = found != _instance_spot_activation_admissions.end ()
                                  && !found->second->creation_outcome ().task ().await_ready ();
+            std::shared_ptr<instance_activation_operation_t> creator;
+            if (pending)
+                creator = found->second->creator ? found->second->creator : found->second;
+            // Location runtime §7.1: until the creator opens the queue, an operation that
+            // arrives again is dropped by its identity alone. Its first copy owns the reply.
+            // A message placed again after a Close is still the same accepted copy.
+            duplicate = creator && !replaced && !creator->admission.task ().await_ready ()
+                        && creator->received.contains (operation_key);
+            if (duplicate)
+                return std::shared_ptr<instance_activation_operation_t>{};
             if (owned_command->activation.target.authority_owner_generation != 0 && !pending)
                 return std::shared_ptr<instance_activation_operation_t>{};
             operation = std::make_shared<instance_activation_operation_t> ();
             if (pending)
                 operation->joined_creation.emplace ();
+            operation->creator = creator;
+            if (!operation_key.empty ())
+                (creator ? creator : operation)->received.insert (operation_key);
             auto previous =
               std::exchange (_instance_spot_activation_admissions[spot_id], operation);
             if (pending)
@@ -1023,6 +1041,11 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     }
     catch (...) {
         fail_activation (std::current_exception ());
+        co_return;
+    }
+    if (duplicate) {
+        if (slot)
+            (void) _transport->mailbox ().take (*slot);
         co_return;
     }
     if (!operation) {
@@ -1112,7 +1135,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         deliver_terminal (std::move (result));
     };
     auto deadline_armed = std::make_shared<std::atomic_bool> (false);
-    const auto arm_activation_deadline = [owned_command, admission, deadline, deadline_armed] {
+    // Set by the deadline or by the Ready submission of this activation, whichever is first.
+    auto deadline_settled = std::make_shared<std::atomic_bool> (false);
+    const auto arm_activation_deadline = [owned_command, admission, deadline, deadline_armed,
+                                          deadline_settled] {
         if (owned_command->activation.target.authority_owner_generation != 0
             || admission->task ().await_ready ()
             || deadline_armed->exchange (true, std::memory_order_acq_rel))
@@ -1120,13 +1146,16 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
         const auto deadline_at = messaging::request_deadline_from_unix_ms (
           owned_command->activation.target.deadline_unix_ms);
         if (deadline_at <= std::chrono::steady_clock::now ()) {
+            deadline_settled->store (true, std::memory_order_release);
             admission->complete (result_t<instance_activation_admission_t>::failure (
               framework_error_kind_t::deadline_exceeded,
               "Instance Spot activation deadline expired"));
             return;
         }
         detail::deadline_scheduler_t::instance ().schedule (
-          deadline_at, deadline, [weak = std::weak_ptr (admission)] {
+          deadline_at, deadline, [weak = std::weak_ptr (admission), deadline_settled] {
+              if (deadline_settled->exchange (true, std::memory_order_acq_rel))
+                  return;
               if (auto current = weak.lock ())
                   current->complete (result_t<instance_activation_admission_t>::failure (
                     framework_error_kind_t::deadline_exceeded,
@@ -1134,15 +1163,15 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
           });
     };
     // Only the cold route carries a source deadline; Ready joins its pending admission.
-    // For one-way sends, arm only after entering reservation/recovery so Ready owners admit.
+    // For one-way sends, arm only after entering reservation so Ready owners admit.
     if (owned_command->activation.request)
         arm_activation_deadline ();
     const auto finish = [&] {
-        auto dispatch = admission->task ().await_ready ()
-                          ? task_t<void> (result_t<void>::success ())
-                          : dispatch_instance_spot_activation_core (
-                              owned_command, mailbox_record, reply_terminal, admission,
-                              previous_admission, std::nullopt, arm_activation_deadline);
+        auto dispatch = task_t<void> (result_t<void>::success ());
+        if (!admission->task ().await_ready ())
+            dispatch = dispatch_instance_spot_activation_core (
+              owned_command, mailbox_record, reply_terminal, admission, previous_admission,
+              std::nullopt, arm_activation_deadline, deadline_settled);
         return [] (auto host, auto operation, auto previous, std::string spot_id,
                    auto reply_terminal, task_t<void> dispatch,
                    task_t<void> observed) -> task_t<void> {

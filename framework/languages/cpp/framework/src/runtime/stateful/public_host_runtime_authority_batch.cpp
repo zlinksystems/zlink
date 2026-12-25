@@ -102,18 +102,6 @@ bool user_spot_operation_replay_expired (std::uint64_t deadline_unix_ms,
                   std::max<std::int64_t> (0, replay_retention.count ()));
 }
 
-std::string user_spot_operation_key (const std::vector<std::uint8_t> &source,
-                                     std::uint64_t source_generation,
-                                     const protocol::wire_operation_id_t &operation)
-{
-    std::ostringstream stream;
-    stream << std::hex << std::setfill ('0');
-    for (const auto value : source)
-        stream << std::setw (2) << static_cast<unsigned> (value);
-    stream << ':' << source_generation << ':' << operation.high << ':' << operation.low;
-    return stream.str ();
-}
-
 std::uint64_t unix_milliseconds_now ()
 {
     return static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
@@ -145,6 +133,18 @@ public_fence (const protocol::user_spot_reservation_fence_t &wire,
                                   wire.pending_capacity_delta}}};
 }
 } // namespace
+
+std::string wire_operation_key (const std::vector<std::uint8_t> &source,
+                                std::uint64_t source_generation,
+                                const protocol::wire_operation_id_t &operation)
+{
+    std::ostringstream stream;
+    stream << std::hex << std::setfill ('0');
+    for (const auto value : source)
+        stream << std::setw (2) << static_cast<unsigned> (value);
+    stream << ':' << source_generation << ':' << operation.high << ':' << operation.low;
+    return stream.str ();
+}
 
 task_t<std::pair<std::size_t, receive_batch_budget_t>>
 public_host_runtime_t::dispatch_user_spot_batch (
@@ -540,7 +540,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         messaging::request_failure_mapper_t{}.target_failure_code (failure)});
                 };
                 if (join_prepare && !*join_prepare) {
-                    reply_failed (join_prepare->error_kind ());
+                    reply_failed (detail::failure_kind (*join_prepare));
                 } else if (join_prepare && other_attempt) {
                     reply_failed (framework_error_kind_t::unavailable);
                 } else if (prepare_state == prepare_state_t::fresh) {
@@ -1003,8 +1003,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto request_fingerprint =
                   protocol::encode_user_spot_create_header (fingerprint_request);
                 const auto operation_key =
-                  user_spot_operation_key (request.source_node_routing_id,
-                                           request.source_node_generation, request.operation);
+                  wire_operation_key (request.source_node_routing_id,
+                                      request.source_node_generation, request.operation);
                 std::optional<user_spot_terminal_record_t> cached;
                 co_await _user_spot_terminal_lane.run_task ([&] {
                     const auto now = unix_milliseconds_now ();
@@ -1446,7 +1446,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             fingerprint_request.correlation = 1;
             const auto request_fingerprint =
               protocol::encode_user_spot_close_header (fingerprint_request);
-            const auto operation_key = user_spot_operation_key (
+            const auto operation_key = wire_operation_key (
               request.source_node_routing_id, request.source_node_generation, request.operation);
             /* One operation ID has one terminal result (§7.1). The table
              * decides in one lane turn whether this record replays the

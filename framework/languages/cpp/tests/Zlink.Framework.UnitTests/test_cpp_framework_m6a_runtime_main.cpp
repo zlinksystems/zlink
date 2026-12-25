@@ -153,6 +153,11 @@ int main (int argc, char **argv)
     verify_liveness_reuses_probe_and_fences_reconnect ();
     verify_liveness_confirmation_replaces_the_outstanding_probe ();
     verify_liveness_shared_record_contract ();
+    verify_liveness_pause_suspends_deadline_and_keeps_probes ();
+    verify_liveness_pause_ends_at_the_peers_own_first_read ();
+    verify_liveness_expired_deadline_does_not_pause ();
+    verify_liveness_backlog_does_not_expire_a_paused_peer ();
+    verify_liveness_route_end_starts_the_first_reads_over ();
     verify_completion_receipt_without_application_receive ();
     verify_location_descriptor_cas_snapshot_and_watch ();
     verify_manual_and_automatic_classic_fanout ();

@@ -154,17 +154,6 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
         _accept_application_dispatch.store (!_location_runtime
                                               || _location_runtime->owner_lease_usable (),
                                             std::memory_order_release);
-        std::shared_ptr<stateful::relocation_store_port_t> instance_relocations;
-        const auto has_instance_factories = std::any_of (
-          _registrations.begin (), _registrations.end (), [] (const auto &registration) {
-              return registration && registration->spot_state
-                     && !registration->spot_state->snapshot.instance_spot_names.empty ();
-          });
-        if (has_instance_factories) {
-            auto &relocations = services.get_required<stateful::relocation_store_port_t> ();
-            instance_relocations = std::shared_ptr<stateful::relocation_store_port_t> (
-              &relocations, [] (auto *) noexcept {});
-        }
         for (std::size_t index = 0; index < _nodes.size (); ++index) {
             const auto registration = _registrations[index];
             const auto source = _nodes[index];
@@ -294,10 +283,6 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                             std::move (done));
               });
             if (!registration->spot_state->snapshot.instance_spot_names.empty ()) {
-                if (!instance_relocations)
-                    throw framework_exception_t (
-                      framework_error_kind_t::not_configured,
-                      "Instance Spot factories require a Relocation Store");
                 registration->spot_state->admit_instance_spot_idle_eviction =
                   [weak_source = std::weak_ptr (source)] (
                     const spot_id_t &spot_id, std::string_view stable_type,
@@ -347,8 +332,11 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           || created->state == spot_create_state_t::existing;
                     }
                 };
+                std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation;
+                if (_location_runtime)
+                    cleanup_reservation = _location_runtime->discarded_reservation_cleanup ();
                 _nodes[index]->configure_instance_spot_operations (
-                  store, instance_relocations, [this] { return current_location_owner (); },
+                  store, [this] { return current_location_owner (); },
                   host::instance_spot_activation_materializer_t{
                     [weak_registration = std::weak_ptr (registration)] (
                       const protocol::instance_spot_activation_header_t &request,
@@ -359,7 +347,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           preparation_terminal);
                     },
                     [this, weak_registration = std::weak_ptr (registration), &services] (
-                      std::shared_ptr<const protocol::instance_activation_recovery_t>
+                      std::shared_ptr<const protocol::instance_activation_message_t>
                         original_command,
                       std::function<task_t<zlink::message_t> (std::function<void ()> &)> missing,
                       std::function<void ()> accept_activation) {
@@ -388,6 +376,15 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                    std::nullopt});
                             return output;
                         }
+                        // The message that created this Spot is in memory already and never
+                        // waits for a permit: the Spot could not answer the callers that hold
+                        // the others. It counts as a waiting job from here, where the created
+                        // Spot's queue takes it, until its handler starts.
+                        auto job = std::make_shared<application_job_queue_t::permit_t> (
+                          _application_jobs->acquire_without_waiting (
+                            application_job_queue_t::source_kind_t::pausable,
+                            protocol::application_payload_hwm_bytes (application)));
+                        _application_jobs->publish_pressure ();
                         auto terminal = std::make_shared<std::function<void ()>> ();
                         std::shared_ptr<const detail::instance_spot_retained_message_t> original;
                         if (request.target.authority_owner_generation == 0
@@ -412,14 +409,20 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               std::string (decoded_header.content_type),
                               std::move (decoded_application.value ().body),
                               metadata.value_or (std::map<std::string, std::string>{}), request,
-                              services, *_serializers, std::move (accept_activation),
+                              services, *_serializers,
+                              [job, accept = std::move (accept_activation)] {
+                                  job->release_for_handler_entry ();
+                                  accept ();
+                              },
                               std::move (flow_id), decoded_header.flow_origin, terminal.get (),
                               original, decoded_header.flow_id ? nullptr : &terminal_flow));
                         detail::observe_task_completion (
-                          *running, [running, is_request = request.request,
+                          *running, [running, job, is_request = request.request,
                                      decoded_header = std::move (decoded_header), terminal,
                                      terminal_flow = std::move (terminal_flow),
                                      done] (const result_t<zlink::message_t> &reply) mutable {
+                              // Ended before the handler started.
+                              job->release_without_handler ();
                               if (!reply) {
                                   const auto failure =
                                     messaging::request_failure_mapper_t{}.target_failure_reply (
@@ -491,7 +494,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                             request.target.mesh_name, snapshot.object_generation,
                             snapshot.authority_owner_generation);
                     },
-                    registration->spot_state->snapshot.instance_spot_names});
+                    registration->spot_state->snapshot.instance_spot_names,
+                    std::move (cleanup_reservation)});
             }
         }
         for (std::size_t index = 0; index < _nodes.size (); ++index) {
@@ -857,7 +861,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                             "Application owner enqueue requires a receive permit");
                       record.application_permit.emplace (std::move (**receive_permit));
                       receive_permit->reset ();
-                      record.application_permit->mark_queued ();
+                      const auto single = record.single_received_size ();
+                      const auto bytes = single ? *single : sum_part_bytes (record.parts ());
+                      record.application_permit->mark_queued (bytes);
                   }
                   node->application_work_enqueued ();
               },

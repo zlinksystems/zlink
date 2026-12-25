@@ -4,8 +4,15 @@ use crate::contracts::errors::errors::{
 };
 use crate::runtime::native::ffi;
 
-const ETERM: i32 = 156_384_765;
-const EFSM: i32 = 156_384_763;
+// Values of the Core public header `zlink_errno.h`.
+const ZLINK_HAUSNUMERO: i32 = 156_384_712;
+const EFSM: i32 = ZLINK_HAUSNUMERO + 51;
+const ETERM: i32 = ZLINK_HAUSNUMERO + 53;
+// The header defines ESHUTDOWN only where the C library does not.
+#[cfg(not(windows))]
+pub(crate) use libc::ESHUTDOWN;
+#[cfg(windows)]
+pub(crate) const ESHUTDOWN: i32 = ZLINK_HAUSNUMERO + 22;
 
 pub(crate) fn last_errno() -> i32 {
     unsafe { ffi::zlink_errno() }
@@ -195,6 +202,29 @@ mod tests {
                 assert_eq!(error.internal_errno(), libc::EIO);
             }
         }
+    }
+
+    #[test]
+    fn extended_errno_values_match_the_core_header() {
+        let header = include_str!("../../../include/zlink_errno.h");
+        let value_after = |prefix: &str| {
+            header
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap_or_else(|| panic!("zlink_errno.h must define {prefix}"))
+        };
+        let base: i32 = value_after("#define ZLINK_HAUSNUMERO ").parse().unwrap();
+        let extended = |name: &str| {
+            let offset = value_after(&format!("#define {name} (ZLINK_HAUSNUMERO + "));
+            base + offset.trim_end_matches(')').parse::<i32>().unwrap()
+        };
+
+        assert_eq!(EFSM, extended("EFSM"));
+        assert_eq!(ETERM, extended("ETERM"));
+        #[cfg(windows)]
+        assert_eq!(ESHUTDOWN, extended("ESHUTDOWN"));
+        #[cfg(not(windows))]
+        assert_eq!(ESHUTDOWN, libc::ESHUTDOWN);
     }
 
     #[test]

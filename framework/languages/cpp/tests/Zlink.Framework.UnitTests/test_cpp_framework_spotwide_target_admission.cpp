@@ -8,8 +8,14 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
+#include "runtime/execution/serial_application_record.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
+#include "runtime/stateful/accepted_actor_record.hpp"
+#include "../support/raw_stateful_dispatch_test_access.hpp"
 
+#include <future>
 #include <gtest/gtest.h>
+#include <ostream>
 
 namespace
 {
@@ -187,4 +193,666 @@ TEST_P (SpotWideTargetAdmission, QueuesCommittedMemberRequestsBeforeDispatchOpen
 }
 
 INSTANTIATE_TEST_SUITE_P (LocalAndRemote, SpotWideTargetAdmission, testing::Bool ());
+
+enum class delivery_transition_t
+{
+    reconciled_before_commit,
+    committed_before_authority_check,
+    authority_before_commit
+};
+
+struct delivery_case_t
+{
+    sf::object_kind_t kind;
+    bool request;
+    delivery_transition_t transition;
+};
+
+void PrintTo (const delivery_case_t &value, std::ostream *os)
+{
+    if (!os)
+        return;
+    const char *kind = "unknown";
+    switch (value.kind) {
+        case sf::object_kind_t::actor:
+            kind = "actor";
+            break;
+        case sf::object_kind_t::user_spot:
+            kind = "user_spot";
+            break;
+        case sf::object_kind_t::instance_spot:
+            kind = "instance_spot";
+            break;
+    }
+    const char *transition = "unknown";
+    switch (value.transition) {
+        case delivery_transition_t::reconciled_before_commit:
+            transition = "reconciled_before_commit";
+            break;
+        case delivery_transition_t::committed_before_authority_check:
+            transition = "committed_before_authority_check";
+            break;
+        case delivery_transition_t::authority_before_commit:
+            transition = "authority_before_commit";
+            break;
+    }
+    *os << "{kind=" << kind << ", request=" << (value.request ? "true" : "false")
+        << ", transition=" << transition << '}';
+}
+
+class RelocationTargetDelivery : public testing::TestWithParam<delivery_case_t>
+{
+};
+
+wire::application_payload_t probe_application_payload (rt::messaging::message_kind_t kind)
+{
+    rt::messaging::envelope_header_t header;
+    header.kind = kind;
+    header.channel_name = "relocation";
+    header.message_name = "Probe";
+    std::vector<zlink::message_t> parts;
+    parts.push_back (rt::messaging::envelope_codec_t{}.encode_header (header));
+    parts.push_back (zlink::message_t::from ("{}"));
+    return wire::application_payload_t::from_parts (parts);
+}
+
+wire::frozen_application_record_t frozen_probe_record (sf::object_kind_t kind,
+                                                       const sf::object_ref_t &target,
+                                                       const std::vector<std::uint8_t> &target_rid,
+                                                       std::uint64_t target_node_generation,
+                                                       const std::vector<std::uint8_t> &source_rid,
+                                                       std::uint64_t source_node_generation,
+                                                       std::uint64_t lease_generation,
+                                                       std::uint64_t operation,
+                                                       bool request)
+{
+    const auto body = probe_application_payload (request ? rt::messaging::message_kind_t::request
+                                                         : rt::messaging::message_kind_t::command);
+    const wire::request_source_fence_t source_fence{"source-owner", 1, source_rid,
+                                                    source_node_generation};
+    const auto correlation = request ? std::optional<std::uint64_t>{operation} : std::nullopt;
+    if (kind == sf::object_kind_t::actor) {
+        return sf::accepted_actor_record (
+          wire::actor_message_header_t{{1, operation},
+                                       0,
+                                       correlation,
+                                       {},
+                                       {target.key, target.object_generation, target_rid,
+                                        target_node_generation, target.authority_owner_generation,
+                                        lease_generation}},
+          source_fence, body, request);
+    }
+    return sf::accepted_spot_record (
+      wire::spot_message_header_t{{1, operation},
+                                  0,
+                                  correlation,
+                                  "source-spot",
+                                  {target.key, target.object_generation, target_rid,
+                                   target_node_generation, target.authority_owner_generation,
+                                   lease_generation}},
+      source_fence, body, request);
+}
+
+mesh::service_mailbox_t::claim_handle_t
+publish_forwarded_record (host::public_host_runtime_t &target,
+                          sf::object_kind_t kind,
+                          const sf::object_ref_t &staged,
+                          const std::vector<std::uint8_t> &target_rid,
+                          std::uint64_t target_node_generation,
+                          const std::vector<std::uint8_t> &source_rid,
+                          std::uint64_t source_node_generation,
+                          std::uint64_t lease_generation,
+                          std::uint64_t operation,
+                          bool request)
+{
+    const auto body = probe_application_payload (request ? rt::messaging::message_kind_t::request
+                                                         : rt::messaging::message_kind_t::command);
+    auto frames = kind == sf::object_kind_t::actor
+                    ? fw::test::stateful_route_frames (
+                        wire::actor_message_header_t{
+                          {1, operation},
+                          0,
+                          request ? std::optional<std::uint64_t>{operation} : std::nullopt,
+                          {},
+                          {staged.key, staged.object_generation, target_rid, target_node_generation,
+                           staged.authority_owner_generation, lease_generation}},
+                        body)
+                    : fw::test::stateful_route_frames (
+                        wire::spot_message_header_t{
+                          {1, operation},
+                          0,
+                          request ? std::optional<std::uint64_t>{operation} : std::nullopt,
+                          "source-spot",
+                          {staged.key, staged.object_generation, target_rid, target_node_generation,
+                           staged.authority_owner_generation, lease_generation}},
+                        body);
+    auto original = mesh::service_mailbox_record_t::from_parts (
+      mesh::service_mailbox_t::application_owner (
+        kind == sf::object_kind_t::actor ? host::owner_kind_t::actor : host::owner_kind_t::spot,
+        staged.key),
+      mesh::service_mailbox_domain_t::application, std::move (frames), source_rid,
+      request ? std::optional<std::uint64_t>{operation} : std::nullopt, source_node_generation);
+    return fw::test::publish_stateful_claim (target.transport (), staged, std::move (original));
+}
+
+wire::relocation_prepare_t make_prepare (const rt::mesh::service_node_descriptor_t &target_desc,
+                                         const fw::location_owner_token_t &target_lease,
+                                         const std::vector<std::uint8_t> &source_rid,
+                                         std::uint64_t source_node_generation)
+{
+    wire::relocation_prepare_t prepare;
+    prepare.relocation = {1, 2};
+    prepare.target_attempt_generation = 1;
+    prepare.coordinator = {"source-owner", 1, source_rid, source_node_generation, "v1"};
+    prepare.source_node_routing_id = source_rid;
+    prepare.source_node_generation = source_node_generation;
+    prepare.target = {target_desc.node_routing_id, target_desc.lifecycle_generation,
+                      target_lease.owner_id,
+                      static_cast<std::uint64_t> (target_lease.lease_generation)};
+    return prepare;
+}
+
+TEST_P (RelocationTargetDelivery, DeliversForwardedRecordsAcrossAuthorityCommit)
+{
+    const auto [kind, request, transition] = GetParam ();
+    auto descriptor = framework_relocation_seal_fixture::test_descriptor ("target");
+    const auto source_rid = zlink::routing_id_t::from ("source").to_bytes ();
+    constexpr std::uint64_t source_gen = 1;
+    auto lease = std::make_shared<const fw::location_owner_token_t> (
+      fw::location_owner_token_t{"target-owner", 5});
+    auto target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor,
+        .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+    target->configure_stateful_dispatch (
+      [] (const sf::accepted_record_authority_query_t &)
+        -> fw::task_t<std::optional<sf::accepted_record_authority_t>> { co_return std::nullopt; });
+
+    const sf::object_ref_t source{kind, "unit", 3, 4, descriptor.mesh_name, "source"};
+    auto staged = source;
+    staged.node_id = "target";
+    auto committed = staged;
+    committed.authority_owner_generation = 19;
+    const sf::relocation_restore_identity_t identity{"relocation/unit", 804};
+    auto &objects = target->objects ();
+    auto &dispatch = host::public_host_runtime_test_access_t::stateful_dispatch (*target);
+    ASSERT_EQ (
+      objects.restore_relocation ({.owner = source, .stable_type = "unit"}, staged, identity)
+        .result ()
+        .value (),
+      sf::stateful_error_t::none);
+    const auto saved = frozen_probe_record (
+      kind, staged, descriptor.node_routing_id, descriptor.lifecycle_generation, source_rid,
+      source_gen, static_cast<std::uint64_t> (lease->lease_generation), 1, false);
+    ASSERT_EQ (
+      dispatch.stage_relocated (staged, {.application_record = saved}, {}).result ().value (),
+      sf::stateful_error_t::none);
+
+    const auto prepare = make_prepare (descriptor, *lease, source_rid, source_gen);
+    host::public_host_runtime_test_access_t::stage_relay (*target, prepare, source, staged,
+                                                          identity);
+
+    if (transition == delivery_transition_t::reconciled_before_commit) {
+        ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
+                   sf::stateful_error_t::none);
+        const auto slot = publish_forwarded_record (
+          *target, kind, staged, descriptor.node_routing_id, descriptor.lifecycle_generation,
+          source_rid, source_gen, static_cast<std::uint64_t> (lease->lease_generation), 2, request);
+        auto accepted_owner = committed;
+        ASSERT_EQ (
+          dispatch.ingest_claimed (committed, slot, std::nullopt, std::nullopt, &accepted_owner)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+        EXPECT_EQ (accepted_owner, committed);
+        EXPECT_FALSE (dispatch.try_claim (committed).second);
+        ASSERT_EQ (objects.commit_relocation_restore (committed, identity),
+                   sf::stateful_error_t::none);
+    } else if (transition == delivery_transition_t::committed_before_authority_check) {
+        std::promise<void> held;
+        std::promise<void> entered;
+        bool released = false;
+        const auto release = [&] {
+            if (!released) {
+                released = true;
+                held.set_value ();
+            }
+        };
+        struct release_guard_t
+        {
+            const decltype (release) *fn;
+            ~release_guard_t () { (*fn) (); }
+        } guard{&release};
+        auto gate = held.get_future ().share ();
+        ASSERT_TRUE (host::public_host_runtime_test_access_t::try_post_terminal_turn (
+          *target, [&entered, gate] {
+              entered.set_value ();
+              gate.wait ();
+          }));
+        entered.get_future ().wait ();
+        const auto slot = publish_forwarded_record (
+          *target, kind, staged, descriptor.node_routing_id, descriptor.lifecycle_generation,
+          source_rid, source_gen, static_cast<std::uint64_t> (lease->lease_generation), 2, request);
+        auto accepted_owner = staged;
+        auto ingesting =
+          dispatch.ingest_claimed (staged, slot, std::nullopt, std::nullopt, &accepted_owner);
+        ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
+                   sf::stateful_error_t::none);
+        ASSERT_EQ (objects.commit_relocation_restore (committed, identity),
+                   sf::stateful_error_t::none);
+        host::public_host_runtime_test_access_t::stage_relay (*target, prepare, source, committed,
+                                                              identity);
+        release ();
+        ASSERT_EQ (ingesting.result ().value (), sf::stateful_error_t::none);
+        EXPECT_EQ (accepted_owner, committed);
+    } else {
+        auto authority = [&] () {
+            if (kind == sf::object_kind_t::actor) {
+                wire::actor_message_header_t header{
+                  {1, 2},
+                  0,
+                  request ? std::optional<std::uint64_t>{2} : std::nullopt,
+                  {},
+                  {staged.key, staged.object_generation, descriptor.node_routing_id,
+                   descriptor.lifecycle_generation, staged.authority_owner_generation,
+                   static_cast<std::uint64_t> (lease->lease_generation)}};
+                return dispatch
+                  .accepted_actor_authority (staged, header, source_rid, source_gen, std::nullopt,
+                                             false, std::nullopt)
+                  .result ()
+                  .value ();
+            }
+            wire::spot_message_header_t header{
+              {1, 2},
+              0,
+              request ? std::optional<std::uint64_t>{2} : std::nullopt,
+              "source-spot",
+              {staged.key, staged.object_generation, descriptor.node_routing_id,
+               descriptor.lifecycle_generation, staged.authority_owner_generation,
+               static_cast<std::uint64_t> (lease->lease_generation)}};
+            return dispatch
+              .accepted_spot_authority (staged, header, source_rid, source_gen, std::nullopt,
+                                        std::nullopt)
+              .result ()
+              .value ();
+        }();
+        ASSERT_EQ (authority.first, sf::stateful_error_t::none);
+        ASSERT_TRUE (authority.second);
+        ASSERT_TRUE (authority.second->committed_target);
+
+        auto target_after_auth = std::make_shared<host::public_host_runtime_t> (
+          host::host_options_t{mesh::raw_mesh_node_options_t{
+            .descriptor = descriptor,
+            .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+        auto &after_objects = target_after_auth->objects ();
+        ASSERT_EQ (
+          after_objects
+            .restore_relocation ({.owner = source, .stable_type = "unit"}, staged, identity)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+        sf::raw_stateful_dispatch_t after_dispatch (
+          after_objects, target_after_auth->transport (),
+          [&, captured = *authority.second] (const sf::accepted_record_authority_query_t &)
+            -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {
+              EXPECT_EQ (
+                after_objects.reconcile_relocation_restore_authority (staged, committed, identity),
+                sf::stateful_error_t::none);
+              EXPECT_EQ (after_objects.commit_relocation_restore (committed, identity),
+                         sf::stateful_error_t::none);
+              co_return captured;
+          });
+        ASSERT_EQ (after_dispatch.stage_relocated (staged, {.application_record = saved}, {})
+                     .result ()
+                     .value (),
+                   sf::stateful_error_t::none);
+
+        const auto slot = publish_forwarded_record (
+          *target_after_auth, kind, staged, descriptor.node_routing_id,
+          descriptor.lifecycle_generation, source_rid, source_gen,
+          static_cast<std::uint64_t> (lease->lease_generation), 2, request);
+        auto accepted_owner = staged;
+        ASSERT_EQ (
+          after_dispatch.ingest_claimed (staged, slot, std::nullopt, std::nullopt, &accepted_owner)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+        EXPECT_EQ (accepted_owner, committed);
+        EXPECT_EQ (sf::raw_stateful_dispatch_test_access_t::pending_owner (after_dispatch,
+                                                                           accepted_owner, 2u),
+                   committed);
+        for (const auto expected_op : {1u, 2u}) {
+            auto [error, delivery] = after_dispatch.try_claim (accepted_owner);
+            ASSERT_EQ (error, sf::stateful_error_t::none);
+            ASSERT_TRUE (delivery);
+            EXPECT_EQ (delivery->frozen.operation.low, expected_op);
+            EXPECT_EQ (delivery->request, expected_op == 2u && request);
+            ASSERT_EQ (after_dispatch.release_application_claim (accepted_owner),
+                       sf::stateful_error_t::none);
+        }
+        EXPECT_FALSE (after_dispatch.try_claim (accepted_owner).second);
+        return;
+    }
+
+    for (const auto expected_op : {1u, 2u}) {
+        auto [error, delivery] = dispatch.try_claim (committed);
+        ASSERT_EQ (error, sf::stateful_error_t::none);
+        ASSERT_TRUE (delivery);
+        EXPECT_EQ (delivery->frozen.operation.low, expected_op);
+        EXPECT_EQ (delivery->request, expected_op == 2u && request);
+        ASSERT_EQ (dispatch.release_application_claim (committed), sf::stateful_error_t::none);
+    }
+    EXPECT_FALSE (dispatch.try_claim (committed).second);
+}
+
+INSTANTIATE_TEST_SUITE_P (
+  SpotAndActor,
+  RelocationTargetDelivery,
+  testing::Values (delivery_case_t{sf::object_kind_t::user_spot, false,
+                                   delivery_transition_t::reconciled_before_commit},
+                   delivery_case_t{sf::object_kind_t::user_spot, true,
+                                   delivery_transition_t::reconciled_before_commit},
+                   delivery_case_t{sf::object_kind_t::actor, false,
+                                   delivery_transition_t::reconciled_before_commit},
+                   delivery_case_t{sf::object_kind_t::actor, true,
+                                   delivery_transition_t::reconciled_before_commit},
+                   delivery_case_t{sf::object_kind_t::user_spot, false,
+                                   delivery_transition_t::committed_before_authority_check},
+                   delivery_case_t{sf::object_kind_t::user_spot, true,
+                                   delivery_transition_t::committed_before_authority_check},
+                   delivery_case_t{sf::object_kind_t::actor, false,
+                                   delivery_transition_t::committed_before_authority_check},
+                   delivery_case_t{sf::object_kind_t::actor, true,
+                                   delivery_transition_t::committed_before_authority_check},
+                   delivery_case_t{sf::object_kind_t::user_spot, false,
+                                   delivery_transition_t::authority_before_commit},
+                   delivery_case_t{sf::object_kind_t::user_spot, true,
+                                   delivery_transition_t::authority_before_commit},
+                   delivery_case_t{sf::object_kind_t::actor, false,
+                                   delivery_transition_t::authority_before_commit},
+                   delivery_case_t{sf::object_kind_t::actor, true,
+                                   delivery_transition_t::authority_before_commit}));
+
+TEST (RelocationTargetDelivery, DeliversInstanceSpotFollowAcrossAuthorityCommit)
+{
+    auto descriptor = framework_relocation_seal_fixture::test_descriptor ("target");
+    const auto source_rid = zlink::routing_id_t::from ("source").to_bytes ();
+    auto lease = std::make_shared<const fw::location_owner_token_t> (
+      fw::location_owner_token_t{"target-owner", 5});
+    auto target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor,
+        .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+    target->configure_stateful_dispatch (
+      [] (const sf::accepted_record_authority_query_t &)
+        -> fw::task_t<std::optional<sf::accepted_record_authority_t>> { co_return std::nullopt; });
+
+    const sf::object_ref_t source{
+      sf::object_kind_t::instance_spot, "inst", 3, 4, descriptor.mesh_name, "source"};
+    auto staged = source;
+    staged.node_id = "target";
+    auto committed = staged;
+    committed.authority_owner_generation = 19;
+    const sf::relocation_restore_identity_t identity{"relocation/inst", 904};
+    auto &objects = target->objects ();
+    auto &dispatch = host::public_host_runtime_test_access_t::stateful_dispatch (*target);
+    ASSERT_EQ (
+      objects.restore_relocation ({.owner = source, .stable_type = "inst"}, staged, identity)
+        .result ()
+        .value (),
+      sf::stateful_error_t::none);
+    const auto saved =
+      frozen_probe_record (sf::object_kind_t::instance_spot, staged, descriptor.node_routing_id,
+                           descriptor.lifecycle_generation, source_rid, 1,
+                           static_cast<std::uint64_t> (lease->lease_generation), 1, false);
+    ASSERT_EQ (
+      dispatch.stage_relocated (staged, {.application_record = saved}, {}).result ().value (),
+      sf::stateful_error_t::none);
+    ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
+               sf::stateful_error_t::none);
+    ASSERT_EQ (objects.commit_relocation_restore (committed, identity), sf::stateful_error_t::none);
+
+    auto accepted_owner = staged;
+    const auto follow =
+      frozen_probe_record (sf::object_kind_t::instance_spot, staged, descriptor.node_routing_id,
+                           descriptor.lifecycle_generation, source_rid, 1,
+                           static_cast<std::uint64_t> (lease->lease_generation), 2, false);
+    ASSERT_EQ (
+      dispatch
+        .stage_relocated (staged, {.application_record = follow}, {}, &identity, &accepted_owner)
+        .result ()
+        .value (),
+      sf::stateful_error_t::none);
+    EXPECT_EQ (accepted_owner, committed);
+    EXPECT_EQ (
+      sf::raw_stateful_dispatch_test_access_t::pending_owner (dispatch, accepted_owner, 2u),
+      committed);
+    for (const auto expected_op : {1u, 2u}) {
+        auto [error, delivery] = dispatch.try_claim (accepted_owner);
+        ASSERT_EQ (error, sf::stateful_error_t::none);
+        ASSERT_TRUE (delivery);
+        EXPECT_EQ (delivery->frozen.operation.low, expected_op);
+        ASSERT_EQ (dispatch.release_application_claim (accepted_owner), sf::stateful_error_t::none);
+    }
+    EXPECT_FALSE (dispatch.try_claim (accepted_owner).second);
+}
+
+TEST (RelocationTargetDelivery, RejectsPriorAttemptAfterReplacementRestore)
+{
+    const auto admit_with_committed =
+      [] (sf::stateful_object_runtime_t &objects, const sf::object_ref_t &owner,
+          const sf::committed_target_ingress_t &committed, std::uint64_t sequence) {
+          return objects
+            .enqueue_admitted (
+              owner,
+              [sequence] (const sf::relocation_seal_binding_t *) {
+                  return sf::stateful_object_runtime_t::admitted_turn_t{sf::stateful_error_t::none,
+                                                                        {.sequence = sequence}};
+              },
+              false, &committed)
+            .result ()
+            .value ();
+      };
+    const auto admit_with_temporary =
+      [] (sf::stateful_object_runtime_t &objects, const sf::object_ref_t &owner,
+          const sf::relocation_restore_identity_t &identity, std::uint64_t sequence) {
+          return objects
+            .enqueue_admitted (
+              owner,
+              [sequence] (const sf::relocation_seal_binding_t *) {
+                  return sf::stateful_object_runtime_t::admitted_turn_t{sf::stateful_error_t::none,
+                                                                        {.sequence = sequence}};
+              },
+              false, nullptr, &identity)
+            .result ()
+            .value ();
+      };
+
+    const sf::object_ref_t source{sf::object_kind_t::user_spot, "room", 3, 4, "mesh", "source"};
+    auto staged = source;
+    staged.node_id = "target";
+    auto committed = staged;
+    committed.authority_owner_generation = 19;
+    const sf::relocation_restore_identity_t first_identity{"relocation/first", 101};
+    const sf::relocation_restore_identity_t second_identity{"relocation/second", 202};
+
+    // Case 1: replacement restore after a return relocation.
+    {
+        sf::stateful_object_runtime_t objects;
+        ASSERT_EQ (
+          objects
+            .restore_relocation ({.owner = source, .stable_type = "room"}, staged, first_identity)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (
+          objects.reconcile_relocation_restore_authority (staged, committed, first_identity),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (objects.commit_relocation_restore (committed, first_identity),
+                   sf::stateful_error_t::none);
+
+        const auto seal = objects.try_seal_relocation_aggregate ({committed}).result ().value ();
+        ASSERT_EQ (seal.error, sf::stateful_error_t::none);
+        ASSERT_EQ (objects.begin_relocation_boundary (seal.seal.token, {}, {}).first,
+                   sf::stateful_error_t::none);
+        ASSERT_EQ (objects.finalize_relocation_cutover (seal.seal.token).result ().value (),
+                   sf::stateful_error_t::none);
+
+        auto returning_source = committed;
+        returning_source.node_id = "third";
+        returning_source.authority_owner_generation = 25;
+        auto returning_target = returning_source;
+        returning_target.node_id = "target";
+        returning_target.authority_owner_generation = 31;
+        ASSERT_EQ (objects
+                     .restore_relocation ({.owner = returning_source, .stable_type = "room"},
+                                          returning_target, second_identity)
+                     .result ()
+                     .value (),
+                   sf::stateful_error_t::none);
+        ASSERT_EQ (objects.commit_relocation_restore (returning_target, second_identity),
+                   sf::stateful_error_t::none);
+
+        EXPECT_EQ (admit_with_committed (objects, staged, {staged, first_identity}, 1).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (
+          admit_with_committed (objects, staged, {returning_target, first_identity}, 2).error,
+          sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_temporary (objects, staged, first_identity, 3).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_temporary (objects, returning_target, first_identity, 4).error,
+                   sf::stateful_error_t::generation_stale);
+
+        auto returning_prior = returning_target;
+        returning_prior.authority_owner_generation = 25;
+        EXPECT_EQ (
+          admit_with_committed (objects, returning_prior, {returning_prior, second_identity}, 5)
+            .error,
+          sf::stateful_error_t::none);
+        EXPECT_EQ (admit_with_temporary (objects, returning_prior, second_identity, 6).error,
+                   sf::stateful_error_t::none);
+    }
+
+    // Case 2: retry restore with the same source generation (recovering and committed).
+    {
+        sf::stateful_object_runtime_t objects;
+        ASSERT_EQ (
+          objects
+            .restore_relocation ({.owner = source, .stable_type = "room"}, staged, first_identity)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (
+          objects.abort_relocation_restore_async (staged, first_identity).result ().value (),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (
+          objects
+            .restore_relocation ({.owner = source, .stable_type = "room"}, staged, second_identity)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+
+        EXPECT_EQ (admit_with_committed (objects, staged, {staged, first_identity}, 1).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_temporary (objects, staged, first_identity, 2).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_committed (objects, staged, {staged, second_identity}, 3).error,
+                   sf::stateful_error_t::none);
+        EXPECT_EQ (admit_with_temporary (objects, staged, second_identity, 4).error,
+                   sf::stateful_error_t::none);
+
+        ASSERT_EQ (
+          objects.reconcile_relocation_restore_authority (staged, committed, second_identity),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (objects.commit_relocation_restore (committed, second_identity),
+                   sf::stateful_error_t::none);
+
+        EXPECT_EQ (admit_with_committed (objects, staged, {committed, first_identity}, 5).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_temporary (objects, committed, first_identity, 6).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_committed (objects, staged, {staged, second_identity}, 7).error,
+                   sf::stateful_error_t::none);
+        EXPECT_EQ (admit_with_temporary (objects, staged, second_identity, 8).error,
+                   sf::stateful_error_t::none);
+    }
+}
+
+TEST (RelocationTargetDelivery, AdoptsCommittedAuthorityForNativeSpotDispatch)
+{
+    auto descriptor = framework_relocation_seal_fixture::test_descriptor ("target");
+    const auto source_rid = zlink::routing_id_t::from ("source").to_bytes ();
+    constexpr std::uint64_t source_gen = 1;
+    auto lease = std::make_shared<const fw::location_owner_token_t> (
+      fw::location_owner_token_t{"target-owner", 5});
+
+    auto target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor,
+        .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+    target->configure_stateful_dispatch (
+      [] (const sf::accepted_record_authority_query_t &)
+        -> fw::task_t<std::optional<sf::accepted_record_authority_t>> { co_return std::nullopt; });
+
+    std::optional<std::uint64_t> observed_route_ag;
+    std::optional<std::uint64_t> observed_lease_gen;
+    target->configure_relocation_gate (
+      {},
+      [&] (const std::string &, std::optional<wire::spot_route_fence_t> route)
+        -> fw::task_t<std::shared_ptr<rt::serial_application_target_t>> {
+          if (route) {
+              observed_route_ag = route->authority_owner_generation;
+              observed_lease_gen = route->owner_lease_generation;
+          }
+          auto prepared = std::make_shared<rt::serial_application_target_t> ();
+          prepared->context = std::shared_ptr<void>{};
+          co_return prepared;
+      },
+      {});
+
+    const sf::object_ref_t source{sf::object_kind_t::user_spot, "room",  3, 4,
+                                  descriptor.mesh_name,         "source"};
+    auto staged = source;
+    staged.node_id = "target";
+    auto committed = staged;
+    committed.authority_owner_generation = 19;
+    const sf::relocation_restore_identity_t identity{"relocation/native-spot", 909};
+    auto &objects = target->objects ();
+    ASSERT_EQ (
+      objects.restore_relocation ({.owner = source, .stable_type = "room"}, staged, identity)
+        .result ()
+        .value (),
+      sf::stateful_error_t::none);
+    ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
+               sf::stateful_error_t::none);
+    ASSERT_EQ (objects.commit_relocation_restore (committed, identity), sf::stateful_error_t::none);
+
+    const auto prepare = make_prepare (descriptor, *lease, source_rid, source_gen);
+    host::public_host_runtime_test_access_t::stage_relay (*target, prepare, source, committed,
+                                                          identity);
+
+    const auto slot = publish_forwarded_record (
+      *target, sf::object_kind_t::user_spot, staged, descriptor.node_routing_id,
+      descriptor.lifecycle_generation, source_rid, source_gen,
+      static_cast<std::uint64_t> (lease->lease_generation), 2, false);
+    std::optional<std::uint64_t> dispatched_route_ag;
+    const auto dispatched =
+      host::public_host_runtime_test_access_t::dispatch_claim (
+        *target, slot.claim,
+        [&] (const host::ready_record_t &, const host::receive_record_t &record, auto,
+             auto permit) {
+            if (record.spot_route)
+                dispatched_route_ag = record.spot_route->authority_owner_generation;
+            rt::handler_entry_t terminal (record.before_application_handler, std::move (permit));
+        })
+        .result ()
+        .value ();
+    EXPECT_EQ (dispatched, 1u);
+    ASSERT_TRUE (observed_route_ag.has_value ());
+    EXPECT_EQ (*observed_route_ag, committed.authority_owner_generation);
+    ASSERT_TRUE (observed_lease_gen.has_value ());
+    EXPECT_EQ (*observed_lease_gen, static_cast<std::uint64_t> (lease->lease_generation));
+    ASSERT_TRUE (dispatched_route_ag.has_value ());
+    EXPECT_EQ (*dispatched_route_ag, committed.authority_owner_generation);
+}
 } // namespace

@@ -82,7 +82,7 @@ reincarnate_closing_authority (std::shared_ptr<location_repository_t> store,
     const auto exchanged = co_await await_result (std::move (exchange));
     if (!exchanged)
         co_return result_t<authority_snapshot_t>::failure (
-          exchanged.error_kind (),
+          detail::failure_kind (exchanged),
           exchanged.error () ? exchanged.error ()->what () : "Spot Reincarnate failed");
     const auto *stored = std::get_if<authority_stored_t> (&exchanged.value ());
     if (!stored)
@@ -301,8 +301,7 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
                    != static_cast<std::uint64_t> (instance_owner.lease_generation)
               || ready->mesh_name != snapshot->allocation.target.mesh_name
               || ready->node_rid.value () != snapshot->allocation.target.node_rid.value ()
-              || ready->node_generation != snapshot->allocation.target.node_lifecycle_generation
-              || ready->activation_recovery) {
+              || ready->node_generation != snapshot->allocation.target.node_lifecycle_generation) {
               complete_close_step (completion, {});
               return;
           }

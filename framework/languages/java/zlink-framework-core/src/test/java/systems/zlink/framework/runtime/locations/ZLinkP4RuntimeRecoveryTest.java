@@ -2,20 +2,25 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
-import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
-import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -23,12 +28,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+/** Objects of a real owner lease: a renewed lease keeps them, and another lease ends them. */
 final class ZLinkP4RuntimeRecoveryTest {
-    private static final Duration MARGIN = Duration.ofNanos(10);
+    private static final Duration RELEASE_WAIT = Duration.ofNanos(30);
 
     static final class MutableClock extends Clock {
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
-        volatile Runnable beforeRead;
 
         public ZoneId getZone() {
             return ZoneOffset.UTC;
@@ -39,8 +44,6 @@ final class ZLinkP4RuntimeRecoveryTest {
         }
 
         public Instant instant() {
-            Runnable action = beforeRead;
-            if (action != null) action.run();
             return now;
         }
     }
@@ -49,56 +52,13 @@ final class ZLinkP4RuntimeRecoveryTest {
         return stage.toCompletableFuture().join();
     }
 
-    private static final class ProbeStore implements ZLinkLocationStore {
-        final ZLinkLocationStore inner;
-        final List<ZLinkStoreWriteRequest> writes = new ArrayList<>();
-        boolean failScan;
-        boolean expireContinuation;
-        Runnable onExpire;
-        Runnable beforeWrite;
-
-        ProbeStore(ZLinkLocationStore inner) {
-            this.inner = inner;
-        }
-
-        public CompletionStage<ZLinkStoreReadResult> read(
-                ZLinkStoreKey key,
-                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return inner.read(key, cancellation);
-        }
-
-        public CompletionStage<ZLinkStoreWriteResult> write(
-                ZLinkStoreWriteRequest request,
-                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            writes.add(request);
-            var before = beforeWrite;
-            beforeWrite = null;
-            if (before != null) before.run();
-            return inner.write(request, cancellation);
-        }
-
-        public CompletionStage<ZLinkStoreScanResult> scan(
-                ZLinkStoreScanRequest request,
-                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            if (failScan)
-                return CompletableFuture.failedFuture(
-                        new IllegalStateException("injected scan failure"));
-            if (expireContinuation && request.cursor() != null) {
-                expireContinuation = false;
-                if (onExpire != null) onExpire.run();
-                return CompletableFuture.completedFuture(new ZLinkStoreScanExpired());
-            }
-            return inner.scan(
-                    new ZLinkStoreScanRequest(request.prefix(), request.cursor(), 1), cancellation);
-        }
-    }
-
     static final class Fixture {
         final MutableClock clock = new MutableClock();
         final AtomicLong nanos = new AtomicLong();
         final ZLinkInMemoryProviderLocationStore raw =
                 new ZLinkInMemoryProviderLocationStore(clock);
-        final ProbeStore probe = new ProbeStore(raw);
+        private final Map<String, ZLinkAuthorityReadResult> replacedReads =
+                new ConcurrentHashMap<>();
         final ZLinkLocationRepository repository;
         ZLinkLocationOwnerToken owner;
         ZLinkMeshNodeDescriptorKey node =
@@ -111,9 +71,12 @@ final class ZLinkP4RuntimeRecoveryTest {
         Fixture(boolean provider, RoutingId rid) {
             node = new ZLinkMeshNodeDescriptorKey("game", rid);
             repository =
-                    provider
-                            ? new ZLinkProviderLocationRepository(probe, nanos::get, MARGIN)
-                            : new ZLinkInMemoryLocationStore(clock, nanos::get, MARGIN);
+                    withReplacedReads(
+                            provider
+                                    ? new ZLinkProviderLocationRepository(
+                                            raw, nanos::get, RELEASE_WAIT)
+                                    : new ZLinkInMemoryLocationStore(
+                                            clock, nanos::get, RELEASE_WAIT));
             owner =
                     assertInstanceOf(
                                     ZLinkOwnerLeaseClaimed.class,
@@ -286,684 +249,303 @@ final class ZLinkP4RuntimeRecoveryTest {
                                     () -> false)));
         }
 
-        ZLinkAuthorityWriteResult preserve(String key, ZLinkAuthoritySnapshot before) {
-            return await(
-                    repository.compareExchange(
-                            key,
-                            new ZLinkAuthorityExpectFound(before.storeVersion()),
-                            ZLinkAuthorityPut.preserve(before, owner),
-                            () -> false));
+        /**
+         * Lets reads show the Actor under the current lease of its owner. This framework ends such
+         * an Actor with the lease (Location runtime §5.1), but a peer that keeps it may not.
+         */
+        void showUnderCurrentLease(String id, ZLinkAuthoritySnapshot before) {
+            var actor = before.requireActor(id);
+            byte[] payload =
+                    new ZLinkActorAuthorityPayloadCodec()
+                            .encode(
+                                    actor.state(),
+                                    actor.stableType(),
+                                    id,
+                                    actor.currentSpotId(),
+                                    actor.currentSpotGeneration(),
+                                    actor.currentSpotKind(),
+                                    owner.ownerId(),
+                                    owner.leaseGeneration(),
+                                    actor.meshName(),
+                                    actor.nodeRid(),
+                                    actor.nodeGeneration());
+            replacedReads.put(
+                    ZLinkAuthorityKeyCodec.actor(id),
+                    authoritySnapshot(
+                            before.storeVersion() + "-next",
+                            payload,
+                            before.objectGeneration(),
+                            before.authorityOwnerGeneration(),
+                            owner.ownerId(),
+                            owner.leaseGeneration(),
+                            before.allocation(),
+                            clock.instant()));
         }
 
-        boolean cleanup(String key, ZLinkAuthoritySnapshot before) {
-            return await(repository.cleanupDiscarded(key, before, owner, () -> false));
-        }
-
-        ZLinkPlacementCapacity capacity() {
-            return await(repository.listMeshNodes("game", ZLinkPageRequest.firstPage()))
-                    .items()
-                    .getFirst()
-                    .capacity();
+        private ZLinkLocationRepository withReplacedReads(ZLinkLocationRepository backing) {
+            return (ZLinkLocationRepository)
+                    Proxy.newProxyInstance(
+                            ZLinkLocationRepository.class.getClassLoader(),
+                            new Class<?>[] {ZLinkLocationRepository.class},
+                            (proxy, method, args) -> {
+                                var replaced =
+                                        method.getName().equals("read")
+                                                ? replacedReads.get((String) args[0])
+                                                : null;
+                                if (replaced != null)
+                                    return CompletableFuture.completedFuture(replaced);
+                                try {
+                                    return method.invoke(backing, args);
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
         }
     }
 
     private static final class RuntimeFixture implements AutoCloseable {
         final Fixture f;
-        final ZLinkLocationFirstHeartbeatTest.RecordingScheduler scheduler =
-                new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         final ZLinkLocationRuntime runtime;
+        final AtomicInteger reads = new AtomicInteger();
+        final AtomicInteger publications = new AtomicInteger();
+
+        /** What the host asked the Store to clean up, in order. */
+        final List<ZLinkAuthoritySnapshot> cleanups = new CopyOnWriteArrayList<>();
+
         boolean unavailable;
-        CompletableFuture<Void> publication = CompletableFuture.completedFuture(null);
-        final Map<String, CompletableFuture<ZLinkAuthorityWriteResult>> heldWrites =
-                new HashMap<>();
-        final Map<String, ZLinkAuthorityWriteResult> submitted = new ConcurrentHashMap<>();
-        final Map<String, CompletableFuture<Void>> beforeWrites = new HashMap<>();
-        // Written by whichever thread runs the store call and read by the test thread, so they are
-        // volatile and only incremented under the fixture monitor, which also wakes awaitWrites.
-        volatile int publications;
-        volatile int reads;
-        volatile int writes;
-        volatile int cleanups;
-        volatile int descriptorReads;
-        int clockReads;
-        int collected;
-        final Set<String> loseWrites = new HashSet<>();
-        final Set<String> failWrites = new HashSet<>();
-        final Map<String, CompletableFuture<ZLinkAuthorityReadResult>> heldReads = new HashMap<>();
-        boolean failCleanup;
         boolean cleanupError;
-        boolean synchronousReadFailure;
-        Runnable afterWrite;
-        Runnable beforeClaim;
+
         // Holds the reply of a renewal that the Store already applied.
         CompletableFuture<Void> renewReply = CompletableFuture.completedFuture(null);
-        ZLinkLocationWriteStatus publicationStatus = ZLinkLocationWriteStatus.STORED;
+        CompletableFuture<Void> publication = CompletableFuture.completedFuture(null);
 
         RuntimeFixture(boolean provider) {
-            this(provider, true);
-        }
-
-        RuntimeFixture(boolean provider, boolean retention) {
             f = new Fixture(provider);
-            var adapter =
-                    new ZLinkLocationStoreTestAdapter() {
-                        public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
-                                String owner, Duration ttl) {
-                            if (beforeClaim != null) beforeClaim.run();
-                            return f.repository.claimOwnerLease(owner, ttl);
-                        }
-
-                        public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(
-                                String owner) {
-                            return f.repository.readOwnerLease(owner);
-                        }
-
-                        public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
-                                ZLinkLocationOwnerToken owner, Duration ttl) {
-                            if (unavailable)
-                                return CompletableFuture.failedFuture(
-                                        new IllegalStateException("Store unavailable"));
-                            var renewed = f.repository.renewOwnerLease(owner, ttl);
-                            return renewReply.thenCompose(ignored -> renewed);
-                        }
-
-                        public CompletionStage<ZLinkAuthorityReadResult> read(
-                                String key, ZLinkStoreCancellation cancellation) {
-                            countRead();
-                            if (synchronousReadFailure)
-                                throw new IllegalStateException(
-                                        "synchronous provider read failure");
-                            var held = heldReads.get(key);
-                            return held == null ? f.repository.read(key, cancellation) : held;
-                        }
-
-                        public CompletionStage<ZLinkAuthorityWriteResult> compareExchange(
-                                String key,
-                                ZLinkAuthorityExpectation expected,
-                                ZLinkAuthorityMutation mutation,
-                                ZLinkStoreCancellation cancellation) {
-                            assertTrue(publications > 0, "descriptor submission precedes Preserve");
-                            countWrite();
-                            if (failWrites.remove(key))
-                                return CompletableFuture.failedFuture(
-                                        new TimeoutException("write not applied"));
-                            return beforeWrites
-                                    .getOrDefault(key, CompletableFuture.completedFuture(null))
-                                    .thenCompose(
-                                            ignored ->
-                                                    f.repository.compareExchange(
-                                                            key, expected, mutation, cancellation))
-                                    .thenCompose(
-                                            result -> {
-                                                submitted.put(key, result);
-                                                signal();
-                                                if (afterWrite != null) afterWrite.run();
-                                                if (loseWrites.remove(key))
-                                                    return CompletableFuture.failedFuture(
-                                                            new TimeoutException(
-                                                                    "applied response lost"));
-                                                return heldWrites.containsKey(key)
-                                                        ? heldWrites.get(key)
-                                                        : CompletableFuture.completedFuture(result);
-                                            });
-                        }
-
-                        public CompletionStage<Boolean> cleanupDiscarded(
-                                String key,
-                                ZLinkAuthoritySnapshot snapshot,
-                                ZLinkLocationOwnerToken owner,
-                                ZLinkStoreCancellation cancellation) {
-                            countCleanup();
-                            if (cleanupError)
-                                return CompletableFuture.failedFuture(
-                                        new TimeoutException("cleanup provider unavailable"));
-                            return failCleanup
-                                    ? CompletableFuture.completedFuture(false)
-                                    : f.repository.cleanupDiscarded(
-                                            key, snapshot, owner, cancellation);
-                        }
-
-                        public CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>
-                                listMeshNodes(String mesh, ZLinkPageRequest page) {
-                            countDescriptorRead();
-                            return f.repository.listMeshNodes(mesh, page);
-                        }
-
-                        public CompletionStage<Long> removeAllByOwner(
-                                ZLinkLocationOwnerToken owner) {
-                            return f.repository.removeAllByOwner(owner);
-                        }
-
-                        public CompletionStage<ZLinkOwnerLeaseReleaseResult> releaseOwnerLease(
-                                ZLinkLocationOwnerToken owner) {
-                            return f.repository.releaseOwnerLease(owner);
-                        }
-                    };
             runtime =
                     new ZLinkLocationRuntime(
-                            ZLinkRegisteredLocationStores.fromUnified(adapter),
+                            ZLinkRegisteredLocationStores.fromUnified(new CountingStore()),
                             "owner",
                             Duration.ofSeconds(30),
-                            Duration.ofSeconds(5),
-                            Duration.ofSeconds(3),
-                            Duration.ofSeconds(5),
-                            () -> {
-                                clockReads++;
-                                return f.nanos.get();
-                            },
-                            scheduler,
-                            new systems.zlink.framework.runtime.internal.execution.ZLinkStateLane(
-                                    Runnable::run));
-            runtime.setStoreOutageRetention(retention);
-            await(runtime.start(f.node.rid()));
+                            ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                            ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
+                            f.nanos::get,
+                            new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
+                            new ZLinkStateLane(Runnable::run));
+            runtime.awaitDescriptorPublication();
             runtime.setOwnerLeaseRecoveryListener(
-                    open -> {
-                        countPublication();
-                        f.owner = runtime.descriptorPublicationOwnerToken();
-                        return runtime.writeDescriptor(
-                                        f.node,
-                                        () -> {
-                                            f.publish(1);
-                                            return publication
-                                                    .thenApply(
-                                                            ignored ->
-                                                                    new ZLinkLocationWriteResult(
-                                                                            publicationStatus,
-                                                                            1,
-                                                                            f.clock.instant()))
-                                                    .thenApply(RuntimeFixture::confirmPublication);
-                                        })
-                                .thenApply(ignored -> null);
-                    });
+                    published -> published ? CompletableFuture.completedFuture(null) : publish());
+            await(runtime.start(f.node.rid()));
+            await(runtime.publishWithStartupOwnerLease());
+            assertTrue(runtime.isOwnerAdmissionOpen());
         }
 
-        private synchronized void signal() {
-            notifyAll();
+        private CompletionStage<Void> publish() {
+            publications.incrementAndGet();
+            var owner = runtime.descriptorPublicationOwnerToken();
+            f.owner = owner;
+            return runtime.writeDescriptor(
+                            () -> {
+                                f.publish(1);
+                                return publication;
+                            })
+                    .thenRun(() -> runtime.descriptorPublished(owner));
         }
 
-        synchronized void countRead() {
-            reads++;
-            notifyAll();
-        }
-
-        synchronized void countWrite() {
-            writes++;
-            notifyAll();
-        }
-
-        synchronized void countCleanup() {
-            cleanups++;
-            notifyAll();
-        }
-
-        synchronized void countDescriptorRead() {
-            descriptorReads++;
-            notifyAll();
-        }
-
-        synchronized void countPublication() {
-            publications++;
-            notifyAll();
-        }
-
-        /**
-         * Waits until {@code condition} holds. Store counters and the bind callbacks wake the wait;
-         * state flipped elsewhere (for example {@code paused()}) is re-checked every few
-         * milliseconds. Fails with {@code what} after a bounded deadline.
-         */
-        void awaitCondition(String what, java.util.function.BooleanSupplier condition) {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            // The condition is evaluated outside the monitor so it cannot deadlock with callbacks.
-            while (!condition.getAsBoolean()) {
-                long left = deadline - System.nanoTime();
-                if (left <= 0) fail("timed out waiting for " + what);
-                try {
-                    synchronized (this) {
-                        TimeUnit.NANOSECONDS.timedWait(this, Math.min(left, 5_000_000L));
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    fail("interrupted waiting for " + what);
-                }
-            }
-        }
-
-        void awaitPublications(int expected) {
-            awaitCondition(
-                    expected + " descriptor submissions, saw " + publications,
-                    () -> publications >= expected);
-        }
-
-        void awaitReads(int expected) {
-            awaitCondition(expected + " store reads, saw " + reads, () -> reads >= expected);
-        }
-
-        /**
-         * Waits until the Preserve CAS count reaches {@code expected}; fails after the deadline.
-         */
-        synchronized void awaitWrites(int expected) {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (writes < expected) {
-                long left = deadline - System.nanoTime();
-                if (left <= 0)
-                    fail("timed out waiting for " + expected + " CAS submissions, saw " + writes);
-                try {
-                    TimeUnit.NANOSECONDS.timedWait(this, left);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    fail("interrupted waiting for " + expected + " CAS submissions");
-                }
-            }
-        }
-
-        /** Waits until the CAS for {@code key} has been applied by the store and returns it. */
-        synchronized ZLinkAuthorityWriteResult awaitSubmitted(String key) {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-            while (!submitted.containsKey(key)) {
-                long left = deadline - System.nanoTime();
-                if (left <= 0) fail("timed out waiting for the CAS of " + key);
-                try {
-                    TimeUnit.NANOSECONDS.timedWait(this, left);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    fail("interrupted waiting for the CAS of " + key);
-                }
-            }
-            return submitted.get(key);
-        }
-
-        static ZLinkLocationWriteResult confirmPublication(ZLinkLocationWriteResult result) {
-            if (result.status() != ZLinkLocationWriteStatus.STORED)
-                throw new systems.zlink.framework.errors.ZLinkFrameworkException(
-                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.NOT_CONFIGURED,
-                        "descriptor publication rejected");
-            return result;
-        }
-
-        ZLinkLocationRuntime.Execution bind(
-                String id,
-                java.util.concurrent.atomic.AtomicInteger disposed,
-                java.util.concurrent.atomic.AtomicInteger applied) {
-            f.spot(id);
+        ZLinkLocationRuntime.Execution bind(String id, AtomicInteger disposed) {
+            var committed = f.spot(id);
             var execution =
                     runtime.execution(
                             ZLinkAuthorityKeyCodec.spot(id),
-                            () -> {
-                                collected++;
-                                return true;
-                            },
-                            snapshot -> {
-                                applied.incrementAndGet();
-                                signal();
-                                return CompletableFuture.completedFuture(null);
-                            },
-                            () -> null,
-                            () -> {
-                                disposed.incrementAndGet();
-                                signal();
-                            });
-            await(execution.ready(f.read(ZLinkAuthorityKeyCodec.spot(id))));
-            return execution;
-        }
-
-        ZLinkLocationRuntime.Execution bindMember(
-                String id, String spotId, AtomicInteger disposed, AtomicInteger applied) {
-            String spotKey = ZLinkAuthorityKeyCodec.spot(spotId);
-            f.actor(id, spotId, f.read(spotKey).objectGeneration());
-            var execution =
-                    runtime.execution(
-                            ZLinkAuthorityKeyCodec.actor(id),
                             () -> true,
-                            snapshot -> {
-                                applied.incrementAndGet();
-                                return CompletableFuture.completedFuture(null);
-                            },
-                            () -> spotKey,
+                            () -> null,
                             disposed::incrementAndGet);
-            await(execution.ready(f.read(ZLinkAuthorityKeyCodec.actor(id))));
+            await(execution.ready(committed));
             return execution;
         }
 
-        /** Holds the next authority reads of {@code key} until the returned read completes. */
-        CompletableFuture<ZLinkAuthorityReadResult> holdReads(String key) {
-            var held = new CompletableFuture<ZLinkAuthorityReadResult>();
-            heldReads.put(key, held);
-            return held;
+        boolean stored(String key) {
+            return await(f.repository.read(key, () -> false)) instanceof ZLinkAuthoritySnapshot;
         }
 
-        /** Runs the owner deadline task, as the scheduler would at the current time. */
-        void ownerDeadline() {
+        /** Both clocks reach this time after the start. No renewal has run meanwhile. */
+        void at(long seconds) {
+            f.nanos.set(Duration.ofSeconds(seconds).toNanos());
+            f.clock.now = Instant.parse("2026-01-01T00:00:00Z").plusSeconds(seconds);
             ZLinkTimerAdmissionTestRuntime.latch(runtime);
         }
 
-        void assertOpen(ZLinkLocationRuntime.Execution execution) {
-            // A new token opens the host one turn after its objects.
-            awaitCondition("the owner admission to open", runtime::isOwnerAdmissionOpen);
-            assertFalse(execution.paused());
-            execution.check(true);
-            runtime.ensureOwnerAdmissionOpen();
+        /** The Store ended the lease, so one renewal takes the next one. */
+        void replaceExpiredLease() {
+            long previous = runtime.descriptorPublicationOwnerToken().leaseGeneration();
+            at(31);
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            assertTrue(runtime.currentOwnerToken().leaseGeneration() > previous);
         }
 
         void assertClosed(ZLinkLocationRuntime.Execution execution) {
             assertTrue(execution.paused());
             assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, refusal(execution));
-            assertEquals(
-                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                    assertThrows(ZLinkFrameworkException.class, runtime::ensureOwnerAdmissionOpen)
-                            .kind());
+            assertFalse(runtime.isOwnerAdmissionOpen());
         }
 
         static ZLinkFrameworkErrorKind refusal(ZLinkLocationRuntime.Execution execution) {
             return assertThrows(ZLinkFrameworkException.class, () -> execution.check(true)).kind();
         }
 
-        void outage() {
-            f.nanos.incrementAndGet();
-            unavailable = true;
-            assertFalse(await(runtime.renewOwnerLeaseOnce()));
-            unavailable = false;
-        }
-
-        void at(long seconds, long offset) {
-            f.nanos.set(Duration.ofSeconds(seconds).toNanos() + offset);
-            f.clock.now =
-                    Instant.parse("2026-01-01T00:00:00Z").plusSeconds(seconds).plusNanos(offset);
-        }
-
         public void close() {
             runtime.close();
         }
+
+        private final class CountingStore extends ZLinkLocationStoreTestAdapter {
+            @Override
+            public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+                    String owner, Duration ttl) {
+                return f.repository.claimOwnerLease(owner, ttl);
+            }
+
+            @Override
+            public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String owner) {
+                return f.repository.readOwnerLease(owner);
+            }
+
+            @Override
+            public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+                    ZLinkLocationOwnerToken owner, Duration ttl) {
+                if (unavailable)
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException("Store unavailable"));
+                var renewed = f.repository.renewOwnerLease(owner, ttl);
+                return renewReply.thenCompose(ignored -> renewed);
+            }
+
+            @Override
+            public CompletionStage<ZLinkAuthorityReadResult> read(
+                    String key, ZLinkStoreCancellation cancellation) {
+                reads.incrementAndGet();
+                return f.repository.read(key, cancellation);
+            }
+
+            @Override
+            public CompletionStage<Boolean> cleanupDiscarded(
+                    String key,
+                    ZLinkAuthoritySnapshot snapshot,
+                    ZLinkLocationOwnerToken owner,
+                    ZLinkStoreCancellation cancellation) {
+                cleanups.add(snapshot);
+                return cleanupError
+                        ? CompletableFuture.failedFuture(
+                                new TimeoutException("cleanup provider unavailable"))
+                        : f.repository.cleanupDiscarded(key, snapshot, owner, cancellation);
+            }
+
+            @Override
+            public CompletionStage<Long> removeAllByOwner(ZLinkLocationOwnerToken owner) {
+                return f.repository.removeAllByOwner(owner);
+            }
+
+            @Override
+            public CompletionStage<ZLinkOwnerLeaseReleaseResult> releaseOwnerLease(
+                    ZLinkLocationOwnerToken owner) {
+                return f.repository.releaseOwnerLease(owner);
+            }
+        }
     }
 
-    @org.junit.jupiter.api.Test
-    void discardedExecutionWithoutEpisodeDeletesAuthorityWithItsStillValidToken() {
+    /** §5.1: a renewed lease keeps every object, and no object is read to confirm it. */
+    @Test
+    void aRenewalOfTheSameLeaseKeepsEveryObjectAndReadsNone() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var execution =
-                        f.bind(
-                                "discarded",
-                                disposed,
-                                new java.util.concurrent.atomic.AtomicInteger());
-                String key = ZLinkAuthorityKeyCodec.spot("discarded");
+                var disposed = new AtomicInteger();
+                var executions = new ArrayList<ZLinkLocationRuntime.Execution>();
+                for (int index = 0; index < 100; index++)
+                    executions.add(f.bind("kept-" + index, disposed));
+                var token = f.runtime.currentOwnerToken();
+                String rewritten = ZLinkAuthorityKeyCodec.spot("kept-0");
+                f.f.rewrite(rewritten, f.f.closing("kept-0"));
+                f.unavailable = true;
+                assertFalse(await(f.runtime.renewOwnerLeaseOnce()));
+                f.at(9);
+                executions.forEach(f::assertClosed);
+
+                f.unavailable = false;
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                assertEquals(token, f.runtime.currentOwnerToken());
+                for (var execution : executions) {
+                    assertFalse(execution.paused());
+                    execution.check(true);
+                }
+                assertEquals(0, f.reads.get());
+                assertEquals(List.of(), f.cleanups);
+                assertEquals(0, disposed.get());
+            }
+        }
+    }
+
+    @Test
+    void aDiscardedObjectOfALiveLeaseIsDeletedAtTheNextRenewal() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new AtomicInteger();
+                var execution = f.bind("discarded", disposed);
                 execution.discard();
                 execution.close();
+                assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, RuntimeFixture.refusal(execution));
                 assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
                 assertEquals(1, disposed.get());
-                assertEquals(1, f.cleanups);
-                assertInstanceOf(
-                        ZLinkAuthorityMissing.class, await(f.f.repository.read(key, () -> false)));
-                assertNull(f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
+                assertEquals(1, f.cleanups.size());
+                assertFalse(f.stored(ZLinkAuthorityKeyCodec.spot("discarded")));
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                assertEquals(1, f.cleanups.size(), "a finished cleanup is not repeated");
             }
         }
     }
 
-    @org.junit.jupiter.api.Test
-    void staleWithoutEpisodeKeepsDiscardedAuthorityUntilRepositoryReleaseWaitCompletes() {
+    /** §5.1 and §6.1: this process recorded the discard, so nobody waits for its old lease. */
+    @Test
+    void aLostLeaseDiscardsItsObjectsAndRemovesTheirRecordsWithoutAWait() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var execution = f.bind("stale", disposed, applied);
-                String key = ZLinkAuthorityKeyCodec.spot("stale");
-                var original = f.f.read(key);
-                f.at(31, 0);
-                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                var disposed = new AtomicInteger();
+                var execution = f.bind("lost", disposed);
+                String key = ZLinkAuthorityKeyCodec.spot("lost");
+                f.replaceExpiredLease();
                 assertEquals(1, disposed.get());
-                assertEquals(0, applied.get());
-                assertNull(f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
-                assertEquals(original.storeVersion(), f.f.read(key).storeVersion());
-                assertEquals(1, f.cleanups);
-                f.at(31, MARGIN.multipliedBy(3).toNanos() - 1);
+                assertFalse(f.stored(key), "the release wait of the old lease has not passed");
+                assertEquals(1, f.cleanups.size());
                 assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertEquals(original.storeVersion(), f.f.read(key).storeVersion());
-                f.at(31, MARGIN.multipliedBy(3).toNanos());
-                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertInstanceOf(
-                        ZLinkAuthorityMissing.class, await(f.f.repository.read(key, () -> false)));
-                int cleanups = f.cleanups;
-                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertEquals(
-                        cleanups,
-                        f.cleanups,
-                        "completed cleanup is removed from the execution index");
-                var failure =
-                        assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
-                assertEquals(
-                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.NOT_FOUND,
-                        failure.kind());
-                var fresh =
-                        f.bind("stale", new java.util.concurrent.atomic.AtomicInteger(), applied);
+                assertEquals(1, f.cleanups.size());
+                assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, RuntimeFixture.refusal(execution));
+
+                var fresh = f.bind("lost", disposed);
                 fresh.check(true);
-                assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
+                assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, RuntimeFixture.refusal(execution));
+                assertEquals(1, disposed.get());
             }
         }
     }
 
     @RepeatedTest(100)
-    void sameToken() {
-        for (boolean p : new boolean[] {false, true}) sameToken(p);
-    }
-
-    @RepeatedTest(100)
-    void independentPublicationAndAuthority() {
-        for (boolean p : new boolean[] {false, true}) independentPublicationAndAuthority(p);
-    }
-
-    @RepeatedTest(100)
-    void beforeCutoff() {
-        for (boolean p : new boolean[] {false, true}) cutoff(p, -1);
-    }
-
-    @RepeatedTest(100)
-    void atCutoff() {
-        for (boolean p : new boolean[] {false, true}) cutoff(p, 0);
-    }
-
-    @RepeatedTest(100)
-    void afterCutoff() {
-        for (boolean p : new boolean[] {false, true}) cutoff(p, 1);
-    }
-
-    @RepeatedTest(100)
-    void inclusiveSubmissionBudget() {
-        for (boolean p : new boolean[] {false, true}) submissionBudget(p, 0);
-    }
-
-    @RepeatedTest(100)
-    void exceededSubmissionBudget() {
-        for (boolean p : new boolean[] {false, true}) submissionBudget(p, 1);
-    }
-
-    void sameToken(boolean provider) {
-        try (var f = new RuntimeFixture(provider)) {
-            var disposed = new java.util.concurrent.atomic.AtomicInteger();
-            var applied = new java.util.concurrent.atomic.AtomicInteger();
-            var execution = f.bind("a", disposed, applied);
-            f.outage();
-            assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-            assertEquals(
-                    2,
-                    f.reads,
-                    "Ready capture and same-token recovery validate the preserved authority");
-            assertEquals(0, f.writes);
-            assertEquals(0, disposed.get());
-            execution.check(true);
-            assertNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
-        }
-    }
-
-    void independentPublicationAndAuthority(boolean provider) {
-        try (var f = new RuntimeFixture(provider)) {
-            var disposed = new java.util.concurrent.atomic.AtomicInteger();
-            var appliedA = new java.util.concurrent.atomic.AtomicInteger();
-            var appliedB = new java.util.concurrent.atomic.AtomicInteger();
-            var a = f.bind("a", disposed, appliedA);
-            var b = f.bind("b", disposed, appliedB);
-            String key = ZLinkAuthorityKeyCodec.spot("a");
-            var original = f.f.read(key);
-            f.heldWrites.put(key, new CompletableFuture<>());
-            f.outage();
-            f.at(35, 0);
-            f.publication = new CompletableFuture<>();
-            var renewal = f.runtime.renewOwnerLeaseOnce();
-            f.awaitWrites(2);
-            assertEquals(2, f.writes);
-            assertTrue(a.paused());
-            assertEquals(
-                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                    assertThrows(ZLinkFrameworkException.class, () -> a.check(true)).kind());
-            assertThrows(ZLinkFrameworkException.class, () -> b.check(true));
-            assertEquals(0, appliedB.get(), "CAS without descriptor confirmation cannot reopen");
-            f.publication.complete(null);
-            f.awaitCondition("b to resume", () -> appliedB.get() == 1 && !b.paused());
-            b.check(true);
-            assertTrue(a.paused());
-            assertThrows(ZLinkFrameworkException.class, () -> a.check(true));
-            assertEquals(0, appliedA.get(), "an unconfirmed CAS cannot reopen");
-            f.heldWrites.get(key).complete(f.awaitSubmitted(key));
-            assertTrue(await(renewal));
-            assertFalse(a.paused());
-            a.check(true);
-            assertEquals(1, appliedA.get());
-            assertEquals(1, appliedB.get());
-            assertEquals(0, disposed.get());
-            var current = f.f.read(key);
-            assertTrue(original.sameIncarnation(current));
-            assertEquals(
-                    f.runtime.currentOwnerToken().leaseGeneration(),
-                    current.ownerLeaseGeneration());
-        }
-    }
-
-    void cutoff(boolean provider, long offset) {
-        try (var f = new RuntimeFixture(provider)) {
-            var disposed = new java.util.concurrent.atomic.AtomicInteger();
-            var applied = new java.util.concurrent.atomic.AtomicInteger();
-            var a = f.bind("a", disposed, applied);
-            f.outage();
-            f.at(35, 0);
-            f.publication = new CompletableFuture<>();
-            var renewal = f.runtime.renewOwnerLeaseOnce();
-            f.awaitWrites(1);
-            assertEquals(1, f.writes);
-            f.at(40, offset);
-            f.publication.complete(null);
-            await(renewal);
-            assertEquals(offset < 0 ? 1 : 0, applied.get());
-            assertEquals(offset < 0 ? 0 : 1, disposed.get());
-            if (offset >= 0) assertTrue(f.cleanups > 0);
-        }
-    }
-
-    void submissionBudget(boolean provider, long offset) {
-        try (var f = new RuntimeFixture(provider)) {
-            var disposed = new java.util.concurrent.atomic.AtomicInteger();
-            var applied = new java.util.concurrent.atomic.AtomicInteger();
-            f.bind("a", disposed, applied);
-            f.outage();
-            f.at(37, offset);
-            await(f.runtime.renewOwnerLeaseOnce());
-            assertEquals(offset == 0 ? 1 : 0, f.writes, "start + timeout = T is inclusive");
-            assertEquals(offset == 0 ? 1 : 0, applied.get());
-        }
-    }
-
-    @RepeatedTest(100)
-    void lostCasResponseUsesExactReadAndNeverResubmits() {
+    void aClosedHostKeepsAcceptedMessagesAndContinuations() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", disposed, applied);
-                var key = ZLinkAuthorityKeyCodec.spot("a");
-                f.loseWrites.add(key);
-                f.outage();
-                f.at(35, 0);
-                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertEquals(1, f.writes);
-                assertEquals(
-                        3, f.reads, "capture, initial exact read and lost-response confirmation");
-                assertEquals(1, applied.get());
-                a.check(true);
-                assertEquals(0, disposed.get());
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void unchangedIndeterminateCasStaysPausedUntilTheExistingHeartbeatRetries() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", disposed, applied);
-                f.failWrites.add(ZLinkAuthorityKeyCodec.spot("a"));
-                f.outage();
-                f.at(35, 0);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertTrue(a.paused());
-                assertEquals(1, f.writes);
-                assertEquals(0, applied.get());
-                assertEquals(0, disposed.get());
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertFalse(a.paused());
-                assertEquals(2, f.writes);
-                assertEquals(1, applied.get());
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void confirmedConflictDiscardsOnlyThatObject() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var discardedA = new java.util.concurrent.atomic.AtomicInteger();
-                var discardedB = new java.util.concurrent.atomic.AtomicInteger();
-                var appliedA = new java.util.concurrent.atomic.AtomicInteger();
-                var appliedB = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", discardedA, appliedA);
-                var b = f.bind("b", discardedB, appliedB);
-                var key = ZLinkAuthorityKeyCodec.spot("a");
-                var original = f.f.read(key);
-                await(
-                        f.f.repository.compareExchange(
-                                key,
-                                new ZLinkAuthorityExpectFound(original.storeVersion()),
-                                new ZLinkAuthorityPut(original.payload()),
-                                () -> false));
-                f.outage();
-                f.at(35, 0);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(1, discardedA.get());
-                assertEquals(0, appliedA.get());
-                assertEquals(0, discardedB.get());
-                assertEquals(1, appliedB.get());
-                b.check(true);
-                assertThrows(
-                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                        () -> a.check(true));
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void pausedQueueKeepsAcceptedMessagesAndContinuations() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", new java.util.concurrent.atomic.AtomicInteger(), applied);
-                var queue =
-                        new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
-                                Runnable::run,
-                                systems.zlink.framework.execution.ZLinkExecutionLanePolicy.spot());
-                ZLinkSpotCloseCallAccess.executionPolicy(queue, a);
-                var calls = new java.util.concurrent.atomic.AtomicInteger();
-                f.outage();
-                f.at(35, 0);
-                f.publication = new CompletableFuture<>();
-                var recovery = f.runtime.renewOwnerLeaseOnce();
-                f.awaitPublications(1);
+                var disposed = new AtomicInteger();
+                var queue = spotQueue();
+                ZLinkSpotCloseCallAccess.executionPolicy(queue, f.bind("a", disposed));
+                var remote = new CompletableFuture<Void>();
+                var yielded = new CompletableFuture<Void>();
+                var calls = new AtomicInteger();
+                var first =
+                        queue.enqueue(
+                                () -> {
+                                    var continuation =
+                                            ZLinkSerialExecutionQueue.yieldCurrent(remote);
+                                    yielded.complete(null);
+                                    return continuation.thenRun(calls::incrementAndGet);
+                                },
+                                null);
+                await(yielded);
+                f.at(9);
                 var pending =
                         queue.enqueue(
                                 () -> {
@@ -971,683 +553,141 @@ final class ZLinkP4RuntimeRecoveryTest {
                                     return CompletableFuture.completedFuture(null);
                                 },
                                 null);
-                assertFalse(pending.toCompletableFuture().isDone());
-                assertEquals(0, calls.get());
-                // Infrastructure still progresses through the same gate while applications wait.
-                await(queue.enqueueLifecycleBarrier(() -> CompletableFuture.completedFuture(null)));
-                f.publication.complete(null);
-                await(recovery);
-                await(pending);
-                assertEquals(1, calls.get());
-                assertEquals(1, applied.get());
-                queue.close();
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void sameTokenChecksDescriptorAndSnapshotBeforeReopening() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean descriptorChanged : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider)) {
-                    var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                    var applied = new java.util.concurrent.atomic.AtomicInteger();
-                    f.bind("a", disposed, applied);
-                    if (descriptorChanged) {
-                        f.runtime.setOwnerLeaseRecoveryListener(
-                                ignored -> CompletableFuture.completedFuture(null));
-                        await(f.f.repository.removeMeshNode(f.f.node, f.f.owner));
-                        f.f.publish(2);
-                    } else {
-                        f.f.rewrite(ZLinkAuthorityKeyCodec.spot("a"), f.f.closing("a"));
-                    }
-                    f.outage();
-                    await(f.runtime.renewOwnerLeaseOnce());
-                    assertEquals(1, f.descriptorReads);
-                    assertEquals(0, f.writes);
-                    assertEquals(1, disposed.get());
-                    assertEquals(0, applied.get());
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void sameTokenAcceptsANewVersionOfTheSameContentAndRemembersIt() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var execution = f.bind("a", disposed, applied);
-                var key = ZLinkAuthorityKeyCodec.spot("a");
-                f.f.rewrite(key, f.f.read(key).payload());
-                f.outage();
-                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertEquals(1, applied.get());
-                execution.check(true);
-                // The next token replacement compares the version that this recovery read.
-                f.outage();
-                f.at(35, 1000);
-                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertEquals(2, applied.get());
-                assertEquals(0, disposed.get());
-                execution.check(true);
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void sameTokenReadsAgainWhenAnOwnWriteReachedTheStoreBeforeItsRecord() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                f.bind("a", disposed, applied);
-                var key = ZLinkAuthorityKeyCodec.spot("a");
-                f.f.rewrite(key, f.f.closing("a"));
-                var written = f.f.read(key);
-                f.outage();
-                var first = new CompletableFuture<ZLinkAuthorityReadResult>();
-                var second = new CompletableFuture<ZLinkAuthorityReadResult>();
-                f.heldReads.put(key, first);
-                int reads = f.reads;
-                var recovery = f.runtime.renewOwnerLeaseOnce();
-                f.awaitReads(reads + 1);
-                f.heldReads.put(key, second);
-                first.complete(written);
-                f.awaitReads(reads + 2);
-                // The Store already holds the write; its writer records it only now.
-                await(f.runtime.recordAuthorityWrite(key, () -> written));
-                second.complete(written);
-                assertTrue(await(recovery));
-                assertEquals(reads + 2, f.reads);
-                assertEquals(0, disposed.get());
-                assertEquals(1, applied.get());
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void sameTokenDoesNotReopenWhileARelocationIsUndecided() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean captured : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider)) {
-                    var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                    var applied = new java.util.concurrent.atomic.AtomicInteger();
-                    var execution = f.bind("a", disposed, applied);
-                    var key = ZLinkAuthorityKeyCodec.spot("a");
-                    var ready = f.f.read(key);
-                    var coordinator = new ZLinkAggregateRelocationCoordinator(f.f.repository);
-                    var participant =
-                            new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
-                                    key,
-                                    ready.objectGeneration(),
-                                    ready.authorityOwnerGeneration());
-                    var fence = new ZLinkAggregateFence(UUID.randomUUID(), 1);
-                    await(
-                            coordinator.prepareSource(
-                                    List.of(participant),
-                                    key,
-                                    fence,
-                                    1,
-                                    ZLinkAuthoritySnapshot::payload,
-                                    () -> false));
-                    if (captured)
-                        await(
-                                coordinator.captureSource(
-                                        List.of(participant), key, fence, 1, () -> false));
-                    f.outage();
-                    // The admission deadline passes, the lease does not: the gate stays closed.
-                    f.at(26, 0);
-                    await(f.runtime.renewOwnerLeaseOnce());
-                    assertEquals(0, applied.get());
-                    assertEquals(0, disposed.get());
-                    assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
-
-                    // An aborted marker reads as no marker (§3.4), so the source reopens.
-                    await(
-                            coordinator.abortSourceProgress(
-                                    participant,
-                                    fence.aggregateId(),
-                                    ready.ownerId(),
-                                    ready.ownerLeaseGeneration(),
-                                    () -> false));
-                    assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                    assertEquals(1, applied.get());
-                    assertEquals(0, disposed.get());
-                    execution.check(true);
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void sameTokenJudgesAPreparedMemberByItsAggregateAndItsOwnRelocation() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (String running : new String[] {"aggregate", "own relocation", "nothing"}) {
-                try (var f = new RuntimeFixture(provider)) {
-                    var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                    var applied = new java.util.concurrent.atomic.AtomicInteger();
-                    var relocating =
-                            new java.util.concurrent.atomic.AtomicBoolean(
-                                    running.equals("own relocation"));
-                    var key = ZLinkAuthorityKeyCodec.actor("member");
-                    var ready = f.f.actor("member", "room", f.f.spot("room").objectGeneration());
-                    var execution =
-                            f.runtime.executionAsync(
-                                    () -> key,
-                                    () -> true,
-                                    relocating::get,
-                                    snapshot -> {
-                                        applied.incrementAndGet();
-                                        return CompletableFuture.completedFuture(null);
-                                    },
-                                    () -> null,
-                                    () -> {
-                                        disposed.incrementAndGet();
-                                        return CompletableFuture.completedFuture(null);
-                                    });
-                    await(execution.ready(ready));
-                    var relocation = prepared(f.f, key, ready);
-                    f.heldReads.put(
-                            key,
-                            CompletableFuture.completedFuture(
-                                    marked(
-                                            ready,
-                                            relocation,
-                                            running.equals("aggregate") ? 1 : 0)));
-                    f.outage();
-                    // The admission deadline passes, the lease does not: the gate stays closed.
-                    f.at(26, 0);
-                    await(f.runtime.renewOwnerLeaseOnce());
-                    assertEquals(0, disposed.get(), running);
-                    if (running.equals("nothing")) {
-                        assertEquals(1, applied.get());
-                        execution.check(true);
-                        continue;
-                    }
-                    assertEquals(0, applied.get(), running);
-                    assertThrows(ZLinkFrameworkException.class, () -> execution.check(true));
-
-                    // The abort ends: no open aggregate and no own relocation, Prepared remains.
-                    relocating.set(false);
-                    f.heldReads.put(
-                            key, CompletableFuture.completedFuture(marked(ready, relocation, 0)));
-                    assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                    assertEquals(1, applied.get(), running);
-                    assertEquals(0, disposed.get(), running);
-                    execution.check(true);
-                }
-            }
-        }
-    }
-
-    private static ZLinkAuthorityRelocation prepared(
-            Fixture f, String key, ZLinkAuthoritySnapshot ready) {
-        var preparing =
-                await(
-                        new ZLinkAggregateRelocationCoordinator(f.repository)
-                                .prepareSource(
-                                        List.of(
-                                                new ZLinkAggregateRelocationCoordinator
-                                                        .ExpectedParticipant(
-                                                        key,
-                                                        ready.objectGeneration(),
-                                                        ready.authorityOwnerGeneration())),
-                                        key,
-                                        new ZLinkAggregateFence(UUID.randomUUID(), 1),
-                                        1,
-                                        ZLinkAuthoritySnapshot::payload,
-                                        () -> false));
-        var json = preparing.relocation().json();
-        var target = (com.fasterxml.jackson.databind.node.ObjectNode) json.get("source").deepCopy();
-        target.put("attemptGeneration", "1");
-        json.set("target", target);
-        json.put("phase", "prepared");
-        return new ZLinkAuthorityRelocation(json);
-    }
-
-    /** What a read reports for a row that carries {@code relocation}. */
-    private static ZLinkAuthorityReadResult marked(
-            ZLinkAuthoritySnapshot ready,
-            ZLinkAuthorityRelocation relocation,
-            long aggregateGeneration) {
-        return new ZLinkAuthoritySnapshot(
-                ready.storeVersion() + "-marked",
-                ready.payload(),
-                ready.objectGeneration(),
-                ready.authorityOwnerGeneration(),
-                ready.ownerId(),
-                ready.ownerLeaseGeneration(),
-                ready.allocation(),
-                Optional.empty(),
-                ready.storeNow(),
-                relocation,
-                aggregateGeneration,
-                ready.decodedAuthority());
-    }
-
-    @org.junit.jupiter.api.Test
-    void anOwnWriteIsRecordedOnlyForTheSameIncarnationAndOwner() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                f.bind("a", disposed, applied);
-                var key = ZLinkAuthorityKeyCodec.spot("a");
-                var ready = f.f.read(key);
-                for (long[] generations :
-                        new long[][] {
-                            {ready.objectGeneration() + 1, ready.authorityOwnerGeneration()},
-                            {ready.objectGeneration(), ready.authorityOwnerGeneration() - 1}
-                        })
-                    await(
-                            f.runtime.recordAuthorityWrite(
-                                    key,
-                                    () ->
-                                            new ZLinkAuthoritySnapshot(
-                                                    "other",
-                                                    ready.payload(),
-                                                    generations[0],
-                                                    generations[1],
-                                                    ready.ownerId(),
-                                                    ready.ownerLeaseGeneration(),
-                                                    ready.allocation(),
-                                                    Optional.empty(),
-                                                    ready.storeNow(),
-                                                    null,
-                                                    0,
-                                                    ready.decodedAuthority())));
-                f.outage();
-                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertEquals(1, applied.get());
-                assertEquals(0, disposed.get());
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void rejectedDescriptorAndLateConfirmationNeverReopen() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", disposed, applied);
-                f.publicationStatus = ZLinkLocationWriteStatus.REJECTED_CONFLICT;
-                f.outage();
-                f.at(35, 0);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(1, disposed.get());
-                assertEquals(0, applied.get());
-                assertThrows(
-                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                        () -> a.check(true));
-                assertTrue(f.cleanups > 0);
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void delayedAuthorityReadCannotUseAnEarlierSubmissionBudget() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (long offset : new long[] {0, 1}) {
-                try (var f = new RuntimeFixture(provider)) {
-                    var applied = new java.util.concurrent.atomic.AtomicInteger();
-                    f.bind("a", new java.util.concurrent.atomic.AtomicInteger(), applied);
-                    String key = ZLinkAuthorityKeyCodec.spot("a");
-                    var exact = f.f.read(key);
-                    var held = new CompletableFuture<ZLinkAuthorityReadResult>();
-                    f.heldReads.put(key, held);
-                    f.outage();
-                    f.at(35, 0);
-                    int readsBefore = f.reads;
-                    var renewal = f.runtime.renewOwnerLeaseOnce();
-                    f.awaitReads(readsBefore + 1);
-                    f.at(37, offset);
-                    held.complete(exact);
-                    await(renewal);
-                    assertEquals(offset == 0 ? 1 : 0, f.writes);
-                    assertEquals(offset == 0 ? 1 : 0, applied.get());
-                }
-            }
-        }
-    }
-
-    @RepeatTest(100)
-    void fiveThousandOwnersUseOneDescriptorScanAndConstantWorkPerObject() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var owners = new ArrayList<ZLinkLocationRuntime.Execution>();
-                for (int i = 0; i < 5000; i++) owners.add(f.bind("a" + i, disposed, applied));
-                int normalClockReads = f.clockReads;
-                for (var owner : owners) owner.check(true);
-                assertEquals(
-                        normalClockReads, f.clockReads, "ordinary turns do not consult the clock");
-                f.outage();
-                assertEquals(5000, f.collected, "one capture per live owner");
-                int collection = f.collected;
-                for (var owner : owners) owner.check(true);
-                assertEquals(
-                        collection, f.collected, "outage checks look up only their owner record");
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(10000, f.reads, "one capture and one recovery read per object");
-                assertEquals(5000, applied.get());
-                assertEquals(0, f.writes);
-                assertEquals(
-                        1, f.descriptorReads, "one scan per mesh, shared by all owner records");
-                assertEquals(
-                        collection, f.collected, "completion never recollects the live owner set");
-                normalClockReads = f.clockReads;
-                for (var owner : owners) owner.check(true);
-                assertEquals(normalClockReads, f.clockReads);
-                assertEquals(0, disposed.get());
-            }
-        }
-    }
-
-    @RepeatTest(100)
-    void lateCasAndLateExactConfirmationCleanUpInsteadOfReopening() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean lost : new boolean[] {false, true}) {
-                for (long offset : new long[] {-1, 0, 1}) {
-                    try (var f = new RuntimeFixture(provider)) {
-                        var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                        var applied = new java.util.concurrent.atomic.AtomicInteger();
-                        f.bind("a", disposed, applied);
-                        String key = ZLinkAuthorityKeyCodec.spot("a");
-                        f.outage();
-                        f.at(35, 0);
-                        if (lost) {
-                            f.loseWrites.add(key);
-                            f.afterWrite = () -> f.at(40, offset);
-                            await(f.runtime.renewOwnerLeaseOnce());
-                        } else {
-                            var held = new CompletableFuture<ZLinkAuthorityWriteResult>();
-                            f.heldWrites.put(key, held);
-                            var renewal = f.runtime.renewOwnerLeaseOnce();
-                            f.awaitWrites(1);
-                            f.at(40, offset);
-                            held.complete(f.awaitSubmitted(key));
-                            await(renewal);
-                        }
-                        assertEquals(1, f.writes);
-                        assertEquals(offset < 0 ? 1 : 0, applied.get());
-                        assertEquals(offset < 0 ? 0 : 1, disposed.get());
-                        assertEquals(offset < 0 ? 0 : 1, f.cleanups);
-                        if (offset >= 0)
-                            assertInstanceOf(
-                                    ZLinkAuthorityMissing.class,
-                                    await(f.f.repository.read(key, () -> false)));
-                    }
-                }
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void localMemberWaitsForItsSpotWithoutHoldingTheHeartbeat() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var spotApplied = new java.util.concurrent.atomic.AtomicInteger();
-                var actorApplied = new java.util.concurrent.atomic.AtomicInteger();
-                var parent = f.bind("parent", disposed, spotApplied);
-                String parentKey = ZLinkAuthorityKeyCodec.spot("parent");
-                var parentAuthority = f.f.read(parentKey);
-                f.f.actor("member", "parent", parentAuthority.objectGeneration());
-                var queue =
-                        new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
-                                Runnable::run,
-                                systems.zlink.framework.execution.ZLinkExecutionLanePolicy.spot());
-                var member =
-                        f.runtime.execution(
-                                ZLinkAuthorityKeyCodec.actor("member"),
-                                () -> true,
-                                snapshot ->
-                                        queue.enqueueLifecycleBarrier(
-                                                () -> {
-                                                    actorApplied.incrementAndGet();
-                                                    return CompletableFuture.completedFuture(null);
-                                                }),
-                                () -> parentKey,
-                                disposed::incrementAndGet);
-                await(member.ready(f.f.read(ZLinkAuthorityKeyCodec.actor("member"))));
-                ZLinkSpotCloseCallAccess.executionPolicy(queue, member);
-                var held = new CompletableFuture<ZLinkAuthorityWriteResult>();
-                f.heldWrites.put(parentKey, held);
-                f.outage();
-                f.at(35, 0);
-                var renewal = f.runtime.renewOwnerLeaseOnce();
-                var parentResult = f.awaitSubmitted(parentKey);
-                var dispatched = queue.enqueue(() -> CompletableFuture.completedFuture(null), null);
-                assertTrue(member.paused());
-                assertEquals(0, actorApplied.get());
-                assertFalse(dispatched.toCompletableFuture().isDone());
-                held.complete(parentResult);
-                await(renewal);
-                await(dispatched);
-                assertFalse(parent.paused());
-                assertFalse(member.paused());
-                assertEquals(1, spotApplied.get());
-                assertEquals(1, actorApplied.get());
-                assertEquals(0, disposed.get());
-                queue.close();
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void yieldedContinuationWaitsOnTheSameQueueUntilItsRecoveryIsConfirmed() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var queue =
-                        new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
-                                Runnable::run,
-                                systems.zlink.framework.execution.ZLinkExecutionLanePolicy.spot());
-                f.f.spot("a");
-                var a =
-                        f.runtime.execution(
-                                ZLinkAuthorityKeyCodec.spot("a"),
-                                () -> true,
-                                snapshot ->
-                                        queue.enqueueLifecycleBarrier(
-                                                () -> {
-                                                    applied.incrementAndGet();
-                                                    return CompletableFuture.completedFuture(null);
-                                                }),
-                                () -> null,
-                                disposed::incrementAndGet);
-                await(a.ready(f.f.read(ZLinkAuthorityKeyCodec.spot("a"))));
-                ZLinkSpotCloseCallAccess.executionPolicy(queue, a);
-                var remote = new CompletableFuture<Void>();
-                var yielded = new CompletableFuture<Void>();
-                var calls = new java.util.concurrent.atomic.AtomicInteger();
-                var first =
-                        queue.enqueue(
-                                () -> {
-                                    var continuation =
-                                            systems.zlink.framework.execution
-                                                    .ZLinkSerialExecutionQueue.yieldCurrent(remote);
-                                    yielded.complete(null);
-                                    return continuation.thenRun(calls::incrementAndGet);
-                                },
-                                null);
-                await(yielded);
-                f.outage();
-                f.at(35, 0);
-                f.publication = new CompletableFuture<>();
-                var renewal = f.runtime.renewOwnerLeaseOnce();
-                f.awaitPublications(1);
                 remote.complete(null);
+                // Infrastructure still progresses through the same gate while applications wait.
                 await(queue.enqueueLifecycleBarrier(() -> CompletableFuture.completedFuture(null)));
                 assertEquals(0, calls.get());
                 assertFalse(first.toCompletableFuture().isDone());
-                f.publication.complete(null);
-                await(renewal);
+                assertFalse(pending.toCompletableFuture().isDone());
+
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
                 await(first);
-                assertEquals(1, calls.get());
-                assertEquals(1, applied.get());
+                await(pending);
+                assertEquals(2, calls.get());
                 assertEquals(0, disposed.get());
                 queue.close();
             }
         }
     }
 
-    @RepeatedTest(100)
-    void aDifferentMeshPublicationCannotDelayOrRevokeAConfirmedObject() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean rejected : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider)) {
-                    var disposedA = new java.util.concurrent.atomic.AtomicInteger();
-                    var disposedB = new java.util.concurrent.atomic.AtomicInteger();
-                    var appliedA = new java.util.concurrent.atomic.AtomicInteger();
-                    var appliedB = new java.util.concurrent.atomic.AtomicInteger();
-                    var firstNode = f.f.node;
-                    var a = f.bind("a", disposedA, appliedA);
-                    f.f.node =
-                            new ZLinkMeshNodeDescriptorKey("other", RoutingId.from("other-node"));
-                    var secondNode = f.f.node;
-                    f.f.publishedLifecycle = 0;
-                    f.f.publish(1);
-                    var b = f.bind("b", disposedB, appliedB);
-                    var held = new CompletableFuture<Void>();
-                    f.runtime.setOwnerLeaseRecoveryListener(
-                            open -> {
-                                f.countPublication();
-                                f.f.owner = f.runtime.descriptorPublicationOwnerToken();
-                                var first =
-                                        f.runtime.writeDescriptor(
-                                                firstNode,
-                                                () -> {
-                                                    f.f.node = firstNode;
-                                                    f.f.publish(1);
-                                                    return held.thenApply(
-                                                                    done ->
-                                                                            rejected
-                                                                                    ? ZLinkLocationWriteResult
-                                                                                            .rejectedConflict()
-                                                                                    : ZLinkLocationWriteResult
-                                                                                            .stored(
-                                                                                                    1,
-                                                                                                    f
-                                                                                                            .f
-                                                                                                            .clock
-                                                                                                            .instant()))
-                                                            .thenApply(
-                                                                    RuntimeFixture
-                                                                            ::confirmPublication);
-                                                });
-                                var second =
-                                        f.runtime.writeDescriptor(
-                                                secondNode,
-                                                () -> {
-                                                    f.f.node = secondNode;
-                                                    f.f.publish(1);
-                                                    return CompletableFuture.completedFuture(
-                                                            ZLinkLocationWriteResult.stored(
-                                                                    1, f.f.clock.instant()));
-                                                });
-                                return CompletableFuture.allOf(
-                                        first.toCompletableFuture(), second.toCompletableFuture());
-                            });
-                    f.outage();
-                    f.at(35, 0);
-                    var recovery = f.runtime.renewOwnerLeaseOnce();
-                    f.awaitWrites(2);
-                    assertEquals(2, f.writes);
-                    f.awaitCondition("b to resume", () -> appliedB.get() == 1 && !b.paused());
-                    assertEquals(1, appliedB.get());
-                    assertEquals(0, appliedA.get());
-                    assertTrue(a.paused());
-                    assertFalse(b.paused());
-                    b.check(true);
-                    held.complete(null);
-                    await(recovery);
-                    assertEquals(rejected ? 0 : 1, appliedA.get());
-                    assertEquals(rejected ? 1 : 0, disposedA.get());
-                    assertEquals(0, disposedB.get());
-                    b.check(true);
-                    int calls = f.clockReads;
-                    b.check(true);
-                    assertEquals(
-                            calls,
-                            f.clockReads,
-                            "finishing another mesh must preserve the normal fast path");
-                }
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void providerReadFailureKeepsTheOriginalRecordForTheNextRenewal() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean synchronous : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider)) {
-                    var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                    var applied = new java.util.concurrent.atomic.AtomicInteger();
-                    var a = f.bind("a", disposed, applied);
-                    String key = ZLinkAuthorityKeyCodec.spot("a");
-                    f.outage();
-                    f.at(35, 0);
-                    f.synchronousReadFailure = synchronous;
-                    if (!synchronous) {
-                        var failed = new CompletableFuture<ZLinkAuthorityReadResult>();
-                        failed.completeExceptionally(
-                                new IllegalStateException("provider read failed"));
-                        f.heldReads.put(key, failed);
-                    }
-                    await(f.runtime.renewOwnerLeaseOnce());
-                    assertEquals(0, disposed.get());
-                    assertEquals(0, applied.get());
-                    assertEquals(0, f.writes);
-                    assertTrue(a.paused());
-                    f.synchronousReadFailure = false;
-                    f.heldReads.clear();
-                    await(f.runtime.renewOwnerLeaseOnce());
-                    assertEquals(0, disposed.get());
-                    assertEquals(1, applied.get());
-                    assertEquals(1, f.writes);
-                    assertFalse(a.paused());
-                }
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void cleanupFailureDoesNotPreventAnotherOwnerFromResumingOrTheNextHeartbeat() {
+    /** §5: a new lease opens the host only after the Store holds the descriptor that names it. */
+    @Test
+    void anUnconfirmedDescriptorKeepsANewLeaseClosedUntilTheNextRenewal() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var appliedA = new java.util.concurrent.atomic.AtomicInteger();
-                var appliedB = new java.util.concurrent.atomic.AtomicInteger();
-                f.bind("a", disposed, appliedA);
-                var b = f.bind("b", disposed, appliedB);
-                var key = ZLinkAuthorityKeyCodec.spot("a");
-                var original = f.f.read(key);
-                await(
-                        f.f.repository.compareExchange(
-                                key,
-                                new ZLinkAuthorityExpectFound(original.storeVersion()),
-                                new ZLinkAuthorityPut(original.payload()),
-                                () -> false));
-                f.cleanupError = true;
-                f.outage();
-                f.at(35, 0);
+                assertEquals(1, f.publications.get());
+                f.publication =
+                        CompletableFuture.failedFuture(
+                                new TimeoutException("descriptor confirmation lost"));
+                f.at(31);
                 assertFalse(await(f.runtime.renewOwnerLeaseOnce()));
-                assertEquals(1, disposed.get());
-                assertEquals(1, appliedB.get());
-                b.check(true);
-                int attempts = f.cleanups;
+                assertTrue(f.runtime.holdsOwnerLease());
+                assertEquals(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        assertThrows(
+                                        ZLinkFrameworkException.class,
+                                        f.runtime::ensureOwnerAdmissionOpen)
+                                .kind());
+                assertEquals(2, f.publications.get());
+
+                f.publication = CompletableFuture.completedFuture(null);
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                assertEquals(3, f.publications.get());
+                assertTrue(f.runtime.isOwnerAdmissionOpen());
+                assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                assertEquals(3, f.publications.get(), "a confirmed descriptor is not repeated");
+            }
+        }
+    }
+
+    @Test
+    void aMemberIsRemovedBeforeItsSpot() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new AtomicInteger();
+                f.bind("parent", disposed);
+                String parentKey = ZLinkAuthorityKeyCodec.spot("parent");
+                String memberKey = ZLinkAuthorityKeyCodec.actor("member");
+                var member =
+                        f.runtime.execution(
+                                memberKey, () -> true, () -> parentKey, disposed::incrementAndGet);
+                await(
+                        member.ready(
+                                f.f.actor(
+                                        "member",
+                                        "parent",
+                                        f.f.read(parentKey).objectGeneration())));
+                f.replaceExpiredLease();
+                assertEquals(2, disposed.get());
+                var kinds =
+                        f.cleanups.stream()
+                                .map(cleaned -> cleaned.allocation().objectKind())
+                                .toList();
+                assertEquals(ZLinkPlacementObjectKind.USER_SPOT, kinds.getLast());
+                assertEquals(
+                        kinds.size() - 1,
+                        kinds.indexOf(ZLinkPlacementObjectKind.USER_SPOT),
+                        "the Spot waits for its member");
+                assertFalse(f.stored(memberKey));
+                assertFalse(f.stored(parentKey));
+            }
+        }
+    }
+
+    @Test
+    void aFailedCleanupHoldsNoOtherObjectAndIsTriedOncePerHeartbeat() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var disposed = new AtomicInteger();
+                f.bind("a", disposed).discard();
+                var kept = f.bind("b", disposed);
+                f.cleanupError = true;
+                f.at(9);
+                assertFalse(await(f.runtime.renewOwnerLeaseOnce()));
+                kept.check(true);
+                assertEquals(1, f.cleanups.size());
+                assertTrue(f.stored(ZLinkAuthorityKeyCodec.spot("a")));
+
                 f.cleanupError = false;
                 assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertEquals(attempts + 1, f.cleanups, "one cleanup attempt per heartbeat");
-                assertEquals(1, appliedB.get());
-                assertEquals(0, appliedA.get());
-                b.check(true);
+                assertEquals(2, f.cleanups.size());
+                assertFalse(f.stored(ZLinkAuthorityKeyCodec.spot("a")));
+                assertEquals(1, disposed.get());
+                kept.check(true);
+            }
+        }
+    }
+
+    /** A slow local disposal delays its own Store cleanup, not the host. */
+    @Test
+    void theNextLeaseOpensBeforeALostObjectHasEndedLocally() throws Exception {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var key = ZLinkAuthorityKeyCodec.spot("lost");
+                var committed = f.f.spot("lost");
+                var disposal = new CompletableFuture<Void>();
+                var lost =
+                        f.runtime.executionAsync(
+                                () -> key, () -> true, () -> false, () -> null, () -> disposal);
+                await(lost.ready(committed));
+                var opened = new CompletableFuture<Void>();
+                f.at(31);
+                try (var ignored =
+                        f.runtime.addOwnerAdmissionListener(
+                                open -> {
+                                    if (open) opened.complete(null);
+                                })) {
+                    var renewal = f.runtime.renewOwnerLeaseOnce().toCompletableFuture();
+                    opened.get(30, TimeUnit.SECONDS);
+                    assertFalse(renewal.isDone());
+                    assertEquals(List.of(), f.cleanups);
+                    assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, RuntimeFixture.refusal(lost));
+                    f.bind("next", new AtomicInteger()).check(true);
+                    disposal.complete(null);
+                    assertTrue(renewal.get(30, TimeUnit.SECONDS));
+                }
+                assertEquals(1, f.cleanups.size());
+                assertFalse(f.stored(key));
             }
         }
     }
@@ -1662,27 +702,22 @@ final class ZLinkP4RuntimeRecoveryTest {
     }
 
     private void runtimeCloseKeepsQueuedApplicationShutdownResult(
-            boolean provider, boolean recovering) {
+            boolean provider, boolean renewing) {
         try (var f = new RuntimeFixture(provider)) {
-            var disposed = new java.util.concurrent.atomic.AtomicInteger();
-            var calls = new java.util.concurrent.atomic.AtomicInteger();
-            CompletionStage<Boolean> recovery = null;
-            var queue =
-                    new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
-                            Runnable::run,
-                            systems.zlink.framework.execution.ZLinkExecutionLanePolicy.spot());
-            f.f.spot("a");
+            var disposed = new AtomicInteger();
+            var calls = new AtomicInteger();
+            var queue = spotQueue();
+            var committed = f.f.spot("a");
             var a =
                     f.runtime.execution(
                             ZLinkAuthorityKeyCodec.spot("a"),
                             () -> true,
-                            snapshot -> CompletableFuture.completedFuture(null),
                             () -> null,
                             () -> {
                                 disposed.incrementAndGet();
                                 queue.discardApplications();
                             });
-            await(a.ready(f.f.read(ZLinkAuthorityKeyCodec.spot("a"))));
+            await(a.ready(committed));
             ZLinkSpotCloseCallAccess.executionPolicy(queue, a);
             var active = new CompletableFuture<Void>();
             var entered = new CompletableFuture<Void>();
@@ -1693,12 +728,11 @@ final class ZLinkP4RuntimeRecoveryTest {
                     },
                     null);
             await(entered);
-            f.outage();
-            if (recovering) {
-                f.at(35, 0);
-                f.publication = new CompletableFuture<>();
-                recovery = f.runtime.renewOwnerLeaseOnce();
-                f.awaitPublications(1);
+            f.at(9);
+            CompletionStage<Boolean> renewal = null;
+            if (renewing) {
+                f.renewReply = new CompletableFuture<>();
+                renewal = f.runtime.renewOwnerLeaseOnce();
             }
             var pending =
                     queue.enqueue(
@@ -1712,700 +746,44 @@ final class ZLinkP4RuntimeRecoveryTest {
             active.complete(null);
             var failure = assertThrows(CompletionException.class, () -> await(pending));
             assertEquals(
-                    systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                    assertInstanceOf(
-                                    systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                                    failure.getCause())
-                            .kind());
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            if (renewing) {
+                f.renewReply.complete(null);
+                assertFalse(await(renewal), "a late renewal does not open a closed runtime");
+                assertFalse(f.runtime.isOwnerAdmissionOpen());
+            }
+            assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, RuntimeFixture.refusal(a));
             assertEquals(0, calls.get());
             assertEquals(0, disposed.get(), "host shutdown owns remaining object cleanup");
-            f.publication.complete(null);
-            if (recovery != null) {
-                // The recovery continuation that was in flight at close runs now; host shutdown
-                // still owns the object cleanup.
-                try {
-                    await(recovery);
-                } catch (RuntimeException expectedAfterClose) {
-                    // The recovery may end exceptionally once the runtime stopped.
-                }
-                assertEquals(0, disposed.get(), "a late recovery never runs the host's cleanup");
-                assertEquals(
-                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                        assertThrows(
-                                        systems.zlink.framework.errors.ZLinkFrameworkException
-                                                .class,
-                                        () -> a.check(true))
-                                .kind());
-            }
             queue.close();
         }
     }
 
-    @RepeatedTest(100)
-    void closeDuringRecoveryCannotApplyALateAuthorityOrReopenTheGate() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", disposed, applied);
-                String key = ZLinkAuthorityKeyCodec.spot("a");
-                var held = new CompletableFuture<ZLinkAuthorityWriteResult>();
-                f.heldWrites.put(key, held);
-                f.outage();
-                f.at(35, 0);
-                var recovery = f.runtime.renewOwnerLeaseOnce();
-                var late = f.awaitSubmitted(key);
-                f.runtime.close();
-                held.complete(late);
-                await(recovery);
-                assertEquals(
-                        0,
-                        disposed.get(),
-                        "host shutdown owns remaining object cleanup after close");
-                assertEquals(0, applied.get());
-                var failure =
-                        assertThrows(
-                                systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                                () -> a.check(true));
-                assertEquals(
-                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                        failure.kind());
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void incarnationCloseDuringRecoveryCannotApplyOrRetainALateAuthority() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", disposed, applied);
-                String key = ZLinkAuthorityKeyCodec.spot("a");
-                var held = new CompletableFuture<ZLinkAuthorityWriteResult>();
-                f.heldWrites.put(key, held);
-                f.outage();
-                f.at(35, 0);
-                var recovery = f.runtime.renewOwnerLeaseOnce();
-                var late = f.awaitSubmitted(key);
-                a.close();
-                assertNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
-                held.complete(late);
-                await(recovery);
-                assertEquals(0, applied.get());
-                // Close owns the disposal and the Store delete of an object that ended normally.
-                assertEquals(0, disposed.get());
-                assertEquals(0, f.cleanups);
-                assertInstanceOf(
-                        ZLinkAuthoritySnapshot.class, await(f.f.repository.read(key, () -> false)));
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void failedConcurrentRenewalCannotBecomeTheNextRetentionBasis() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                f.bind(
-                        "a",
-                        new java.util.concurrent.atomic.AtomicInteger(),
-                        new java.util.concurrent.atomic.AtomicInteger());
-                f.outage();
-                f.at(35, 0);
-                f.publication = new CompletableFuture<>();
-                var recovery = f.runtime.renewOwnerLeaseOnce();
-                f.awaitPublications(1);
-                f.at(36, 0);
-                f.unavailable = true;
-                assertFalse(await(f.runtime.renewOwnerLeaseOnce()));
-                f.unavailable = false;
-                f.publication.complete(null);
-                await(recovery);
-                assertEquals(
-                        Duration.ofSeconds(35).toNanos(),
-                        f.runtime.ownerLeaseSnapshot().lastSuccessfulRequestStartedNanos());
-                f.outage();
-                assertEquals(
-                        Duration.ofSeconds(75).toNanos(),
-                        f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void theMaterializationOwnerRegistersAuthorityAtTheReadyBoundary() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var lifecycle = new ZLinkLocationLifecycle(f.runtime);
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var actorId = "registered";
-                var key = ZLinkAuthorityKeyCodec.actor(actorId);
-                var payload =
-                        new ZLinkActorAuthorityPayloadCodec()
-                                .encode(
-                                        ZLinkActorAuthorityPayloadCodec.State.READY,
-                                        "player",
-                                        actorId,
-                                        "entry-game",
-                                        1,
-                                        systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
-                                        f.f.owner.ownerId(),
-                                        f.f.owner.leaseGeneration(),
-                                        f.f.node.meshName(),
-                                        f.f.node.rid(),
-                                        1);
-                var reservation = f.f.reserve(key, true, payload);
-                assertEquals(
-                        ZLinkObjectCommitResult.COMMITTED,
-                        await(f.f.repository.commit(reservation, payload, () -> false)));
-                var execution =
-                        lifecycle.execution(
-                                actorId,
-                                () -> {
-                                    f.collected++;
-                                    return true;
-                                },
-                                snapshot -> {
-                                    applied.incrementAndGet();
-                                    return CompletableFuture.completedFuture(null);
-                                },
-                                () -> null,
-                                disposed::incrementAndGet);
-                await(execution.ready());
-                assertEquals(0, f.reads, "a local materialization has no authority registration");
-                await(
-                        lifecycle.setActorRef(
-                                "player",
-                                actorId,
-                                new systems.zlink.framework.actors.ActorRef(
-                                        actorId,
-                                        reservation.objectGeneration(),
-                                        f.f.node.meshName(),
-                                        f.f.node.rid())));
-                await(execution.ready(f.f.read(key)));
-                assertEquals(
-                        1,
-                        f.reads,
-                        "the existing materialization owner supplies the authority key");
-                f.outage();
-                f.at(35, 0);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(1, f.collected, "Ready updates do not duplicate an execution record");
-                assertEquals(1, f.writes);
-                assertEquals(1, applied.get());
-                assertEquals(0, disposed.get());
-                assertFalse(execution.paused());
-                execution.check(true);
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void unconfirmedDescriptorContinuesOnTheExistingRenewalPath() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", disposed, applied);
-                var attempts = new java.util.concurrent.atomic.AtomicInteger();
-                f.runtime.setOwnerLeaseRecoveryListener(
-                        open -> {
-                            if (open) return CompletableFuture.completedFuture(null);
-                            int attempt = attempts.incrementAndGet();
-                            f.countPublication();
-                            f.f.owner = f.runtime.descriptorPublicationOwnerToken();
-                            return f.runtime
-                                    .writeDescriptor(
-                                            f.f.node,
-                                            () -> {
-                                                f.f.publish(1);
-                                                return attempt == 1
-                                                        ? CompletableFuture.failedFuture(
-                                                                new TimeoutException(
-                                                                        "descriptor confirmation lost"))
-                                                        : CompletableFuture.completedFuture(
-                                                                ZLinkLocationWriteResult.stored(
-                                                                        1, f.f.clock.instant()));
-                                            })
-                                    .thenApply(ignored -> null);
-                        });
-                f.outage();
-                f.at(35, 0);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertTrue(a.paused());
-                assertEquals(
-                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                        assertThrows(
-                                        systems.zlink.framework.errors.ZLinkFrameworkException
-                                                .class,
-                                        f.runtime::ensureOwnerAdmissionOpen)
-                                .kind());
-                assertEquals(0, applied.get());
-                assertEquals(1, f.writes);
-                assertEquals(1, attempts.get());
-                f.at(35, 1);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(
-                        2,
-                        attempts.get(),
-                        "new host admission cannot suppress unfinished descriptor recovery");
-                assertEquals(
-                        1, f.writes, "exact authority confirmation never repeats the applied CAS");
-                assertFalse(a.paused());
-                assertDoesNotThrow(f.runtime::ensureOwnerAdmissionOpen);
-                assertEquals(1, applied.get());
-                assertEquals(0, disposed.get());
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void lateIndeterminatePreserveCanStillBeConfirmedBeforeTheOriginalCutoff() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new java.util.concurrent.atomic.AtomicInteger();
-                var applied = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", disposed, applied);
-                String key = ZLinkAuthorityKeyCodec.spot("a");
-                var network = new CompletableFuture<Void>();
-                f.beforeWrites.put(key, network);
-                var applicationObserved = new CompletableFuture<Void>();
-                f.afterWrite = () -> applicationObserved.complete(null);
-                f.outage();
-                f.at(35, 0);
-                var first = f.runtime.renewOwnerLeaseOnce();
-                f.awaitWrites(1);
-                assertEquals(1, f.writes);
-                f.at(38, 0);
-                for (var task : List.copyOf(f.scheduler.tasks)) {
-                    if (!task.isCancelled()
-                            && task.getDelay(TimeUnit.NANOSECONDS)
-                                    == Duration.ofSeconds(3).toNanos()) task.run();
-                }
-                await(first);
-                f.at(38, 1);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(1, f.writes, "insufficient time never submits another CAS");
-                assertEquals(
-                        0,
-                        disposed.get(),
-                        "submission budget does not replace the original T latch");
-                assertTrue(a.paused());
-                f.at(39, 0);
-                network.complete(null);
-                await(applicationObserved);
-                assertInstanceOf(ZLinkAuthorityStored.class, f.awaitSubmitted(key));
-                f.at(39, 1);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(1, f.writes, "late application is confirmed by exact read only");
-                assertEquals(0, disposed.get());
-                assertEquals(1, applied.get());
-                assertFalse(a.paused());
-            }
-        }
-    }
-
-    @RepeatedTest(100)
-    void aRecoveredOwnerKeepsTheFastPathWhenAnotherOwnerExpiresAtT() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposedA = new java.util.concurrent.atomic.AtomicInteger();
-                var disposedB = new java.util.concurrent.atomic.AtomicInteger();
-                var a = f.bind("a", disposedA, new java.util.concurrent.atomic.AtomicInteger());
-                var b = f.bind("b", disposedB, new java.util.concurrent.atomic.AtomicInteger());
-                String key = ZLinkAuthorityKeyCodec.spot("a");
-                var held = new CompletableFuture<ZLinkAuthorityWriteResult>();
-                f.heldWrites.put(key, held);
-                f.outage();
-                f.at(35, 0);
-                var recovery = f.runtime.renewOwnerLeaseOnce();
-                var late = f.awaitSubmitted(key);
-                f.awaitCondition("b to stay unpaused", () -> !b.paused());
-                assertTrue(a.paused());
-                assertFalse(b.paused());
-                f.at(40, 0);
-                for (var task : List.copyOf(f.scheduler.tasks)) {
-                    if (!task.isCancelled()
-                            && task.getDelay(TimeUnit.NANOSECONDS)
-                                    > Duration.ofSeconds(5).toNanos()) task.run();
-                }
-                f.awaitCondition("a to be discarded", () -> disposedA.get() == 1);
-                assertEquals(1, disposedA.get());
-                assertEquals(0, disposedB.get());
-                int reads = f.clockReads;
-                b.check(true);
-                assertEquals(
-                        reads,
-                        f.clockReads,
-                        "a discarded peer cannot add a clock read to the recovered owner");
-                held.complete(late);
-                await(recovery);
-                f.at(41, 0);
-                await(f.runtime.renewOwnerLeaseOnce());
-                reads = f.clockReads;
-                b.check(true);
-                assertEquals(reads, f.clockReads);
-                assertThrows(
-                        systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                        () -> a.check(true));
-                assertEquals(1, disposedA.get());
-                assertEquals(0, disposedB.get());
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void recoveryBeforeTheAdmissionDeadlineAcceptsNewRequestsWhileConfirming() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean retention : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider, retention)) {
-                    var disposed = new AtomicInteger();
-                    var applied = new AtomicInteger();
-                    var execution = f.bind("a", disposed, applied);
-                    var queue =
-                            new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
-                                    Runnable::run,
-                                    systems.zlink.framework.execution.ZLinkExecutionLanePolicy
-                                            .spot());
-                    ZLinkSpotCloseCallAccess.executionPolicy(queue, execution);
-                    var calls = new AtomicInteger();
-                    f.outage();
-                    var held = f.holdReads(ZLinkAuthorityKeyCodec.spot("a"));
-                    int reads = f.reads;
-                    var recovery = f.runtime.renewOwnerLeaseOnce();
-                    f.awaitReads(reads + 1);
-                    f.assertOpen(execution);
-                    await(
-                            queue.enqueue(
-                                    () -> {
-                                        calls.incrementAndGet();
-                                        return CompletableFuture.completedFuture(null);
-                                    },
-                                    null));
-                    assertEquals(1, calls.get());
-
-                    // A lost read decides nothing, and the object still runs until the next one.
-                    held.completeExceptionally(new TimeoutException("confirmation read lost"));
-                    await(recovery);
-                    assertNotNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
-                    f.assertOpen(execution);
-                    f.heldReads.clear();
-                    assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                    assertNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
-                    f.assertOpen(execution);
-                    assertEquals(1, applied.get());
-                    assertEquals(0, disposed.get());
-                    queue.close();
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void recoveryClosesWhenTheAdmissionDeadlinePassesWhileConfirming() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean retention : new boolean[] {false, true}) {
-                for (boolean failsAgain : new boolean[] {false, true}) {
-                    try (var f = new RuntimeFixture(provider, retention)) {
-                        var disposed = new AtomicInteger();
-                        var applied = new AtomicInteger();
-                        var execution = f.bind("a", disposed, applied);
-                        var key = ZLinkAuthorityKeyCodec.spot("a");
-                        f.outage();
-                        var held = f.holdReads(key);
-                        int reads = f.reads;
-                        var recovery = f.runtime.renewOwnerLeaseOnce();
-                        f.awaitReads(reads + 1);
-                        if (failsAgain) {
-                            held.completeExceptionally(new TimeoutException("read lost"));
-                            await(recovery);
-                            f.unavailable = true;
-                            assertFalse(await(f.runtime.renewOwnerLeaseOnce()));
-                            f.unavailable = false;
-                        }
-                        f.at(25, 0);
-                        f.assertOpen(execution);
-                        // The renewal started at 1 ns, so its admission lasts until 25 s + 1 ns.
-                        f.at(25, 1);
-                        f.ownerDeadline();
-                        if (retention) f.assertClosed(execution);
-                        else {
-                            assertEquals(1, disposed.get(), "T is the admission deadline");
-                            assertEquals(
-                                    ZLinkFrameworkErrorKind.NOT_FOUND,
-                                    RuntimeFixture.refusal(execution));
-                        }
-                        held.complete(f.f.read(key));
-                        await(recovery);
-                        f.heldReads.clear();
-                        f.at(26, 0);
-                        assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                        f.runtime.ensureOwnerAdmissionOpen();
-                        assertEquals(retention ? 1 : 0, applied.get());
-                        if (retention) f.assertOpen(execution);
-                        else
-                            assertEquals(
-                                    ZLinkFrameworkErrorKind.NOT_FOUND,
-                                    RuntimeFixture.refusal(execution));
-                    }
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void recoveryAfterTheAdmissionDeadlineStaysClosedUntilConfirmed() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean deadlineTaskRan : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider)) {
-                    var disposed = new AtomicInteger();
-                    var applied = new AtomicInteger();
-                    var execution = f.bind("a", disposed, applied);
-                    var key = ZLinkAuthorityKeyCodec.spot("a");
-                    f.outage();
-                    f.at(26, 0);
-                    if (deadlineTaskRan) f.ownerDeadline();
-                    var held = f.holdReads(key);
-                    int reads = f.reads;
-                    var recovery = f.runtime.renewOwnerLeaseOnce();
-                    f.awaitReads(reads + 1);
-                    f.assertClosed(execution);
-                    assertTrue(
-                            f.runtime.isOwnerAdmissionOpen(),
-                            "a server without preserved objects needs only the valid lease");
-                    held.complete(f.f.read(key));
-                    assertTrue(await(recovery));
-                    f.assertOpen(execution);
-                    assertEquals(1, applied.get());
-                    assertEquals(0, disposed.get());
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void recoverySameTokenRenewalRestartsRetentionFromItsRequestStart() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean retention : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider, retention)) {
-                    var disposed = new AtomicInteger();
-                    var applied = new AtomicInteger();
-                    var execution = f.bind("a", disposed, applied);
-                    var key = ZLinkAuthorityKeyCodec.spot("a");
-                    f.outage();
-                    var held = f.holdReads(key);
-                    int reads = f.reads;
-                    f.at(24, 0);
-                    f.renewReply = new CompletableFuture<>();
-                    var recovery = f.runtime.renewOwnerLeaseOnce();
-                    f.at(24, 500_000_000);
-                    f.renewReply.complete(null);
-                    f.awaitReads(reads + 1);
-                    int limit = retention ? 40 : 25;
-                    assertEquals(
-                            Duration.ofSeconds(24 + limit).toNanos(),
-                            f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
-
-                    f.at(limit + 1, 0);
-                    f.ownerDeadline();
-                    assertEquals(0, disposed.get(), "the previous T no longer applies");
-                    f.assertOpen(execution);
-                    f.at(24 + limit, -1);
-                    f.ownerDeadline();
-                    assertEquals(0, disposed.get());
-                    f.at(24 + limit, 0);
-                    f.ownerDeadline();
-                    assertEquals(1, disposed.get());
-
-                    // A later answer or renewal does not revive an object that T ended.
-                    held.complete(f.f.read(key));
-                    await(recovery);
-                    await(f.runtime.renewOwnerLeaseOnce());
-                    assertEquals(0, applied.get());
-                    assertEquals(
-                            ZLinkFrameworkErrorKind.NOT_FOUND, RuntimeFixture.refusal(execution));
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void recoveryNewClaimKeepsTheOriginalRetentionLimit() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean retention : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider, retention)) {
-                    var disposed = new AtomicInteger();
-                    var applied = new AtomicInteger();
-                    var execution = f.bind("a", disposed, applied);
-                    f.outage();
-                    f.at(35, 0);
-                    f.publication = new CompletableFuture<>();
-                    var recovery = f.runtime.renewOwnerLeaseOnce();
-                    f.awaitPublications(1);
-                    assertEquals(
-                            Duration.ofSeconds(retention ? 40 : 25).toNanos(),
-                            f.runtime.ownerLeaseSnapshot().outageCutoffNanos());
-                    assertEquals(retention ? 0 : 1, disposed.get());
-                    f.at(40, 0);
-                    f.ownerDeadline();
-                    assertEquals(1, disposed.get());
-                    f.publication.complete(null);
-                    await(recovery);
-                    assertEquals(0, applied.get());
-                    assertEquals(
-                            ZLinkFrameworkErrorKind.NOT_FOUND, RuntimeFixture.refusal(execution));
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void sameTokenLeavesAnObjectThatEndedWhileConfirmingToItsOwnLifecycle() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean retention : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider, retention)) {
-                    var disposed = new AtomicInteger();
-                    var applied = new AtomicInteger();
-                    var execution = f.bind("a", disposed, applied);
-                    var key = ZLinkAuthorityKeyCodec.spot("a");
-                    f.outage();
-                    var held = f.holdReads(key);
-                    int reads = f.reads;
-                    var recovery = f.runtime.renewOwnerLeaseOnce();
-                    f.awaitReads(reads + 1);
-                    execution.close();
-                    assertNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
-                    f.runtime.ensureOwnerAdmissionOpen();
-                    held.complete(f.f.read(key));
-                    await(recovery);
-                    assertEquals(0, applied.get());
-                    assertEquals(0, disposed.get());
-                    assertEquals(0, f.cleanups);
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void aDiscardedObjectLeavesTheOutageBeforeItsCleanupEnds() {
+    /** Close owns the disposal and the Store delete of an object that ended normally. */
+    @Test
+    void aLostLeaseLeavesAClosedObjectToItsOwnEnd() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new RuntimeFixture(provider)) {
                 var disposed = new AtomicInteger();
-                var applied = new AtomicInteger();
-                var kept = f.bind("kept", disposed, applied);
-                var key = ZLinkAuthorityKeyCodec.spot("lost");
-                f.f.spot("lost");
-                var disposal = new CompletableFuture<Void>();
-                var lost =
-                        f.runtime.executionAsync(
-                                () -> key,
-                                () -> true,
-                                snapshot -> CompletableFuture.completedFuture(null),
-                                () -> null,
-                                () -> disposal);
-                await(lost.ready(f.f.read(key)));
-                f.f.rewrite(key, f.f.closing("lost"));
-                f.outage();
-                f.at(26, 0);
-                var renewal = f.runtime.renewOwnerLeaseOnce();
-                f.awaitCondition(
-                        "the outage to end",
-                        () -> f.runtime.ownerLeaseSnapshot().outageObservedAtNanos() == null);
-                assertFalse(renewal.toCompletableFuture().isDone());
-                assertEquals(0, f.cleanups);
-                f.assertOpen(kept);
-                assertEquals(ZLinkFrameworkErrorKind.NOT_FOUND, RuntimeFixture.refusal(lost));
-                disposal.complete(null);
-                await(renewal);
-                assertEquals(1, f.cleanups);
-                assertEquals(1, applied.get());
+                f.bind("a", disposed).close();
+                f.replaceExpiredLease();
                 assertEquals(0, disposed.get());
+                assertEquals(List.of(), f.cleanups);
+                assertTrue(f.stored(ZLinkAuthorityKeyCodec.spot("a")));
             }
         }
     }
 
-    @org.junit.jupiter.api.Test
-    void newOwnerTokenDiscardsObjectsCreatedDuringTheOutage() {
-        for (boolean provider : new boolean[] {false, true}) {
-            for (boolean member : new boolean[] {false, true}) {
-                try (var f = new RuntimeFixture(provider)) {
-                    var disposed = new AtomicInteger();
-                    var applied = new AtomicInteger();
-                    var keptDisposed = new AtomicInteger();
-                    var keptApplied = new AtomicInteger();
-                    var kept = f.bind("kept", keptDisposed, keptApplied);
-                    f.outage();
-                    var created =
-                            member
-                                    ? f.bindMember("created", "kept", disposed, applied)
-                                    : f.bind("created", disposed, applied);
-                    f.assertOpen(created);
-                    var disposedAtClaim = new AtomicInteger(-1);
-                    f.beforeClaim = () -> disposedAtClaim.set(disposed.get());
-                    f.at(35, 0);
-                    assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                    assertEquals(
-                            1,
-                            disposedAtClaim.get(),
-                            "the discard precedes the claim of the token");
-                    assertEquals(1, disposed.get());
-                    assertEquals(0, applied.get());
-                    assertEquals(
-                            ZLinkFrameworkErrorKind.NOT_FOUND, RuntimeFixture.refusal(created));
-                    assertEquals(0, keptDisposed.get());
-                    assertEquals(1, keptApplied.get());
-                    f.assertOpen(kept);
-                    assertEquals(
-                            f.runtime.currentOwnerToken().leaseGeneration(),
-                            f.f.read(ZLinkAuthorityKeyCodec.spot("kept")).ownerLeaseGeneration());
-                }
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void newOwnerTokenDiscardsAKeptActorWithTheSpotThatItJoinedDuringTheOutage() {
-        for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new RuntimeFixture(provider)) {
-                var disposed = new AtomicInteger();
-                var applied = new AtomicInteger();
-                f.f.actor("mover", "entry", 1);
-                var spotKey = new java.util.concurrent.atomic.AtomicReference<String>();
-                var mover =
-                        f.runtime.execution(
-                                ZLinkAuthorityKeyCodec.actor("mover"),
-                                () -> true,
-                                snapshot -> {
-                                    applied.incrementAndGet();
-                                    return CompletableFuture.completedFuture(null);
-                                },
-                                spotKey::get,
-                                disposed::incrementAndGet);
-                await(mover.ready(f.f.read(ZLinkAuthorityKeyCodec.actor("mover"))));
-                f.outage();
-                var spotDisposed = new AtomicInteger();
-                f.bind("created", spotDisposed, applied);
-                spotKey.set(ZLinkAuthorityKeyCodec.spot("created"));
-                f.at(35, 0);
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(1, spotDisposed.get());
-                assertEquals(1, disposed.get());
-                assertEquals(0, applied.get());
-                assertNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
-            }
-        }
-    }
-
-    @org.junit.jupiter.api.Test
-    void newOwnerTokenDiscardsARelocatingObjectOnlyWhenItReopens() {
+    /** §9: a moving object waits for its relocation, and then its lost lease discards it. */
+    @Test
+    void aLostLeaseDiscardsAMovingObjectWhenItsMoveEnds() {
         for (boolean provider : new boolean[] {false, true}) {
             for (boolean actor : new boolean[] {false, true}) {
                 for (boolean message : new boolean[] {false, true}) {
                     try (var f = new RuntimeFixture(provider)) {
                         var disposed = new AtomicInteger();
-                        var applied = new AtomicInteger();
-                        var relocating = new AtomicBoolean(true);
+                        var moving = new AtomicBoolean(true);
                         var key =
                                 actor
                                         ? ZLinkAuthorityKeyCodec.actor("moving")
@@ -2415,75 +793,112 @@ final class ZLinkP4RuntimeRecoveryTest {
                         var execution =
                                 f.runtime.executionAsync(
                                         () -> key,
-                                        () -> actor || !relocating.get(),
-                                        () -> actor && relocating.get(),
-                                        snapshot -> {
-                                            applied.incrementAndGet();
-                                            return CompletableFuture.completedFuture(null);
-                                        },
+                                        () -> actor || !moving.get(),
+                                        () -> actor && moving.get(),
                                         () -> null,
                                         () -> {
                                             disposed.incrementAndGet();
                                             return CompletableFuture.completedFuture(null);
                                         });
                         await(execution.ready(ready));
-                        if (actor) prepared(f.f, key, ready);
-                        f.outage();
-                        f.at(35, 0);
-                        assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                        assertNotEquals(
-                                ready.ownerLeaseGeneration(),
-                                f.runtime.ownerLeaseSnapshot().token().leaseGeneration());
-                        assertNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
+                        f.replaceExpiredLease();
                         assertEquals(0, disposed.get());
-
-                        relocating.set(false);
+                        assertEquals(List.of(), f.cleanups);
+                        moving.set(false);
                         if (message)
                             assertEquals(
                                     ZLinkFrameworkErrorKind.NOT_FOUND,
                                     RuntimeFixture.refusal(execution));
-                        else await(f.runtime.renewOwnerLeaseOnce());
+                        else assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
                         assertEquals(1, disposed.get());
-                        assertEquals(0, applied.get());
                         assertEquals(
                                 ZLinkFrameworkErrorKind.NOT_FOUND,
                                 RuntimeFixture.refusal(execution));
+                        assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
+                        assertFalse(f.stored(key));
                     }
                 }
             }
         }
     }
 
-    @org.junit.jupiter.api.Test
-    void newOwnerTokenRebindsAnObjectThatTheSameOutageAlreadyConfirmed() {
+    /** The cleanup of a discarded object names the last write of this host for this object. */
+    @Test
+    void anOwnWriteIsRecordedOnlyForTheSameIncarnationAndOwner() {
         for (boolean provider : new boolean[] {false, true}) {
             try (var f = new RuntimeFixture(provider)) {
-                var disposed = new AtomicInteger();
-                var appliedA = new AtomicInteger();
-                var appliedB = new AtomicInteger();
-                var a = f.bind("a", disposed, appliedA);
-                var b = f.bind("b", disposed, appliedB);
-                f.outage();
-                f.holdReads(ZLinkAuthorityKeyCodec.spot("b"))
-                        .completeExceptionally(new TimeoutException("confirmation read lost"));
-                await(f.runtime.renewOwnerLeaseOnce());
-                assertEquals(1, appliedA.get());
-                assertNotNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
-                f.heldReads.clear();
-                // The last renewal started at 1 ns.
-                f.at(35, 1);
+                var execution = f.bind("a", new AtomicInteger());
+                var key = ZLinkAuthorityKeyCodec.spot("a");
+                var ready = f.f.read(key);
+                long object = ready.objectGeneration();
+                long owner = ready.authorityOwnerGeneration();
+                await(
+                        f.runtime.recordAuthorityWrite(
+                                key, () -> written(ready, "own", object, owner)));
+                await(
+                        f.runtime.recordAuthorityWrite(
+                                key, () -> written(ready, "another object", object + 1, owner)));
+                await(
+                        f.runtime.recordAuthorityWrite(
+                                key, () -> written(ready, "earlier owner", object, owner - 1)));
+                execution.discard();
                 assertTrue(await(f.runtime.renewOwnerLeaseOnce()));
-                assertNull(f.runtime.ownerLeaseSnapshot().outageObservedAtNanos());
-                assertEquals(0, disposed.get());
-                assertEquals(2, appliedA.get());
-                assertEquals(1, appliedB.get());
-                f.assertOpen(a);
-                f.assertOpen(b);
-                for (String id : List.of("a", "b"))
-                    assertEquals(
-                            f.runtime.currentOwnerToken().leaseGeneration(),
-                            f.f.read(ZLinkAuthorityKeyCodec.spot(id)).ownerLeaseGeneration());
+                assertEquals(
+                        List.of("own"),
+                        f.cleanups.stream().map(ZLinkAuthoritySnapshot::storeVersion).toList());
             }
         }
+    }
+
+    private static ZLinkAuthoritySnapshot written(
+            ZLinkAuthoritySnapshot ready,
+            String storeVersion,
+            long objectGeneration,
+            long authorityOwnerGeneration) {
+        return authoritySnapshot(
+                storeVersion,
+                ready.payload(),
+                objectGeneration,
+                authorityOwnerGeneration,
+                ready.ownerId(),
+                ready.ownerLeaseGeneration(),
+                ready.allocation(),
+                ready.storeNow());
+    }
+
+    @Test
+    void theMaterializationOwnerRegistersAuthorityAtTheReadyBoundary() {
+        for (boolean provider : new boolean[] {false, true}) {
+            try (var f = new RuntimeFixture(provider)) {
+                var lifecycle = new ZLinkLocationLifecycle(f.runtime);
+                var disposed = new AtomicInteger();
+                var actorId = "registered";
+                var key = ZLinkAuthorityKeyCodec.actor(actorId);
+                var committed = f.f.actor(actorId, "entry-game", 1);
+                var execution =
+                        lifecycle.execution(
+                                actorId, () -> true, () -> null, disposed::incrementAndGet);
+                await(execution.ready());
+                await(
+                        lifecycle.setActorRef(
+                                "player",
+                                actorId,
+                                new systems.zlink.framework.actors.ActorRef(
+                                        actorId,
+                                        committed.objectGeneration(),
+                                        f.f.node.meshName(),
+                                        f.f.node.rid())));
+                await(execution.ready(committed));
+                assertEquals(0, f.reads.get(), "Ready reads nothing back");
+                f.replaceExpiredLease();
+                assertEquals(1, disposed.get(), "both Ready calls name one execution");
+                assertEquals(1, f.cleanups.size());
+                assertFalse(f.stored(key));
+            }
+        }
+    }
+
+    private static ZLinkSerialExecutionQueue spotQueue() {
+        return new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.spot());
     }
 }

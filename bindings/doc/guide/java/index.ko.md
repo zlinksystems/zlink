@@ -24,7 +24,7 @@ Gradle 또는 Maven으로 추가합니다. 네이티브 코어가 플랫폼별�
 
 ```groovy
 dependencies {
-    implementation 'systems.zlink:zlink:1.34.1'
+    implementation 'systems.zlink:zlink:1.34.3'
 }
 ```
 
@@ -34,7 +34,7 @@ dependencies {
 <dependency>
     <groupId>systems.zlink</groupId>
     <artifactId>zlink</artifactId>
-    <version>1.34.1</version>
+    <version>1.34.3</version>
 </dependency>
 ```
 
