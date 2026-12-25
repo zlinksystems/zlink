@@ -37,8 +37,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationStoreFailure;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
-import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkSpotTypeCapacityDelta;
@@ -73,11 +73,13 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -416,6 +418,7 @@ final class ZLinkCanonicalRelocationStateMachine
         this.locations = Objects.requireNonNull(locations, "locations");
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
         this.target = Objects.requireNonNull(target, "target");
+        this.target.bindStopDeadline(this::stopDeadlineReached);
         var actorJoin = target.actorJoin();
         this.stateLane = actorJoin == null ? new ZLinkStateLane() : actorJoin.preparationLane();
         this.retentionScheduler = Objects.requireNonNull(retentionScheduler, "retentionScheduler");
@@ -817,28 +820,22 @@ final class ZLinkCanonicalRelocationStateMachine
             SettleRun run) {
         if (settlementStopped(run)) return failed(new CancellationException());
         var owner = attempt.prepare().coordinator();
-        return leaseLive(owner.ownerId(), owner.ownerLeaseGeneration(), run.storeSignal)
-                .thenCompose(
-                        live -> {
-                            if (!live) {
-                                return CompletableFuture.completedFuture(
-                                        Optional.of(
-                                                new AuthoritySettlement(
-                                                        Settlement.SOURCE_LEASE_EXPIRED, null)));
-                            }
-                            if (settlementStopped(run)) return failed(new CancellationException());
-                            if (fence && read instanceof ZLinkAuthoritySnapshot current) {
-                                var relocation = sourceRelocationOf(current, attempt.request());
-                                if (relocation != null && !relocation.hasReached("committed")) {
-                                    String expected = sourcePreserveStoreVersion(attempt, current);
-                                    if (expected.equals(current.storeVersion())) {
-                                        return preserveSource(
-                                                key, attempt, expected, current, relocation, run);
-                                    }
-                                }
-                            }
-                            return CompletableFuture.completedFuture(Optional.empty());
-                        });
+        if (!coordinator.holdsOwnerLease(
+                new ZLinkLocationOwnerToken(owner.ownerId(), owner.ownerLeaseGeneration()))) {
+            return CompletableFuture.completedFuture(
+                    Optional.of(new AuthoritySettlement(Settlement.SOURCE_LEASE_EXPIRED, null)));
+        }
+        if (settlementStopped(run)) return failed(new CancellationException());
+        if (fence && read instanceof ZLinkAuthoritySnapshot current) {
+            var relocation = sourceRelocationOf(current, attempt.request());
+            if (relocation != null && !relocation.hasReached("committed")) {
+                String expected = sourcePreserveStoreVersion(attempt, current);
+                if (expected.equals(current.storeVersion())) {
+                    return preserveSource(key, attempt, expected, current, relocation, run);
+                }
+            }
+        }
+        return CompletableFuture.completedFuture(Optional.empty());
     }
 
     private String sourcePreserveStoreVersion(
@@ -875,7 +872,23 @@ final class ZLinkCanonicalRelocationStateMachine
                 .thenCompose(
                         written -> {
                             if (written instanceof ZLinkAuthorityStored stored) {
-                                // CAS proves same owner and relocation; no read or lease check.
+                                // Membership §11 / Location runtime §5.1: Preserve is decided by
+                                // the Store write. Do not re-read the Store; check this host's
+                                // monotonic lease right before resuming.
+                                if (settlementStopped(run)) {
+                                    return failed(new CancellationException());
+                                }
+                                var owner = attempt.prepare().coordinator();
+                                var ownerToken =
+                                        new ZLinkLocationOwnerToken(
+                                                owner.ownerId(), owner.ownerLeaseGeneration());
+                                if (!coordinator.holdsOwnerLease(ownerToken)) {
+                                    return CompletableFuture.completedFuture(
+                                            Optional.of(
+                                                    new AuthoritySettlement(
+                                                            Settlement.SOURCE_LEASE_EXPIRED,
+                                                            null)));
+                                }
                                 return coordinator
                                         .recordAuthorityWrite(key, () -> stored.snapshot(key))
                                         .thenApply(
@@ -914,15 +927,17 @@ final class ZLinkCanonicalRelocationStateMachine
             return CompletableFuture.completedFuture(Optional.empty());
         }
         // An observed abort needs a live source lease.
-        return leaseLive(snapshot.ownerId(), snapshot.ownerLeaseGeneration(), run.storeSignal)
-                .thenApply(
-                        live ->
-                                Optional.of(
-                                        new AuthoritySettlement(
-                                                live
-                                                        ? Settlement.SOURCE_PRESERVED
-                                                        : Settlement.SOURCE_LEASE_EXPIRED,
-                                                null)));
+        boolean live =
+                coordinator.holdsOwnerLease(
+                        new ZLinkLocationOwnerToken(
+                                snapshot.ownerId(), snapshot.ownerLeaseGeneration()));
+        return CompletableFuture.completedFuture(
+                Optional.of(
+                        new AuthoritySettlement(
+                                live
+                                        ? Settlement.SOURCE_PRESERVED
+                                        : Settlement.SOURCE_LEASE_EXPIRED,
+                                null)));
     }
 
     /** Retains the first Missing observation and waits on membership, the deadline or stop. */
@@ -1462,7 +1477,7 @@ final class ZLinkCanonicalRelocationStateMachine
         ZLinkExecutionSubmission.delayedExecutor(delay, TimeUnit.MILLISECONDS).execute(cleanup);
     }
 
-    private static void scheduleAfter(Duration delay, Runnable work) {
+    static void scheduleAfter(Duration delay, Runnable work) {
         ZLinkExecutionSubmission.delayedExecutor(
                         TimeUnit.NANOSECONDS.convert(delay), TimeUnit.NANOSECONDS)
                 .execute(work);
@@ -1907,24 +1922,8 @@ final class ZLinkCanonicalRelocationStateMachine
         return attempt.request()
                 .thenCompose(
                         request ->
-                                coordinator
-                                        .advancePublished(
-                                                request.participants().stream()
-                                                        .map(
-                                                                participant ->
-                                                                        new ZLinkAggregateRelocationCoordinator
-                                                                                .ExpectedParticipant(
-                                                                                participant
-                                                                                        .authorityKey(),
-                                                                                participant
-                                                                                        .objectGeneration(),
-                                                                                participant
-                                                                                        .sourceAuthorityOwnerGeneration()))
-                                                        .toList(),
-                                                ZLinkAggregateFence.markerlessRelocation(
-                                                        request.fence().aggregateId()),
-                                                "activating",
-                                                targetStoreSignal)
+                                advanceActivatingAfterCommit(
+                                                request, published.request().targetOwner())
                                         .thenCompose(
                                                 ignored ->
                                                         target.publish(
@@ -1945,7 +1944,187 @@ final class ZLinkCanonicalRelocationStateMachine
                             }
                             return ignored;
                         })
-                .whenComplete((ignored, failure) -> retainTerminalTarget(fence, attempt));
+                .handle(
+                        (ignored, failure) -> {
+                            CompletionStage<Void> release = CompletableFuture.completedFuture(null);
+                            if (failure != null) {
+                                var request = attempt.request().toCompletableFuture().getNow(null);
+                                if (request != null) {
+                                    release =
+                                            ZLinkHandlerStages.fromStageSupplier(
+                                                    () ->
+                                                            target.releaseUnpublishedTarget(
+                                                                    request.fence()));
+                                }
+                            }
+                            return release.whenComplete(
+                                            (r, cleanupFailure) -> {
+                                                if (cleanupFailure != null
+                                                        && failure != null
+                                                        && unwrap(cleanupFailure)
+                                                                != unwrap(failure)) {
+                                                    failure.addSuppressed(unwrap(cleanupFailure));
+                                                }
+                                                retainTerminalTarget(fence, attempt);
+                                            })
+                                    .<Void>handle(
+                                            (r, cleanupFailure) -> {
+                                                if (failure != null) {
+                                                    throw failure instanceof CompletionException ce
+                                                            ? ce
+                                                            : new CompletionException(failure);
+                                                }
+                                                return null;
+                                            });
+                        })
+                .thenCompose(stage -> stage);
+    }
+
+    private CompletionStage<Void> advanceActivatingAfterCommit(
+            ZLinkSpotRetireControl.StageRequest request, ZLinkLocationOwnerToken targetOwner) {
+        var expected =
+                request.participants().stream()
+                        .map(
+                                participant ->
+                                        new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                                                participant.authorityKey(),
+                                                participant.objectGeneration(),
+                                                participant.sourceAuthorityOwnerGeneration()))
+                        .toList();
+        var fence = ZLinkAggregateFence.markerlessRelocation(request.fence().aggregateId());
+        return retryAfterCommit(
+                "activating phase",
+                cancellation ->
+                        coordinator.advancePublished(expected, fence, "activating", cancellation),
+                () ->
+                        isPostCommitRetryStopped(
+                                this::stopDeadlineReached,
+                                target::isTargetClosing,
+                                coordinator,
+                                targetOwner),
+                delayScheduler,
+                telemetryHost,
+                LOGGER);
+    }
+
+    static boolean isPostCommitRetryStopped(
+            BooleanSupplier stopDeadlineReached,
+            BooleanSupplier targetClosing,
+            ZLinkAggregateRelocationCoordinator coordinator,
+            ZLinkLocationOwnerToken targetOwner) {
+        return stopDeadlineReached.getAsBoolean()
+                || targetClosing.getAsBoolean()
+                || !coordinator.holdsOwnerLease(targetOwner);
+    }
+
+    static <T> CompletionStage<T> retryAfterCommit(
+            String step,
+            java.util.function.Function<ZLinkStoreCancellation, CompletionStage<T>> operation,
+            BooleanSupplier stopped,
+            DelayScheduler delayScheduler,
+            ZLinkTelemetryOwner.Host telemetryHost,
+            Logger logger) {
+        return retryAfterCommit(
+                step,
+                operation,
+                stopped,
+                delayScheduler,
+                telemetryHost,
+                logger,
+                new AtomicBoolean());
+    }
+
+    private static <T> CompletionStage<T> retryAfterCommit(
+            String step,
+            java.util.function.Function<ZLinkStoreCancellation, CompletionStage<T>> operation,
+            BooleanSupplier stopped,
+            DelayScheduler delayScheduler,
+            ZLinkTelemetryOwner.Host telemetryHost,
+            Logger logger,
+            AtomicBoolean warned) {
+        if (stopped.getAsBoolean()) {
+            return failed(new CancellationException("Post-commit relocation " + step + " stopped"));
+        }
+        ZLinkStoreCancellation cancellation = stopped::getAsBoolean;
+        CompletionStage<T> attempt;
+        try {
+            attempt = operation.apply(cancellation);
+        } catch (RuntimeException failure) {
+            attempt = CompletableFuture.failedFuture(failure);
+        }
+        return attempt.handle(
+                        (value, failure) -> {
+                            if (failure == null) {
+                                return stopped.getAsBoolean()
+                                        ? ZLinkCanonicalRelocationStateMachine.<T>failed(
+                                                new CancellationException(
+                                                        "Post-commit relocation "
+                                                                + step
+                                                                + " stopped"))
+                                        : CompletableFuture.completedFuture(value);
+                            }
+                            Throwable cause = unwrap(failure);
+                            if (!isRetryablePostCommitFailure(cause) || stopped.getAsBoolean()) {
+                                return ZLinkCanonicalRelocationStateMachine.<T>failed(cause);
+                            }
+                            if (warned.compareAndSet(false, true)) {
+                                ZLinkTelemetryOwner.log(
+                                        telemetryHost,
+                                        logger,
+                                        Level.WARNING,
+                                        () ->
+                                                "Retrying post-commit relocation "
+                                                        + step
+                                                        + " after failure",
+                                        cause);
+                            }
+                            CompletableFuture<T> retried = new CompletableFuture<>();
+                            try {
+                                delayScheduler.schedule(
+                                        STORE_RETRY_DELAY,
+                                        () -> {
+                                            if (stopped.getAsBoolean()) {
+                                                retried.completeExceptionally(cause);
+                                                return;
+                                            }
+                                            retryAfterCommit(
+                                                            step,
+                                                            operation,
+                                                            stopped,
+                                                            delayScheduler,
+                                                            telemetryHost,
+                                                            logger,
+                                                            warned)
+                                                    .whenComplete(
+                                                            (retryValue, retryFailure) -> {
+                                                                if (retryFailure == null) {
+                                                                    retried.complete(retryValue);
+                                                                } else {
+                                                                    retried.completeExceptionally(
+                                                                            retryFailure);
+                                                                }
+                                                            });
+                                        });
+                            } catch (RejectedExecutionException rejected) {
+                                retried.completeExceptionally(cause);
+                            }
+                            return retried;
+                        })
+                .thenCompose(stage -> stage);
+    }
+
+    private static boolean isRetryablePostCommitFailure(Throwable cause) {
+        if (cause instanceof ZLinkLocationStoreFailure) {
+            return true;
+        }
+        if (cause
+                instanceof
+                ZLinkAggregateRelocationCoordinator.AuthorityConflictException conflict) {
+            return conflict.result() instanceof ZLinkAuthorityConflict rejected
+                    && rejected.current() instanceof ZLinkAuthoritySnapshot
+                    && rejected.membershipFailure() == null;
+        }
+        return false;
     }
 
     /**
@@ -1995,7 +2174,7 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private CompletionStage<Void> renewReplyRows(
             UUID id, ReplyRetention retention, Instant storeNow) {
-        if (!coordinator.isTargetLeaseValid(retention.writer())) {
+        if (!coordinator.holdsOwnerLease(retention.writer())) {
             inStateLane(() -> replyRetention.remove(id, retention));
             return CompletableFuture.completedFuture(null);
         }
@@ -2195,34 +2374,16 @@ final class ZLinkCanonicalRelocationStateMachine
                             if (stopDeadlineReached()) {
                                 return failed(new CancellationException());
                             }
-                            return leaseLive(
-                                            request.targetOwnerId(),
-                                            request.targetOwnerLeaseGeneration())
-                                    .thenApply(
-                                            live -> {
-                                                if (stopDeadlineReached()) {
-                                                    throw new CancellationException();
-                                                }
-                                                return live
-                                                        ? TargetAuthority.SUBMIT
-                                                        : TargetAuthority.TARGET_LEASE_LOST;
-                                            });
+                            boolean live =
+                                    coordinator.holdsOwnerLease(
+                                            new ZLinkLocationOwnerToken(
+                                                    request.targetOwnerId(),
+                                                    request.targetOwnerLeaseGeneration()));
+                            return CompletableFuture.completedFuture(
+                                    live
+                                            ? TargetAuthority.SUBMIT
+                                            : TargetAuthority.TARGET_LEASE_LOST);
                         });
-    }
-
-    private CompletionStage<Boolean> leaseLive(String ownerId, long leaseGeneration) {
-        return leaseLive(ownerId, leaseGeneration, OPEN);
-    }
-
-    private CompletionStage<Boolean> leaseLive(
-            String ownerId, long leaseGeneration, ZLinkStoreCancellation cancellation) {
-        return locations
-                .readOwnerLease(ownerId, cancellation)
-                .thenApply(
-                        read ->
-                                read instanceof ZLinkOwnerLeaseFound found
-                                        && found.token().leaseGeneration() == leaseGeneration
-                                        && found.leaseExpiresAt().isAfter(found.storeNow()));
     }
 
     /** Target-side reading of the Location Store authority (spec 01 §10). */

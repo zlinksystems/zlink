@@ -105,7 +105,7 @@ final class ZLinkTargetRelocationReplies {
                                                     == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)) {
                                 resubmit.accept(
                                         () -> {
-                                            if (coordinator.isTargetLeaseValid(writer)) {
+                                            if (coordinator.holdsOwnerLease(writer)) {
                                                 attempt(operation, result);
                                             } else {
                                                 result.completeExceptionally(framework);

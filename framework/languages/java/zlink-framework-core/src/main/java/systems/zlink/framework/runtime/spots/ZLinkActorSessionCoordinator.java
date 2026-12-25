@@ -142,6 +142,16 @@ final class ZLinkActorSessionCoordinator {
         requireActors().abortRelocationMessageFollow(source);
     }
 
+    void abortRelocationMessageFollow(
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                            .ActorRouteFence
+                    source,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                            .ActorRouteFence
+                    target) {
+        requireActors().abortRelocationMessageFollow(source, target);
+    }
+
     CompletionStage<Void> abortRelocationMessageFollowAsync(
             systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
                             .ActorRouteFence

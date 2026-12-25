@@ -273,6 +273,47 @@ final class ZLinkObjectServerDescriptorPublisherTest {
         }
     }
 
+    @Test
+    void drainingWaitsForInFlightRelocatedAndSkipsLaterRelocatedWrites() throws Exception {
+        var nanos = new AtomicLong();
+        var backing =
+                new ZLinkInMemoryProviderLocationStore(
+                        new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
+        var base = new ZLinkProviderLocationRepository(backing, nanos::get, Duration.ZERO);
+        var store = new ControlledDescriptorStore(base);
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store), TTL, RENEW_INTERVAL)) {
+            runtime.awaitDescriptorPublication();
+            await(runtime.start(NODE_RID));
+            var publisher = publisher(store, runtime);
+            await(publisher.recoverAfterOwnerLease(ZLinkFrameworkRuntimeState.SERVING, null));
+
+            store.holdNextRenew();
+            var relocated = publisher.publish(ZLinkFrameworkRuntimeState.RELOCATED);
+            await(store.renewEntered);
+
+            var draining = publisher.publish(ZLinkFrameworkRuntimeState.DRAINING);
+            assertFalse(
+                    draining.toCompletableFuture().isDone(),
+                    "DRAINING descriptor write must wait for in-flight RELOCATED write");
+
+            store.releaseRenew.complete(null);
+            await(relocated);
+            await(draining);
+
+            assertEquals(ZLinkFrameworkRuntimeState.DRAINING, descriptors(base).getFirst().state());
+
+            int writesBeforeLate = store.renewCount.get();
+            await(publisher.publish(ZLinkFrameworkRuntimeState.RELOCATED));
+            assertEquals(writesBeforeLate, store.renewCount.get());
+            assertEquals(ZLinkFrameworkRuntimeState.DRAINING, descriptors(base).getFirst().state());
+        } finally {
+            store.releaseRenew.complete(null);
+            store.releaseRemove.complete(null);
+        }
+    }
+
     private static ZLinkObjectServerDescriptorPublisher publisher(
             ZLinkLocationRepository store, ZLinkLocationRuntime runtime) {
         return publisher(store, runtime, ownerId -> {}, LEASE_READ, ownerId -> {});
@@ -361,6 +402,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
                                                         .ownerId());
                                         yield null;
                                     }
+                                    case "markServiceReady" -> null;
                                     case "toString" -> "StubMeshNode";
                                     case "hashCode" -> System.identityHashCode(proxy);
                                     case "equals" -> proxy == args[0];

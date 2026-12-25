@@ -156,7 +156,7 @@ final class ZLinkStandaloneActorRelocationAuthorityTest {
         republishTargetDescriptor(fixture.locations(), request);
 
         var published =
-                new ZLinkAggregateRelocationCoordinator(fixture.locations())
+                new ZLinkAggregateRelocationCoordinator(fixture.locations(), ignored -> true)
                         .commit(prepared, List.of(), OPEN)
                         .toCompletableFuture()
                         .join();
@@ -197,7 +197,7 @@ final class ZLinkStandaloneActorRelocationAuthorityTest {
                         .status());
 
         var published =
-                new ZLinkAggregateRelocationCoordinator(fixture.locations())
+                new ZLinkAggregateRelocationCoordinator(fixture.locations(), ignored -> true)
                         .commit(prepared, List.of(), OPEN)
                         .toCompletableFuture()
                         .join();
@@ -245,7 +245,8 @@ final class ZLinkStandaloneActorRelocationAuthorityTest {
 
     private static void assertStandaloneCommitConflict(
             Fixture fixture, ZLinkAggregateRelocationCoordinator.Prepared prepared) {
-        var coordinator = new ZLinkAggregateRelocationCoordinator(fixture.locations());
+        var coordinator =
+                new ZLinkAggregateRelocationCoordinator(fixture.locations(), ignored -> true);
         var rejected =
                 assertThrows(
                         CompletionException.class,

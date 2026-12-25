@@ -71,7 +71,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
                                     + fixture.oldDiagnostics.reportedCount());
             fixture.send(fixture.oldRoute);
             assertEquals(expected, fixture.deliveries.poll(2, TimeUnit.SECONDS));
-            assertNull(fixture.deliveries.poll(100, TimeUnit.MILLISECONDS));
+            fixture.assertNoMoreDeliveries();
             assertEquals(0, fixture.notices.get());
             assertEquals(0, fixture.oldDiagnostics.reportedCount());
             assertEquals(0, fixture.targetDiagnostics.reportedCount());
@@ -107,8 +107,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
         try (var fixture = new Fixture()) {
             fixture.previous
                     .spotNode()
-                    .stageRelocationSpotForward(
-                            fixture.oldFence(), fixture.newFence(), Duration.ofMinutes(1));
+                    .stageRelocationSpotForward(fixture.oldFence(), fixture.newFence());
             fixture.send(fixture.oldRoute);
             fixture.assertDrop(fixture.oldDiagnostics);
         }
@@ -250,11 +249,454 @@ final class ZLinkJavaInstanceSpotFollowTest {
             try {
                 fixture.sendFrames(fixture.caller, fixture.oldFence(), frames);
                 assertNotNull(records.poll(2, TimeUnit.SECONDS));
-                assertNull(fixture.deliveries.poll(100, TimeUnit.MILLISECONDS));
+                fixture.assertNoMoreDeliveries();
                 assertNull(records.poll());
             } finally {
                 logger.removeHandler(handler);
             }
+        }
+    }
+
+    @Test
+    void relocatedInstanceSpotForwardsOnceWithOriginalSender() throws Exception {
+        runRelocatedUnregisteredInstanceSpot(true);
+    }
+
+    @Test
+    void relocatedInstanceSpotWithoutRouteDropsAndDiagnosesOnce() throws Exception {
+        runRelocatedUnregisteredInstanceSpot(false);
+    }
+
+    private static void runRelocatedUnregisteredInstanceSpot(boolean hasRoute) throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var hookCalls = new AtomicInteger();
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> CompletableFuture.completedFuture(null));
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) ->
+                            CompletableFuture.completedFuture(
+                                    java.util.Optional.of(
+                                            new systems.zlink.framework.runtime.internal.backend
+                                                    .ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                    sourceRid, sourceGen, "caller-owner", 1))));
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            oldSpots.registerInstanceSpotType(
+                    "room",
+                    (type, route, spot) -> {
+                        hookCalls.incrementAndGet();
+                        if (hasRoute) {
+                            fixture.install(fixture.oldFence(), fixture.newFence());
+                        }
+                        return CompletableFuture.failedFuture(
+                                new systems.zlink.framework.execution.ZLinkSerialExecutionQueue
+                                        .RelocatedOwnerException());
+                    });
+            fixture.send(fixture.oldRoute);
+            if (hasRoute) {
+                var expected =
+                        new Delivery(
+                                fixture.caller.routingId(),
+                                fixture.caller.lifecycleGeneration(),
+                                "origin",
+                                false,
+                                0,
+                                0,
+                                Map.of("trace", "original"),
+                                "payload");
+                assertEquals(expected, fixture.deliveries.poll(2, TimeUnit.SECONDS));
+                fixture.assertNoMoreDeliveries();
+            } else {
+                fixture.assertDrop(fixture.oldDiagnostics);
+            }
+            assertEquals(1, hookCalls.get());
+        }
+    }
+
+    @Test
+    void readyOneWayWaitingForAuthorityReadForwardsOnceWhenSpotRelocates() throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var readEntered = new CompletableFuture<Void>();
+            var releaseRead = new CompletableFuture<RuntimeException>();
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> {
+                        readEntered.complete(null);
+                        return releaseRead;
+                    });
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) ->
+                            CompletableFuture.completedFuture(
+                                    java.util.Optional.of(
+                                            new systems.zlink.framework.runtime.internal.backend
+                                                    .ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                    sourceRid, sourceGen, "caller-owner", 1))));
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            fixture.send(fixture.oldRoute);
+            readEntered.get(2, TimeUnit.SECONDS);
+            oldSpots.forgetInstanceSpotAuthority(fixture.oldRoute);
+            fixture.install(fixture.oldFence(), fixture.newFence());
+            releaseRead.complete(null);
+            var expected =
+                    new Delivery(
+                            fixture.caller.routingId(),
+                            fixture.caller.lifecycleGeneration(),
+                            "origin",
+                            false,
+                            0,
+                            0,
+                            Map.of("trace", "original"),
+                            "payload");
+            assertEquals(expected, fixture.deliveries.poll(2, TimeUnit.SECONDS));
+            fixture.assertNoMoreDeliveries();
+            assertEquals(0, fixture.oldDiagnostics.reportedCount());
+        }
+    }
+
+    @Test
+    void readyOneWayWithOwnerFenceRefusalVerifiesSenderAndForwardsOnce() throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var senderChecks = new AtomicInteger();
+            var readEntered = new CompletableFuture<Void>();
+            var releaseRead = new CompletableFuture<RuntimeException>();
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> {
+                        readEntered.complete(null);
+                        return releaseRead;
+                    });
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) -> {
+                        senderChecks.incrementAndGet();
+                        return CompletableFuture.completedFuture(
+                                java.util.Optional.of(
+                                        new systems.zlink.framework.runtime.internal.backend
+                                                .ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                sourceRid, sourceGen, "caller-owner", 1)));
+                    });
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            fixture.send(fixture.oldRoute);
+            readEntered.get(2, TimeUnit.SECONDS);
+            fixture.install(fixture.oldFence(), fixture.newFence());
+            releaseRead.complete(
+                    systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin
+                            .ownerFenceRefusal("Spot owner fence has changed: spot"));
+            var expected =
+                    new Delivery(
+                            fixture.caller.routingId(),
+                            fixture.caller.lifecycleGeneration(),
+                            "origin",
+                            false,
+                            0,
+                            0,
+                            Map.of("trace", "original"),
+                            "payload");
+            assertEquals(expected, fixture.deliveries.poll(2, TimeUnit.SECONDS));
+            fixture.assertNoMoreDeliveries();
+            assertEquals(1, senderChecks.get());
+            assertEquals(0, fixture.oldDiagnostics.reportedCount());
+        }
+    }
+
+    @Test
+    void readyOneWayWithOwnerFenceRefusalAndInvalidSenderDoesNotForward() throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var senderChecks = new AtomicInteger();
+            var readEntered = new CompletableFuture<Void>();
+            var releaseRead = new CompletableFuture<RuntimeException>();
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> {
+                        readEntered.complete(null);
+                        return releaseRead;
+                    });
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) -> {
+                        senderChecks.incrementAndGet();
+                        return CompletableFuture.completedFuture(java.util.Optional.empty());
+                    });
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            fixture.send(fixture.oldRoute);
+            readEntered.get(2, TimeUnit.SECONDS);
+            fixture.install(fixture.oldFence(), fixture.newFence());
+            releaseRead.complete(
+                    systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin
+                            .ownerFenceRefusal("Spot owner fence has changed: spot"));
+            fixture.assertDrop(fixture.oldDiagnostics);
+            assertEquals(1, senderChecks.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SHUTTING_DOWN", "NOT_FOUND", "INVALID_OPERATION", "PLAIN_UNAVAILABLE"})
+    void readyOneWayWithNonOwnerFenceRefusalDoesNotForward(String kindName) throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var senderChecks = new AtomicInteger();
+            var readEntered = new CompletableFuture<Void>();
+            var releaseRead = new CompletableFuture<RuntimeException>();
+            RuntimeException refusal =
+                    switch (kindName) {
+                        case "SHUTTING_DOWN" ->
+                                systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin
+                                        .framework(
+                                                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                                "Spot runtime is draining");
+                        case "NOT_FOUND" ->
+                                systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin
+                                        .framework(
+                                                ZLinkFrameworkErrorKind.NOT_FOUND,
+                                                "Spot is not available");
+                        case "INVALID_OPERATION" ->
+                                systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin
+                                        .framework(
+                                                ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                                                "Instance Spot is behind the requested generation");
+                        default ->
+                                systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin
+                                        .framework(
+                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                "Spot activation is unavailable");
+                    };
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> {
+                        readEntered.complete(null);
+                        return releaseRead;
+                    });
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) -> {
+                        senderChecks.incrementAndGet();
+                        return CompletableFuture.completedFuture(
+                                java.util.Optional.of(
+                                        new systems.zlink.framework.runtime.internal.backend
+                                                .ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                sourceRid, sourceGen, "caller-owner", 1)));
+                    });
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            fixture.send(fixture.oldRoute);
+            readEntered.get(2, TimeUnit.SECONDS);
+            fixture.install(fixture.oldFence(), fixture.newFence());
+            releaseRead.complete(refusal);
+            fixture.assertDrop(fixture.oldDiagnostics);
+            assertEquals(0, senderChecks.get());
+        }
+    }
+
+    @Test
+    void readyRequestWithOwnerFenceRefusalDoesNotForward() throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var senderChecks = new AtomicInteger();
+            var readEntered = new CompletableFuture<Void>();
+            var releaseRead = new CompletableFuture<RuntimeException>();
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> {
+                        readEntered.complete(null);
+                        return releaseRead;
+                    });
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) -> {
+                        senderChecks.incrementAndGet();
+                        return CompletableFuture.completedFuture(
+                                java.util.Optional.of(
+                                        new systems.zlink.framework.runtime.internal.backend
+                                                .ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                sourceRid, sourceGen, "caller-owner", 1)));
+                    });
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            var failureFuture = new CompletableFuture<Throwable>();
+            try (var packet = Message.from("Packet");
+                    var data = Message.from("payload")) {
+                var header =
+                        new systems.zlink.framework.runtime.internal.service
+                                .ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                                fixture.oldRoute,
+                                true,
+                                fixture.caller.lifecycleGeneration(),
+                                fixture.caller.routingId(),
+                                "origin",
+                                true,
+                                1,
+                                2,
+                                3L);
+                var metadata = ZLinkApplicationMetadata.copyOf(Map.of("trace", "original"));
+                oldSpots.enqueueRemoteInstanceSpot(
+                        fixture.caller.routingId(),
+                        header,
+                        metadata.frame(),
+                        List.of(packet.copy(), data.copy()),
+                        null,
+                        replies -> replies.forEach(Message::close),
+                        failureFuture::complete);
+            }
+            readEntered.get(2, TimeUnit.SECONDS);
+            fixture.install(fixture.oldFence(), fixture.newFence());
+            releaseRead.complete(
+                    systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin
+                            .ownerFenceRefusal("Spot owner fence has changed: spot"));
+            assertNotNull(failureFuture.get(2, TimeUnit.SECONDS));
+            fixture.assertNoMoreDeliveries();
+            assertEquals(0, senderChecks.get());
+        }
+    }
+
+    @Test
+    void clearStagedRelocationSpotForwardOnlyRemovesMatchingTarget() throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var otherTarget = fence(route(fixture.caller, 7, 15, 4));
+            oldSpots.stageRelocationSpotForward(fixture.oldFence(), fixture.newFence());
+            ZLinkJavaRawSpotNodeTestAccess.clearStagedRelocationSpotForward(
+                    oldSpots, fixture.oldFence(), otherTarget);
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> oldSpots.stageRelocationSpotForward(fixture.oldFence(), otherTarget),
+                    "clearing a different target must keep this attempt's staged forward");
+            ZLinkJavaRawSpotNodeTestAccess.clearStagedRelocationSpotForward(
+                    oldSpots, fixture.oldFence(), fixture.newFence());
+            oldSpots.stageRelocationSpotForward(fixture.oldFence(), otherTarget);
+        }
+    }
+
+    @Test
+    void readyOneWayWaitingForAuthorityReadWithInvalidSenderDoesNotForward() throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var readEntered = new CompletableFuture<Void>();
+            var releaseRead = new CompletableFuture<RuntimeException>();
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> {
+                        readEntered.complete(null);
+                        return releaseRead;
+                    });
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) ->
+                            CompletableFuture.completedFuture(java.util.Optional.empty()));
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            fixture.send(fixture.oldRoute);
+            readEntered.get(2, TimeUnit.SECONDS);
+            oldSpots.forgetInstanceSpotAuthority(fixture.oldRoute);
+            fixture.install(fixture.oldFence(), fixture.newFence());
+            releaseRead.complete(null);
+            fixture.assertDrop(fixture.oldDiagnostics);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {7, 8})
+    void followedOneWayRejectedAtAdmissionPreservesHopCount(int incomingHop) throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var hookCalls = new AtomicInteger();
+            var receivedHops = new java.util.concurrent.CopyOnWriteArrayList<Integer>();
+            ZLinkJavaRawMeshNodeTestAccess.observeInstanceSpotFollowHop(
+                    fixture.target, receivedHops::add);
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> CompletableFuture.completedFuture(null));
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) ->
+                            CompletableFuture.completedFuture(
+                                    java.util.Optional.of(
+                                            new systems.zlink.framework.runtime.internal.backend
+                                                    .ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                    sourceRid, sourceGen, "caller-owner", 1))));
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            oldSpots.registerInstanceSpotType(
+                    "room",
+                    (type, route, spot) -> {
+                        hookCalls.incrementAndGet();
+                        fixture.install(fixture.oldFence(), fixture.newFence());
+                        return CompletableFuture.failedFuture(
+                                new systems.zlink.framework.execution.ZLinkSerialExecutionQueue
+                                        .RelocatedOwnerException());
+                    });
+            fixture.sendFollow(fixture.caller, fixture.oldFence(), incomingHop);
+            if (incomingHop == 8) {
+                fixture.assertDrop(fixture.oldDiagnostics);
+                assertEquals(List.of(1), receivedHops);
+            } else {
+                var delivered = fixture.deliveries.poll(2, TimeUnit.SECONDS);
+                assertNotNull(delivered);
+                assertEquals(fixture.caller.routingId(), delivered.sender());
+                assertEquals(fixture.caller.lifecycleGeneration(), delivered.senderGeneration());
+                assertEquals(List.of(8), receivedHops);
+                assertEquals(0, fixture.oldDiagnostics.reportedCount());
+            }
+            assertEquals(1, hookCalls.get());
+        }
+    }
+
+    @Test
+    void expiredHigherGenerationForwardIsIgnoredForUnknownFenceLookup() throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var higherOldFence = fence(route(fixture.previous, 9, 11, 3));
+            var targetFence = fence(route(fixture.target, 9, 12, 5));
+            ZLinkJavaRawSpotNodeTestAccess.putExpiredSpotForward(
+                    oldSpots, higherOldFence, targetFence);
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkJavaRawSpotNodeTestAccess.spotForwardRejection(oldSpots, higherOldFence));
+            assertNull(
+                    ZLinkJavaRawSpotNodeTestAccess.spotForwardRejection(
+                            oldSpots, fixture.oldFence()));
+        }
+    }
+
+    @Test
+    void readyRequestWaitingForAuthorityReadDoesNotForwardWhenSpotRelocates() throws Exception {
+        try (var fixture = new Fixture()) {
+            var oldSpots = (ZLinkJavaRawSpotNode) fixture.previous.spotNode();
+            var readEntered = new CompletableFuture<Void>();
+            var releaseRead = new CompletableFuture<RuntimeException>();
+            oldSpots.setSpotAdmissionResolver(
+                    (id, gen, intent, present, route) -> {
+                        readEntered.complete(null);
+                        return releaseRead;
+                    });
+            fixture.previous.setPeerAuthorityResolver(
+                    (mesh, sourceRid, sourceGen) ->
+                            CompletableFuture.completedFuture(
+                                    java.util.Optional.of(
+                                            new systems.zlink.framework.runtime.internal.backend
+                                                    .ZLinkInternalMeshNode.PeerAuthorityFence(
+                                                    sourceRid, sourceGen, "caller-owner", 1))));
+            oldSpots.registerInstanceSpotAuthority("room", fixture.oldRoute);
+            var replyFuture = new CompletableFuture<List<Message>>();
+            var failureFuture = new CompletableFuture<Throwable>();
+            try (var packet = Message.from("Packet");
+                    var data = Message.from("payload")) {
+                var header =
+                        new systems.zlink.framework.runtime.internal.service
+                                .ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                                fixture.oldRoute,
+                                true,
+                                fixture.caller.lifecycleGeneration(),
+                                fixture.caller.routingId(),
+                                "origin",
+                                true,
+                                1,
+                                2,
+                                3L);
+                var metadata = ZLinkApplicationMetadata.copyOf(Map.of("trace", "original"));
+                oldSpots.enqueueRemoteInstanceSpot(
+                        fixture.caller.routingId(),
+                        header,
+                        metadata.frame(),
+                        List.of(packet.copy(), data.copy()),
+                        null,
+                        replies -> {
+                            replyFuture.complete(replies);
+                            replies.forEach(Message::close);
+                        },
+                        failureFuture::complete);
+            }
+            readEntered.get(2, TimeUnit.SECONDS);
+            oldSpots.forgetInstanceSpotAuthority(fixture.oldRoute);
+            fixture.install(fixture.oldFence(), fixture.newFence());
+            releaseRead.complete(null);
+            assertNotNull(failureFuture.get(2, TimeUnit.SECONDS));
+            fixture.assertNoMoreDeliveries();
         }
     }
 
@@ -269,6 +711,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
         final LinkedBlockingQueue<Delivery> deliveries = new LinkedBlockingQueue<>();
         final InstanceRouteFence oldRoute;
         final InstanceRouteFence newRoute;
+        final InstanceRouteFence markerRoute;
 
         Fixture() throws Exception {
             previous.start();
@@ -286,8 +729,19 @@ final class ZLinkJavaInstanceSpotFollowTest {
                                                     "previous owner lost authority")));
             oldRoute = route(previous, 7, 11, 3);
             newRoute = route(target, 7, 12, 5);
+            markerRoute =
+                    new InstanceRouteFence(
+                            target.routingId(),
+                            target.lifecycleGeneration(),
+                            "marker",
+                            99,
+                            "owner",
+                            1,
+                            1,
+                            "store");
             var spots = (ZLinkJavaRawSpotNode) target.spotNode();
             spots.registerInstanceSpotAuthority("room", newRoute);
+            spots.registerInstanceSpotAuthority("room", markerRoute);
             spots.registerInstanceSpotType(
                     "room",
                     (type, route, spot) -> {
@@ -378,6 +832,36 @@ final class ZLinkJavaInstanceSpotFollowTest {
             sendFrames(sender, fence, followFrames(fence, hop));
         }
 
+        void sendMarker() throws Exception {
+            try (var packet = Message.from("Packet");
+                    var data = Message.from("marker")) {
+                var targetMarkerFence = fence(markerRoute);
+                var frames =
+                        ZLinkJavaRawMeshNodeTestAccess.instanceSpotFollowFrames(
+                                new InstanceSpotFollow(
+                                        caller.lifecycleGeneration(),
+                                        caller.routingId(),
+                                        "marker-spot",
+                                        0,
+                                        oldFence()),
+                                targetMarkerFence,
+                                List.of(packet, data));
+                sendFrames(previous, targetMarkerFence, frames);
+            }
+        }
+
+        void assertNoMoreDeliveries() throws Exception {
+            // Ordering barrier on the previous -> target connection: any earlier forwarded
+            // message must arrive at the target before this marker.
+            sendMarker();
+            var next = deliveries.poll(2, TimeUnit.SECONDS);
+            assertNotNull(next, "marker did not reach target");
+            assertEquals(
+                    "marker",
+                    next.payload(),
+                    "unexpected earlier delivery arrived before marker: " + next);
+        }
+
         void sendFrames(ZLinkJavaRawMeshNode sender, SpotRouteFence fence, List<byte[]> frames)
                 throws Exception {
             ZLinkJavaRawMeshNodeTestAccess.sendFrames(sender, fence, frames)
@@ -387,7 +871,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
 
         void assertDrop(ZLinkDispatchErrorReporter reportingOwner) throws Exception {
             await(() -> reportingOwner.reportedCount() > 0);
-            assertNull(deliveries.poll(100, TimeUnit.MILLISECONDS));
+            assertNoMoreDeliveries();
             assertEquals(1, reportingOwner.reportedCount());
             assertEquals(
                     0,

@@ -359,7 +359,8 @@ final class ZLinkMovedSessionSequenceTest {
                             },
                             sessionOwner(),
                             Duration.ofSeconds(1),
-                            published -> coordinator.normalizePublished(published, () -> false),
+                            (published, cancellation) ->
+                                    coordinator.normalizePublished(published, cancellation),
                             null,
                             null,
                             authority.proxy(),

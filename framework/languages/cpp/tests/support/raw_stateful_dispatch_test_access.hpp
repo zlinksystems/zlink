@@ -51,5 +51,19 @@ struct raw_stateful_dispatch_test_access_t
             return std::nullopt;
         return found->second.owner;
     }
+
+    static bool set_pending_claim (raw_stateful_dispatch_t &dispatch,
+                                   const object_ref_t &owner,
+                                   std::uint64_t sequence,
+                                   accepted_mailbox_reservation_t claim)
+    {
+        std::lock_guard lock (dispatch._mutex);
+        const auto found =
+          dispatch._pending.find (raw_stateful_dispatch_t::delivery_key (owner, sequence));
+        if (found == dispatch._pending.end ())
+            return false;
+        found->second.mailbox_claim = std::move (claim);
+        return true;
+    }
 };
 } // namespace zlink::framework::runtime::stateful

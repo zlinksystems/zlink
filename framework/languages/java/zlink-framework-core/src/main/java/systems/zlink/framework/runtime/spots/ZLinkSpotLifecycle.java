@@ -283,11 +283,25 @@ final class ZLinkSpotLifecycle {
     CompletionStage<Void> discardReserved(PreparedUserSpot prepared) {
         if (prepared.created().activation() != null) {
             SpotActivation activation = prepared.created().activation();
+            if (spots.remove(prepared.spotId(), activation)) {
+                recordSpotCount(activation.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
+                countChanged.run();
+            }
+            activation.discardCloseCoordinator();
             return activation
                     .context
                     .discardActivationPreparation()
-                    .thenCompose(ignored -> activation.context.releaseRelocationPreparation())
-                    .thenCompose(ignored -> activation.closeAsync());
+                    .handle(
+                            (ignored, failure) ->
+                                    SpotActivationBase.finishCleanup(
+                                            failure,
+                                            activation.context.releaseRelocationPreparation()))
+                    .thenCompose(stage -> stage)
+                    .handle(
+                            (ignored, failure) ->
+                                    SpotActivationBase.finishCleanup(
+                                            failure, activation.closeResourcesAsync()))
+                    .thenCompose(stage -> stage);
         }
         return CompletableFuture.completedFuture(null);
     }

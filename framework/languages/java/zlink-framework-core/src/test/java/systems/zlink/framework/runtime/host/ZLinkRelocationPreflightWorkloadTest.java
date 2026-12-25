@@ -66,13 +66,19 @@ import java.util.function.BooleanSupplier;
  * right before the host becomes {@code Relocating}.
  */
 final class ZLinkRelocationPreflightWorkloadTest {
-    private static final String MESH = "preflight-workload";
-    private static final RoutingId SOURCE = RoutingId.from("workload-source");
-    private static final RoutingId TARGET = RoutingId.from("workload-target");
-    private static final Duration WAIT = Duration.ofSeconds(15);
-    private static final String ANCHOR = "anchor";
+    static final String MESH = "preflight-workload";
+    static final RoutingId SOURCE = RoutingId.from("workload-source");
+    static final RoutingId TARGET = RoutingId.from("workload-target");
+    static final Duration WAIT = Duration.ofSeconds(15);
+    static final String ANCHOR = "anchor";
     private static final Map<String, Gate> GATES = new ConcurrentHashMap<>();
     private static final Map<String, CompletableFuture<ZLinkActorJoinCompletion>> JOINS =
+            new ConcurrentHashMap<>();
+    private static final Map<String, java.util.concurrent.atomic.AtomicInteger> JOIN_CALLBACKS =
+            new ConcurrentHashMap<>();
+    private static final Map<String, java.util.concurrent.atomic.AtomicInteger> LEAVE_CALLBACKS =
+            new ConcurrentHashMap<>();
+    private static final Map<RoutingId, ZLinkEntrySpotContext> ENTRY_CONTEXTS =
             new ConcurrentHashMap<>();
 
     enum Kind {
@@ -598,18 +604,18 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
-    private static void assertRelocated(CompletionStage<ZLinkFrameworkRelocationResult> relocation)
+    static void assertRelocated(CompletionStage<ZLinkFrameworkRelocationResult> relocation)
             throws Exception {
         var result = await(relocation);
         assertEquals(
                 ZLinkFrameworkRelocationOutcome.RELOCATED, result.outcome(), result.toString());
     }
 
-    private static <T> T await(CompletionStage<T> stage) throws Exception {
+    static <T> T await(CompletionStage<T> stage) throws Exception {
         return stage.toCompletableFuture().get(WAIT.toSeconds() * 2, TimeUnit.SECONDS);
     }
 
-    private static void awaitCondition(BooleanSupplier condition) throws Exception {
+    static void awaitCondition(BooleanSupplier condition) throws Exception {
         long deadline = System.nanoTime() + WAIT.toNanos();
         while (!condition.getAsBoolean()) {
             assertTrue(System.nanoTime() < deadline, "the condition was not met");
@@ -617,10 +623,37 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
-    private static Gate gate(String key) {
+    static Gate gate(String key) {
         var gate = new Gate();
         GATES.put(key, gate);
         return gate;
+    }
+
+    static void clearGates() {
+        GATES.values().forEach(gate -> gate.release.complete(null));
+        GATES.clear();
+        JOINS.clear();
+        JOIN_CALLBACKS.clear();
+        LEAVE_CALLBACKS.clear();
+        ENTRY_CONTEXTS.clear();
+    }
+
+    static ZLinkEntrySpotContext entryContext(RoutingId nodeRid) {
+        return ENTRY_CONTEXTS.get(nodeRid);
+    }
+
+    static int joinCallbackCount(String spotId) {
+        var count = JOIN_CALLBACKS.get(spotId);
+        return count == null ? 0 : count.get();
+    }
+
+    static int leaveCallbackCount(String spotId) {
+        var count = LEAVE_CALLBACKS.get(spotId);
+        return count == null ? 0 : count.get();
+    }
+
+    static void registerJoin(String actorId, CompletableFuture<ZLinkActorJoinCompletion> joined) {
+        JOINS.put(actorId, joined);
     }
 
     private static CompletionStage<Void> pass(String key) {
@@ -630,7 +663,7 @@ final class ZLinkRelocationPreflightWorkloadTest {
         return gate.release;
     }
 
-    private static final class Gate {
+    static final class Gate {
         final CompletableFuture<Void> entered = new CompletableFuture<>();
         final CompletableFuture<Void> release = new CompletableFuture<>();
     }
@@ -638,27 +671,36 @@ final class ZLinkRelocationPreflightWorkloadTest {
     private record PendingCreation(String id, Gate gate, CompletionStage<?> completion) {}
 
     /** A source that owns one SpotWide User Spot and a Ready target of the same factories. */
-    private static final class Hosts implements AutoCloseable {
+    static final class Hosts implements AutoCloseable {
         final HeldStore sourceStore;
+        final HeldStore targetStore;
         final ZLinkFrameworkRuntime source;
         final ZLinkFrameworkRuntime target;
         private final ZLinkProviderLocationRepository repository;
         private int nextId;
 
         Hosts() throws Exception {
+            this(null);
+        }
+
+        Hosts(Duration defaultRequestTimeout) throws Exception {
             var locations = new ZLinkInMemoryLocationStore();
             repository = new ZLinkProviderLocationRepository(locations);
             sourceStore = new HeldStore(locations);
-            source = ZLinkFrameworkRuntimeTestAccess.start(options(SOURCE, sourceStore, null));
+            targetStore = new HeldStore(locations);
+            source =
+                    ZLinkFrameworkRuntimeTestAccess.start(
+                            options(SOURCE, sourceStore, null, defaultRequestTimeout));
             awaitReady(source);
             await(source.spotManager().getOrCreate(ANCHOR, "spot-wide").submit());
             target =
                     ZLinkFrameworkRuntimeTestAccess.start(
                             options(
                                     TARGET,
-                                    locations,
+                                    targetStore,
                                     source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH)
-                                            .endpoint()));
+                                            .endpoint(),
+                                    defaultRequestTimeout));
             awaitReady(target);
             for (var host : java.util.List.of(source, target)) {
                 try (var ready =
@@ -688,6 +730,126 @@ final class ZLinkRelocationPreflightWorkloadTest {
                             ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(actorId)),
                             gate));
             return gate;
+        }
+
+        /**
+         * Holds the next authority read of one Actor on the target host inside prepareDirectJoin.
+         */
+        Gate holdBeforePrepareOnTarget(String actorId) {
+            var gate = new Gate();
+            targetStore.held.set(
+                    new HeldCall(
+                            ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor(actorId)),
+                            gate,
+                            () ->
+                                    StackWalker.getInstance()
+                                            .walk(
+                                                    frames ->
+                                                            frames.anyMatch(
+                                                                    frame ->
+                                                                            frame.getMethodName()
+                                                                                    .equals(
+                                                                                            "prepareDirectJoin")))));
+            return gate;
+        }
+
+        /** Holds the descriptor write that publishes {@code Relocating} for the source host. */
+        Gate holdRelocatingPublish() {
+            var gate = new Gate();
+            sourceStore.heldRelocatingPublish.set(gate);
+            return gate;
+        }
+
+        CompletableFuture<ZLinkActorJoinCompletion> beginJoinEntryFromTarget(String actorId)
+                throws Exception {
+            var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
+            JOINS.put(actorId, joined);
+            var sourceDescriptor =
+                    await(
+                                    repository.listMeshNodes(
+                                            MESH,
+                                            systems.zlink.framework.locations.ZLinkPageRequest
+                                                    .firstPage()))
+                            .items()
+                            .stream()
+                            .filter(node -> SOURCE.equals(node.rid()))
+                            .findFirst()
+                            .orElseThrow();
+            var sourceEntrySpot =
+                    ZLinkFrameworkRuntimeTestAccess.spots(source)
+                            .nodesByName()
+                            .values()
+                            .iterator()
+                            .next()
+                            .entrySpot();
+            ZLinkFrameworkRuntimeTestAccess.actors(target)
+                    .setEntrySpotTargetSelector(
+                            (ignoredType, ignoredTimeout) ->
+                                    CompletableFuture.completedFuture(
+                                            new systems.zlink.framework.runtime.actors
+                                                    .ZLinkActorRuntime.EntrySpotTarget(
+                                                    new systems.zlink.framework.runtime.internal
+                                                            .spots.SpotTransportAddress(
+                                                            MESH,
+                                                            SOURCE,
+                                                            sourceEntrySpot.spotId(),
+                                                            sourceEntrySpot.lifecycleGeneration(),
+                                                            sourceDescriptor.lifecycleGeneration(),
+                                                            sourceDescriptor.lifecycleGeneration(),
+                                                            sourceDescriptor.leaseGeneration(),
+                                                            systems.zlink.framework.spots
+                                                                    .ZLinkSpotKind.ENTRY))));
+            await(
+                    target.actorClient()
+                            .requestToActor(actorId, new JoinEntry())
+                            .timeout(WAIT)
+                            .submit(String.class));
+            return joined;
+        }
+
+        /** Placement chooses the node, so identities are tried until the target owns one. */
+        String createOnTarget(Kind kind, String name, String factoryPrefix) throws Exception {
+            for (int attempt = 0; attempt < 64; attempt++) {
+                String id = name + "-" + kind.name().toLowerCase() + "-" + nextId++;
+                if (kind == Kind.ACTOR) {
+                    var result =
+                            await(
+                                    target.actorManager()
+                                            .create(id, factoryPrefix + "actor")
+                                            .submit());
+                    assertInstanceOf(ZLinkActorCreateResult.Created.class, result);
+                } else if (kind == Kind.PER_ACTOR_SPOT) {
+                    await(
+                            target.spotManager()
+                                    .getOrCreate(id, factoryPrefix + "per-actor")
+                                    .submit());
+                } else if (kind == Kind.SPOT_WIDE_SPOT) {
+                    await(
+                            target.spotManager()
+                                    .getOrCreate(id, factoryPrefix + "spot-wide")
+                                    .submit());
+                } else {
+                    await(create(kind, id, factoryPrefix));
+                }
+                if (TARGET.equals(owner(kind, id))) return id;
+            }
+            return fail("no placement selected the target");
+        }
+
+        CompletableFuture<ZLinkActorJoinCompletion> beginJoinFromTarget(
+                String actorId, String spotId) throws Exception {
+            var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
+            JOINS.put(actorId, joined);
+            await(
+                    target.actorClient()
+                            .requestToActor(actorId, new Join(spotId))
+                            .timeout(WAIT)
+                            .submit(String.class));
+            return joined;
+        }
+
+        int activeActorCountOnSource() {
+            return ZLinkFrameworkRuntimeTestAccess.actors(source).activeActorCount(MESH);
         }
 
         CompletionStage<ZLinkFrameworkRelocationResult> relocate(Duration deadline) {
@@ -814,6 +976,35 @@ final class ZLinkRelocationPreflightWorkloadTest {
                     : null;
         }
 
+        long authorityOwnerGeneration(Kind kind, String id) {
+            var read =
+                    repository
+                            .read(
+                                    kind == Kind.ACTOR
+                                            ? ZLinkAuthorityKeyCodec.actor(id)
+                                            : ZLinkAuthorityKeyCodec.spot(id),
+                                    () -> false)
+                            .toCompletableFuture()
+                            .join();
+            return read instanceof ZLinkAuthoritySnapshot snapshot
+                    ? snapshot.authorityOwnerGeneration()
+                    : -1L;
+        }
+
+        java.util.Optional<ZLinkFrameworkRuntimeState> sourceDescriptorState() throws Exception {
+            return await(
+                            new ZLinkProviderLocationRepository(sourceStore)
+                                    .listMeshNodes(
+                                            MESH,
+                                            systems.zlink.framework.locations.ZLinkPageRequest
+                                                    .firstPage()))
+                    .items()
+                    .stream()
+                    .filter(node -> SOURCE.equals(node.rid()))
+                    .map(node -> node.state())
+                    .findFirst();
+        }
+
         boolean placementClosed() {
             var admission = ZLinkFrameworkRuntimeTestAccess.spots(source).activationAdmission(MESH);
             try (var permit = admission.acquire("probe")) {
@@ -823,10 +1014,73 @@ final class ZLinkRelocationPreflightWorkloadTest {
             }
         }
 
+        private static boolean isClosed(
+                systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission admission) {
+            try (var permit = admission.acquire("probe")) {
+                return false;
+            } catch (systems.zlink.framework.errors.ZLinkFrameworkException closed) {
+                return true;
+            }
+        }
+
+        boolean allAdmissionsClosed() {
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(source);
+            return isClosed(spots.activationAdmission(MESH))
+                    && isClosed(
+                            systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
+                                    .instanceReincarnations(spots))
+                    && isClosed(
+                            systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
+                                    .membershipAdmissions(spots));
+        }
+
+        boolean allAdmissionsOpen() {
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(source);
+            return !isClosed(spots.activationAdmission(MESH))
+                    && !isClosed(
+                            systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
+                                    .instanceReincarnations(spots))
+                    && !isClosed(
+                            systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
+                                    .membershipAdmissions(spots));
+        }
+
+        FinalInventoryObservation observeFirstFinalInventoryRead(
+                Kind actorKind, String observedActorId) {
+            var obs = new FinalInventoryObservation();
+            var recorded = new java.util.concurrent.atomic.AtomicBoolean();
+            var spots = ZLinkFrameworkRuntimeTestAccess.spots(source);
+            var actors = ZLinkFrameworkRuntimeTestAccess.actors(source);
+            systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess.onFinalInventoryRead(
+                    spots,
+                    () -> {
+                        if (!recorded.compareAndSet(false, true)) return;
+                        obs.membershipActive =
+                                systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
+                                        .membershipAdmissions(spots)
+                                        .snapshot()
+                                        .active();
+                        obs.restoreActive = spots.activationAdmission(MESH).snapshot().active();
+                        obs.prewarmEmpty =
+                                systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess
+                                        .isPrewarmEmpty(
+                                                ZLinkFrameworkRuntimeTestAccess.spotRetire(source));
+                        obs.membershipSettled =
+                                actors.awaitMembershipSettled().toCompletableFuture().isDone();
+                        obs.ownerAtRead =
+                                observedActorId == null ? null : owner(actorKind, observedActorId);
+                        obs.entered.complete(null);
+                    });
+            return obs;
+        }
+
         @Override
         public void close() {
+            systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess.onFinalInventoryRead(
+                    ZLinkFrameworkRuntimeTestAccess.spots(source), null);
             GATES.values().forEach(gate -> gate.release.complete(null));
             sourceStore.releaseHeld();
+            targetStore.releaseHeld();
             try {
                 target.close();
             } finally {
@@ -835,14 +1089,30 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
-    private record HeldCall(ZLinkStoreKey key, Gate gate) {}
+    static final class FinalInventoryObservation {
+        final CompletableFuture<Void> entered = new CompletableFuture<>();
+        volatile int membershipActive = -1;
+        volatile int restoreActive = -1;
+        volatile boolean prewarmEmpty;
+        volatile boolean membershipSettled;
+        volatile RoutingId ownerAtRead;
+    }
 
-    private static final class HeldStore implements ZLinkLocationStore {
+    private record HeldCall(ZLinkStoreKey key, Gate gate, BooleanSupplier condition) {
+        HeldCall(ZLinkStoreKey key, Gate gate) {
+            this(key, gate, () -> true);
+        }
+    }
+
+    static final class HeldStore implements ZLinkLocationStore {
         private final ZLinkInMemoryLocationStore delegate;
         final AtomicReference<HeldCall> held = new AtomicReference<>();
         final AtomicReference<HeldCall> heldWrite = new AtomicReference<>();
+        final AtomicReference<Gate> heldRelocatingPublish = new AtomicReference<>();
+        final AtomicReference<Runnable> onRelocatingPublish = new AtomicReference<>();
         private volatile HeldCall taken;
         private volatile HeldCall takenWrite;
+        private volatile Gate takenRelocatingPublish;
 
         /** Completes when a write leaves the source descriptor in {@code Relocating}. */
         final CompletableFuture<Void> relocatingPublished = new CompletableFuture<>();
@@ -855,13 +1125,19 @@ final class ZLinkRelocationPreflightWorkloadTest {
             for (var call : new HeldCall[] {held.get(), taken, heldWrite.get(), takenWrite}) {
                 if (call != null) call.gate().release.complete(null);
             }
+            for (var gate : new Gate[] {heldRelocatingPublish.get(), takenRelocatingPublish}) {
+                if (gate != null) gate.release.complete(null);
+            }
         }
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
             var read = held.get();
-            if (read == null || !read.key().equals(key) || !held.compareAndSet(read, null)) {
+            if (read == null || !read.key().equals(key) || !read.condition().getAsBoolean()) {
+                return delegate.read(key, cancellation);
+            }
+            if (!held.compareAndSet(read, null)) {
                 return delegate.read(key, cancellation);
             }
             taken = read;
@@ -881,6 +1157,17 @@ final class ZLinkRelocationPreflightWorkloadTest {
                 takenWrite = write;
                 write.gate().entered.complete(null);
                 start = write.gate().release;
+            }
+            if (isSourceRelocatingDescriptorWrite(request)) {
+                Runnable observer = onRelocatingPublish.getAndSet(null);
+                if (observer != null) observer.run();
+                var relocatingGate = heldRelocatingPublish.get();
+                if (relocatingGate != null
+                        && heldRelocatingPublish.compareAndSet(relocatingGate, null)) {
+                    takenRelocatingPublish = relocatingGate;
+                    relocatingGate.entered.complete(null);
+                    start = start.thenCompose(ignored -> relocatingGate.release);
+                }
             }
             return start.thenCompose(ignored -> delegate.write(request, cancellation))
                     .thenCompose(
@@ -913,11 +1200,37 @@ final class ZLinkRelocationPreflightWorkloadTest {
                 ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
             return delegate.scan(request, cancellation);
         }
+
+        private static boolean isSourceRelocatingDescriptorWrite(ZLinkStoreWriteRequest request) {
+            var sourceKey =
+                    systems.zlink.framework.runtime.internal.locations
+                            .ZLinkProviderDescriptorRepository.meshKey(MESH, SOURCE);
+            for (var mutation : request.mutations()) {
+                if (!(mutation
+                        instanceof systems.zlink.framework.locationprovider.ZLinkStorePut put)) {
+                    continue;
+                }
+                if (!sourceKey.equals(put.key())) {
+                    continue;
+                }
+                String value = new String(put.bytes(), java.nio.charset.StandardCharsets.UTF_8);
+                if (value.contains("\"relocating\"")) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid, ZLinkLocationStore locations, String peer) {
+            RoutingId rid,
+            ZLinkLocationStore locations,
+            String peer,
+            Duration defaultRequestTimeout) {
         var options = new DefaultZLinkFrameworkOptions();
+        if (defaultRequestTimeout != null) {
+            options.setDefaultRequestTimeout(defaultRequestTimeout);
+        }
         options.addLocationStore(locations);
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
@@ -958,7 +1271,15 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
     public record Join(String spotId) {}
 
+    public record JoinEntry() {}
+
     public record Leave() {}
+
+    public record LeaveViaSpot(String returnKey) {}
+
+    public record HoldEntry(String gateKey) {}
+
+    public record Ping() {}
 
     public record Touch() {}
 
@@ -1012,7 +1333,11 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
         @Override
         public void configure() {
+            ENTRY_CONTEXTS.put(context.nodeRid(), context);
             context.handlers().addHandler(JoinHandler.class);
+            context.handlers().addHandler(JoinEntryHandler.class);
+            context.handlers().addHandler(HoldEntryHandler.class);
+            context.handlers().addHandler(EntryPingHandler.class);
         }
     }
 
@@ -1035,12 +1360,22 @@ final class ZLinkRelocationPreflightWorkloadTest {
 
         @Override
         default CompletionStage<Void> onLeaveActor(Member actor) {
+            LEAVE_CALLBACKS
+                    .computeIfAbsent(
+                            context().spotId(),
+                            ignored -> new java.util.concurrent.atomic.AtomicInteger())
+                    .incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }
 
         @Override
         default CompletionStage<ZLinkSpotActorJoinResult> onActorJoin(
                 String actorId, ZLinkMessage request) {
+            JOIN_CALLBACKS
+                    .computeIfAbsent(
+                            context().spotId(),
+                            ignored -> new java.util.concurrent.atomic.AtomicInteger())
+                    .incrementAndGet();
             return pass("join:" + context().spotId())
                     .thenApply(ignored -> ZLinkSpotActorJoinResult.accept());
         }
@@ -1050,6 +1385,9 @@ final class ZLinkRelocationPreflightWorkloadTest {
         @Override
         public void configure() {
             context.handlers().addHandler(LeavePerActorHandler.class);
+            context.handlers().addHandler(LeavePerActorViaSpotHandler.class);
+            context.handlers().addHandler(JoinPerActorHandler.class);
+            context.handlers().addHandler(PerActorPingHandler.class);
         }
     }
 
@@ -1057,6 +1395,9 @@ final class ZLinkRelocationPreflightWorkloadTest {
         @Override
         public void configure() {
             context.handlers().addHandler(LeaveWideHandler.class);
+            context.handlers().addHandler(LeaveWideViaSpotHandler.class);
+            context.handlers().addHandler(JoinWideHandler.class);
+            context.handlers().addHandler(WidePingHandler.class);
         }
     }
 
@@ -1117,6 +1458,16 @@ final class ZLinkRelocationPreflightWorkloadTest {
         }
     }
 
+    public static final class JoinEntryHandler
+            implements ZLinkEntrySpotActorRequestHandler<Lobby, Member, JoinEntry, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Lobby spot, Member actor, ZLinkMessageContext context, JoinEntry request) {
+            actor.context().joinEntrySpot().timeout(WAIT).defer();
+            return CompletableFuture.completedFuture("scheduled");
+        }
+    }
+
     public static final class LeavePerActorHandler
             implements ZLinkSpotActorRequestHandler<PerActorRoom, Member, Leave, String> {
         @Override
@@ -1134,6 +1485,115 @@ final class ZLinkRelocationPreflightWorkloadTest {
                 WideRoom spot, Member actor, ZLinkMessageContext context, Leave request) {
             actor.context().joinEntrySpot().defer();
             return CompletableFuture.completedFuture("scheduled");
+        }
+    }
+
+    public static final class LeavePerActorViaSpotHandler
+            implements ZLinkSpotActorRequestHandler<PerActorRoom, Member, LeaveViaSpot, String> {
+        @Override
+        public CompletionStage<String> handle(
+                PerActorRoom spot,
+                Member actor,
+                ZLinkMessageContext context,
+                LeaveViaSpot request) {
+            return invokeLeaveViaSpot(spot.context(), actor, request.returnKey());
+        }
+    }
+
+    public static final class LeaveWideViaSpotHandler
+            implements ZLinkSpotActorRequestHandler<WideRoom, Member, LeaveViaSpot, String> {
+        @Override
+        public CompletionStage<String> handle(
+                WideRoom spot, Member actor, ZLinkMessageContext context, LeaveViaSpot request) {
+            return invokeLeaveViaSpot(spot.context(), actor, request.returnKey());
+        }
+    }
+
+    public static final class JoinPerActorHandler
+            implements ZLinkSpotActorRequestHandler<PerActorRoom, Member, Join, String> {
+        @Override
+        public CompletionStage<String> handle(
+                PerActorRoom spot, Member actor, ZLinkMessageContext context, Join request) {
+            actor.context().joinSpot(request.spotId()).timeout(WAIT).defer();
+            return CompletableFuture.completedFuture("scheduled");
+        }
+    }
+
+    public static final class JoinWideHandler
+            implements ZLinkSpotActorRequestHandler<WideRoom, Member, Join, String> {
+        @Override
+        public CompletionStage<String> handle(
+                WideRoom spot, Member actor, ZLinkMessageContext context, Join request) {
+            actor.context().joinSpot(request.spotId()).timeout(WAIT).defer();
+            return CompletableFuture.completedFuture("scheduled");
+        }
+    }
+
+    private static CompletionStage<String> invokeLeaveViaSpot(
+            ZLinkSpotContext spotContext, Member actor, String returnKey) {
+        CompletionStage<Void> leaving = spotContext.leaveActor(actor);
+        if (returnKey != null && !returnKey.isEmpty()) {
+            var gate = GATES.get(returnKey);
+            if (gate != null) gate.entered.complete(null);
+        }
+        return leaving.handle(
+                (ignored, failure) -> {
+                    if (failure == null) return "left";
+                    Throwable cause =
+                            failure instanceof CompletionException && failure.getCause() != null
+                                    ? failure.getCause()
+                                    : failure;
+                    if (cause
+                            instanceof
+                            systems.zlink.framework.errors.ZLinkFrameworkException framework) {
+                        return "error:" + framework.kind().name();
+                    }
+                    return "error:" + cause.getClass().getSimpleName() + ":" + cause.getMessage();
+                });
+    }
+
+    public static final class HoldEntrySpotTimer
+            implements systems.zlink.framework.spots.ZLinkSpotTimerHandler<ZLinkSpot<?>> {
+        @Override
+        public CompletionStage<Void> handle(
+                ZLinkSpot<?> spot, systems.zlink.framework.spots.ZLinkTimerTick tick) {
+            return pass("entry-hold");
+        }
+    }
+
+    public static final class HoldEntryHandler
+            implements ZLinkEntrySpotActorRequestHandler<Lobby, Member, HoldEntry, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Lobby spot, Member actor, ZLinkMessageContext context, HoldEntry request) {
+            return pass(request.gateKey()).thenApply(ignored -> "released");
+        }
+    }
+
+    public static final class EntryPingHandler
+            implements ZLinkEntrySpotActorRequestHandler<Lobby, Member, Ping, String> {
+        @Override
+        public CompletionStage<String> handle(
+                Lobby spot, Member actor, ZLinkMessageContext context, Ping request) {
+            return CompletableFuture.completedFuture("pong:" + spot.context().nodeRid());
+        }
+    }
+
+    public static final class PerActorPingHandler
+            implements ZLinkSpotActorRequestHandler<PerActorRoom, Member, Ping, String> {
+        @Override
+        public CompletionStage<String> handle(
+                PerActorRoom spot, Member actor, ZLinkMessageContext context, Ping request) {
+            return CompletableFuture.completedFuture("pong:" + spot.context().nodeRid());
+        }
+    }
+
+    public static final class WidePingHandler
+            implements ZLinkSpotActorRequestHandler<WideRoom, Member, Ping, String> {
+        @Override
+        public CompletionStage<String> handle(
+                WideRoom spot, Member actor, ZLinkMessageContext context, Ping request) {
+            return CompletableFuture.completedFuture("pong:" + spot.context().nodeRid());
         }
     }
 }

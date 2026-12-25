@@ -58,6 +58,183 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
     }
 
     @Test
+    void sealAndCaptureEmptySealMapsDeadlineClosingAndOtherToPublicOutcomes() throws Exception {
+        SnapshotAdapter.captured.set(null);
+        var locations = new ZLinkInMemoryLocationStore();
+        var repository = new ZLinkProviderLocationRepository(locations);
+        DefaultZLinkFrameworkOptions options = options(locations);
+        var registration = options.registration();
+        var nodeRegistration = registration.meshNodes().getFirst();
+        try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkSpotRuntime runtime =
+                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
+                            host);
+            assertInstanceOf(
+                    ZLinkActorCreateResult.Created.class,
+                    host.actorManager()
+                            .create("actor-seal-cases", ACTOR_TYPE)
+                            .submit()
+                            .toCompletableFuture()
+                            .get());
+            ZLinkMeshNodeDescriptor source =
+                    repository
+                            .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
+                            .toCompletableFuture()
+                            .get()
+                            .items()
+                            .stream()
+                            .filter(value -> value.rid().equals(nodeRegistration.routingId()))
+                            .findFirst()
+                            .orElseThrow();
+            ZLinkLocationOwnerToken targetOwner =
+                    assertInstanceOf(
+                                    ZLinkOwnerLeaseClaimed.class,
+                                    repository
+                                            .claimOwnerLease(
+                                                    "actor-seal-target", Duration.ofSeconds(30))
+                                            .toCompletableFuture()
+                                            .get())
+                            .token();
+            repository
+                    .updateMeshNode(descriptor(targetOwner), ZLinkLocationWriteIntent.NEW_CLAIM)
+                    .toCompletableFuture()
+                    .get();
+            var builder =
+                    new ZLinkStandaloneActorRelocationSourceBuilder(
+                            MESH,
+                            nodeRegistration.routingId(),
+                            source.lifecycleGeneration(),
+                            repository,
+                            systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
+                                    .resolver(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository, ignored -> true),
+                            runtime.actorSessions(),
+                            new ZLinkRelocationAdapterRegistry(
+                                    registration, ZLinkHandlerActivator.reflection()),
+                            nodeRegistration.relocatableActorFactories(),
+                            runtime,
+                            null);
+            var queue =
+                    runtime.actorSessions()
+                            .actors
+                            .actorRelocationLaneAsync("actor-seal-cases")
+                            .toCompletableFuture()
+                            .get();
+
+            // 1) Other failure: an already-sealed queue causes empty seal without deadline or
+            // closing.
+            var heldSeal = queue.trySealRelocation().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertTrue(heldSeal.isPresent());
+            try {
+                var otherFailure =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () ->
+                                        builder.prepare(
+                                                        "actor-seal-cases",
+                                                        rollingToVersionOne(),
+                                                        NEVER)
+                                                .toCompletableFuture()
+                                                .get(5, TimeUnit.SECONDS));
+                assertInstanceOf(IllegalStateException.class, otherFailure.getCause());
+                assertFalse(
+                        otherFailure.getCause()
+                                instanceof ZLinkUserSpotRetireRuntime.RelocationBlockedException);
+            } finally {
+                heldSeal.orElseThrow();
+                queue.abortRelocation(heldSeal.orElseThrow()).toCompletableFuture().join();
+            }
+
+            // 2) Deadline elapsed while waiting for seal (cancellation flips true when
+            // sealAndCapture checks it after admit completes).
+            var deadlineSeal =
+                    queue.trySealRelocation().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertTrue(deadlineSeal.isPresent());
+            var deadlineBuilder =
+                    new ZLinkStandaloneActorRelocationSourceBuilder(
+                            MESH,
+                            nodeRegistration.routingId(),
+                            source.lifecycleGeneration(),
+                            repository,
+                            systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
+                                    .resolver(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository, ignored -> true),
+                            runtime.actorSessions(),
+                            new ZLinkRelocationAdapterRegistry(
+                                    registration, ZLinkHandlerActivator.reflection()),
+                            nodeRegistration.relocatableActorFactories(),
+                            runtime,
+                            null);
+            ZLinkStoreCancellation cancelAtSeal =
+                    () ->
+                            StackWalker.getInstance()
+                                    .walk(
+                                            frames ->
+                                                    frames.anyMatch(
+                                                            frame ->
+                                                                    frame.getClassName()
+                                                                                    .equals(
+                                                                                            ZLinkStandaloneActorRelocationSourceBuilder
+                                                                                                    .class
+                                                                                                    .getName())
+                                                                            && frame.getMethodName()
+                                                                                    .contains(
+                                                                                            "sealAndCapture")));
+            try {
+                var deadlineFailure =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () ->
+                                        deadlineBuilder
+                                                .prepare(
+                                                        "actor-seal-cases",
+                                                        rollingToVersionOne(),
+                                                        cancelAtSeal)
+                                                .toCompletableFuture()
+                                                .get(5, TimeUnit.SECONDS));
+                var blocked =
+                        assertInstanceOf(
+                                ZLinkUserSpotRetireRuntime.RelocationBlockedException.class,
+                                deadlineFailure.getCause());
+                assertEquals(
+                        systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason
+                                .DEADLINE_EXCEEDED,
+                        blocked.reason());
+            } finally {
+                queue.abortRelocation(deadlineSeal.orElseThrow()).toCompletableFuture().join();
+            }
+
+            // 3) Host closing before seal completes yields SHUTDOWN_REQUESTED.
+            var closingSeal =
+                    queue.trySealRelocation().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertTrue(closingSeal.isPresent());
+            try {
+                runtime.beginClose();
+                var closingFailure =
+                        assertThrows(
+                                java.util.concurrent.ExecutionException.class,
+                                () ->
+                                        builder.prepare(
+                                                        "actor-seal-cases",
+                                                        rollingToVersionOne(),
+                                                        NEVER)
+                                                .toCompletableFuture()
+                                                .get(5, TimeUnit.SECONDS));
+                var blockedClosing =
+                        assertInstanceOf(
+                                ZLinkUserSpotRetireRuntime.RelocationBlockedException.class,
+                                closingFailure.getCause());
+                assertEquals(
+                        systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason
+                                .SHUTDOWN_REQUESTED,
+                        blockedClosing.reason());
+            } finally {
+                queue.abortRelocation(closingSeal.orElseThrow()).toCompletableFuture().join();
+            }
+        }
+    }
+
+    @Test
     void capturesEntryActorAndRestoresSourceQueueAfterPrecommitAbort() throws Exception {
         SnapshotAdapter.captured.set(null);
         var locations = new ZLinkInMemoryLocationStore();
@@ -100,7 +277,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     .toCompletableFuture()
                     .get();
 
-            var coordinator = new ZLinkAggregateRelocationCoordinator(repository);
+            var coordinator = new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
             var builder =
                     new ZLinkStandaloneActorRelocationSourceBuilder(
                             MESH,
@@ -295,7 +472,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             repository,
                             systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
                                     .resolver(repository),
-                            new ZLinkAggregateRelocationCoordinator(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository, ignored -> true),
                             runtime.actorSessions(),
                             new ZLinkRelocationAdapterRegistry(
                                     registration, ZLinkHandlerActivator.reflection()),
@@ -390,7 +567,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     .toCompletableFuture()
                     .get();
 
-            var coordinator = new ZLinkAggregateRelocationCoordinator(repository);
+            var coordinator = new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
             var adapters =
                     new ZLinkRelocationAdapterRegistry(
                             registration, ZLinkHandlerActivator.reflection());
@@ -451,8 +628,8 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             },
                             null,
                             Duration.ZERO,
-                            preparedAuthority ->
-                                    coordinator.normalizePublished(preparedAuthority, NEVER),
+                            (preparedAuthority, cancellation) ->
+                                    coordinator.normalizePublished(preparedAuthority, cancellation),
                             null,
                             ZLinkSpotRetireControl.client(targetTransport),
                             repository,

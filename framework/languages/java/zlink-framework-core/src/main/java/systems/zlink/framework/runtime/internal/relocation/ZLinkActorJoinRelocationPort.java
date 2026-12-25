@@ -6,6 +6,7 @@ import systems.zlink.framework.actors.ZLinkActorJoinOperationId;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -32,10 +33,14 @@ public interface ZLinkActorJoinRelocationPort {
 
     CompletionStage<Void> discardTargetJoins(Object targetSpot);
 
-    default void admitCanonical(CanonicalAdmission admission) {
-        throw new UnsupportedOperationException(
-                "canonical Actor Join recovery admission is unavailable");
-    }
+    /**
+     * Admits a canonical inbound Actor Join and transfers {@code admissionPermit} to the new
+     * registry attempt when registered. If registration does not create a new attempt, the permit
+     * stays with the caller to close via {@link
+     * ZLinkActivationAdmission.Permit#closeIfUntransferred()}.
+     */
+    void admitCanonical(
+            CanonicalAdmission admission, ZLinkActivationAdmission.Permit admissionPermit);
 
     record Goal(
             UUID relocationId,

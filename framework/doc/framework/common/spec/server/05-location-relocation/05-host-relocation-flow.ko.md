@@ -394,6 +394,17 @@ membership으로 target에 있고, 다른 node에서 Join을 요청한 Actor는 
 `Closing` CAS와 source seal 가운데 먼저 확정된 쪽을 따른다. `PerActor` User Spot의 authority가 target으로 바뀐 뒤 그 Spot으로
 오는 Join은 target이 처리한다.
 
+**수락을 닫은 뒤에는 이 host에서 Actor와 User Spot의 생성을 시작하지도 않는다.** 그 뒤 이 host에서 호출한 `Create`와
+`GetOrCreate`는 Location Store를 읽기 전에 `Unavailable`로 끝나고 factory를 실행하지 않는다. Object가 이미 있거나 다른 node에
+만들 수 있어도 같다. 이미 있는 object는 `Find`로 찾는다. Shutdown 때문에 수락을 닫았으면 `ShuttingDown`으로 끝난다.
+
+- Call을 잘못 쓴 오류(`InvalidOperation` 등)는 이 규칙보다 먼저 판정한다.
+- 실행권이 [잠시 닫힘](01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)인 때와 겹치면 이 규칙을 먼저 적용한다.
+- 다른 node가 보낸 생성 요청을 수락을 닫은 뒤에 받으면, 이 host를 `Serving`이 아닌 target으로 보고
+  [Location runtime §7](01-location-runtime.ko.md#7-actor와-user-spot을-만든다)의 표대로 답한다. 같은 operation의 최종 결과가 이미
+  있으면 그 결과로 답하는 규칙도 그대로다.
+- Instance Spot을 만들게 하는 message는 이 규칙에 들지 않는다. 이 host는 그 배치 대상에서 빠진다.
+
 Host relocation은 다음 batch 순서로 실행한다. 여기서 batch는 dependency가 같은 unit 묶음을
 뜻하며, unit 수를 숫자로 나눈 고정 크기 묶음이 아니다.
 
@@ -884,7 +895,7 @@ Source runtime에서 현재 owner까지 message를 보내는 경로를
 | Node direct application request | 기존 owner request는 unit seal 전까지 수락한다. | Local stateful owner가 없으므로 새 request를 받지 않는다. | 새 request를 shutdown 결과로 끝낸다. |
 | Node direct infrastructure control | Relocation, completion, binding과 recovery control을 계속 수락한다. | Monitoring과 shutdown control을 계속 수락한다. | Termination barrier에 필요한 control만 deadline까지 수락한다. |
 | Spot·Actor direct | Unit seal 전까지 payload와 timer를 계속 처리한다. | Local stateful owner가 없으므로 새 payload를 받지 않는다. | 새 payload를 거부하고 이미 수락한 turn만 처리한다. |
-| Spot·Actor create, Join과 `LeaveActor` | 새 owner와 membership admission을 거부한다(§7). | 같은 거부를 유지한다. | 새 admission을 거부한다. 오류는 `ShuttingDown`이다. |
+| Spot·Actor create, Join과 `LeaveActor` | 새 owner와 membership admission을 거부한다. 오류는 `Unavailable`이다(§7). | 같은 거부를 유지한다. | 새 admission을 거부한다. 오류는 `ShuttingDown`이다. |
 | Instance Spot placement | 새 target claim에서 제외하고 기존 direct route는 seal 전까지 유지한다. | 새 target claim에서 제외한다. | Seal 전에 수락한 activation만 terminal 상태까지 처리한다. |
 | STREAM | 새 binding에서 제외하고 기존 session은 unit barrier로 처리한다. | 새 binding에서 제외하고 infrastructure connection은 유지한다. | 새 session을 받지 않고 pending reply와 binding barrier만 처리한다. |
 | ClientServer server | 새 selection에서 제외하고 accepted handler와 reply route를 유지한다. | Service connection은 유지하지만 새 selection에서 제외한다. | Handler admission을 닫고 accepted request의 reply route만 유지한다. |
@@ -970,6 +981,10 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
   - 다른 node가 owner인 Actor C가 이 User Spot으로 Join
 
   이어서 `Relocated/None`으로 끝나면 A와 B는 원래 membership으로 target에 있고 C는 원래 node에 남는다.
+- Host가 `Relocating`이거나 `Relocated`일 때 이 host에서 Actor나 User Spot의 `Create`나 `GetOrCreate`를 호출하면 `Unavailable`로
+  끝난다. Factory는 실행되지 않고, 새 ID이면 호출이 끝난 뒤 그 ID의 authority record가 없다. 이미 있는 ID의 `GetOrCreate`도 같다. `Draining`에서
+  호출하면 `ShuttingDown`으로 끝난다.
+- 위의 세 상태일 때 다른 node에서 새 ID로 생성을 호출하면 이 host의 factory는 실행되지 않는다.
 - 수락을 닫기 전에 받은 create, Join이나 `LeaveActor`가 진행 중일 때 `Relocate`를 호출하면, 그것이 terminal 상태가 되기 전에는
   host가 `Relocating`이 되지 않는다. 이어서 `Relocated/None`으로 끝나면, inventory를 확정할 때 source가 owner인 Actor는 최종
   membership으로 한 번만 이전되고 그전에 다른 node의 Spot으로 Join한 Actor는 그 node에 남는다.

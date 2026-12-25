@@ -192,7 +192,8 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                         throw failure.getCause();
                                     }
                                 });
-        var coordinator = new ZLinkAggregateRelocationCoordinator(observedLocations);
+        var coordinator =
+                new ZLinkAggregateRelocationCoordinator(observedLocations, ignored -> true);
         UUID relocationId = UUID.randomUUID();
         ZLinkSealedActorInventoryFixture.seal(
                 coordinator, relocationId, authorityKey, sourceSnapshot, targetAuthority, OPEN);

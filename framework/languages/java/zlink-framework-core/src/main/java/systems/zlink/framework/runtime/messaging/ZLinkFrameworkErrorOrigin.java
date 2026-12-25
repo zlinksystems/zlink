@@ -99,6 +99,13 @@ public final class ZLinkFrameworkErrorOrigin {
                         FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE));
     }
 
+    public static boolean isOwnerFenceRefusal(Throwable error) {
+        return isFramework(error)
+                && systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
+                                .causeCode(error)
+                        == FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+    }
+
     public static boolean isFramework(Throwable error) {
         return error instanceof ZLinkFrameworkException framework
                 && FRAMEWORK.equals(framework.metadata().get(METADATA_KEY));
