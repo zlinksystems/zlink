@@ -770,13 +770,17 @@ export class ZLinkUserSpotCreationCoordinator {
       if (settled.kind === 'leaseEnded') {
         throw new TargetOutcomeUnconfirmedError();
       }
+      if (settled.kind === 'reservationEnded') {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.SpotMoving,
+          'User Spot creation reservation ended before settlement.'
+        );
+      }
       if (settled.kind === 'terminalFound') {
         tracker?.finishReservation(reservationId);
         return this.replayCreation(record, settled.terminalEnvelope);
       }
-      if (settled.kind === 'applied') {
-        tracker?.finishReservation(reservationId);
-      }
+      tracker?.finishReservation(reservationId);
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.SpotCreateFailed,
         `User Spot creation failed: ${error instanceof Error ? error.message : String(error)}`,

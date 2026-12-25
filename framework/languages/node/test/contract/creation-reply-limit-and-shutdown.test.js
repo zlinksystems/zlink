@@ -16,9 +16,7 @@ const {
 const {
   ZLinkUserSpotCreationCoordinator
 } = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
-const {
-  ZLinkRuntimeAdmissionGate
-} = require('../../packages/framework/dist/runtime/admission');
+const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
 const {
   ZLinkUnconfirmedReservationTracker,
   settleTargetCreationWithKey
@@ -290,7 +288,11 @@ for (const decision of ['accept', 'reject']) {
 
         const coordinator = new ZLinkActorPlacementCoordinator({
           store: fixture.repo,
-          leaseTracker: { async isOwnerTokenLive() { return true; } },
+          leaseTracker: {
+            async isOwnerTokenLive() {
+              return true;
+            }
+          },
           targetHost: () => host,
           reservationTracker: tracker,
           target: async () => ({
@@ -429,8 +431,7 @@ for (const decision of ['accept', 'reject']) {
           );
         } else {
           await assert.rejects(
-            () =>
-              coordinator.create(actorId, 'Player', false, MESH, Buffer.from('req'), 5_000),
+            () => coordinator.create(actorId, 'Player', false, MESH, Buffer.from('req'), 5_000),
             (err) =>
               err instanceof ZLinkFrameworkException &&
               err.kind === ZLinkFrameworkErrorKind.InternalFailure &&
@@ -528,7 +529,11 @@ for (const decision of ['accept', 'reject']) {
 
         const baseOptions = {
           store: fixture.repo,
-          leaseTracker: { async isOwnerTokenLive() { return true; } },
+          leaseTracker: {
+            async isOwnerTokenLive() {
+              return true;
+            }
+          },
           targetHost: () => host,
           reservationTracker: tracker,
           sourceNode: () => ({
@@ -579,7 +584,9 @@ for (const decision of ['accept', 'reject']) {
               tail: {
                 kind: 'userSpotCreate',
                 createResult:
-                  coordinated.result.state === ZLinkSpotCreateState.Created ? 'created' : 'rejected',
+                  coordinated.result.state === ZLinkSpotCreateState.Created
+                    ? 'created'
+                    : 'rejected',
                 spotId: String(coordinated.spot.spotId),
                 objectGeneration: coordinated.spot.objectGeneration
               }
@@ -710,7 +717,7 @@ test('settleTargetCreationWithKey does not retry deterministic RangeError or Typ
   }
 });
 
-test('caller-ended settlement stops on Shutdown without deadlock and keeps retrying during Relocation', { timeout: 10_000 }, async (t) => {
+test('Creation settlement during Shutdown and Relocation', { timeout: 10_000 }, async (t) => {
   for (const scenario of ['shutdown', 'relocate']) {
     const fixture = await createRepoFixture();
     const ownerRef = { value: fixture.owner };
@@ -752,14 +759,22 @@ test('caller-ended settlement stops on Shutdown without deadlock and keeps retry
     const caller = new AbortController();
     const coord = new ZLinkUserSpotCreationCoordinator({
       store: flakyStore,
-      leaseTracker: { async isOwnerTokenLive() { return true; } },
+      leaseTracker: {
+        async isOwnerTokenLive() {
+          return true;
+        }
+      },
       admission: gate,
       targetHost: () => host,
       reservationTracker: tracker,
       target: async () => undefined
     });
     const pending = coord.handleRemoteCreate(
-      makeSpotRecord(`spot-detached-${scenario}`, 'Room', makeOp(scenario === 'shutdown' ? 301n : 302n)),
+      makeSpotRecord(
+        `spot-detached-${scenario}`,
+        'Room',
+        makeOp(scenario === 'shutdown' ? 301n : 302n)
+      ),
       Buffer.from('req'),
       async () => ({ state: ZLinkSpotCreateState.Created }),
       async () => {},
@@ -767,7 +782,7 @@ test('caller-ended settlement stops on Shutdown without deadlock and keeps retry
     );
 
     await firstAttempt.promise;
-    // Caller operation ends while result settlement is still retrying.
+    // Caller operation ends while result settlement is still in progress.
     caller.abort(new DOMException('Caller deadline passed', 'AbortError'));
     gate.closeMembershipAdmission(
       scenario === 'shutdown'
@@ -801,6 +816,74 @@ test('caller-ended settlement stops on Shutdown without deadlock and keeps retry
       assert.equal(drained, true);
     }
   }
+});
+
+test('User Spot reply encoding failure returns SpotMoving when the reservation ended before settlement', async () => {
+  const fixture = await createRepoFixture();
+  const ownerRef = { value: fixture.owner };
+  const stateRef = { value: ZLinkFrameworkRuntimeState.Serving };
+  const host = makeTargetHost(ownerRef, stateRef);
+  const tracker = new ZLinkUnconfirmedReservationTracker();
+  const spotId = 'spot-encode-reservation-ended';
+  const origComplete = fixture.repo.completeCreation.bind(fixture.repo);
+  const endingStore = Object.create(fixture.repo);
+  endingStore.completeCreation = async (req, sig) => {
+    const authKey = encodeAuthorityKey('user_spot', spotId);
+    const current = await fixture.repo.readAuthority(authKey, sig);
+    if (current.kind === 'snapshot') {
+      await fixture.repo.abort({
+        key: req.key,
+        reservationId: req.reservationId,
+        expectedStoreVersion: current.storeVersion.value,
+        target: req.target
+      });
+    }
+    return origComplete(req, sig);
+  };
+  let discarded = 0;
+  let publicationAborted = 0;
+  const coord = new ZLinkUserSpotCreationCoordinator({
+    store: endingStore,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    targetHost: () => host,
+    reservationTracker: tracker,
+    encodeRemoteReply: () => {
+      throw new Error('serializer failure');
+    },
+    target: async () => undefined
+  });
+
+  await assert.rejects(
+    () =>
+      coord.handleRemoteCreate(
+        makeSpotRecord(spotId, 'Room', makeOp(303n)),
+        Buffer.from('req'),
+        async () => ({
+          state: ZLinkSpotCreateState.Created,
+          reply: Buffer.from('payload'),
+          publication: {
+            publish: async () => {},
+            abort: async () => {
+              publicationAborted++;
+            }
+          }
+        }),
+        async () => {
+          discarded++;
+        },
+        new AbortController().signal
+      ),
+    (err) =>
+      err instanceof ZLinkFrameworkException &&
+      err.kind === ZLinkFrameworkErrorKind.Unavailable &&
+      internalFrameworkErrorKind(err) === ZLinkFrameworkInternalErrorKind.SpotMoving
+  );
+  assert.equal(publicationAborted, 1);
+  assert.equal(discarded, 1);
 });
 
 // ---- Real host tests (NestJS + ZLinkInMemoryProviderLocationStore) ----
@@ -878,177 +961,22 @@ async function createRealHost({ store, configure }) {
 }
 
 for (const decision of ['accept', 'reject']) {
-  test(`real host Actor creation ${decision} with unencodable reply records Failed once and allows retry`, { timeout: 20_000 }, async () => {
-    let failReply = true;
-    let createCalls = 0;
-    let destroyed = 0;
-    class ReplyEntrySpot {
-      async onCreateActor() {
-        createCalls++;
-        if (failReply) {
-          const circular = {};
-          circular.self = circular;
-          return { accepted: decision === 'accept', reply: circular };
-        }
-        return { accepted: true };
-      }
-      async onActorJoin() {
-        return { accepted: true };
-      }
-      async onJoinedActor() {}
-      async onLeaveActor() {}
-    }
-    Injectable({ scope: Scope.TRANSIENT })(ReplyEntrySpot);
-    Injectable({ scope: Scope.TRANSIENT })(TestActorFactory);
-
-    const tracked = createProviderWithWriteHook();
-    const { context, runtime } = await createRealHost({
-      store: tracked.store,
-      configure: (_builder, mesh, providers) => {
-        mesh
-          .objects()
-          .server()
-          .addEntrySpot(ReplyEntrySpot, 'TestActor')
-          .addActorFactory('TestActor', TestActorFactory, (factory) => factory.disableRelocation());
-        providers.push(ReplyEntrySpot, TestActorFactory);
-      }
-    });
-    const origDestroy = runtime.actorManager.discardCreatedActor.bind(runtime.actorManager);
-    runtime.actorManager.discardCreatedActor = async (...args) => {
-      destroyed++;
-      return origDestroy(...args);
-    };
-
-    try {
-      const actors = context.get(nestjs.ZLINK_ACTOR_MANAGER);
-      await assert.rejects(
-        () => actors.getOrCreate('actor-real-bad-reply', 'TestActor').inMesh(MESH).submit(),
-        (err) =>
-          err instanceof ZLinkFrameworkException &&
-          err.kind === ZLinkFrameworkErrorKind.InternalFailure
-      );
-      assert.equal(createCalls, 1);
-      assert.equal(tracked.terminalPuts, 1);
-      if (decision === 'accept') {
-        assert.equal(destroyed, 1);
-      }
-      assert.equal(
-        runtime.actorManager.getState('actor-real-bad-reply')?.hasActorOrCreation ?? false,
-        false
-      );
-
-      failReply = false;
-      const next = await actors
-        .getOrCreate('actor-real-bad-reply', 'TestActor')
-        .inMesh(MESH)
-        .submit();
-      assert.equal(next.status, 'created');
-    } finally {
-      await runtime.shutdown({ deadlineMs: 5_000 }).catch(() => undefined);
-      await context.close().catch(() => undefined);
-    }
-  });
-}
-
-for (const kind of ['actor', 'spot']) {
-  test(`real host Shutdown waits for held Ready write during ${kind} creation`, { timeout: 20_000 }, async () => {
-    const readyEntered = deferred();
-    const readyRelease = deferred();
-    let heldOnce = false;
-    const tracked = createProviderWithWriteHook(async (request) => {
-      if (!heldOnce && isReadyAuthorityWrite(request)) {
-        heldOnce = true;
-        readyEntered.resolve();
-        await readyRelease.promise;
-      }
-    });
-
-    class OpenEntrySpot {
-      async onCreateActor() {
-        return { accepted: true };
-      }
-      async onActorJoin() {
-        return { accepted: true };
-      }
-      async onJoinedActor() {}
-      async onLeaveActor() {}
-    }
-    class OpenSpot {
-      async onCreate() {
-        return { accepted: true };
-      }
-    }
-    Injectable({ scope: Scope.TRANSIENT })(OpenEntrySpot);
-    Injectable({ scope: Scope.TRANSIENT })(OpenSpot);
-    Injectable({ scope: Scope.TRANSIENT })(TestActorFactory);
-
-    const { context, runtime } = await createRealHost({
-      store: tracked.store,
-      configure: (_builder, mesh, providers) => {
-        const objects = mesh.objects().server();
-        if (kind === 'actor') {
-          objects
-            .addEntrySpot(OpenEntrySpot, 'TestActor')
-            .addActorFactory('TestActor', TestActorFactory, (f) => f.disableRelocation());
-          providers.push(OpenEntrySpot, TestActorFactory);
-        } else {
-          objects.addSpotFactory('OpenSpot', OpenSpot, (f) => f.disableRelocation());
-          providers.push(OpenSpot);
-        }
-      }
-    });
-
-    try {
-      const createPromise =
-        kind === 'actor'
-          ? context
-              .get(nestjs.ZLINK_ACTOR_MANAGER)
-              .getOrCreate(`actor-ready-shutdown`, 'TestActor')
-              .inMesh(MESH)
-              .submit()
-          : context
-              .get(nestjs.ZLINK_SPOT_MANAGER)
-              .getOrCreate(`spot-ready-shutdown`, 'OpenSpot')
-              .inMesh(MESH)
-              .submit();
-
-      await readyEntered.promise;
-      let shutdownDone = false;
-      const shutdownPromise = runtime.shutdown({ deadlineMs: 5_000 }).then((result) => {
-        shutdownDone = true;
-        return result;
-      });
-      await delay(100);
-      assert.equal(shutdownDone, false, 'shutdown must wait for the held Ready write');
-
-      readyRelease.resolve();
-      const created = await createPromise;
-      const terminated = await shutdownPromise;
-      if (kind === 'actor') {
-        assert.equal(created.status, 'created');
-      } else {
-        assert.equal(created.state, ZLinkSpotCreateState.Created);
-      }
-      assert.equal(terminated.outcome, ZLinkFrameworkTerminationOutcome.Stopped);
-      assert.equal(terminated.reason, ZLinkFrameworkTerminationReason.None);
-    } finally {
-      readyRelease.resolve();
-      await runtime.shutdown({ deadlineMs: 2_000 }).catch(() => undefined);
-      await context.close().catch(() => undefined);
-    }
-  });
-
-  for (const decision of ['accept', 'reject']) {
-    test(`real host Shutdown waits for held ${kind} creation callback (${decision})`, { timeout: 20_000 }, async () => {
-      const callbackEntered = deferred();
-      const callbackRelease = deferred();
-      const tracked = createProviderWithWriteHook();
-
-      class HeldEntrySpot {
+  test(
+    `real host Actor creation ${decision} with unencodable reply records Failed once and allows retry`,
+    { timeout: 20_000 },
+    async () => {
+      let failReply = true;
+      let createCalls = 0;
+      let destroyed = 0;
+      class ReplyEntrySpot {
         async onCreateActor() {
-          callbackEntered.resolve();
-          await callbackRelease.promise;
-          return { accepted: decision === 'accept' };
+          createCalls++;
+          if (failReply) {
+            const circular = {};
+            circular.self = circular;
+            return { accepted: decision === 'accept', reply: circular };
+          }
+          return { accepted: true };
         }
         async onActorJoin() {
           return { accepted: true };
@@ -1056,15 +984,94 @@ for (const kind of ['actor', 'spot']) {
         async onJoinedActor() {}
         async onLeaveActor() {}
       }
-      class HeldSpot {
+      Injectable({ scope: Scope.TRANSIENT })(ReplyEntrySpot);
+      Injectable({ scope: Scope.TRANSIENT })(TestActorFactory);
+
+      const tracked = createProviderWithWriteHook();
+      const { context, runtime } = await createRealHost({
+        store: tracked.store,
+        configure: (_builder, mesh, providers) => {
+          mesh
+            .objects()
+            .server()
+            .addEntrySpot(ReplyEntrySpot, 'TestActor')
+            .addActorFactory('TestActor', TestActorFactory, (factory) =>
+              factory.disableRelocation()
+            );
+          providers.push(ReplyEntrySpot, TestActorFactory);
+        }
+      });
+      const origDestroy = runtime.actorManager.discardCreatedActor.bind(runtime.actorManager);
+      runtime.actorManager.discardCreatedActor = async (...args) => {
+        destroyed++;
+        return origDestroy(...args);
+      };
+
+      try {
+        const actors = context.get(nestjs.ZLINK_ACTOR_MANAGER);
+        await assert.rejects(
+          () => actors.getOrCreate('actor-real-bad-reply', 'TestActor').inMesh(MESH).submit(),
+          (err) =>
+            err instanceof ZLinkFrameworkException &&
+            err.kind === ZLinkFrameworkErrorKind.InternalFailure
+        );
+        assert.equal(createCalls, 1);
+        assert.equal(tracked.terminalPuts, 1);
+        if (decision === 'accept') {
+          assert.equal(destroyed, 1);
+        }
+        assert.equal(
+          runtime.actorManager.getState('actor-real-bad-reply')?.hasActorOrCreation ?? false,
+          false
+        );
+
+        failReply = false;
+        const next = await actors
+          .getOrCreate('actor-real-bad-reply', 'TestActor')
+          .inMesh(MESH)
+          .submit();
+        assert.equal(next.status, 'created');
+      } finally {
+        await runtime.shutdown({ deadlineMs: 5_000 }).catch(() => undefined);
+        await context.close().catch(() => undefined);
+      }
+    }
+  );
+}
+
+for (const kind of ['actor', 'spot']) {
+  test(
+    `real host Shutdown waits for held Ready write during ${kind} creation`,
+    { timeout: 20_000 },
+    async () => {
+      const readyEntered = deferred();
+      const readyRelease = deferred();
+      let heldOnce = false;
+      const tracked = createProviderWithWriteHook(async (request) => {
+        if (!heldOnce && isReadyAuthorityWrite(request)) {
+          heldOnce = true;
+          readyEntered.resolve();
+          await readyRelease.promise;
+        }
+      });
+
+      class OpenEntrySpot {
+        async onCreateActor() {
+          return { accepted: true };
+        }
+        async onActorJoin() {
+          return { accepted: true };
+        }
+        async onJoinedActor() {}
+        async onLeaveActor() {}
+      }
+      class OpenSpot {
         async onCreate() {
-          callbackEntered.resolve();
-          await callbackRelease.promise;
-          return { accepted: decision === 'accept' };
+          return { accepted: true };
         }
       }
-      Injectable({ scope: Scope.TRANSIENT })(HeldEntrySpot);
-      Injectable({ scope: Scope.TRANSIENT })(HeldSpot);
+      Injectable({ scope: Scope.TRANSIENT })(OpenEntrySpot);
+      Injectable({ scope: Scope.TRANSIENT })(OpenSpot);
       Injectable({ scope: Scope.TRANSIENT })(TestActorFactory);
 
       const { context, runtime } = await createRealHost({
@@ -1073,12 +1080,12 @@ for (const kind of ['actor', 'spot']) {
           const objects = mesh.objects().server();
           if (kind === 'actor') {
             objects
-              .addEntrySpot(HeldEntrySpot, 'TestActor')
+              .addEntrySpot(OpenEntrySpot, 'TestActor')
               .addActorFactory('TestActor', TestActorFactory, (f) => f.disableRelocation());
-            providers.push(HeldEntrySpot, TestActorFactory);
+            providers.push(OpenEntrySpot, TestActorFactory);
           } else {
-            objects.addSpotFactory('HeldSpot', HeldSpot, (f) => f.disableRelocation());
-            providers.push(HeldSpot);
+            objects.addSpotFactory('OpenSpot', OpenSpot, (f) => f.disableRelocation());
+            providers.push(OpenSpot);
           }
         }
       });
@@ -1088,94 +1095,188 @@ for (const kind of ['actor', 'spot']) {
           kind === 'actor'
             ? context
                 .get(nestjs.ZLINK_ACTOR_MANAGER)
-                .getOrCreate(`actor-cb-shutdown-${decision}`, 'TestActor')
+                .getOrCreate(`actor-ready-shutdown`, 'TestActor')
                 .inMesh(MESH)
                 .submit()
             : context
                 .get(nestjs.ZLINK_SPOT_MANAGER)
-                .getOrCreate(`spot-cb-shutdown-${decision}`, 'HeldSpot')
+                .getOrCreate(`spot-ready-shutdown`, 'OpenSpot')
                 .inMesh(MESH)
                 .submit();
 
-        await callbackEntered.promise;
+        await readyEntered.promise;
         let shutdownDone = false;
         const shutdownPromise = runtime.shutdown({ deadlineMs: 5_000 }).then((result) => {
           shutdownDone = true;
           return result;
         });
         await delay(100);
-        assert.equal(shutdownDone, false, 'shutdown must wait for the held creation callback');
+        assert.equal(shutdownDone, false, 'shutdown must wait for the held Ready write');
 
-        callbackRelease.resolve();
-        const result = await createPromise;
+        readyRelease.resolve();
+        const created = await createPromise;
         const terminated = await shutdownPromise;
         if (kind === 'actor') {
-          assert.equal(result.status, decision === 'accept' ? 'created' : 'rejected');
+          assert.equal(created.status, 'created');
         } else {
-          assert.equal(
-            result.state,
-            decision === 'accept' ? ZLinkSpotCreateState.Created : ZLinkSpotCreateState.Rejected
-          );
+          assert.equal(created.state, ZLinkSpotCreateState.Created);
         }
         assert.equal(terminated.outcome, ZLinkFrameworkTerminationOutcome.Stopped);
         assert.equal(terminated.reason, ZLinkFrameworkTerminationReason.None);
       } finally {
-        callbackRelease.resolve();
+        readyRelease.resolve();
         await runtime.shutdown({ deadlineMs: 2_000 }).catch(() => undefined);
         await context.close().catch(() => undefined);
       }
-    });
+    }
+  );
+
+  for (const decision of ['accept', 'reject']) {
+    test(
+      `real host Shutdown waits for held ${kind} creation callback (${decision})`,
+      { timeout: 20_000 },
+      async () => {
+        const callbackEntered = deferred();
+        const callbackRelease = deferred();
+        const tracked = createProviderWithWriteHook();
+
+        class HeldEntrySpot {
+          async onCreateActor() {
+            callbackEntered.resolve();
+            await callbackRelease.promise;
+            return { accepted: decision === 'accept' };
+          }
+          async onActorJoin() {
+            return { accepted: true };
+          }
+          async onJoinedActor() {}
+          async onLeaveActor() {}
+        }
+        class HeldSpot {
+          async onCreate() {
+            callbackEntered.resolve();
+            await callbackRelease.promise;
+            return { accepted: decision === 'accept' };
+          }
+        }
+        Injectable({ scope: Scope.TRANSIENT })(HeldEntrySpot);
+        Injectable({ scope: Scope.TRANSIENT })(HeldSpot);
+        Injectable({ scope: Scope.TRANSIENT })(TestActorFactory);
+
+        const { context, runtime } = await createRealHost({
+          store: tracked.store,
+          configure: (_builder, mesh, providers) => {
+            const objects = mesh.objects().server();
+            if (kind === 'actor') {
+              objects
+                .addEntrySpot(HeldEntrySpot, 'TestActor')
+                .addActorFactory('TestActor', TestActorFactory, (f) => f.disableRelocation());
+              providers.push(HeldEntrySpot, TestActorFactory);
+            } else {
+              objects.addSpotFactory('HeldSpot', HeldSpot, (f) => f.disableRelocation());
+              providers.push(HeldSpot);
+            }
+          }
+        });
+
+        try {
+          const createPromise =
+            kind === 'actor'
+              ? context
+                  .get(nestjs.ZLINK_ACTOR_MANAGER)
+                  .getOrCreate(`actor-cb-shutdown-${decision}`, 'TestActor')
+                  .inMesh(MESH)
+                  .submit()
+              : context
+                  .get(nestjs.ZLINK_SPOT_MANAGER)
+                  .getOrCreate(`spot-cb-shutdown-${decision}`, 'HeldSpot')
+                  .inMesh(MESH)
+                  .submit();
+
+          await callbackEntered.promise;
+          let shutdownDone = false;
+          const shutdownPromise = runtime.shutdown({ deadlineMs: 5_000 }).then((result) => {
+            shutdownDone = true;
+            return result;
+          });
+          await delay(100);
+          assert.equal(shutdownDone, false, 'shutdown must wait for the held creation callback');
+
+          callbackRelease.resolve();
+          const result = await createPromise;
+          const terminated = await shutdownPromise;
+          if (kind === 'actor') {
+            assert.equal(result.status, decision === 'accept' ? 'created' : 'rejected');
+          } else {
+            assert.equal(
+              result.state,
+              decision === 'accept' ? ZLinkSpotCreateState.Created : ZLinkSpotCreateState.Rejected
+            );
+          }
+          assert.equal(terminated.outcome, ZLinkFrameworkTerminationOutcome.Stopped);
+          assert.equal(terminated.reason, ZLinkFrameworkTerminationReason.None);
+        } finally {
+          callbackRelease.resolve();
+          await runtime.shutdown({ deadlineMs: 2_000 }).catch(() => undefined);
+          await context.close().catch(() => undefined);
+        }
+      }
+    );
   }
 }
 
-test('real host User Spot creation failure before Ready does not invoke onClosing, while closing a Ready Spot invokes it once', { timeout: 20_000 }, async () => {
-  let failCreate = true;
-  let closingCalls = 0;
-  class LifecycleSpot {
-    async onCreate() {
-      if (failCreate) throw new Error('create rejected by exception');
-      return { accepted: true };
+test(
+  'real host User Spot creation failure before Ready does not invoke onClosing, while closing a Ready Spot invokes it once',
+  { timeout: 20_000 },
+  async () => {
+    let failCreate = true;
+    let closingCalls = 0;
+    class LifecycleSpot {
+      async onCreate() {
+        if (failCreate) throw new Error('create rejected by exception');
+        return { accepted: true };
+      }
+      async onClosing() {
+        closingCalls++;
+      }
     }
-    async onClosing() {
-      closingCalls++;
+    Injectable({ scope: Scope.TRANSIENT })(LifecycleSpot);
+
+    const tracked = createProviderWithWriteHook();
+    const { context, runtime } = await createRealHost({
+      store: tracked.store,
+      configure: (_builder, mesh, providers) => {
+        mesh
+          .objects()
+          .server()
+          .addSpotFactory('LifecycleSpot', LifecycleSpot, (f) => f.disableRelocation());
+        providers.push(LifecycleSpot);
+      }
+    });
+
+    try {
+      const spots = context.get(nestjs.ZLINK_SPOT_MANAGER);
+      await assert.rejects(
+        () => spots.getOrCreate('spot-closing-check', 'LifecycleSpot').inMesh(MESH).submit(),
+        (err) =>
+          err instanceof ZLinkFrameworkException &&
+          err.kind === ZLinkFrameworkErrorKind.InternalFailure
+      );
+      assert.equal(closingCalls, 0);
+
+      failCreate = false;
+      const created = await spots
+        .getOrCreate('spot-closing-check', 'LifecycleSpot')
+        .inMesh(MESH)
+        .submit();
+      assert.equal(created.state, ZLinkSpotCreateState.Created);
+      assert.equal(closingCalls, 0);
+
+      await spots.close(created.spot);
+      assert.equal(closingCalls, 1);
+    } finally {
+      await runtime.shutdown({ deadlineMs: 5_000 }).catch(() => undefined);
+      await context.close().catch(() => undefined);
     }
   }
-  Injectable({ scope: Scope.TRANSIENT })(LifecycleSpot);
-
-  const tracked = createProviderWithWriteHook();
-  const { context, runtime } = await createRealHost({
-    store: tracked.store,
-    configure: (_builder, mesh, providers) => {
-      mesh
-        .objects()
-        .server()
-        .addSpotFactory('LifecycleSpot', LifecycleSpot, (f) => f.disableRelocation());
-      providers.push(LifecycleSpot);
-    }
-  });
-
-  try {
-    const spots = context.get(nestjs.ZLINK_SPOT_MANAGER);
-    await assert.rejects(
-      () => spots.getOrCreate('spot-closing-check', 'LifecycleSpot').inMesh(MESH).submit(),
-      (err) =>
-        err instanceof ZLinkFrameworkException &&
-        err.kind === ZLinkFrameworkErrorKind.InternalFailure
-    );
-    assert.equal(closingCalls, 0);
-
-    failCreate = false;
-    const created = await spots
-      .getOrCreate('spot-closing-check', 'LifecycleSpot')
-      .inMesh(MESH)
-      .submit();
-    assert.equal(created.state, ZLinkSpotCreateState.Created);
-    assert.equal(closingCalls, 0);
-
-    await spots.close(created.spot);
-    assert.equal(closingCalls, 1);
-  } finally {
-    await runtime.shutdown({ deadlineMs: 5_000 }).catch(() => undefined);
-    await context.close().catch(() => undefined);
-  }
-});
+);

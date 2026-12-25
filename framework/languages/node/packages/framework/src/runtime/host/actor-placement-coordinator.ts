@@ -872,7 +872,11 @@ export class ZLinkActorPlacementCoordinator {
         local.reply
       );
     }
-    return actorResult('rejected', rejectedRef, local.result === 'rejected' ? local.reply : undefined);
+    return actorResult(
+      'rejected',
+      rejectedRef,
+      local.result === 'rejected' ? local.reply : undefined
+    );
   }
 }
 
