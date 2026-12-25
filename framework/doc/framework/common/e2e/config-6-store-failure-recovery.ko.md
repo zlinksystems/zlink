@@ -313,6 +313,8 @@ Store I/O가 느리다는 이유로 같은 process의 event loop나 application 
 
 ### Track F — Relocation과 owner recovery의 public 결과를 확인
 
+SF-F3은 폐기한 번호다. 다른 scenario에 다시 쓰지 않는다.
+
 #### SF-F1 Cross-language object 위치와 state를 해석한다
 
 우선순위: `P0`
@@ -460,10 +462,10 @@ Accepted request가 많은 object를 이동해도 각 request의 reply와 reloca
 받는가.
 
 - 시작 조건: Stateful object의 handler가 request별 application signal에서 reply를 보류한다.
-- 절차: 서로 다른 IDs의 requests를 많이 수락시킨 뒤 Relocate를 시작하고 signals를 해제한다. Completion
-  뒤 follow-up request를 보낸다.
-- 검증: 각 accepted request는 reply, timeout 또는 relocation failure 중 하나로 한 번 끝난다. Relocate
-  terminal도 하나이며 follow-up은 current target에서 한 번 처리된다.
+- 절차: 서로 다른 IDs의 requests를 많이 수락시킨 뒤 Relocate를 시작하고 signals를 해제한다. 일부 request의 signal은 caller가
+  Relocate의 성공 terminal을 받은 뒤에 해제한다. 그 request들도 끝난 뒤 follow-up request를 보낸다.
+- 검증: 각 accepted request는 reply, timeout 또는 relocation failure 중 하나로 한 번 끝난다. Relocate가 끝난 뒤에 완료된 request도
+  같다. Relocate terminal도 하나이며 follow-up은 current target에서 한 번 처리된다.
 - 세부 동작: [Host maintenance §7](../spec/server/05-location-relocation/05-host-relocation-flow.ko.md)을
   검증한다.
 

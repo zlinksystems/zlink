@@ -343,6 +343,8 @@ is waiting on the response gate?
 
 ### Track F — Verify Public Results Of Relocation And Owner Recovery
 
+SF-F3 is a retired number. It is not used again for another scenario.
+
 #### SF-F1 Interpret Cross-Language Object Location And State
 
 Priority: `P0`
@@ -511,8 +513,10 @@ operation get exactly one terminal?
 - Starting condition: A stateful object's handler holds each request's reply on a per-request
   application signal.
 - Procedure: Many requests with distinct IDs are accepted, then Relocate is started, and the signals
-  are released. After completion, a follow-up request is sent.
-- Verification: Each accepted request ends exactly once, in reply, timeout, or relocation failure.
+  are released. The signals of some requests are released only after the caller has received the successful
+  Relocate terminal. After those requests end too, a follow-up request is sent.
+- Verification: Each accepted request ends exactly once, in reply, timeout, or relocation failure. The same
+  holds for a request that completes after Relocate ended.
   The Relocate terminal is also single, and the follow-up is processed once at the current target.
 - Detailed behavior: verifies [Host Maintenance §7](../spec/server/05-location-relocation/05-host-relocation-flow.en.md).
 
