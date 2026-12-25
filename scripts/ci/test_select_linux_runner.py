@@ -1022,13 +1022,32 @@ class WorkflowStaticTest(unittest.TestCase):
                             self.assertIn("ZLINK_RUNNER_STATUS_TOKEN", body)
         self.assertGreater(checked, 0)
 
+    def step_bodies(self, job_body: str) -> dict[str, str]:
+        steps_section = job_body.split("\n    steps:\n", 1)[1]
+        raw_steps = re.split(r"(?m)^      - ", steps_section)
+        result: dict[str, str] = {}
+        for block in raw_steps[1:]:
+            match = re.search(r"(?m)^        id:\s*([\w-]+)\s*$", block)
+            if match:
+                result[match.group(1)] = block
+        return result
+
     def test_framework_cpp_linux_uses_dedicated_overflow_runner_var(self):
         cpp_text = (WORKFLOWS / "framework-cpp.yml").read_text(encoding="utf-8")
         sel = self.job_bodies(cpp_text)["select-runner"]
-        self.assertIn(
-            "ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_CPP_LINUX_OVERFLOW_RUNNER }}",
-            sel,
+        steps = self.step_bodies(sel)
+        self.assertIn("select", steps)
+        self.assertIn("select-windows", steps)
+        self.assertRegex(
+            steps["select"],
+            r"(?m)^          ZLINK_LINUX_OVERFLOW_RUNNER:\s*\$\{\{\s*vars\.ZLINK_CPP_LINUX_OVERFLOW_RUNNER\s*\}\}\s*$",
         )
+        self.assertNotIn("vars.ZLINK_CPP_WINDOWS_OVERFLOW_RUNNER", steps["select"])
+        self.assertRegex(
+            steps["select-windows"],
+            r"(?m)^          ZLINK_LINUX_OVERFLOW_RUNNER:\s*\$\{\{\s*vars\.ZLINK_CPP_WINDOWS_OVERFLOW_RUNNER\s*\}\}\s*$",
+        )
+        self.assertNotIn("vars.ZLINK_CPP_LINUX_OVERFLOW_RUNNER", steps["select-windows"])
         self.assertNotIn("vars.ZLINK_LINUX_OVERFLOW_RUNNER", cpp_text)
         for path in sorted(WORKFLOWS.glob("*.yml")):
             if path.name == "framework-cpp.yml":
