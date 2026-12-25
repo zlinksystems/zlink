@@ -40,6 +40,7 @@ set(unittests
     unittest_receive_metadata
     unittest_publish_rollback
     unittest_monitor_ready_drain
+    unittest_stream_disconnect_order
     unittest_stream_monitor_ready
     unittest_proxy_metadata
     unittest_proxy_close

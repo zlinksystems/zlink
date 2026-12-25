@@ -72,6 +72,29 @@ public final class ZLinkApplicationJobContext {
     }
 
     /**
+     * Returns whether the current turn carries an unpausable source permit (STREAM, PUB/SUB, or
+     * Classic fanout) so relayed or fanout child jobs inherit that source category.
+     */
+    public static boolean isCurrentUnpausable() {
+        Object current = CURRENT.get();
+        if (current instanceof State state) {
+            return state.permit != null && state.permit.isUnpausable();
+        }
+        if (current instanceof DirectPermit direct) {
+            ZLinkApplicationJobQueue.Permit permit = direct.currentPermit();
+            return permit != null && permit.isUnpausable();
+        }
+        return false;
+    }
+
+    /** Returns the root origin carried by this turn, defaulting to {@code REMOTE}. */
+    public static ZLinkApplicationJobQueue.Origin currentOrigin() {
+        return isCurrentUnpausable()
+                ? ZLinkApplicationJobQueue.Origin.UNPAUSABLE
+                : ZLinkApplicationJobQueue.Origin.REMOTE;
+    }
+
+    /**
      * Returns whether the current ingress reservation has not yet crossed a Framework queue
      * boundary. A queued handler keeps its permit in this context after handler entry, but cannot
      * transfer it to a second job.
@@ -164,23 +187,31 @@ public final class ZLinkApplicationJobContext {
         }
 
         private final ZLinkApplicationJobQueue owner;
+        private final boolean unpausable;
+        private final long payloadBytes;
         private volatile boolean handedOff;
         // Null is durable payload ownership without a runnable reservation. A pending
         // future is the host's cancellable waiter, not an execution-gate claim.
         private volatile Object reservation;
 
         private QueuedOwnership(ZLinkApplicationJobQueue.Permit permit) {
-            this(permit.owner(), permit);
+            this(permit.owner(), permit, permit.isUnpausable(), permit.payloadBytes());
         }
 
-        private QueuedOwnership(ZLinkApplicationJobQueue owner, Object reservation) {
+        private QueuedOwnership(
+                ZLinkApplicationJobQueue owner,
+                Object reservation,
+                boolean unpausable,
+                long payloadBytes) {
             this.owner = owner;
             this.reservation = reservation;
+            this.unpausable = unpausable;
+            this.payloadBytes = payloadBytes;
         }
 
         private QueuedOwnership handoff() {
             return HANDED_OFF.compareAndSet(this, false, true)
-                    ? new QueuedOwnership(owner, reservation)
+                    ? new QueuedOwnership(owner, reservation, unpausable, payloadBytes)
                     : null;
         }
 
@@ -248,18 +279,25 @@ public final class ZLinkApplicationJobContext {
                 releaseReservation();
                 return;
             }
-            var acquisition =
-                    owner.acquire(ZLinkApplicationJobQueue.Origin.LOCAL).toCompletableFuture();
-            claim.whenComplete(
-                    (permit, failure) -> {
-                        if (claim.isCancelled()) acquisition.cancel(false);
-                        ready.run();
-                    });
-            acquisition.whenComplete(
-                    (permit, failure) -> {
-                        if (failure != null) claim.completeExceptionally(failure);
-                        else if (!claim.complete(permit)) permit.close();
-                    });
+            ZLinkApplicationJobQueue.Origin origin =
+                    unpausable
+                            ? ZLinkApplicationJobQueue.Origin.UNPAUSABLE
+                            : ZLinkApplicationJobQueue.Origin.LOCAL;
+            ZLinkApplicationJobQueue.Permit permit;
+            try {
+                permit = owner.acquireImmediate(origin);
+                if (payloadBytes > 0L) {
+                    permit.setPayloadBytes(payloadBytes);
+                }
+            } catch (java.util.concurrent.CancellationException closed) {
+                claim.completeExceptionally(closed);
+                ready.run();
+                return;
+            }
+            if (!claim.complete(permit)) {
+                permit.close();
+            }
+            ready.run();
         }
 
         /** Observes only an already completed head acquisition outside the serial monitor. */
@@ -298,7 +336,23 @@ public final class ZLinkApplicationJobContext {
 
     /** Carries already durable payloads into their existing FIFO without an ingress reservation. */
     public static Scope enterDurable(ZLinkApplicationJobQueue owner) {
-        return enter(new State(null, new QueuedOwnership(Objects.requireNonNull(owner), null)));
+        return enterDurable(owner, false, 0L);
+    }
+
+    /**
+     * Carries already durable payloads into their existing FIFO without an ingress reservation,
+     * preserving root source category and payload byte size.
+     */
+    public static Scope enterDurable(
+            ZLinkApplicationJobQueue owner, boolean unpausable, long payloadBytes) {
+        return enter(
+                new State(
+                        null,
+                        new QueuedOwnership(
+                                Objects.requireNonNull(owner),
+                                null,
+                                unpausable,
+                                Math.max(0L, payloadBytes))));
     }
 
     private static final class State {

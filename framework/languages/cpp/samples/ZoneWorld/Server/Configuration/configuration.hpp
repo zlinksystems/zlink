@@ -20,7 +20,6 @@ struct configuration_t
     std::string broadcast_endpoint;
     std::string bootstrap_http_endpoint;
     std::string log_dir;
-    std::optional<std::string> mesh_advertise_host;
     int zone_capacity = 0;
     bool subscriber_only = false;
     bool disable_bots = false;
@@ -37,7 +36,6 @@ struct configuration_t
                 section.require ("broadcastEndpoint"),
                 section.require ("bootstrapHttpEndpoint"),
                 section.require ("logDir"),
-                section.get ("meshAdvertiseHost"),
                 std::stoi (section.get ("zoneCapacity").value_or ("0")),
                 section.get ("subscriberOnly").value_or ("false") == "true",
                 section.get ("disableBots").value_or ("false") == "true",

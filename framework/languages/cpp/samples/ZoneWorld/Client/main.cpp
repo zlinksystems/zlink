@@ -7,15 +7,11 @@
 #include <zlink/stream_e2e_client/codecs/auto_codec.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
-#include <filesystem>
 #include <format>
-#include <functional>
 #include <iostream>
 #include <regex>
 #include <stdexcept>
-#include <thread>
 
 namespace zlink::samples::zoneworld
 {
@@ -27,7 +23,6 @@ struct client_topology_t
     std::string ops_endpoint = "tcp://127.0.0.1:35202";
     std::string scenario = "main";
     std::string target_node_id;
-    std::string arm_file;
 };
 
 inline client_topology_t load_client_topology (int argc, char **argv)
@@ -50,8 +45,6 @@ inline client_topology_t load_client_topology (int argc, char **argv)
             continue;
         if (read ("--target-node-id=", topology.target_node_id))
             continue;
-        if (read ("--arm-file=", topology.arm_file))
-            continue;
         if (arg == "--game-endpoint" && index + 1 < argc)
             topology.game_endpoint = argv[++index];
         else if (arg == "--ops-endpoint" && index + 1 < argc)
@@ -60,8 +53,6 @@ inline client_topology_t load_client_topology (int argc, char **argv)
             topology.scenario = argv[++index];
         else if (arg == "--target-node-id" && index + 1 < argc)
             topology.target_node_id = argv[++index];
-        else if (arg == "--arm-file" && index + 1 < argc)
-            topology.arm_file = argv[++index];
     }
     return topology;
 }
@@ -70,31 +61,6 @@ inline void require (bool condition, const char *message)
 {
     if (!condition)
         throw std::runtime_error (message);
-}
-
-se::task_t<void> wait_for_condition (std::function<bool ()> condition,
-                                     std::chrono::milliseconds timeout,
-                                     std::string timeout_message)
-{
-    return se::task_t<void> (
-      [condition = std::move (condition), timeout, timeout_message = std::move (timeout_message)] (
-        std::function<void (se::result_t<void>)> completed) mutable {
-          std::thread ([condition = std::move (condition),
-                        timeout,
-                        timeout_message = std::move (timeout_message),
-                        completed = std::move (completed)] () mutable {
-              const auto deadline = std::chrono::steady_clock::now () + timeout;
-              while (!condition ()) {
-                  if (std::chrono::steady_clock::now () >= deadline) {
-                      completed (se::result_t<void>::failure (
-                        se::error_code_t::user_callback_failed, std::move (timeout_message)));
-                      return;
-                  }
-                  std::this_thread::sleep_for (std::chrono::milliseconds (25));
-              }
-              completed (se::result_t<void>::success ());
-          }).detach ();
-      });
 }
 
 zlink::stream_connector::connector_t make_connector (const std::string &endpoint)
@@ -770,52 +736,6 @@ se::task_t<bool> run_g4_boundary (se::coroutine_connector_t &game, se::coroutine
     co_return true;
 }
 
-se::task_t<bool> run_b8 (se::coroutine_connector_t &game,
-                         se::coroutine_connector_t &ops,
-                         const std::string &arm_file,
-                         std::atomic_bool &disconnected)
-{
-    require (!arm_file.empty (), "B8 requires --arm-file");
-    co_await game.connect ().async ();
-    co_await ops.connect ().async ();
-    const auto pair = co_await ops.request (relocation_pair_req_t{})
-                        .async<relocation_pair_res_t> ();
-    require (!pair.error, "B8 requires a cross-owner pair");
-    const auto edge = crossing_between (pair.source_zone_id, pair.target_zone_id);
-    const auto joined = co_await join_and_wait (game, "player-b8-seal");
-    int x = joined.x;
-    int y = joined.y;
-    co_await move_within (game, joined.player_id, x, y, edge.source_x, edge.source_y);
-    std::cout << "scenario ZW-B8 armed" << std::endl;
-    co_await wait_for_condition ([arm_file] { return std::filesystem::exists (arm_file); },
-                                 std::chrono::seconds (10),
-                                 "B8 runner did not arm the command-44 proxy");
-    game.send (move_msg_t{edge.target_x, edge.target_y}).submit ();
-    co_await wait_for_condition ([&disconnected] { return disconnected.load (); },
-                                 std::chrono::seconds (45),
-                                 "B8 physical connection did not close at seal timeout");
-    std::cout << "scenario ZW-B8 disconnected" << std::endl;
-    co_await wait_for_condition (
-      [arm_file] { return std::filesystem::exists (arm_file + ".blocked"); },
-      std::chrono::seconds (45),
-      "B8 proxy did not observe the post-commit command 44");
-    co_await game.connect ().async ();
-    auto rejoin_wait = game.wait_for<join_world_res_t> ()
-                         .where ([] (const auto &reply_message) {
-                             const auto &reply = reply_message.payload;
-                             return reply.player_id == "player-b8-seal";
-                         })
-                         .async ();
-    game.send (join_world_req_t{"player-b8-seal"}).submit ();
-    const auto rebound = co_await rejoin_wait;
-    require (!rebound.payload.error && rebound.payload.zone_id == pair.target_zone_id,
-             "B8 reconnect did not bind the existing relocated Actor");
-    std::cout << "scenario ZW-B8 passed\n";
-    co_await game.close ().async ();
-    co_await ops.close ().async ();
-    co_return true;
-}
-
 } // namespace zlink::samples::zoneworld
 
 int main (int argc, char **argv)
@@ -827,14 +747,6 @@ int main (int argc, char **argv)
         auto neighbor_core = make_connector (topology.game_endpoint);
         auto probe_core = make_connector (topology.game_endpoint);
         auto ops_core = make_connector (topology.ops_endpoint);
-        std::atomic_bool disconnected{false};
-        auto game_state_subscription = game_core.on_connection_state_changed (
-          [&] (const zlink::stream_connector::connection_state_changed_t &event) {
-              if (event.current == zlink::stream_connector::connection_state_t::reconnecting
-                  || event.current == zlink::stream_connector::connection_state_t::disconnected
-                  || event.current == zlink::stream_connector::connection_state_t::closed)
-                  disconnected.store (true);
-          });
         auto game = se::use (game_core);
         auto neighbor = se::use (neighbor_core);
         auto probe = se::use (probe_core);
@@ -853,9 +765,8 @@ int main (int argc, char **argv)
                                                     ops_core.options ().wait_timeout)
                                 : topology.scenario == "G3" || topology.scenario == "G4-fresh"
                                   ? run_fresh_actor_probes (game, topology.scenario)
-                                : topology.scenario == "G4" ? run_g4_boundary (game, ops)
-                                : topology.scenario == "B8"
-                                  ? run_b8 (game, ops, topology.arm_file, disconnected)
+                                : topology.scenario == "G4"
+                                  ? run_g4_boundary (game, ops)
                                   : throw std::runtime_error ("unknown ZoneWorld client scenario");
 
         const auto &result = task.result ();

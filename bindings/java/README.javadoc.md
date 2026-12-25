@@ -47,17 +47,18 @@ their ABI values but are ignored.
 The Java binding loads the native zlink runtime from, in order:
 
 1. `ZLINK_LIBRARY_PATH`, when set.
-2. A native directory next to the local binding checkout.
-3. Packaged native resources, extracted to the native cache: `ZLINK_JAVA_NATIVE_CACHE`
-   when set, otherwise `.cache/zlink/native` in the user's home directory. A cached file
-   is used only when its content equals the packaged file. When the cache cannot be used,
-   the files are copied to a temporary directory.
-4. The JVM `System.loadLibrary("zlink")` fallback.
+2. Packaged native resources, extracted to
+   `<user.home>/.cache/zlink/native/<sha256>/` and reused by later runs while their
+   content equals the packaged files. Set the environment variable
+   `ZLINK_JAVA_NATIVE_CACHE` to replace `<user.home>/.cache/zlink/native`. If that
+   directory is not writable, the resources are extracted to a new directory under
+   `java.io.tmpdir`.
+3. The JVM `System.loadLibrary("zlink")` fallback.
 
 These override and fallback paths assume a trusted process environment. Do not
-allow untrusted users to control `ZLINK_LIBRARY_PATH`, the JVM library search
-path, the working directory, the native cache, or the temporary directory used by
-a privileged process.
+allow untrusted users to control `ZLINK_LIBRARY_PATH`, `ZLINK_JAVA_NATIVE_CACHE`,
+the JVM library search path, the working directory, or the cache and temporary
+directories used by a privileged process.
 
 The runtime dependencies in the package, such as the OpenSSL libraries, are
 extracted next to the zlink native library and are used only from there. Loading

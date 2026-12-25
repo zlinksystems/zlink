@@ -127,16 +127,16 @@ so a .NET service and a Java service talk to each other over the same mesh.
 | C++ | zlink framework host | vcpkg port `zlink-framework` |
 
 **Bindings — seven languages.** For composing Core sockets and transports
-directly, without Framework. Each package bundles a platform-native Core, so
-nothing is built from this repository.
+directly, without Framework. The .NET, Java, and Node.js packages bundle a
+platform-native Core. For C++, the prebuilt Core is a separate archive.
 
 | Language | Install |
 |---|---|
-| C++ | vcpkg / Conan package `zlink` |
+| C++ | Core and C++ binding archives on [GitHub Releases](https://github.com/zlinksystems/zlink/releases) — [steps](bindings/doc/guide/cpp/index.en.md#installation) |
 | .NET / C# | `dotnet add package Zlink` |
 | Java, Kotlin | `systems.zlink:zlink` |
 | Node.js, JavaScript | `npm install @zlink-systems/zlink` |
-| Python, Go, Rust | Not published yet — they ship after performance work |
+| Python, Go, Rust | Not published to a package registry yet |
 
 C is the public Core API rather than a separate Binding. Each Binding carries
 samples for PAIR, PUB/SUB, DEALER/ROUTER, request/reply, STREAM, and monitoring.

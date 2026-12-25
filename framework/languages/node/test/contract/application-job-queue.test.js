@@ -1,12 +1,16 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const telemetry = require('./helpers/telemetry-log-capture');
 const { logs } = require('@opentelemetry/api-logs');
-const { TELEMETRY_INSTRUMENTATION_NAME } = require('../../packages/framework/dist/runtime/diagnostics/message-flow-record');
+const {
+  TELEMETRY_INSTRUMENTATION_NAME
+} = require('../../packages/framework/dist/runtime/diagnostics/message-flow-record');
 const telemetryLogger = logs.getLogger(TELEMETRY_INSTRUMENTATION_NAME);
 
 const {
   ApplicationJobQueue,
+  jobMemoryLimitBytes,
   nodeEffectiveProcessorCount,
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
@@ -26,15 +30,23 @@ const {
   ZLinkDispatchMessageKind
 } = require('../../packages/framework/dist/contracts/Dispatch/ZLinkDispatchOptions');
 
+function queueWith(maximum, memoryLimitBytes) {
+  return new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: maximum }, () => 1n),
+    undefined,
+    undefined,
+    undefined,
+    memoryLimitBytes
+  );
+}
+
 test('local job backlog warns once until every local waiter leaves', async () => {
   await telemetry.observed();
   telemetry.reset();
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 3n }, () => 1n)
   );
-  const held = await Promise.all(
-    Array.from({ length: 3 }, () => queue.acquire(undefined, 'remote'))
-  );
+  const held = holdJobMemory(queue);
   const warnings = () =>
     telemetry.records.filter(
       (record) => record.eventId === 'zlink.runtime.host.local_job_backlog_exceeded'
@@ -73,7 +85,7 @@ test('local job backlog warns once until every local waiter leaves', async () =>
   } finally {
     pending.forEach(({ stop }) => stop.abort());
     await Promise.all(pending.map(({ completion }) => completion));
-    held.forEach((permit) => permit.releaseAfterInternalProcessing());
+    held.releaseAfterInternalProcessing();
   }
 });
 
@@ -87,7 +99,7 @@ test('local backlog logger failure preserves the waiting acquisition and episode
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
   );
-  const held = await queue.acquire(undefined, 'remote');
+  const held = holdJobMemory(queue);
   const stops = [new AbortController(), new AbortController(), new AbortController()];
   const pending = [];
   try {
@@ -123,7 +135,7 @@ test('local backlog failure reporter exceptions remain visible', async () => {
       throw failure;
     }
   );
-  const held = await queue.acquire(undefined, 'remote');
+  const held = holdJobMemory(queue);
   const stop = new AbortController();
   const first = queue.acquire(stop.signal, 'local');
   try {
@@ -138,37 +150,44 @@ test('local backlog failure reporter exceptions remain visible', async () => {
   }
 });
 
-test('ingress record follow-up permits keep their original local origin', async () => {
-  await telemetry.observed();
-  telemetry.reset();
-  const queue = new ApplicationJobQueue(
-    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
-  );
-  const initial = await queue.acquire(undefined, 'local');
-  const owner = ApplicationIngressRecordOwner.create(queue, initial, { close() {} });
-  const first = owner.takeInitial('application');
-  const pending = [owner.acquire('application'), owner.acquire('application')];
-  await telemetry.observed();
-  assert.equal(
-    telemetry.records.filter(
-      (record) => record.eventId === 'zlink.runtime.host.local_job_backlog_exceeded'
-    ).length,
-    1
-  );
-  first.releaseBeforeHandler();
-  first.close();
-  for (const acquisition of pending) {
-    const child = await acquisition;
-    child.releaseBeforeHandler();
-    child.close();
-  }
-  owner.close();
-  assert.equal(queue.snapshot().permitsInUse, 0n);
-});
+for (const origin of ['local', 'remote', 'unpausable']) {
+  test(`every job of one ${origin} record counts at once while both limits are reached`, async () => {
+    const queue = queueWith(1n);
+    const payloadBytes = 300;
+    const initial = await queue.acquire(undefined, origin);
+    let recordClosed = 0;
+    const owner = ApplicationIngressRecordOwner.create(
+      queue,
+      initial,
+      { close: () => recordClosed++ },
+      payloadBytes
+    );
+    const memory = holdJobMemory(queue);
+    const baseline = queue.jobMemoryBytes;
+    const jobs = [1, 2, 3].map(() => owner.acquire('application'));
+    assert.equal(queue.snapshot().capacityWaitCount, 0n);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 4n);
+    assert.equal(queue.jobMemoryBytes - baseline, 3 * (4096 + 2 * payloadBytes));
+    assert.equal(queue.unpausableCount, origin === 'unpausable' ? 3 : 0);
+    jobs[0].releaseBeforeHandler();
+    // A job that ends before its handler is subtracted once.
+    jobs[1].releaseAfterInternalProcessing();
+    jobs[1].releaseBeforeHandler();
+    assert.equal(queue.jobMemoryBytes - baseline, 4096 + 2 * payloadBytes);
+    for (const job of jobs) job.close();
+    assert.equal(recordClosed, 0);
+    owner.close();
+    assert.equal(recordClosed, 1);
+    memory.releaseAfterInternalProcessing();
+    assert.equal(queue.jobMemoryBytes, 0);
+    assert.equal(queue.unpausableCount, 0);
+    assert.equal(queue.snapshot().permitsInUse, 0n);
+  });
+}
 
 test('normal ingress owner close does not construct an Error', () => {
   const permit = { origin: 'remote', releaseAfterInternalProcessing() {} };
-  const owner = ApplicationIngressRecordOwner.create({}, permit, { close() {} });
+  const owner = ApplicationIngressRecordOwner.create({}, permit, { close() {} }, 0);
   const OriginalError = global.Error;
   let errors = 0;
   global.Error = new Proxy(OriginalError, {
@@ -186,39 +205,23 @@ test('normal ingress owner close does not construct an Error', () => {
   assert.equal(errors, 0);
 });
 
-test('owner close preserves the late waiter error and external cancellation reason', async () => {
-  for (const externalFirst of [false, true]) {
-    const queue = new ApplicationJobQueue(
-      resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n)
-    );
-    const owner = ApplicationIngressRecordOwner.create(
-      queue,
-      await queue.acquire(undefined, 'remote'),
-      { close() {} }
-    );
-    const first = owner.takeInitial('application');
-    const stop = new AbortController();
-    const reason = new Error('caller cancellation');
-    const pending = owner.acquire('application', stop.signal);
-    if (externalFirst) stop.abort(reason);
-    owner.close();
-    await assert.rejects(
-      pending,
-      externalFirst
-        ? (error) => error === reason
-        : {
-            name: 'AbortError',
-            message: 'Application ingress record owner is closed.'
-          }
-    );
-    await assert.rejects(owner.acquire('application'), {
-      name: 'AbortError',
-      message: 'Application ingress record owner is closed.'
-    });
-    first.close();
-    assert.equal(queue.snapshot().permitsInUse, 0n);
-    assert.equal(queue.snapshot().capacityWaiters, 0n);
-  }
+test('a closed ingress owner makes no further job', async () => {
+  const queue = queueWith(1n);
+  const owner = ApplicationIngressRecordOwner.create(
+    queue,
+    await queue.acquire(undefined, 'unpausable'),
+    { close() {} },
+    0
+  );
+  const first = owner.takeInitial('application');
+  owner.close();
+  assert.throws(() => owner.acquire('application'), {
+    name: 'AbortError',
+    message: 'Application ingress record owner is closed.'
+  });
+  first.close();
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+  assert.equal(queue.unpausableCount, 0);
 });
 
 for (const profile of ['constructor', '__proto__']) {
@@ -324,8 +327,8 @@ test('application job queue hands a released permit to the oldest live waiter', 
     () => now
   );
 
-  const first = await queue.acquire(undefined, 'remote');
-  first.markApplicationQueued();
+  const first = await queue.acquire(undefined, 'unpausable');
+  first.markApplicationQueued(0);
   assert.deepEqual(queue.snapshot(), {
     configuredProfile: 'balanced',
     configuredManualMax: 1n,
@@ -351,12 +354,12 @@ test('application job queue hands a released permit to the oldest live waiter', 
   });
 
   const order = [];
-  const secondPending = queue.acquire(undefined, 'remote').then((permit) => {
+  const secondPending = queue.acquire(undefined, 'unpausable').then((permit) => {
     order.push('second');
     return permit;
   });
   const thirdController = new AbortController();
-  const thirdPending = queue.acquire(thirdController.signal, 'remote').then(
+  const thirdPending = queue.acquire(thirdController.signal, 'unpausable').then(
     () => order.push('third'),
     () => order.push('third-cancelled')
   );
@@ -389,8 +392,8 @@ test('application job queue reset keeps gauges and rebases the peak', async () =
   );
   const first = await queue.acquire(undefined, 'remote');
   const second = await queue.acquire(undefined, 'remote');
-  first.markApplicationQueued();
-  second.markApplicationQueued();
+  first.markApplicationQueued(0);
+  second.markApplicationQueued(0);
 
   queue.resetMetrics();
   const reset = queue.snapshot();
@@ -410,8 +413,8 @@ test('capacity waiter metrics stay in the epoch where the wait started', async (
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 1n),
     () => now
   );
-  const active = await queue.acquire(undefined, 'remote');
-  const waiter = queue.acquire(undefined, 'remote');
+  const active = await queue.acquire(undefined, 'unpausable');
+  const waiter = queue.acquire(undefined, 'unpausable');
   assert.equal(queue.snapshot().capacityWaitCount, 1n);
 
   now = 400;
@@ -460,7 +463,7 @@ test('application job queue validates hysteresis and uses exact ceil/floor permi
   }
 });
 
-test('application job queue pressure transitions use permits in use and reset only epoch metrics', async () => {
+test('pressure counts waiting jobs without reservations and resets only epoch metrics', async () => {
   let now = 0;
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration(
@@ -479,6 +482,9 @@ test('application job queue pressure transitions use permits in use and reset on
   });
   const permits = [];
   for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  assert.equal(queue.snapshot().pressureState, 'running');
+  assert.deepEqual(states, []);
+  for (const permit of permits) permit.markApplicationQueued(0);
   assert.equal(queue.snapshot().pressureState, 'paused');
   assert.deepEqual(states, [{ state: 'paused', sequence: 1n }]);
 
@@ -531,6 +537,7 @@ test('one application job queue controller owns channel and raw receive-flow tar
   assert.deepEqual(states, ['channel:running', 'raw:running']);
 
   const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued(0);
   assert.deepEqual(states, ['channel:running', 'raw:running', 'channel:paused', 'raw:paused']);
 
   queue.unregisterReceiveFlowTarget(channel);
@@ -564,6 +571,7 @@ test('receive-flow target may unregister reentrantly during a queue transition',
   });
 
   const permit = await queue.acquire(undefined, 'remote');
+  permit.markApplicationQueued(0);
   permit.releaseAfterInternalProcessing();
   assert.deepEqual(states, ['running', 'paused']);
 });
@@ -596,7 +604,7 @@ test('application job permit stays queued until the first user callback instruct
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 8n)
   );
   const permit = await queue.acquire(undefined, 'remote');
-  permit.markApplicationQueued();
+  permit.markApplicationQueued(0);
 
   await runWithApplicationJobPermit(permit, async () => {
     assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
@@ -613,7 +621,7 @@ test('channel dispatch retains its permit through decode and filters until handl
       resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 8n)
     );
     const permit = await queue.acquire(undefined, 'remote');
-    permit.markApplicationQueued();
+    permit.markApplicationQueued(0);
     const observations = [];
     const failures = [];
 
@@ -733,7 +741,7 @@ test('channel decode and filter rejection retain the permit until dispatch clean
 
   const decodeQueue = createQueue();
   const decodePermit = await decodeQueue.acquire(undefined, 'remote');
-  decodePermit.markApplicationQueued();
+  decodePermit.markApplicationQueued(0);
   const queuedAtDecodeFailure = [];
   const decodePipeline = new ZLinkChannelDispatchPipeline({
     dispatchErrors: dispatchErrors((record) => {
@@ -753,7 +761,7 @@ test('channel decode and filter rejection retain the permit until dispatch clean
 
   const filterQueue = createQueue();
   const filterPermit = await filterQueue.acquire(undefined, 'remote');
-  filterPermit.markApplicationQueued();
+  filterPermit.markApplicationQueued(0);
   let handlerCalls = 0;
   const filterPipeline = new ZLinkChannelDispatchPipeline({
     dispatchErrors: dispatchErrors(() => assert.fail('filter rejection reported a dispatch error')),
@@ -786,12 +794,13 @@ test('detached exact-target turn retains its ingress permit until callback start
   let retainedCloseCount = 0;
   const owner = ApplicationIngressRecordOwner.create(
     queue,
-    await queue.acquire(undefined, 'remote'),
+    await queue.acquire(undefined, 'unpausable'),
     {
       close: () => {
         retainedCloseCount += 1;
       }
-    }
+    },
+    0
   );
   const applicationJob = owner.takeInitial('application');
   owner.close();
@@ -806,7 +815,7 @@ test('detached exact-target turn retains its ingress permit until callback start
   assert.equal(queue.snapshot().permitsInUse, 1n);
   assert.equal(retainedCloseCount, 0);
 
-  const nextPending = queue.acquire(undefined, 'remote');
+  const nextPending = queue.acquire(undefined, 'unpausable');
   await Promise.resolve();
   assert.equal(queue.snapshot().capacityWaiters, 1n);
 
@@ -825,3 +834,278 @@ test('detached exact-target turn retains its ingress permit until callback start
 // Provider bootstrap is test setup; message handling itself never waits for it.
 test.beforeEach(async () => telemetry.observed());
 test.after(() => telemetry.close());
+
+test('job memory uses five percent of known Core memory with byte floor and ceiling', () => {
+  const ceiling = 512 * 1024 * 1024;
+  assert.equal(jobMemoryLimitBytes(), ceiling);
+  assert.equal(jobMemoryLimitBytes(0n), ceiling);
+  assert.equal(jobMemoryLimitBytes(19n), 1);
+  assert.equal(jobMemoryLimitBytes(123459n), 6172);
+  assert.equal(jobMemoryLimitBytes(64n * 1024n ** 3n), ceiling);
+});
+
+const SOURCES = ['local', 'remote', 'unpausable'];
+
+for (const [size, payloadBytes] of [
+  ['small', 2],
+  ['large', 1024 * 1024]
+]) {
+  test(`a ${size} payload at the job memory limit stops every source until it leaves`, async () => {
+    // One byte below the job still grants; the job itself reaches the limit.
+    const jobBytes = 4096 + 2 * payloadBytes;
+    const queue = queueWith(100n, jobBytes);
+    const open = await queue.acquire(undefined, 'remote');
+    open.markApplicationQueued(payloadBytes);
+    assert.equal(queue.jobMemoryBytes, jobBytes);
+    const order = [];
+    const waiting = SOURCES.map((origin) =>
+      queue.acquire(undefined, origin).then((permit) => {
+        order.push(origin);
+        return permit;
+      })
+    );
+    assert.equal(queue.snapshot().capacityWaiters, 3n);
+    open.releaseBeforeHandler();
+    assert.equal(queue.snapshot().capacityWaiters, 0n);
+    for (const permit of await Promise.all(waiting)) permit.releaseAfterInternalProcessing();
+    assert.deepEqual(order, SOURCES);
+    assert.equal(queue.jobMemoryBytes, 0);
+  });
+}
+
+test('a permit granted below the limit may take job memory past it', async () => {
+  const queue = queueWith(100n, 5000);
+  const rotation = queue.createReceiveRotation(3, 'remote');
+  rotation.reserve();
+  const received = [rotation.take(), rotation.take(), rotation.take()];
+  for (const permit of received) permit.markApplicationQueued(1000);
+  assert.equal(queue.jobMemoryBytes, 3 * 6096);
+  rotation.releaseUnused();
+  rotation.reserve();
+  assert.equal(rotation.take(), undefined);
+  for (const permit of received) permit.releaseBeforeHandler();
+  rotation.reserve();
+  assert.notEqual(rotation.take(), undefined);
+  rotation.releaseUnused();
+});
+
+test('waiting jobs past the maximum stop only the sources that cannot be paused', async () => {
+  const queue = queueWith(2n);
+  const jobs = [];
+  for (let index = 0; index < 5; index += 1) {
+    const permit = await queue.acquire(undefined, index % 2 === 0 ? 'remote' : 'local');
+    permit.markApplicationQueued(0);
+    jobs.push(permit);
+  }
+  assert.equal(queue.snapshot().queuedApplicationJobs, 5n);
+  assert.equal(queue.snapshot().pressureState, 'paused');
+  // Jobs of other sources do not use up the combined count.
+  const stream = await queue.acquire(undefined, 'unpausable');
+  const fanout = await queue.acquire(undefined, 'unpausable');
+  assert.equal(queue.unpausableCount, 2);
+  const third = queue.acquire(undefined, 'unpausable');
+  assert.equal(queue.snapshot().capacityWaiters, 1n);
+  const remote = await queue.acquire(undefined, 'remote');
+  remote.releaseAfterInternalProcessing();
+  stream.markApplicationQueued(0);
+  assert.equal(queue.unpausableCount, 2);
+  assert.equal(queue.snapshot().capacityWaiters, 1n);
+  stream.releaseBeforeHandler();
+  (await third).releaseAfterInternalProcessing();
+  fanout.releaseAfterInternalProcessing();
+  for (const job of jobs) job.releaseBeforeHandler();
+  assert.equal(queue.unpausableCount, 0);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+});
+
+test('sources reserving at the same time never pass the combined maximum', () => {
+  const queue = queueWith(5n);
+  const rotations = [4, 4, 4].map((size) => queue.createReceiveRotation(size, 'unpausable'));
+  for (const rotation of rotations) rotation.reserve();
+  assert.equal(queue.unpausableCount, 5);
+  const taken = rotations.map((rotation) => {
+    let count = 0;
+    while (rotation.take() !== undefined) count += 1;
+    return count;
+  });
+  assert.deepEqual(taken, [4, 1, 0]);
+});
+
+test('the oldest source that may run gets the permit and a blocked one keeps its turn', async () => {
+  const queue = queueWith(1n, 4096);
+  const memory = queue.takeResident('remote');
+  memory.markApplicationQueued(0);
+  const stream = queue.takeResident('unpausable');
+  const order = [];
+  const waiting = [
+    ['fanout', 'unpausable'],
+    ['mesh', 'remote'],
+    ['pubsub', 'unpausable'],
+    ['server', 'remote']
+  ].map(([name, origin]) =>
+    queue.acquire(undefined, origin).then((permit) => {
+      order.push(name);
+      return permit;
+    })
+  );
+  // Job memory opens while the combined count is still full.
+  memory.releaseBeforeHandler();
+  const [mesh, server] = await Promise.all([waiting[1], waiting[3]]);
+  assert.deepEqual(order, ['mesh', 'server']);
+  assert.equal(queue.snapshot().capacityWaiters, 2n);
+  stream.releaseAfterInternalProcessing();
+  (await waiting[0]).releaseAfterInternalProcessing();
+  (await waiting[2]).releaseAfterInternalProcessing();
+  assert.deepEqual(order, ['mesh', 'server', 'fanout', 'pubsub']);
+  mesh.releaseAfterInternalProcessing();
+  server.releaseAfterInternalProcessing();
+  assert.equal(queue.unpausableCount, 0);
+});
+
+test('cancelling the oldest waiter passes its turn to the next one', async () => {
+  const queue = queueWith(1n);
+  const held = await queue.acquire(undefined, 'unpausable');
+  const stop = new AbortController();
+  const cancelled = queue.acquire(stop.signal, 'unpausable');
+  const next = queue.acquire(undefined, 'unpausable');
+  stop.abort(new Error('source closed'));
+  await assert.rejects(cancelled, /source closed/);
+  assert.equal(queue.snapshot().capacityWaiters, 1n);
+  held.releaseAfterInternalProcessing();
+  (await next).releaseAfterInternalProcessing();
+  assert.equal(queue.snapshot().capacityWaiters, 0n);
+});
+
+test('a source resumed with a permit cannot take the next waiter turn', () => {
+  const queue = queueWith(3n, 4096);
+  const held = holdJobMemory(queue);
+  const order = [];
+  const record = (name) => (permit) => {
+    order.push(name);
+    if (name === 'first') {
+      const immediate = queue.acquireOrResume(record('new'), assert.fail, undefined, 'local');
+      assert.equal(immediate, undefined);
+    }
+    permit.releaseAfterInternalProcessing();
+  };
+  queue.acquireOrResume(record('first'), assert.fail, undefined, 'remote');
+  queue.acquireOrResume(record('second'), assert.fail, undefined, 'local');
+  held.releaseAfterInternalProcessing();
+  assert.deepEqual(order, ['first', 'second', 'new']);
+});
+
+test('the last combined slot returned without a record goes to the waiting source', async () => {
+  for (const memoryFull of [false, true]) {
+    const queue = queueWith(1n);
+    const rotation = queue.createReceiveRotation(1, 'unpausable');
+    rotation.reserve();
+    const waiting = queue.acquire(undefined, 'unpausable');
+    const memory = memoryFull ? holdJobMemory(queue) : undefined;
+    rotation.releaseUnused();
+    assert.equal(queue.snapshot().capacityWaiters, memoryFull ? 1n : 0n);
+    memory?.releaseBeforeHandler();
+    assert.equal(queue.snapshot().capacityWaiters, 0n);
+    (await waiting).releaseAfterInternalProcessing();
+    assert.equal(queue.unpausableCount, 0);
+  }
+});
+
+test('job metrics reserve only for sources that cannot be paused', async () => {
+  const queue = queueWith(4n);
+  const read = () => {
+    const { reservedSupplyPermits, queuedApplicationJobs, permitsInUse, peakPermitsInUse } =
+      queue.snapshot();
+    return [reservedSupplyPermits, queuedApplicationJobs, permitsInUse, peakPermitsInUse].map(
+      Number
+    );
+  };
+  const rotation = queue.createReceiveRotation(64, 'remote');
+  rotation.reserve();
+  const local = await queue.acquire(undefined, 'local');
+  assert.deepEqual(read(), [0, 0, 0, 0]);
+  const stream = await queue.acquire(undefined, 'unpausable');
+  assert.deepEqual(read(), [1, 0, 1, 1]);
+  const remote = rotation.take();
+  remote.markApplicationQueued(0);
+  local.markApplicationQueued(0);
+  stream.markApplicationQueued(0);
+  assert.deepEqual(read(), [0, 3, 3, 3]);
+  for (const permit of [remote, local, stream]) permit.releaseBeforeHandler();
+  rotation.releaseUnused();
+  assert.deepEqual(read(), [0, 0, 0, 3]);
+});
+
+test('a host without records keeps RUNNING even with a maximum of one', async () => {
+  const queue = queueWith(1n);
+  const applied = [];
+  queue.registerReceiveFlowTarget({}, (state) => applied.push(state));
+  for (let round = 0; round < 3; round += 1) {
+    const supply = await queue.acquire(undefined, 'unpausable');
+    supply.releaseAfterInternalProcessing();
+    const rotation = queue.createReceiveRotation(64, 'remote');
+    rotation.reserve();
+    rotation.releaseUnused();
+  }
+  assert.deepEqual(applied, ['running']);
+  assert.equal(queue.snapshot().pausedTransitionCount, 0n);
+});
+
+test('pressure pauses at 80 percent, resumes at 60 percent and applies in the changing flow', () => {
+  const queue = queueWith(10n);
+  const applied = [];
+  queue.registerReceiveFlowTarget({}, (state) => applied.push(state));
+  const jobs = Array.from({ length: 12 }, () => queue.takeResident('remote'));
+  // Permits held before a record arrives are not waiting jobs, so they never move the state.
+  const supply = Array.from({ length: 3 }, () => queue.takeResident('unpausable'));
+  // Neither a microtask nor a timer runs inside this test, so each change is applied by its call.
+  jobs.slice(0, 7).forEach((job) => job.markApplicationQueued(0));
+  assert.deepEqual(applied, ['running']);
+  jobs[7].markApplicationQueued(0);
+  assert.deepEqual(applied, ['running', 'paused']);
+  jobs.slice(8).forEach((job) => job.markApplicationQueued(0));
+  jobs.slice(0, 5).forEach((job) => job.releaseBeforeHandler());
+  assert.equal(queue.snapshot().queuedApplicationJobs, 7n);
+  assert.deepEqual(applied, ['running', 'paused']);
+  jobs[5].releaseBeforeHandler();
+  assert.deepEqual(applied, ['running', 'paused', 'running']);
+  jobs.slice(6).forEach((job) => job.releaseBeforeHandler());
+  supply.forEach((permit) => permit.releaseAfterInternalProcessing());
+  assert.deepEqual(applied, ['running', 'paused', 'running']);
+});
+
+test('a socket published during a transition ends with the current pressure state', () => {
+  const queue = queueWith(1n);
+  const job = queue.takeResident('remote');
+  const applied = [];
+  queue.registerReceiveFlowTarget({}, (state) => {
+    applied.push(state);
+    // The transition happens while this socket still applies its first state.
+    if (applied.length === 1) job.markApplicationQueued(0);
+    if (applied.length === 2) job.releaseBeforeHandler();
+  });
+  assert.deepEqual(applied, ['running', 'paused', 'running']);
+  assert.equal(queue.pressureState(), 'running');
+});
+
+test('a durable record counts again with its own payload and never waits', async () => {
+  for (const origin of SOURCES) {
+    const queue = queueWith(1n);
+    const record = await queue.acquire(undefined, origin);
+    record.markApplicationQueued(500);
+    record.releaseAfterInternalProcessing();
+    assert.equal(queue.jobMemoryBytes, 0);
+    const slot = await queue.acquire(undefined, 'unpausable');
+    const memory = holdJobMemory(queue);
+    const baseline = queue.jobMemoryBytes;
+    const replay = record.reacquire();
+    assert.equal(replay.origin, origin);
+    assert.equal(queue.snapshot().capacityWaitCount, 0n);
+    assert.equal(queue.jobMemoryBytes - baseline, 4096 + 1000);
+    assert.equal(queue.unpausableCount, origin === 'unpausable' ? 2 : 1);
+    replay.releaseBeforeHandler();
+    memory.releaseBeforeHandler();
+    slot.releaseAfterInternalProcessing();
+    assert.equal(queue.jobMemoryBytes, 0);
+    assert.equal(queue.unpausableCount, 0);
+  }
+});

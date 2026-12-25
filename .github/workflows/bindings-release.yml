@@ -888,7 +888,6 @@ jobs:
     if: needs.resolve.outputs.target == 'cpp' && needs.resolve.outputs.create_release == 'true'
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - name: Checkout main
         uses: actions/checkout@v5
@@ -903,14 +902,14 @@ jobs:
         run: |
           bash scripts/dev/release-check.sh --write bindings cpp "${{ needs.resolve.outputs.cpp_version }}"
 
-      - name: Open a PR to main if anything changed
+      # Repository settings do not let Actions open pull requests, as for the Core recipes in build.yml.
+      - name: Push the recipe branch for a PR to main
         env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.resolve.outputs.cpp_version }}
         run: |
           set -euo pipefail
           if git diff --quiet -- vcpkg/ports/zlink-cpp bindings/cpp/packaging/conan; then
-            echo "No recipe changes for bindings/cpp ${VERSION}; nothing to open a PR for."
+            echo "No recipe changes for bindings/cpp ${VERSION}; nothing to push."
             exit 0
           fi
           branch="release-recipes/binding-cpp-v${VERSION}"
@@ -921,12 +920,4 @@ jobs:
           git add vcpkg/ports/zlink-cpp bindings/cpp/packaging/conan
           git commit -m "${title}"
           git push --force origin "HEAD:${branch}"
-          if gh pr view "${branch}" --json state -q .state >/dev/null 2>&1; then
-            echo "A PR for ${branch} already exists; the branch was updated instead."
-          else
-            gh pr create \
-              --base main \
-              --head "${branch}" \
-              --title "${title}" \
-              --body "cpp/v${VERSION} 릴리스 태그·자산에 맞춰 vcpkg port와 Conan recipe(버전·SHA512·sha256)를 scripts/dev/release-check.sh --write로 갱신했다."
-          fi
+          echo "Open ${branch} as a PR to main (recipe update for cpp/v${VERSION})." >> "${GITHUB_STEP_SUMMARY}"
