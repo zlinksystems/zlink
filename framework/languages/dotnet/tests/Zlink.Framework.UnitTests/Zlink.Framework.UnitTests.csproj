@@ -82,7 +82,9 @@
         <Compile Include="Runtime/EntrySpotActorDispatchTests.DrainDropLevel.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.StalePushDrop.cs"/>
         <Compile Include="Runtime/SessionBindingAdmissionAllocationTests.cs"/>
+        <Compile Include="Runtime/CreationReplyEncodingTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.CreationTerminals.cs"/>
+        <Compile Include="Runtime/EntrySpotActorDispatchTests.JoinReply.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.SessionSendAdmission.cs"/>
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="Runtime/ActorRecreateAfterLeaseLossTests.cs"/>
