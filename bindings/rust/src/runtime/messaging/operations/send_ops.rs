@@ -12,7 +12,7 @@ use crate::contracts::messaging::operations::{
 };
 use crate::internal::MessageParts;
 use crate::internal::{CompletionEntry, CompletionOwner, RoutedHandle};
-use crate::runtime::errors::native_errors::submit_error_from_rc;
+use crate::runtime::errors::native_errors::{ESHUTDOWN, submit_error_from_rc};
 use crate::runtime::native::ffi;
 
 impl crate::internal::SocketStorage {
@@ -544,7 +544,7 @@ fn live_handle<Target: SendTarget>(op: &SendOpStorage<Target>) -> Result<*mut c_
         .as_ref()
         .map_or(op.handle, |routed| routed.handle());
     if handle.is_null() {
-        Err(SubmitError::new(SubmitResult::Terminated, libc::ESHUTDOWN))
+        Err(SubmitError::new(SubmitResult::Terminated, ESHUTDOWN))
     } else {
         Ok(handle)
     }
