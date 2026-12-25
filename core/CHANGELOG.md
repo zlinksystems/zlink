@@ -12,6 +12,10 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Changed
+
+- A SUB socket copies large messages less. In our benchmark, PUB/SUB over TCP received 65,536-byte messages 2.4 times as fast as before (#56).
+
 ## [1.34.2]
 
 ### Fixed

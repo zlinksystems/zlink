@@ -13,14 +13,24 @@ import {
 } from '../diagnostics/message-flow';
 
 import { dispatchErrorDetails } from '../diagnostics/dispatch-error-details';
+import { isEncoderPayloadFailure, type ZLinkOutboundCall } from '../diagnostics/encode-failure';
+import { runWithOutboundFlow } from '../diagnostics/flow-context';
 import { METRIC_NAMES, type ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
+import { tryResolveFrameworkPacketName } from '../messaging/packet-name';
 
 export type { ZLinkDispatchErrorSink } from '../diagnostics/dispatch-error-port';
 
 type ZLinkRuntimeDispatchFailure = ZLinkDispatchFailure & {
   readonly error?: unknown;
   readonly severity?: 'warning';
+  readonly streamSessionId?: string;
 };
+
+/** Where an outbound message was going when its payload could not be encoded. */
+export type ZLinkEncodeFailureTarget = Omit<
+  ZLinkRuntimeDispatchFailure,
+  'reason' | 'action' | 'packetName' | 'error' | 'severity'
+>;
 
 export class ZLinkDispatchErrorReporter {
   private reportedEvents = 0;
@@ -76,6 +86,7 @@ export class ZLinkDispatchErrorReporter {
       instanceSpotType: normalized.instanceSpotType,
       activationState: normalized.activationState,
       actorId: normalized.actorId,
+      streamSessionId: normalized.streamSessionId,
       commandId: normalized.commandId,
       errorReason: normalized.reason,
       errorAction: normalized.action,
@@ -88,6 +99,33 @@ export class ZLinkDispatchErrorReporter {
       errorCauseMessage: errorInfo.errorCauseMessage,
       severity: normalized.severity
     });
+  }
+
+  /**
+   * Records an outbound message whose payload could not be encoded (spec
+   * 03-message-flow-tracing §3.1). Call it where the encoder's error is caught;
+   * any other error is left to its own record. `call` keeps the layers around the
+   * encoder from recording the same failure again.
+   */
+  reportEncodeFailure(
+    error: unknown,
+    message: unknown,
+    packetName: string | undefined,
+    target: ZLinkEncodeFailureTarget,
+    call?: ZLinkOutboundCall
+  ): void {
+    if (!isEncoderPayloadFailure(error)) return;
+    if (call !== undefined) call.payloadEncodeFailed = true;
+    if (!this.captureEnabled()) return;
+    runWithOutboundFlow(this.flow.flowCreationEnabled(), () =>
+      this.report({
+        ...target,
+        packetName: tryResolveFrameworkPacketName(message, packetName),
+        reason: ZLinkDispatchErrorReason.PayloadEncodeFailed,
+        action: ZLinkDispatchErrorAction.FailCaller,
+        error
+      })
+    );
   }
 
   captureEnabled(): boolean {
