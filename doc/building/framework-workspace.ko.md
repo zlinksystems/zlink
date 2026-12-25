@@ -130,6 +130,16 @@ CMake를 직접 쓰면 `-DZLINK_FRAMEWORK_CPP_BATCH_KB=256`입니다. 값은 한
 - 시험 소스는 따로 컴파일하는 것까지 모두 같은 include 경로, 정의, 옵션을 씁니다. 어떤 시험에 제 설정이 빠졌는지는 묶지 않은 빌드에서만 드러납니다.
 - 설치하는 빌드(`ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON`)는 묶을 수 없습니다.
 
+### PR 전 소스 스캔 확인
+
+C++ PR을 올리기 전에 독립 소스 스캔 게이트를 실행합니다.
+
+```bash
+bash scripts/ci/framework-cpp-source-scan-gate.sh
+```
+
+Conan·vcpkg·CMake·Framework 빌드 없이 순수 C++20 STL 단독으로 `test_cpp_framework_source_scan_gate.cpp`를 `${CXX:-c++}`로 임시 디렉터리에 컴파일하고 실행합니다. PR Verify에서는 돌지 않으며, `framework-release.yml`의 일일 실행(`target`이 `cpp` 또는 `all`)에서 `framework-cpp.yml` 전체 CTest와 별도로 빠르게 실행됩니다.
+
 ## 5. WSL과 Windows
 
 명령은 WSL과 Windows에서 같습니다. 차이는 script 확장자(`.sh`/`.ps1`)와 preset 이름

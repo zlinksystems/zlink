@@ -207,6 +207,20 @@ class SelectTest(unittest.TestCase):
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.assert_everything("no merge base with `main`")
 
+    def test_schedule_skips_only_jobs_covered_by_other_daily_workflows(self):
+        self.commit("doc/new.md")
+        jobs, summary = self.run_script("--event", "schedule", ref="refs/heads/main")
+        skipped = {"core", "framework-java", "framework-node-build"}
+        expected = set(selection.JOBS) - skipped
+        self.assertEqual(expected, jobs)
+        self.assertIn("framework-dotnet-build", jobs)
+        for job in skipped:
+            self.assertIn(f"| {job} | no | {selection.SCHEDULED_ELSEWHERE[job]} |", summary)
+        for job in expected:
+            self.assertIn(f"| {job} | yes | the daily scheduled run on main |", summary)
+        self.assert_everything("the input `full` is set", "--full", "true", "--event", "schedule",
+                               ref="refs/heads/main")
+
 
 if __name__ == "__main__":
     unittest.main()
