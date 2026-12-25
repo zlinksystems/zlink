@@ -1540,7 +1540,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkMessage request,
             Duration timeout,
             boolean getOrCreate) {
-        requireAcceptingNewState();
+        ZLinkFrameworkException closed = closedForNewState();
+        if (closed != null) {
+            return CompletableFuture.failedFuture(closed);
+        }
         ZLinkLocationRepository locations = requireUserSpotLocationStore();
         String selectedMesh = resolveObjectMesh(meshName);
         String spotId = requestedId == null ? UUID.randomUUID().toString() : requestedId;
@@ -2518,17 +2521,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 && nodes.stream().noneMatch(ZLinkInternalSpotNode::hasPendingActorRequests);
     }
 
-    private void requireAcceptingNewState() {
-        if (closing || draining || relocating) {
-            throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.REJECTED,
-                    "SPOT creation is rejected while the node is draining");
-        }
+    ZLinkFrameworkException closedForNewState() {
+        return ZLinkActivationAdmission.closedException(
+                closing || draining || membershipAdmissions.isShuttingDown(),
+                relocating,
+                "SPOT creation");
     }
 
-    private void requireAcceptingNewState(String spotId) {
-        if ((closing || draining || relocating) && !spotLifecycle.hasUserSpot(spotId)) {
-            requireAcceptingNewState();
+    void requireAcceptingNewState() {
+        ZLinkFrameworkException closed = closedForNewState();
+        if (closed != null) {
+            throw closed;
         }
     }
 
@@ -3159,7 +3162,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     activationDeadline,
                     terminal);
         }
-        requireAcceptingNewState();
         String meshName = resolveObjectMesh(requestedMesh);
         return coldInstanceActivation(
                 meshName, requestedType, spotId, activationDeadline, terminal);
@@ -3285,7 +3287,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             String spotId,
             long activationDeadline,
             CompletableFuture<?> terminal) {
-        requireAcceptingNewState();
         return selectInstanceSpotTarget(meshName, stableType, terminal)
                 .thenApply(
                         target ->
@@ -3295,7 +3296,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private InstanceActivation coldInstanceActivation(
             String meshName, String spotId, long activationDeadline, InstanceTarget target) {
-        requireAcceptingNewState();
         return new InstanceActivation(
                 routeMeshNodesByName.get(meshName),
                 new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
@@ -7183,11 +7183,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private ZLinkFrameworkErrorKind instanceCloseReleaseFailure() {
-        if (instanceReincarnations.isShuttingDown() || draining || closing) {
-            return ZLinkFrameworkErrorKind.SHUTTING_DOWN;
-        }
-        if (relocating) return ZLinkFrameworkErrorKind.UNAVAILABLE;
-        return null;
+        return ZLinkActivationAdmission.closedKind(
+                instanceReincarnations.isShuttingDown() || draining || closing, relocating);
     }
 
     void retireInstanceSpotActivation(ZLinkInstanceSpotActivation activation) {

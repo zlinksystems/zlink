@@ -9,9 +9,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
+import systems.zlink.framework.actors.ZLinkActorCreateResult;
 import systems.zlink.framework.actors.ZLinkActorFactory;
+import systems.zlink.framework.actors.ZLinkActorJoinCompletion;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
@@ -34,6 +37,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceFixture.LiveSpot;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireSourceFixture.SnapshotAdapter;
+import systems.zlink.framework.spots.ZLinkEntrySpot;
+import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
+import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -70,6 +76,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     @org.junit.jupiter.api.AfterEach
     void clearCaptureCheck() {
         SnapshotAdapter.captureCheck.set(null);
+        TestActor.joinCompleted.set(null);
     }
 
     @Test
@@ -1682,6 +1689,262 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         }
     }
 
+    @Test
+    void restoreSourceClearsActorRouteBeforeQueueRestoreAndSpotRouteAfter() throws Exception {
+        // Keeps the staged Spot route while queue restoration is pending, clears the Actor route
+        // before restoration starts, and clears the Spot route after restoration finishes.
+        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
+        DefaultZLinkFrameworkOptions options = optionsWithJoinedActor(locations);
+        try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            var scenario = prepareSpotWideWithJoinedActor(host, options, repository, false);
+            var context = (DefaultSpotContext) LiveSpot.last.get().context();
+            var gate = context.serials.spotQueue.sharedSpotGate();
+            assertNotNull(gate);
+            var gateHeld = new CompletableFuture<Void>();
+            var releaseGate = new CompletableFuture<Void>();
+            var hold =
+                    gate.controlAsync(
+                            () -> {
+                                gateHeld.complete(null);
+                                releaseGate.join();
+                                return null;
+                            });
+            try {
+                gateHeld.get(5, TimeUnit.SECONDS);
+                var resuming = scenario.prepared().resumePreserved().toCompletableFuture();
+                assertFalse(resuming.isDone());
+                assertFalse(scenario.actors().hasMessageFollowSource(ACTOR_ID));
+                assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                scenario.sourceNode()
+                                        .stageRelocationSpotForward(
+                                                scenario.spotFence(), scenario.otherTarget()));
+                releaseGate.complete(null);
+                hold.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                resuming.get(5, TimeUnit.SECONDS);
+            } finally {
+                releaseGate.complete(null);
+            }
+
+            scenario.sourceNode()
+                    .stageRelocationSpotForward(scenario.spotFence(), scenario.otherTarget());
+            scenario.sourceNode()
+                    .clearStagedRelocationSpotForward(scenario.spotFence(), scenario.otherTarget());
+        }
+    }
+
+    @Test
+    void restoreSourceClearsSpotRouteWhenQueueRestoreFailsAndPropagatesFailure() throws Exception {
+        // Clears the staged Spot route and propagates the original failure when queue restoration
+        // fails.
+        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
+        DefaultZLinkFrameworkOptions options = optionsWithJoinedActor(locations);
+        try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            var scenario = prepareSpotWideWithJoinedActor(host, options, repository, true);
+            scenario.runtime()
+                    .relocationReplyRoutes
+                    .stateLane
+                    .closeAsync()
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    scenario.prepared()
+                                            .resumePreserved()
+                                            .toCompletableFuture()
+                                            .join());
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
+            assertEquals("state lane is closed", failure.getCause().getMessage());
+            assertFalse(scenario.actors().hasMessageFollowSource(ACTOR_ID));
+            scenario.sourceNode()
+                    .stageRelocationSpotForward(scenario.spotFence(), scenario.otherTarget());
+            scenario.sourceNode()
+                    .clearStagedRelocationSpotForward(scenario.spotFence(), scenario.otherTarget());
+        }
+    }
+
+    private record StagedSpotWideScenario(
+            ZLinkSpotRuntime runtime,
+            systems.zlink.framework.runtime.actors.ZLinkActorRuntime actors,
+            ZLinkUserSpotRetireSourceBuilder.PreparedSource prepared,
+            systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode sourceNode,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence
+                    spotFence,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence
+                    otherTarget) {}
+
+    private static StagedSpotWideScenario prepareSpotWideWithJoinedActor(
+            ZLinkFrameworkRuntime host,
+            DefaultZLinkFrameworkOptions options,
+            ZLinkLocationRepository repository,
+            boolean registerReply)
+            throws Exception {
+        var registration = options.registration();
+        var nodeRegistration = registration.meshNodes().getFirst();
+        ZLinkSpotRuntime runtime = ZLinkFrameworkRuntimeTestAccess.spots(host);
+        ZLinkMeshNodeDescriptor source =
+                repository
+                        .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
+                        .toCompletableFuture()
+                        .get()
+                        .items()
+                        .getFirst();
+        ZLinkLocationOwnerToken targetOwner =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                repository
+                                        .claimOwnerLease("target-owner", Duration.ofSeconds(30))
+                                        .toCompletableFuture()
+                                        .get())
+                        .token();
+        host.spotManager()
+                .getOrCreate(SPOT_ID, STABLE_TYPE)
+                .submit()
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        var joined = new CompletableFuture<ZLinkActorJoinCompletion>();
+        TestActor.joinCompleted.set(joined);
+        assertInstanceOf(
+                ZLinkActorCreateResult.Created.class,
+                host.actorManager()
+                        .create(ACTOR_ID, ACTOR_TYPE)
+                        .submit()
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS));
+        assertEquals(
+                "scheduled",
+                host.actorClient()
+                        .requestToActor(ACTOR_ID, new JoinSpotRequest(SPOT_ID))
+                        .timeout(Duration.ofSeconds(5))
+                        .submit(String.class)
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS));
+        assertInstanceOf(ZLinkActorJoinCompletion.Accepted.class, joined.get(5, TimeUnit.SECONDS));
+        repository
+                .updateMeshNode(
+                        descriptor(TARGET_RID, 9, targetOwner, "inproc://retire-target"),
+                        ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get();
+
+        var builder =
+                new ZLinkUserSpotRetireSourceBuilder(
+                        MESH,
+                        nodeRegistration.routingId(),
+                        source.lifecycleGeneration(),
+                        repository,
+                        systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture.resolver(
+                                repository),
+                        new ZLinkAggregateRelocationCoordinator(repository, ignored -> true),
+                        runtime.spotLifecycle(),
+                        runtime.actorSessions(),
+                        new ZLinkRelocationAdapterRegistry(
+                                registration, ZLinkHandlerActivator.reflection()),
+                        nodeRegistration.relocatableSpotFactories(),
+                        nodeRegistration.relocatableActorFactories(),
+                        runtime);
+        var prepared =
+                builder.prepare(SPOT_ID, rollingToVersionOne(), NEVER, new CompletableFuture<>())
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+        if (registerReply) {
+            WireRecord accepted =
+                    ZLinkAcceptedJournalTestRecords.spot(
+                            "source-spot", SPOT_ID, 41, "room.query", Map.of(), new byte[] {1});
+            var received =
+                    new ZLinkBackendReceived(
+                            ZLinkBackendRequestResult.OK,
+                            Optional.of(RoutingId.from("journal-node")),
+                            Optional.of(SPOT_ID),
+                            Optional.of(41L),
+                            MetadataFrame.getDefaultInstance(),
+                            accepted,
+                            List.of(),
+                            parts -> {},
+                            () -> {});
+            runtime.registerRelocationReply(accepted, received, SPOT_ID, 1).releaseForRelocation();
+            var context = (DefaultSpotContext) LiveSpot.last.get().context();
+            context.enqueueAcceptedDispatch(
+                    accepted, () -> CompletableFuture.completedFuture(null), () -> {});
+        }
+        var client =
+                (ZLinkRelocationTransitionClient)
+                        Proxy.newProxyInstance(
+                                ZLinkRelocationTransitionClient.class.getClassLoader(),
+                                new Class<?>[] {ZLinkRelocationTransitionClient.class},
+                                (proxy, method, args) -> CompletableFuture.completedFuture(null));
+        prepared.relayCapturedIngress(client, Duration.ofSeconds(1))
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        var sourceNode = runtime.nodeByRid(prepared.stageRequest().sourceNodeRid());
+        var spotParticipant =
+                prepared.stageRequest().participants().stream()
+                        .filter(
+                                value ->
+                                        value.authorityKey()
+                                                .equals(
+                                                        systems.zlink.framework.runtime.locations
+                                                                .ZLinkAuthorityKeyCodec.spot(
+                                                                SPOT_ID)))
+                        .findFirst()
+                        .orElseThrow();
+        var spotFence =
+                new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                        .SpotRouteFence(
+                        SPOT_ID,
+                        spotParticipant.objectGeneration(),
+                        prepared.stageRequest().sourceNodeRid(),
+                        prepared.stageRequest().sourceNodeGeneration(),
+                        spotParticipant.sourceAuthorityOwnerGeneration(),
+                        prepared.stageRequest().sourceOwnerLeaseGeneration());
+        var otherTarget =
+                new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                        .SpotRouteFence(
+                        SPOT_ID,
+                        spotFence.spotGeneration(),
+                        RoutingId.from("other-target"),
+                        99L,
+                        spotFence.authorityOwnerGeneration(),
+                        99L);
+        var actors = runtime.actorSessions().actors;
+        assertTrue(actors.hasMessageFollowSource(ACTOR_ID));
+        assertThrows(
+                IllegalStateException.class,
+                () -> sourceNode.stageRelocationSpotForward(spotFence, otherTarget));
+        return new StagedSpotWideScenario(
+                runtime, actors, prepared, sourceNode, spotFence, otherTarget);
+    }
+
+    private static DefaultZLinkFrameworkOptions optionsWithJoinedActor(
+            systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore locations) {
+        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(locations);
+        var mesh =
+                options.addRouteMesh(MESH)
+                        .setRoutingIdPrefix(SOURCE_RID.toString())
+                        .listen("inproc://retire-source");
+        mesh.channelName(MESH).server();
+        var objects = mesh.objects().server();
+        objects.addEntrySpot(JoinEntrySpot.class);
+        objects.addSpotFactory(
+                STABLE_TYPE,
+                LiveSpot.class,
+                factory -> factory.preserveStateWith(SnapshotAdapter.class));
+        objects.addActorFactory(
+                ACTOR_TYPE,
+                TestActor.class,
+                TestActorFactory.class,
+                factory -> factory.recreateOnRelocation());
+        options.validate();
+        return options;
+    }
+
     private static DefaultZLinkFrameworkOptions options(
             systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore locations) {
         return options(locations, false);
@@ -1772,8 +2035,54 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                 1);
     }
 
+    public record JoinSpotRequest(String spotId) {}
+
+    public static final class JoinSpotHandler
+            implements ZLinkEntrySpotActorRequestHandler<
+                    JoinEntrySpot, TestActor, JoinSpotRequest, String> {
+        @Override
+        public CompletionStage<String> handle(
+                JoinEntrySpot spot,
+                TestActor actor,
+                ZLinkMessageContext context,
+                JoinSpotRequest request) {
+            actor.context().joinSpot(request.spotId()).defer();
+            return CompletableFuture.completedFuture("scheduled");
+        }
+    }
+
+    public static final class JoinEntrySpot implements ZLinkEntrySpot<TestActor> {
+        private final ZLinkEntrySpotContext context;
+
+        public JoinEntrySpot(ZLinkEntrySpotContext context) {
+            this.context = context;
+        }
+
+        @Override
+        public ZLinkEntrySpotContext context() {
+            return context;
+        }
+
+        @Override
+        public void configure() {
+            context.handlers().addHandler(JoinSpotHandler.class);
+        }
+
+        @Override
+        public CompletionStage<Void> onJoinedActor(TestActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onLeaveActor(TestActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
     public static final class TestActor implements ZLinkActor {
         private static final AtomicReference<TestActor> last = new AtomicReference<>();
+        static final AtomicReference<CompletableFuture<ZLinkActorJoinCompletion>> joinCompleted =
+                new AtomicReference<>();
         private final ZLinkActorContext context;
 
         public TestActor(ZLinkActorContext context) {
@@ -1784,6 +2093,15 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
         @Override
         public ZLinkActorContext context() {
             return context;
+        }
+
+        @Override
+        public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion completion) {
+            var pending = joinCompleted.get();
+            if (pending != null) {
+                pending.complete(completion);
+            }
+            return CompletableFuture.completedFuture(null);
         }
     }
 

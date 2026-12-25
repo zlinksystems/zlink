@@ -934,6 +934,18 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return callFactories.create(actorId, actorType);
     }
 
+    void requireCreationAdmissionOpen(String actorId) {
+        ZLinkFrameworkException closed = closedForCreation(actorId);
+        if (closed != null) {
+            throw closed;
+        }
+    }
+
+    private ZLinkFrameworkException closedForCreation(String actorId) {
+        return ZLinkActivationAdmission.closedException(
+                draining || localCreations.isShuttingDown(), relocating, "Actor '" + actorId + "'");
+    }
+
     CompletionStage<ZLinkActorCreateResult> submitCreate(
             String actorId,
             String actorType,
@@ -942,12 +954,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             String selectedMesh,
             Duration timeout) {
         requireActorId(actorId);
-        if (draining || relocating) {
-            return CompletableFuture.failedFuture(
-                    new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.REJECTED,
-                            "Actor creation is rejected while relocation or shutdown admission is"
-                                    + " sealed"));
+        ZLinkFrameworkException closed = closedForCreation(actorId);
+        if (closed != null) {
+            return CompletableFuture.failedFuture(closed);
         }
         if (selectedMesh != null && !selectedMesh.equals(meshName)) {
             return CompletableFuture.failedFuture(
@@ -1094,10 +1103,13 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkLocationWriteIntent intent,
             Consumer<ZLinkActorCreateResponse> responseSink) {
         requireActorId(actorId);
-        locations.ensureOwnerAdmissionOpen();
-        if ((draining || relocating) && intent != ZLinkLocationWriteIntent.TAKEOVER) {
-            return localCreationRejected();
+        if (intent != ZLinkLocationWriteIntent.TAKEOVER) {
+            ZLinkFrameworkException closed = closedForCreation(actorId);
+            if (closed != null) {
+                return CompletableFuture.failedFuture(closed);
+            }
         }
+        locations.ensureOwnerAdmissionOpen();
         if (createRequest == null) {
             throw new ZLinkConfigurationException("createRequest is required");
         }
@@ -1112,8 +1124,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         ZLinkActivationAdmission.Permit creation;
         try {
             creation = localCreations.acquire("Actor '" + actorId + "'");
-        } catch (ZLinkFrameworkException relocationStarted) {
-            return localCreationRejected();
+        } catch (ZLinkFrameworkException refused) {
+            return CompletableFuture.failedFuture(refused);
         }
         CompletionStage<ZLinkActor> stage;
         try {
@@ -1131,13 +1143,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw failure;
         }
         return ZLinkActivationAdmission.releaseWhenDone(creation, stage);
-    }
-
-    private static <T> CompletionStage<T> localCreationRejected() {
-        return CompletableFuture.failedFuture(
-                new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.REJECTED,
-                        "actor creation is rejected while the node is draining"));
     }
 
     private CompletionStage<ZLinkActor> claimAndActivateLocalActor(
