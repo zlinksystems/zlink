@@ -93,6 +93,12 @@ def framework_versions() -> dict[str, str]:
     }
 
 
+def location_server_version() -> str:
+    return package_version(
+        "framework/location-server/VERSION", "ZLINK_LOCATION_SERVER_VERSION"
+    )
+
+
 def file_sha256(relative: str) -> str:
     return hashlib.sha256((REPO_ROOT / relative).read_bytes()).hexdigest()
 
@@ -1366,6 +1372,27 @@ def synchronize_connector_examples(sync: Synchronizer, pins: dict[str, str], loc
         synchronize_node_lock(sync, relative, regenerate=not local_packages)
 
 
+def synchronize_location_server(sync: Synchronizer, version: str) -> None:
+    """Every sample and template starts the server image of this version."""
+    for path in sorted(REPO_ROOT.glob("framework/languages/*/location-server-image.txt")):
+        sync.regex(
+            path.relative_to(REPO_ROOT).as_posix(),
+            rf"\A(?P<prefix>ghcr\.io/zlinksystems/zlink-location:){SEMVER}\n\Z",
+            rf"\g<prefix>{version}\n",
+            1,
+        )
+    for path in sorted(REPO_ROOT.glob("framework/languages/*/templates/TEMPLATE_VERSIONS")):
+        sync.transform(
+            path.relative_to(REPO_ROOT).as_posix(),
+            lambda source: re.sub(
+                r"^(ZLINK_TEMPLATE_LOCATION_SERVER_VERSION=).*$",
+                rf"\g<1>{version}",
+                source,
+                flags=re.M,
+            ),
+        )
+
+
 def synchronize_template_versions(
     write: bool, local_packages: bool = False,
 ) -> tuple[dict[str, dict[str, str]], list[Path]]:
@@ -1777,6 +1804,8 @@ def synchronize(
     )
     framework_sync = Synchronizer(write)
     synchronize_framework(framework_sync, frameworks, local_packages)
+    # Before the templates, which take the version from their TEMPLATE_VERSIONS.
+    synchronize_location_server(framework_sync, location_server_version())
     templates, template_changed = synchronize_template_versions(write, local_packages)
     node_lock = "framework/languages/node/package-lock.json"
     node_lock_path = REPO_ROOT / node_lock
@@ -1847,7 +1876,7 @@ def main() -> int:
         if framework_changed:
             print(
                 "Framework versions must be synchronized "
-                f"(Framework={frameworks}):",
+                f"(Framework={frameworks}, Location server={location_server_version()}):",
                 file=sys.stderr,
             )
             for path in framework_changed:
