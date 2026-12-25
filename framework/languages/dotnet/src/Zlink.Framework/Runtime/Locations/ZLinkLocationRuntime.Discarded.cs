@@ -48,17 +48,18 @@ internal sealed partial class ZLinkLocationRuntime
         && ExecutionAuthority(execution) is { } key
         && isolated.Keys.Contains(key);
 
-    // Publish the admission decision on the state lane, then await local disposal outside it.
-    // An earlier heartbeat may already have fenced an execution whose disposal is still running.
-    private async ValueTask CloseIsolatedExecutionsAsync(
+    // Publish the admission decision on the state lane before the lease is written.
+    // The lease never waits for local disposal: a key whose disposal is still running or
+    // failed is returned, and its acknowledgment is left to a later heartbeat.
+    private async ValueTask<IReadOnlySet<ZLinkAuthorityKey>> CloseIsolatedExecutionsAsync(
         ZLinkProviderLocationRepository.IsolationScan scan,
         CancellationToken cancellationToken
     )
     {
         var keys = scan.Keys;
         if (keys.Count == 0 && _isolatedAuthorities is null)
-            return;
-        var completions = await _lane
+            return keys;
+        var unfinished = await _lane
             .RunAsync(() =>
             {
                 _isolatedAuthorities = keys.Count == 0 ? null : scan;
@@ -78,20 +79,24 @@ internal sealed partial class ZLinkLocationRuntime
                         DiscardExecutionsOnLane(capture().Where(IsIsolated).ToHashSet());
                 }
                 return _discardedExecutions
-                    .Values.Where(item => item.Key is { } key && keys.Contains(key))
-                    .Select(item => item.LocalCompletion)
-                    .ToArray();
+                    .Values.Where(item =>
+                        item.Key is { } key
+                        && keys.Contains(key)
+                        && !item.LocalCompletion.IsCompletedSuccessfully
+                    )
+                    .Select(item => item.Key!.Value)
+                    .ToHashSet();
             })
             .ConfigureAwait(false);
-        await Task.WhenAll(completions).WaitAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         if (_store.AuthorityObservedAsync is { } observe)
             foreach (var key in keys)
                 await observe(key, null).ConfigureAwait(false);
-        if (keys.Count != 0 && HasPendingIsolatedCreation?.Invoke(keys) == true)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                "An isolated Spot still has a creation or relocation in progress."
-            );
+        if (HasPendingIsolatedCreation is { } pending)
+            foreach (var key in keys)
+                if (!unfinished.Contains(key) && pending(new HashSet<ZLinkAuthorityKey> { key }))
+                    unfinished.Add(key);
+        return unfinished;
     }
 
     private sealed record DiscardedExecution(

@@ -352,6 +352,7 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AttemptReplacement.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AuthorityIsolation.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.IsolationDeferredAcknowledgment.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OneMiBCreationRequest.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>

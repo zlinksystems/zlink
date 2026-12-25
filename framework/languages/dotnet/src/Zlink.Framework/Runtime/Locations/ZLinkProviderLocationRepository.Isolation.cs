@@ -49,10 +49,12 @@ internal sealed partial class ZLinkProviderLocationRepository
         string LeaseGeneration
     );
 
+    // Closes local admission for the scanned keys and returns the keys whose
+    // cleanup has not ended. Their acknowledgments wait for a later heartbeat.
     internal Func<
         IsolationScan,
         CancellationToken,
-        ValueTask
+        ValueTask<IReadOnlySet<ZLinkAuthorityKey>>
     >? CloseIsolatedExecutionsAsync { get; set; }
 
     internal sealed record IsolationScan(
@@ -145,9 +147,10 @@ internal sealed partial class ZLinkProviderLocationRepository
             var read = await _provider
                 .ReadAsync(marker.AckKey(owner), cancellationToken)
                 .ConfigureAwait(false);
+            // A claim leaves out an acknowledgment whose cleanup had not ended.
             if (
-                read is not ZLinkStoreReadResult.Found found
-                || Decode<IsolationAck>(found.Value.Bytes) != Acknowledgment(marker, owner)
+                read is ZLinkStoreReadResult.Found found
+                && Decode<IsolationAck>(found.Value.Bytes) != Acknowledgment(marker, owner)
             )
                 return false;
         }
@@ -165,8 +168,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             var (revision, markers, startedAt) = await ReadIsolationSetAsync(cancellationToken)
                 .ConfigureAwait(false);
+            IReadOnlySet<ZLinkAuthorityKey>? unfinished = null;
             if (CloseIsolatedExecutionsAsync is { } close)
-                await close(
+                unfinished = await close(
                         new IsolationScan(
                             markers.Select(marker => marker.Authority).ToHashSet(),
                             startedAt
@@ -184,6 +188,9 @@ internal sealed partial class ZLinkProviderLocationRepository
             var acknowledgments = new List<ZLinkStoreMutation.Put>();
             foreach (var marker in markers)
             {
+                // Without its acknowledgment this live lease keeps the record from removal.
+                if (unfinished?.Contains(marker.Authority) == true)
+                    continue;
                 var key = marker.AckKey(owner);
                 var read = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
                 var expected = Acknowledgment(marker, owner);
