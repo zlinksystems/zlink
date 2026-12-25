@@ -14,6 +14,7 @@
 #include <chrono>
 #include <climits>
 #include <memory>
+#include <thread>
 #include <vector>
 
 void setUp () {}
@@ -144,18 +145,17 @@ void test_application_ends_after_the_completion_has_delivered_its_output ()
     const size_t total = 32 * 1024 * 1024;
     const std::vector<char> output (64 * 1024, 'r');
     size_t written = 0;
-    lanes.completion.core.non_blocking (true);
-    const auto write_more = [&] () {
-        boost::system::error_code ec;
-        while (!ec && written < total)
+    boost::system::error_code write_error;
+    const auto write_rest = [&] () {
+        while (!write_error && written < total)
             written += lanes.completion.core.write_some (
-              net::buffer (output, std::min (output.size (), total - written)), ec);
-        TEST_ASSERT_TRUE_MESSAGE (
-          !ec || ec == net::error::would_block || ec == net::error::try_again,
-          ec.message ().c_str ());
+              net::buffer (output, std::min (output.size (), total - written)), write_error);
     };
-    write_more ();
-    TEST_ASSERT_TRUE (written < total);
+    lanes.completion.core.non_blocking (true);
+    write_rest ();
+    TEST_ASSERT_TRUE_MESSAGE (write_error == net::error::would_block
+                                || write_error == net::error::try_again,
+                              write_error.message ().c_str ());
 
     //  The peer ends only its sending side of the Application connection, and
     //  the closing side has seen that when poll () returns.
@@ -166,13 +166,22 @@ void test_application_ends_after_the_completion_has_delivered_its_output ()
     TEST_ASSERT_FALSE (all_ended (lanes.application_io));
     TEST_ASSERT_TRUE (lanes.application.peer_sees_it_open ());
 
+    //  A read of the peer does not tell when there is room to write again, so
+    //  the rest is written by a thread that waits for it.
+    write_error.clear ();
+    lanes.completion.core.non_blocking (false);
+    std::thread writer (write_rest);
+    boost::system::error_code read_error;
     size_t received = 0;
     std::vector<char> input (64 * 1024);
-    while (received < total) {
-        received += lanes.completion.peer.read_some (net::buffer (input));
-        write_more ();
-    }
-    TEST_ASSERT_TRUE (written == total);
+    while (!read_error && received < total)
+        received += lanes.completion.peer.read_some (net::buffer (input), read_error);
+    if (read_error)
+        lanes.completion.peer.close ();
+    writer.join ();
+    TEST_ASSERT_TRUE_MESSAGE (!read_error, read_error.message ().c_str ());
+    TEST_ASSERT_TRUE_MESSAGE (!write_error, write_error.message ().c_str ());
+    TEST_ASSERT_TRUE (received == total && written == total);
     lanes.close_completion (long_linger);
     lanes.completion.expect_normal_end ();
     run_ready (lanes.application_io);
