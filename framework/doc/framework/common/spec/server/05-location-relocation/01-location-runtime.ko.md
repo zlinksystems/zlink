@@ -322,7 +322,7 @@ Factory를 등록할 때 언어와 관계없이 같은 object type을 가리키�
 | 변경 충돌을 막는 값 | `StoreVersion`, `ObjectGeneration`, `AuthorityOwnerGeneration`, 현재 `OwnerId`와 `OwnerLeaseGeneration` |
 | 배치 정보 | `Reserved \| Active`, object 종류, stable type, target node 실행 세대와 종류별 수용 공간 |
 | Store가 읽은 시각 | `StoreNow` |
-| Framework 내부 데이터 | 최초 배치 요청, 생성 요청과 relocation 진행 상태 |
+| Framework 내부 데이터 | 최초 배치 요청, 생성 중인 예약의 `reservationId`와 relocation 진행 상태 |
 
 Key와 배치 정보는 Framework 내부 데이터에 다시 넣지 않는다. Provider는 저장한 bytes의
 의미를 해석하지 않는다.
@@ -1215,8 +1215,10 @@ sequenceDiagram
   않는다. 이미 거절되거나 만들어진 생성을 source가 다시 시작하지 않게 한다.
 - 남은 후보가 없으면 source는 마지막에 받은 `Unavailable`로 끝낸다.
 
-**`Reserve`의 응답을 받지 못했을 때**의 판정과 재제출, deadline 뒤에 반영된 예약의 정리는 §7.1의 규칙을 Actor와 User
-Spot에도 똑같이 적용한다. "`Reserve` 패배 결과"는 위 표의 둘째와 셋째 행이다.
+**`Reserve`가 `Conflict`이거나 응답을 받지 못하면 target은 같은 operation의 최종 결과를 먼저 읽는다.** 있으면 그 결과로
+답한다. `Missing`일 때만 authority를 읽어 §7.1의 규칙으로 판정하고, 다시 제출할 때도 위의 조건을 모두 확인한다. 최종
+결과를 먼저 읽지 않으면 이미 거절된 생성은 authority가 `Missing`이라 deadline까지 다시 제출하게 된다. Authority가 다른
+예약이나 다른 owner의 record이면 위 표의 둘째 행으로 답한다. Deadline 뒤에 반영된 예약도 §7.1처럼 지운다.
 
 | Callback 결과 | Location Store에 함께 기록하는 결과 |
 |---|---|
@@ -1258,8 +1260,24 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 | 재응답 | 같은 요청만 읽을 수 있다. 현재 connection의 correlation과 reply route로 응답을 새로 만든다. |
 
 **최종 결과는 target만 쓴다.** Target은 `Ready` 변경이나 `Creating` 삭제와 같은 batch에서, 같은 operation의 최종
-결과가 `Missing`인 조건으로 쓴다. 충돌하거나 응답을 받지 못하면 저장된 결과를 다시 읽는다. Source는 읽기만 한다.
-Remote 생성은 command 20의 `Existing | Created | Rejected`, 정확한 ref와 선택적인 application reply를 받아야 완료된다.
+결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은 최종
+결과와 authority를 다시 읽는다.
+
+| 다시 읽은 것 | Target이 하는 일 |
+|---|---|
+| 최종 결과가 있다. | 그 결과로 답한다. |
+| 최종 결과가 없고, authority가 자기 `reservationId`의 `Creating`이다. | 이미 정한 결과를 새로 읽은 version으로 다시 제출한다. Callback은 다시 실행하지 않는다. |
+| 최종 결과가 없고, authority가 그 밖의 상태다. | 이 예약은 이미 끝났다. 다시 제출하지 않고 위 표의 둘째 행으로 답한다. |
+
+같은 target의 다른 생성이 수용 공간 record를 먼저 바꾸면 이 batch는 `Conflict`가 된다. 그때 그만두면 owner lease가
+유효한 동안 `Creating`과 pending 공간이 남는다. 그래서 다시 제출하는 데에는 deadline을 두지 않으며, 위 표의 첫째나 셋째
+행이 되거나 target의 owner lease나 lifecycle이 끝날 때까지 한다. 뒤의 경우는 [§6.1](#61-read와-cas)의 해제를 따른다.
+최종 결과의 보관 기한이 지났으면 그 record 없이 나머지만 제출한다. 최종 결과 없이 예약만 취소하는 batch도 같은
+방법으로 끝낸다.
+
+Remote 생성에서 source는 command 20으로 받은 결과로 호출을 끝낸다. 성공 응답은 `Existing | Created | Rejected`와 정확한
+ref이고, application reply는 `Created`와 `Rejected`에만 있을 수 있다. `Failed`는 실패 응답이다. `Existing`은 이미 있는
+object의 ref를 돌려주는 답이며 저장하지 않는다.
 
 **취소, timeout 또는 response loss만으로 생성이 실패했다고 판단하지 않는다.** Source는 보낸 요청의 답을 잃으면 그 요청을
 다시 보내지 않고 다른 target에도 보내지 않는다. Target이 아직 처리하고 있는지 알 수 없기 때문이다. 같은 `OperationId`의
@@ -2228,6 +2246,10 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 다른 요청의 authority record 때문에 `Reserve`가 실패하면 후보를 제외하지 않고 다시 읽어, `Create`는 `AlreadyExists`,
   `GetOrCreate`는 `Existing`으로 끝난다.
 - Actor와 User Spot에서 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고, 요청을 다시 보내지 않는다.
+- 거절된 operation의 요청이 deadline 안에 다시 도착하고 그 `Reserve`의 응답까지 잃어도, target은 다시 제출하지 않고
+  저장된 `Rejected`로 답한다.
+- Callback이 끝난 뒤 같은 target의 다른 생성이 수용 공간 record를 먼저 바꿔 결과를 기록하는 batch가 `Conflict`가 돼도,
+  callback은 한 번만 실행되고 그 결과가 기록되며 `Creating`과 pending 공간이 남지 않는다.
 - 최종 결과가 저장된 operation의 요청이 deadline 안에 다른 target에 도착하면 factory를 실행하지 않고 그 결과로 답한다. 만든
   object를 지운 뒤에도 같다.
 - Command 47·49는 source와 target 실행 세대와 `OperationId`를, command 48은 여기에 `StoreVersion`과 object
@@ -2240,7 +2262,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - Activation 중에 같은 source의 같은 operation이 다시 도착하면 handler는 한 번만 실행된다(§7.1).
 - `Reserve`가 반영되고 응답만 잃으면 같은 target이 그 예약을 이어 가고 factory를 한 번만 실행한다(§7.1). Actor와 User
   Spot도 같다.
-- `Reserve`가 그 operation의 deadline과 그 뒤 한 번의 `Missing` 조회보다 늦게 반영돼도, owner lease와 lifecycle이 유효하면 target이 다음 owner lease 갱신 때 그 예약을 지우고 같은 ID의 Instance intent message가 다시 성공한다(§7.1).
+- `Reserve`가 그 operation의 deadline과 그 뒤 한 번의 `Missing` 조회보다 늦게 반영돼도, owner lease와 lifecycle이 유효하면 target이 다음 owner lease 갱신 때 그 예약과 pending 공간을 지우고 같은 ID의 다음 생성이 성공한다(§7.1). Actor와 User Spot도 같다.
 - Activation recovery 구간이 비어 있지 않은 authority record와, `pendingCreation`에 `reservationId` 외의 field가 있는
   record는 `DataLost`로 끝난다(§3.4).
 - Instance Spot factory와 `RecreateOnRelocation`·`PreserveStateWith` factory를 등록한 host가 Location Store만으로

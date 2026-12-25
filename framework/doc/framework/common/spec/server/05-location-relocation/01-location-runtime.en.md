@@ -349,7 +349,7 @@ language is called a [stable type](../00-foundation/02-glossary.en.md#stable-typ
 | Values preventing change conflicts | `StoreVersion`, `ObjectGeneration`, `AuthorityOwnerGeneration`, current `OwnerId`, and `OwnerLeaseGeneration` |
 | Placement information | `Reserved \| Active`, object kind, stable type, target node run generation, and per-kind capacity |
 | Time the Store read the record | `StoreNow` |
-| Framework-internal data | Initial placement request, creation request, and relocation progress state |
+| Framework-internal data | Initial placement request, the `reservationId` of a pending creation, and relocation progress state |
 
 Key and placement information aren't put again into the Framework-internal data. The
 provider doesn't interpret the meaning of the stored bytes.
@@ -1452,9 +1452,12 @@ read the creation request from the Store.
   again that was already declined or finished.
 - When no candidate is left, the source ends with the last `Unavailable` it received.
 
-**When the `Reserve` response isn't received**, the decision, the resubmission, and the cleanup of a reservation that takes
-effect after the deadline follow §7.1 for Actors and User Spots too. The "losing-`Reserve` result" there is the second and
-third rows of the table above.
+**When `Reserve` is a `Conflict` or its response isn't received, the target first reads the final result of the same
+operation.** If there is one, it answers with it. Only when it is `Missing` does the target read the authority and decide by
+the rules of §7.1, and a resubmission checks all the conditions above again. Without reading the final result first, a
+creation that was already declined would be resubmitted until the deadline, because its authority is `Missing`. If the
+authority is another reservation or another owner's record, the target answers with the second row of the table above. A
+reservation that takes effect after the deadline is also deleted as in §7.1.
 
 | Callback result | Result also recorded in the Location Store |
 |---|---|
@@ -1499,9 +1502,26 @@ request identifier.
 | Re-response | Only the same request can be read. The response is freshly built with the current connection's correlation and reply route. |
 
 **Only the target writes the final result.** The target writes it in the same batch as the `Ready` change or the deletion of
-`Creating`, on the condition that the final result of the same operation is `Missing`. On a conflict or a lost response it
-reads the stored result again. The source only reads it. Remote creation completes only when it receives command 20's
-`Existing | Created | Rejected`, the exact ref, and an optional application reply.
+`Creating`, on the condition that the final result of the same operation is `Missing`. The source only reads it. When this
+batch is a `Conflict` or its response isn't received, the target reads the final result and the authority again.
+
+| What it read again | What the target does |
+|---|---|
+| There is a final result. | Answers with that result. |
+| There is no final result, and the authority is `Creating` with its own `reservationId`. | Submits the result it already decided again, with the versions it just read. It doesn't run the callback again. |
+| There is no final result, and the authority is in any other state. | This reservation has already ended. It doesn't submit again and answers with the second row of the table above. |
+
+This batch becomes a `Conflict` when another creation on the same target changes the capacity record first. If the target
+stopped there, `Creating` and the pending capacity would stay as long as its owner lease is valid. So the resubmission has
+no deadline and goes on until the first or third row applies, or until the target's owner lease or lifecycle ends. In the
+latter case the [§6.1](#61-read-and-cas) release applies. Once the retention of the final result has passed, the target
+submits the rest without that record. A batch that only cancels the reservation, without a final result, is finished the
+same way.
+
+In a remote creation the source ends the call with the result it received in command 20. A success response is
+`Existing | Created | Rejected` with the exact ref, and only `Created` and `Rejected` can carry an application reply.
+`Failed` is a failure response. `Existing` is an answer that returns the ref of an object that already exists, and it
+isn't stored.
 
 **Cancellation, timeout, or response loss alone isn't judged as creation failure.** When the source loses the answer to a
 request it sent, it doesn't send the request again, not to another target either, because it can't know whether the target
@@ -2628,6 +2648,11 @@ store record golden fixture. Each item maps to one test.
   again: `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`.
 - When only command 20 is lost for an Actor or User Spot, the source gets the stored `Created` or `Rejected` and doesn't
   send the request again.
+- When the request of a declined operation arrives again within the deadline and the response of its `Reserve` is lost too,
+  the target doesn't resubmit and answers with the stored `Rejected`.
+- When another creation on the same target changes the capacity record first after the callback finished, and the batch that
+  records the result becomes a `Conflict`, the callback still runs only once, that result is recorded, and neither
+  `Creating` nor pending capacity stays.
 - When the request of an operation whose final result is stored arrives at another target within the deadline, that target
   doesn't run the factory and answers with that result, also after the created object was deleted.
 - Commands 47/49 verify source and target run generation and `OperationId`; command 48 also verifies `StoreVersion` and
@@ -2641,8 +2666,8 @@ store record golden fixture. Each item maps to one test.
 - When `Reserve` took effect and only its response is lost, the same target continues that reservation and runs the
   factory only once (§7.1). The same holds for Actors and User Spots.
 - When `Reserve` takes effect after that operation's deadline and after one later read of `Missing`, and the owner lease and
-  lifecycle are still valid, the target deletes that reservation at its next owner lease
-  renewal, and an Instance intent message for the same ID succeeds again (§7.1).
+  lifecycle are still valid, the target deletes that reservation and its pending capacity at its next owner lease
+  renewal, and the next creation of the same ID succeeds (§7.1). The same holds for Actors and User Spots.
 - An authority record whose activation recovery section isn't empty, and one whose `pendingCreation` has a field other than
   `reservationId`, end with `DataLost` (§3.4).
 - A host that registers an Instance Spot factory and `RecreateOnRelocation`/`PreserveStateWith` factories starts with only
