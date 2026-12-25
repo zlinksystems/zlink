@@ -135,6 +135,7 @@ internal sealed class ZLinkWaitingReply(
     internal readonly ZLinkClientServerReplyRequest Request = request;
     internal Message? Message = message;
     internal ZLinkWaitingReply? Next;
+    internal long EnqueuedRound;
     internal long ExpiresAt = long.MaxValue;
     internal bool Replaced;
 
@@ -210,6 +211,7 @@ internal sealed class ZLinkClientServerReplyQueue
     private readonly ZLinkChannelReplyGate? _replyGate;
     private readonly string? _serverRid;
     private readonly long _stalledTimestamps;
+    private readonly long _retryIntervalTimestamps;
 
     // One lock for the connections that share a stripe. A submit to Core, the place of a reply
     // in its connection and the job memory change inside it; records and wakes happen after it.
@@ -220,7 +222,10 @@ internal sealed class ZLinkClientServerReplyQueue
     private Action? _wake;
     private Action<Exception>? _report;
     private int _waitingConnections;
+    private long _retryRound;
+    private long _nextRetryAt;
     private volatile bool _progressed;
+    private volatile bool _expiredWaiting;
     private volatile bool _closed;
 
     internal ZLinkClientServerReplyQueue(
@@ -245,6 +250,7 @@ internal sealed class ZLinkClientServerReplyQueue
         _serverRid = serverRid;
         _replyGate = replyGate;
         _stalledTimestamps = ToTimestamps(StalledConnection);
+        _retryIntervalTimestamps = ToTimestamps(RetryInterval);
         for (var index = 0; index < _stripes.Length; index++)
             _stripes[index] = new Stripe();
     }
@@ -269,7 +275,25 @@ internal sealed class ZLinkClientServerReplyQueue
     private bool Expired => _replyGate?.Remaining == TimeSpan.Zero;
 
     /// <summary>How long the receive loop waits before the next <see cref="Retry"/>.</summary>
-    internal TimeSpan RetryDelay => HasWaiting ? RetryInterval : Timeout.InfiniteTimeSpan;
+    internal TimeSpan RetryDelay
+    {
+        get
+        {
+            if (!HasWaiting)
+                return Timeout.InfiniteTimeSpan;
+            var next = Volatile.Read(ref _nextRetryAt);
+            if (next == 0)
+                return RetryInterval;
+            var remaining = next - _clock.GetTimestamp();
+            if (remaining <= 0)
+                return TimeSpan.Zero;
+            var ticks = (long)(
+                (Int128)remaining * TimeSpan.TicksPerSecond / _clock.TimestampFrequency
+            );
+            var span = TimeSpan.FromTicks(ticks);
+            return span < RetryInterval ? span : RetryInterval;
+        }
+    }
 
     /// <summary>
     /// Another connection can hold the writable signal up, so a round that sent nothing waits
@@ -351,6 +375,7 @@ internal sealed class ZLinkClientServerReplyQueue
                                 ReplaceExpired(reply, ref outcome);
                         }
                         var first = connection.Head is null;
+                        reply.EnqueuedRound = Volatile.Read(ref _retryRound);
                         Append(connection, reply);
                         if (first)
                         {
@@ -359,6 +384,7 @@ internal sealed class ZLinkClientServerReplyQueue
                             connection.StalledSince = now;
                             if (Interlocked.Increment(ref _waitingConnections) == 1)
                             {
+                                Volatile.Write(ref _nextRetryAt, 0);
                                 _progressed = true;
                                 wake = true;
                             }
@@ -396,6 +422,23 @@ internal sealed class ZLinkClientServerReplyQueue
     }
 
     /// <summary>
+    /// Runs <see cref="Retry"/> only when the socket became writable, the previous round made
+    /// progress, the shutdown reply deadline passed, or the 5 ms backoff interval elapsed.
+    /// </summary>
+    internal void RetryIfDue(bool writableReady)
+    {
+        if (!HasWaiting)
+            return;
+        if (!Expired && !writableReady && !WantsWritable)
+        {
+            var next = Volatile.Read(ref _nextRetryAt);
+            if (next != 0 && _clock.GetTimestamp() < next)
+                return;
+        }
+        Retry();
+    }
+
+    /// <summary>
     /// Submits the waiting replies again, connection by connection from the front. Only the
     /// receive loop of the ROUTER calls it, so one caller at a time.
     /// </summary>
@@ -406,13 +449,17 @@ internal sealed class ZLinkClientServerReplyQueue
         if (Expired)
         {
             // A drain that waits for these replies did not finish, so it is not told they left.
+            _expiredWaiting = true;
+            Volatile.Write(ref _nextRetryAt, 0);
             DropWaiting();
             return;
         }
         Outcome? outcome = _retryOutcome;
+        var round = Interlocked.Increment(ref _retryRound);
         var roundStart = _clock.GetTimestamp();
         var progressed = false;
         var emptied = false;
+        var expired = false;
         try
         {
             foreach (var stripe in _stripes)
@@ -423,7 +470,13 @@ internal sealed class ZLinkClientServerReplyQueue
                         continue;
                     try
                     {
-                        progressed |= RetryStripe(stripe, roundStart, ref outcome);
+                        progressed |= RetryStripe(
+                            stripe,
+                            round,
+                            roundStart,
+                            out expired,
+                            ref outcome
+                        );
                     }
                     finally
                     {
@@ -442,8 +495,20 @@ internal sealed class ZLinkClientServerReplyQueue
                     }
                 }
                 Publish(outcome);
+                if (expired)
+                {
+                    emptied = false;
+                    _expiredWaiting = true;
+                    Volatile.Write(ref _nextRetryAt, 0);
+                    DropWaiting();
+                    return;
+                }
             }
             _progressed = progressed;
+            Volatile.Write(
+                ref _nextRetryAt,
+                !progressed && HasWaiting ? _clock.GetTimestamp() + _retryIntervalTimestamps : 0
+            );
         }
         finally
         {
@@ -452,17 +517,28 @@ internal sealed class ZLinkClientServerReplyQueue
         }
     }
 
-    private bool RetryStripe(Stripe stripe, long roundStart, ref Outcome? outcome)
+    private bool RetryStripe(
+        Stripe stripe,
+        long round,
+        long roundStart,
+        out bool expired,
+        ref Outcome? outcome
+    )
     {
         var progressed = false;
+        expired = false;
         foreach (var connection in stripe.Connections.Values)
         {
             if (roundStart >= connection.NextExpiry)
                 ReplaceExpiredReplies(connection, roundStart, ref outcome);
-            // Replies that arrive during this round wait for the next one.
-            for (var left = connection.Count; left > 0; left--)
+            // Only replies already waiting when this round started are submitted in this round.
+            while (connection.Head is { } reply && reply.EnqueuedRound < round)
             {
-                var reply = connection.Head!;
+                if (Expired)
+                {
+                    expired = true;
+                    break;
+                }
                 // The round can have taken long before it reaches this reply.
                 if (
                     !reply.Replaced
@@ -485,6 +561,8 @@ internal sealed class ZLinkClientServerReplyQueue
                     connection.StalledSince = _clock.GetTimestamp();
                 progressed = true;
             }
+            if (expired)
+                break;
             if (
                 connection.Head is not null
                 && _clock.GetTimestamp() - connection.StalledSince >= _stalledTimestamps
@@ -499,11 +577,11 @@ internal sealed class ZLinkClientServerReplyQueue
     /// </summary>
     internal Task WhenEmpty()
     {
-        if (!HasWaiting)
+        if (!HasWaiting && (!_expiredWaiting || _closed))
             return Task.CompletedTask;
         lock (_emptyGate)
         {
-            if (!HasWaiting)
+            if (!HasWaiting && (!_expiredWaiting || _closed))
                 return Task.CompletedTask;
             return (
                 _empty ??= new TaskCompletionSource(
@@ -961,6 +1039,8 @@ internal sealed class ZLinkClientServerReplyQueue
             && value[index + 3] == ':'
             && TryDigits(value.Slice(index + 1, 2), out var offsetHours)
             && TryDigits(value.Slice(index + 4, 2), out var offsetMinutes)
+            && offsetHours <= 23
+            && offsetMinutes <= 59
         )
         {
             offset = new TimeSpan(offsetHours, offsetMinutes, 0);

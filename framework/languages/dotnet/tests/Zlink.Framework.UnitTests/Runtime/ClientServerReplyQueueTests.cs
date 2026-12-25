@@ -315,6 +315,9 @@ public sealed class ClientServerReplyQueueTests
     [InlineData("2026-12-25 02:00:03Z")]
     [InlineData("2026-13-25T02:00:03Z")]
     [InlineData("2026-12-25T02:00:03+0900")]
+    [InlineData("2026-12-25T02:00:03+00:60")]
+    [InlineData("2026-12-25T02:00:03-00:60")]
+    [InlineData("2026-12-25T02:00:03+24:00")]
     [InlineData("2026-12-25T02:00:03Zx")]
     public void A_text_that_is_not_a_time_gives_no_deadline(string? text) =>
         Assert.False(ZLinkClientServerReplyQueue.TryParseDeadline(text, out _));
@@ -669,9 +672,101 @@ public sealed class ClientServerReplyQueueTests
         Assert.Equal(["shutdown/drop:corr-1"], h.Log.Errors);
         // The replies did not leave: what waits for them ends by its own deadline.
         Assert.False(empty.IsCompleted);
+        // A WhenEmpty observed after deadline drop still waits until Close().
+        Assert.False(h.Queue.WhenEmpty().IsCompleted);
         h.Queue.Close();
         Assert.True(empty.IsCompleted);
         Assert.Equal(["shutdown/drop:corr-1"], h.Log.Errors);
+    }
+
+    [Fact]
+    public void Mid_round_shutdown_deadline_stops_submitting_and_drops_remaining_replies()
+    {
+        var h = new Harness();
+        h.Router.Answer = static (_, _) => NoRoom;
+        h.Submit("a", 1);
+        h.Submit("a", 2);
+        h.Gate.LimitDeadline(
+            h.Clock.GetElapsedTime(0, h.Clock.GetTimestamp()) + 5 * Second,
+            h.Clock
+        );
+        h.Clock.AdvanceMonotonic(5 * Second - Millisecond);
+        var sent = 0;
+        h.Router.Answer = (_, _) =>
+        {
+            sent++;
+            h.Clock.AdvanceMonotonic(Millisecond);
+            return Sent;
+        };
+
+        h.Queue.Retry();
+
+        Assert.Equal(1, sent);
+        Assert.Equal(["corr-1"], h.Router.TakenBy("a"));
+        Assert.Equal(["shutdown/drop:corr-2"], h.Log.Errors);
+        Assert.False(h.Queue.HasWaiting);
+        Assert.False(h.Queue.WhenEmpty().IsCompleted);
+        h.Queue.Close();
+        Assert.True(h.Queue.WhenEmpty().IsCompleted);
+    }
+
+    [Fact]
+    public void A_reply_added_on_another_stripe_during_a_round_waits_for_the_next_round()
+    {
+        var h = new Harness();
+        h.Router.Answer = static (_, _) => NoRoom;
+        // Put waiting replies across many distinct RIDs so at least two stripes are populated.
+        for (var i = 0; i < 32; i++)
+            h.Submit($"rid-{i}", i + 1);
+        var injected = false;
+        h.Router.Answer = (rid, _) =>
+        {
+            if (!injected)
+            {
+                injected = true;
+                for (var i = 0; i < 32; i++)
+                    h.Submit($"rid-{i}", 100 + i);
+            }
+            return Sent;
+        };
+
+        h.Queue.Retry();
+
+        // Only the 32 replies present when Retry() started were sent in this round.
+        for (var i = 0; i < 32; i++)
+            Assert.Equal([$"corr-{i + 1}"], h.Router.TakenBy($"rid-{i}"));
+        Assert.Equal(32, h.Queue.WaitingReplies);
+
+        h.Queue.Retry();
+        Assert.Equal(0, h.Queue.WaitingReplies);
+    }
+
+    [Fact]
+    public void Non_progressing_round_waits_full_5ms_before_next_unwritable_retry()
+    {
+        var h = new Harness();
+        h.Router.Answer = static (_, _) => NoRoom;
+        h.Submit("a", 1);
+
+        // First retry makes no progress: WantsWritable turns false and 5ms backoff starts.
+        h.Queue.Retry();
+        Assert.False(h.Queue.WantsWritable);
+        var submitsAfterNoProgress = h.Router.Submits;
+        h.Router.Answer = static (_, _) => Sent;
+
+        // Incoming PollIn before 5ms elapses does not trigger a premature retry.
+        h.Clock.AdvanceMonotonic(2 * Millisecond);
+        Assert.Equal(3 * Millisecond, h.Queue.RetryDelay);
+        h.Queue.RetryIfDue(writableReady: false);
+        Assert.Equal(submitsAfterNoProgress, h.Router.Submits);
+        Assert.True(h.Queue.HasWaiting);
+
+        // Once 5ms elapse, RetryIfDue runs and sends the reply.
+        h.Clock.AdvanceMonotonic(3 * Millisecond);
+        Assert.Equal(TimeSpan.Zero, h.Queue.RetryDelay);
+        h.Queue.RetryIfDue(writableReady: false);
+        Assert.False(h.Queue.HasWaiting);
+        Assert.Equal(["corr-1"], h.Router.TakenBy("a"));
     }
 
     [Fact]
