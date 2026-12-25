@@ -635,6 +635,74 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
     }
 
     @Test
+    void messageThatWaitedForTheCommitIsQueuedWithTheCommittedGeneration() {
+        var queued = new ArrayList<Long>();
+        FakeBackend backend =
+                new FakeBackend() {
+                    @Override
+                    public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
+                            Object actor,
+                            ZLinkStandaloneActorRelocationStagingOwner.Request request,
+                            List<ZLinkQueuedWireRecord> records,
+                            BiFunction<
+                                            ZLinkQueuedWireRecord,
+                                            CompletableFuture<Void>,
+                                            Supplier<CompletionStage<Void>>>
+                                    replay) {
+                        for (var record : records) {
+                            queued.add(
+                                    record.payload()
+                                            .header()
+                                            .getBody()
+                                            .getCase10()
+                                            .getTargetActor()
+                                            .getExpectedAuthorityOwnerGeneration());
+                        }
+                        return super.admitBacklogPrefix(actor, request, records, replay);
+                    }
+                };
+        backend.replayReply = Optional.empty();
+        var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);
+        UUID relocationId = UUID.randomUUID();
+        var root =
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                7,
+                                11,
+                                true,
+                                new byte[] {4, 5},
+                                List.of()));
+        var staged = owner.stage(request(relocationId, true), root).toCompletableFuture().join();
+        var message =
+                systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec
+                        .withAuthorityOwnerGeneration(
+                                ZLinkAcceptedJournalTestRecords.actor(
+                                        "actor-a", 1, "actor.request", Map.of(), new byte[] {1}),
+                                11);
+        assertTrue(
+                owner.acceptIngress(
+                        staged, message, null, ignored -> fail("the replay must succeed")));
+        var committed =
+                systems.zlink.framework.runtime.locations.ZLinkLocationRuntimeTestAccess.committed(
+                        systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.actor(
+                                "actor-a"),
+                        new systems.zlink.framework.runtime.internal.locations
+                                .ZLinkLocationOwnerToken("owner", 1));
+        assertNotEquals(11, committed.authorityOwnerGeneration());
+        owner.setCommittedAuthority(staged, committed);
+        var backlog = owner.closeDurableBacklog(staged, root, actorReplayer(owner, staged));
+        owner.publishHidden(backlog, committed.authorityOwnerGeneration());
+        owner.openAdmission(staged);
+        owner.drainDurableBacklog(backlog)
+                .thenCompose(terminal -> terminal)
+                .toCompletableFuture()
+                .join();
+        assertEquals(List.of(committed.authorityOwnerGeneration()), queued);
+    }
+
+    @Test
     void actorStaysHiddenUntilDurableBacklogIsSealedAndPublished() {
         FakeBackend backend = new FakeBackend();
         var owner = new ZLinkStandaloneActorRelocationStagingOwner(backend);

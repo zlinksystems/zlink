@@ -824,6 +824,149 @@ public sealed class MeshNodeHelloSubmissionTests
         Assert.Equal(hasPeer ? 1 : 0, node.Peers().Length);
     }
 
+    [Fact]
+    public async Task AdmitWithNewerRevisionBeforeItsUpdate_MakesPeerReady()
+    {
+        var sourceSubmissions = new GatedTaskScheduler();
+        var receiverSubmissions = new GatedTaskScheduler();
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(
+            context,
+            MeshName,
+            routedSubmitScheduler: sourceSubmissions
+        );
+        await using var receiver = new ZLinkManagedMeshNode(
+            context,
+            MeshName,
+            routedSubmitScheduler: receiverSubmissions
+        );
+        using var monitor = receiver.OpenMonitor();
+        var suffix = Guid.NewGuid().ToString("N");
+        var sourceRid = RoutingId.From($"newer-source-{suffix}");
+        var receiverRid = RoutingId.From($"newer-receiver-{suffix}");
+        var receiverEndpoint = $"inproc://newer-receiver-{suffix}";
+        source.SetRoutingId(sourceRid);
+        source.SetBind($"inproc://newer-source-{suffix}");
+        source.AddChannel(MeshName);
+        receiver.SetRoutingId(receiverRid);
+        receiver.SetBind(receiverEndpoint);
+        receiver.Start();
+        source.Start();
+        try
+        {
+            var revision = source.Status().DescriptorRevision;
+            source.ConnectPeer(receiverEndpoint, receiverRid);
+            await sourceSubmissions.Queued.WaitAsync(ObservationTimeout);
+            await sourceSubmissions.ReleaseNextAsync();
+            // The receiver admits the source's HELLO while its own HELLO stays queued.
+            await receiverSubmissions.Queued.WaitAsync(ObservationTimeout);
+            await WaitForReadyPeer(source, receiverRid, 0);
+
+            // The new revision is current, but its UPDATE stays queued. The
+            // receiver's HELLO is answered with an ADMIT that carries it.
+            source.PublishDraining();
+            await receiverSubmissions.ReleaseAsync();
+            var admitted = await WaitForReadyPeer(receiver, sourceRid, revision + 1);
+            Assert.Equal(MeshPeerState.Draining, admitted.Peer.State);
+
+            // The late UPDATE repeats the admitted revision; the next one still applies.
+            source.SetChannelWeight(MeshName, 50);
+            await sourceSubmissions.ReleaseAsync();
+            var updated = await WaitForReadyPeer(receiver, sourceRid, revision + 2);
+            Assert.Equal(admitted.Generation, updated.Generation);
+            Assert.Equal(0UL, monitor.Status().PeerRejected);
+            Assert.Equal(0UL, monitor.Status().ProtocolErrors);
+        }
+        finally
+        {
+            receiverSubmissions.Release();
+            sourceSubmissions.Release();
+        }
+    }
+
+    [Theory]
+    [InlineData((byte)WireCommand.Hello)]
+    [InlineData((byte)WireCommand.Admit)]
+    public async Task NewerRevisionOnReadyRoute_UpdatesPeerWithoutLosingReadiness(byte command)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var peer = context.CreateRouterSocket();
+        await using var node = new ZLinkManagedMeshNode(context, MeshName);
+        using var monitor = node.OpenMonitor();
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        var suffix = Guid.NewGuid().ToString("N");
+        var peerRid = RoutingId.From($"ready-peer-{suffix}");
+        var localRid = RoutingId.From($"ready-local-{suffix}");
+        var endpoint = $"inproc://ready-peer-{suffix}";
+        peer.SetRoutingId(peerRid);
+        peer.Bind(endpoint);
+        poller.Add(peer, PollEventFlags.PollIn, 1);
+        node.SetRoutingId(localRid);
+        node.Start();
+        node.ConnectPeer(endpoint, peerRid);
+        Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
+
+        async Task Send(WireCommand sent, ulong revision, uint weight)
+        {
+            using var message = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                ZLinkServiceWireCodec.EncodeRouteAdmission(
+                    sent,
+                    MeshName,
+                    endpoint,
+                    17,
+                    revision,
+                    new Dictionary<string, uint> { [MeshName] = weight }
+                )
+            );
+            await peer.Send(localRid).Message(message).Async().EnsureAcceptedAsync();
+        }
+
+        await Send(WireCommand.Admit, 1, 100);
+        var ready = await WaitForReadyPeer(node, peerRid, 1);
+        await Send((WireCommand)command, 2, 0);
+        var changed = await WaitForReadyPeer(node, peerRid, 2);
+        Assert.Equal(ready.Generation, changed.Generation);
+        if ((WireCommand)command == WireCommand.Hello)
+        {
+            // A HELLO that was retried before the first ADMIT arrived can come first.
+            var response = ReceiveAdmission(peer, poller);
+            while (response.Command == WireCommand.Hello)
+                response = ReceiveAdmission(peer, poller);
+            Assert.Equal(WireCommand.Admit, response.Command);
+        }
+
+        // A late UPDATE with the same revision leaves the peer as it is.
+        await Send(WireCommand.Update, 2, 0);
+        await Send(WireCommand.Update, 3, 100);
+        var updated = await WaitForReadyPeer(node, peerRid, 3);
+        Assert.Equal(ready.Generation, updated.Generation);
+        // One admission and two newer descriptors; the repeated one is silent.
+        Assert.Equal(3UL, monitor.Status().PeerAdmitted);
+        Assert.Equal(0UL, monitor.Status().PeerRejected);
+        Assert.Equal(0UL, monitor.Status().ProtocolErrors);
+    }
+
+    private static async Task<(MeshNodePeer Peer, ulong Generation)> WaitForReadyPeer(
+        ZLinkManagedMeshNode node,
+        RoutingId peerRid,
+        ulong revision
+    )
+    {
+        while (true)
+        {
+            var route = node.ObservePeerRoute(peerRid);
+            foreach (var peer in node.Peers())
+                if (
+                    route.ReadyGeneration != 0
+                    && peer.RoutingId == peerRid
+                    && peer.DescriptorRevision >= revision
+                )
+                    return (peer, route.ReadyGeneration);
+            await route.Changed.WaitAsync(ObservationTimeout);
+        }
+    }
+
     private static bool ProcessReject(
         ZLinkManagedMeshNode node,
         RoutingId peerRid,

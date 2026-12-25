@@ -396,6 +396,7 @@ internal static class TestHostScenarioConfigurator
     )
     {
         services.AddSingleton<UserSpotJoinObserver>();
+        services.AddSingleton(options);
         var actorId = options.ActorId ?? "cross-lang-user-spot-actor";
         if (Environment.GetEnvironmentVariable("ZLINK_CROSS_FAIL_JOIN_COMPLETION") == "1")
         {
@@ -588,7 +589,10 @@ internal static class TestHostScenarioConfigurator
             options.PlacementWeight ?? 100,
             provider.GetService<OutageLocationStore>(),
             options.StartFilePath,
-            options.EntrySpotJoin is null ? null : EntrySpotJoinOptions.RestartActorId(actorId)
+            options.EntrySpotJoin is null ? null : EntrySpotJoinOptions.RestartActorId(actorId),
+            provider.GetRequiredService<IZLinkSpotPublisherClient>(),
+            provider.GetRequiredService<IZLinkSpotClient>(),
+            options.PublishTopic
         ));
     }
 
