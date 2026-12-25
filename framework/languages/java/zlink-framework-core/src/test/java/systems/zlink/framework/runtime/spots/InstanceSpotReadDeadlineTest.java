@@ -7,6 +7,9 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTestAccess;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -14,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayDeque;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutionException;
@@ -63,6 +67,40 @@ final class InstanceSpotReadDeadlineTest {
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             assertFalse(read.isDone(), "The Store owns completion of its own read");
             assertTrue(wakes.isEmpty());
+        } finally {
+            deadline.close();
+        }
+    }
+
+    @Test
+    void endedCallerCancelsAuthorityReadBeforeDeadlineAndCompletionDispatch() {
+        var clock = new ReadClock();
+        var wakes = new ArrayDeque<Wake>();
+        var caller =
+                ZLinkServiceOperationRegistry.<Void>prepareOperation(
+                        ZLinkServiceOperationIds.next());
+        var deadline =
+                new ZLinkSpotRuntime.InstanceSpotReadDeadline(
+                        10,
+                        clock,
+                        (delay, command) -> {
+                            var wake = new Wake(delay, command);
+                            wakes.addLast(wake);
+                            return wake;
+                        },
+                        caller);
+        try {
+            var read = new CompletableFuture<ZLinkAuthorityReadResult>();
+            var bounded = deadline.bound(read).toCompletableFuture();
+
+            assertFalse(deadline.isCancellationRequested());
+            ZLinkServiceOperationRegistryTestAccess.markEndedForTest(caller);
+            assertFalse(caller.isDone());
+            assertTrue(deadline.isCancellationRequested());
+
+            read.complete(null);
+            var failure = assertThrows(ExecutionException.class, bounded::get);
+            assertInstanceOf(CancellationException.class, failure.getCause());
         } finally {
             deadline.close();
         }

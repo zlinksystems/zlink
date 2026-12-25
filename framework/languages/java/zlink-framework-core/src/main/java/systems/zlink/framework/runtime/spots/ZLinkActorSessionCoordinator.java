@@ -201,14 +201,15 @@ final class ZLinkActorSessionCoordinator {
                         actorRef);
     }
 
-    void publishRelocatedActor(
+    CompletionStage<Void> publishRelocatedActor(
             ZLinkActorRuntime.PreparedTransferredActor actor,
             String targetSpotId,
             long authorityOwnerGeneration,
             ZLinkSpot<?> membershipSpot) {
-        requireActors()
+        return requireActors()
                 .publishPreparedTransferredActor(
-                        actor, targetSpotId, authorityOwnerGeneration, membershipSpot);
+                        actor, targetSpotId, authorityOwnerGeneration, membershipSpot)
+                .thenApply(ignored -> null);
     }
 
     CompletionStage<java.util.List<CompletableFuture<Void>>> admitRelocationPrefix(

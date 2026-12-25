@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDea
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTestAccess;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -184,6 +185,80 @@ final class ZLinkStoredCreationResultTest {
 
         assertThrows(CancellationException.class, () -> result.get(10, TimeUnit.SECONDS));
         assertFalse(store.isDone());
+    }
+
+    @Test
+    void anEndedOperationBeforeCompletionReadsNothing() {
+        long deadline = System.currentTimeMillis() + LONG.toMillis();
+        ZLinkServiceOperationRegistryTestAccess.markEndedForTest(caller);
+        assertFalse(caller.isDone());
+
+        var result =
+                ZLinkObjectCreationDeadline.afterLostAnswer(
+                                operations,
+                                caller,
+                                lost,
+                                deadline,
+                                LONG,
+                                this::read,
+                                ZLinkStoredCreationResultTest::decode)
+                        .toCompletableFuture();
+
+        assertSame(lost, failureOf(result));
+        assertEquals(0, reads.get());
+    }
+
+    @Test
+    void readCancellationObservesMarkEndedAndDeadlineExpiry() {
+        long deadline = System.currentTimeMillis() + LONG.toMillis();
+        var captured = new java.util.concurrent.atomic.AtomicReference<ZLinkStoreCancellation>();
+        var result =
+                ZLinkObjectCreationDeadline.afterLostAnswer(
+                                operations,
+                                caller,
+                                lost,
+                                deadline,
+                                LONG,
+                                cancellation -> {
+                                    captured.set(cancellation);
+                                    reads.incrementAndGet();
+                                    return store;
+                                },
+                                ZLinkStoredCreationResultTest::decode)
+                        .toCompletableFuture();
+
+        var cancellation = captured.get();
+        assertFalse(cancellation.isCancellationRequested());
+        ZLinkServiceOperationRegistryTestAccess.markEndedForTest(caller);
+        assertFalse(caller.isDone());
+        assertTrue(cancellation.isCancellationRequested());
+        store.complete(found("created"));
+        assertSame(lost, failureOf(result));
+
+        var expiredCaller =
+                ZLinkServiceOperationRegistry.<String>prepareOperation(
+                        ZLinkServiceOperationIds.next());
+        long shortDeadline = System.currentTimeMillis() + SHORT.toMillis();
+        var expiredCancellation =
+                new java.util.concurrent.atomic.AtomicReference<ZLinkStoreCancellation>();
+        var expiredResult =
+                ZLinkObjectCreationDeadline.afterLostAnswer(
+                                operations,
+                                expiredCaller,
+                                lost,
+                                shortDeadline,
+                                LONG,
+                                cancellation2 -> {
+                                    expiredCancellation.set(cancellation2);
+                                    while (System.currentTimeMillis() < shortDeadline) {
+                                        Thread.onSpinWait();
+                                    }
+                                    return CompletableFuture.completedFuture(found("created"));
+                                },
+                                ZLinkStoredCreationResultTest::decode)
+                        .toCompletableFuture();
+        assertDeadline(expiredResult);
+        assertTrue(expiredCancellation.get().isCancellationRequested());
     }
 
     /** Submits a creation as the Actor and User Spot callers do. */

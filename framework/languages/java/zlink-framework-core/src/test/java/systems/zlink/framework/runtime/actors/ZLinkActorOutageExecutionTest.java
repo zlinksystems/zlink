@@ -270,7 +270,7 @@ final class ZLinkActorOutageExecutionTest {
                                         null)
                                 .toCompletableFuture()
                                 .join();
-                actors.publishPreparedTransferredActor(prepared);
+                actors.publishPreparedTransferredActor(prepared).toCompletableFuture().join();
                 var context = (ZLinkActorRuntime.DefaultActorContext) prepared.actor().context();
                 var firstFailure = context.moveCompletion().thenRun(f::failRenewal);
                 actors.completePreparedTransferredActor(prepared);
@@ -308,6 +308,154 @@ final class ZLinkActorOutageExecutionTest {
                 actors.closeAsync().toCompletableFuture().join();
             }
         }
+    }
+
+    @org.junit.jupiter.api.Test
+    void failedReadyAbandonsActorRefAndDoesNotPublish() {
+        try (var f = new ZLinkLocationStoreOutageTest.Fixture(false)) {
+            var routeRegistrations = new AtomicInteger();
+            var actors = actorRuntimeWithSpotNodeHook(() -> routeRegistrations.incrementAndGet());
+            actors.setMeshName("mesh");
+            var lifecycle = new ZLinkLocationLifecycle(f.runtime);
+            actors.setLocationLifecycle(lifecycle);
+            var owner = f.runtime.currentOwnerToken();
+            var prepared =
+                    actors.prepareRelocatedActor(
+                                    "failed-ready",
+                                    "probe",
+                                    new byte[0],
+                                    false,
+                                    null,
+                                    () -> false,
+                                    null)
+                            .toCompletableFuture()
+                            .join();
+            prepared.setCommittedAuthority(
+                    ZLinkLocationRuntimeTestAccess.committed(
+                            ZLinkAuthorityKeyCodec.actor("failed-ready"), owner));
+            f.replaceLease();
+
+            assertThrows(
+                    CompletionException.class,
+                    () ->
+                            actors.publishPreparedTransferredActor(prepared, "spot-1", 1L, null)
+                                    .toCompletableFuture()
+                                    .join());
+            assertTrue(actors.localActor("failed-ready").isEmpty());
+            assertEquals(0, routeRegistrations.get());
+            var joinFailure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    lifecycle
+                                            .notifyActorJoinedSpot(
+                                                    "probe", "failed-ready", "mesh", "spot-1")
+                                            .toCompletableFuture()
+                                            .join());
+            assertInstanceOf(IllegalStateException.class, joinFailure.getCause());
+            actors.closeAsync().toCompletableFuture().join();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void failedRegistrationAfterReadyCleansUpActorRefRegistryAndTracking() {
+        try (var f = new ZLinkLocationStoreOutageTest.Fixture(false)) {
+            var actors =
+                    actorRuntimeWithSpotNodeHook(
+                            () -> {
+                                throw new IllegalStateException("injected route failure");
+                            });
+            actors.setMeshName("mesh");
+            var lifecycle = new ZLinkLocationLifecycle(f.runtime);
+            actors.setLocationLifecycle(lifecycle);
+            var owner = f.runtime.currentOwnerToken();
+            var prepared =
+                    actors.prepareRelocatedActor(
+                                    "failed-register",
+                                    "probe",
+                                    new byte[0],
+                                    false,
+                                    null,
+                                    () -> false,
+                                    null)
+                            .toCompletableFuture()
+                            .join();
+            prepared.setCommittedAuthority(
+                    ZLinkLocationRuntimeTestAccess.committed(
+                            ZLinkAuthorityKeyCodec.actor("failed-register"), owner));
+
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    actors.publishPreparedTransferredActor(
+                                                    prepared, "spot-1", 1L, null)
+                                            .toCompletableFuture()
+                                            .join());
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
+            assertTrue(actors.localActor("failed-register").isEmpty());
+            var joinFailure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    lifecycle
+                                            .notifyActorJoinedSpot(
+                                                    "probe", "failed-register", "mesh", "spot-1")
+                                            .toCompletableFuture()
+                                            .join());
+            assertInstanceOf(IllegalStateException.class, joinFailure.getCause());
+            var context = (ZLinkActorRuntime.DefaultActorContext) prepared.actor().context();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (context.execution.authorityConfirmed()) {
+                assertTrue(
+                        System.nanoTime() < deadline,
+                        "execution tracking stayed confirmed after failed registration");
+                Thread.onSpinWait();
+            }
+            actors.closeAsync().toCompletableFuture().join();
+        }
+    }
+
+    private static ZLinkActorRuntime actorRuntimeWithSpotNodeHook(Runnable onRegister) {
+        var node =
+                (ZLinkInternalSpotNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalSpotNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalSpotNode.class},
+                                (proxy, method, arguments) ->
+                                        switch (method.getName()) {
+                                            case "routingId" -> RoutingId.from("node-a");
+                                            case "createActor" -> {
+                                                ((systems.zlink.contracts.messaging.Message)
+                                                                arguments[1])
+                                                        .close();
+                                                yield new ZLinkBackendActorRef(
+                                                        RoutingId.from("node-a"),
+                                                        (String) arguments[0],
+                                                        7);
+                                            }
+                                            case "registerTransferredActor" -> {
+                                                onRegister.run();
+                                                yield null;
+                                            }
+                                            case "destroyActor", "retireDepartedActor" ->
+                                                    CompletableFuture.completedFuture(null);
+                                            case "boundSessionRoute" -> java.util.Optional.empty();
+                                            case "localAuthorityLeaseGeneration" -> 1L;
+                                            case "close" -> null;
+                                            default ->
+                                                    method.getReturnType().isPrimitive()
+                                                            ? (method.getReturnType()
+                                                                            == boolean.class
+                                                                    ? false
+                                                                    : 0)
+                                                            : null;
+                                        });
+        return new ZLinkActorRuntime(
+                node,
+                Map.of("probe", ZLinkActorRelocationStagingTest.ProbeFactory.class),
+                Duration.ofSeconds(5),
+                new ZLinkJsonMessageSerializer());
     }
 
     private ZLinkActorRuntime.DefaultActorContext actor(

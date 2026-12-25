@@ -168,7 +168,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         staged.sessions = sessions;
     }
 
-    void publishHidden(DurableBacklog backlog, long targetOwnerGeneration) {
+    CompletionStage<Void> publishHidden(DurableBacklog backlog, long targetOwnerGeneration) {
         Objects.requireNonNull(backlog, "backlog");
         Staged staged = backlog.staged;
         requireActive(staged);
@@ -178,11 +178,9 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         if (targetOwnerGeneration < 0) {
             throw new IllegalArgumentException("target owner generation must not be negative");
         }
-        if (targetOwnerGeneration == 0) {
-            publish(staged);
-        } else {
-            publish(staged, targetOwnerGeneration);
-        }
+        return targetOwnerGeneration == 0
+                ? publish(staged)
+                : publish(staged, targetOwnerGeneration);
     }
 
     CompletionStage<Optional<LocalActorReply>> replayActor(
@@ -287,7 +285,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     private CompletionStage<CompletionStage<Void>> drainDurableBacklog(
-            DurableBacklog backlog, Runnable publish) {
+            DurableBacklog backlog, Supplier<CompletionStage<Void>> publish) {
         Objects.requireNonNull(backlog, "backlog");
         Staged staged = backlog.staged;
         requireActive(staged);
@@ -346,7 +344,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             AsyncDrainProbe probe,
             int temporaryOffset,
             int pendingOffset,
-            Runnable publish) {
+            Supplier<CompletionStage<Void>> publish) {
         List<ZLinkQueuedWireRecord> records =
                 new ArrayList<>(saved.size() + relayed.size() + temporary.size());
         String lane = "actor:" + staged.request().actorId();
@@ -452,54 +450,96 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                             }
                             // Retain pending payloads until all batches have reached the prepared
                             // FIFO.
-                            // Arrivals during an asynchronous admission stay in this same owner
-                            // list.
-                            List<PendingIngress> late =
+                            // Arrivals during an asynchronous admission or authority tracking stay
+                            // in this same owner list.
+                            List<PendingIngress> initialLate =
                                     inStateLane(
                                             staged,
                                             () -> {
-                                                if (staged.pendingIngress.size() == pendingOffset) {
-                                                    staged.pendingIngress.clear();
-                                                    if (publish != null) publish.run();
-                                                    completeReplay(staged);
-                                                    return List.of();
+                                                if (staged.pendingIngress.size() != pendingOffset) {
+                                                    return List.copyOf(
+                                                            staged.pendingIngress.subList(
+                                                                    pendingOffset,
+                                                                    staged.pendingIngress.size()));
                                                 }
-                                                return List.copyOf(
-                                                        staged.pendingIngress.subList(
-                                                                pendingOffset,
-                                                                staged.pendingIngress.size()));
+                                                if (publish == null) {
+                                                    staged.pendingIngress.clear();
+                                                    completeReplay(staged);
+                                                }
+                                                return List.of();
                                             });
-                            CompletionStage<CompletionStage<Void>> suffix =
-                                    late.isEmpty()
-                                            ? CompletableFuture.completedFuture(
-                                                    CompletableFuture.completedFuture(null))
-                                            : replayBacklog(
-                                                    staged,
-                                                    List.of(),
-                                                    List.of(),
-                                                    late,
-                                                    replayer,
-                                                    probe,
-                                                    temporaryOffset + temporary.size(),
-                                                    pendingOffset + late.size(),
-                                                    publish);
-                            return suffix.thenApply(
-                                    lateTerminal -> {
-                                        observed.add(lateTerminal.toCompletableFuture());
-                                        var terminal =
-                                                CompletableFuture.allOf(
-                                                        observed.toArray(CompletableFuture[]::new));
-                                        terminal.whenComplete(
-                                                (ignored, failure) -> {
-                                                    if (terminal.isCancelled()) {
-                                                        accepted.forEach(
-                                                                entry -> entry.cancel(false));
-                                                        lateTerminal
-                                                                .toCompletableFuture()
-                                                                .cancel(false);
-                                                    }
+                            CompletionStage<List<PendingIngress>> afterPublish =
+                                    initialLate.isEmpty() && publish != null
+                                            ? publish.get()
+                                                    .thenCompose(
+                                                            ignored ->
+                                                                    inStateLaneAsync(
+                                                                            staged,
+                                                                            () -> {
+                                                                                if (staged
+                                                                                                .pendingIngress
+                                                                                                .size()
+                                                                                        == pendingOffset) {
+                                                                                    staged
+                                                                                            .pendingIngress
+                                                                                            .clear();
+                                                                                    completeReplay(
+                                                                                            staged);
+                                                                                    return List
+                                                                                            .of();
+                                                                                }
+                                                                                return List.copyOf(
+                                                                                        staged
+                                                                                                .pendingIngress
+                                                                                                .subList(
+                                                                                                        pendingOffset,
+                                                                                                        staged
+                                                                                                                .pendingIngress
+                                                                                                                .size()));
+                                                                            }))
+                                            : CompletableFuture.completedFuture(initialLate);
+                            Supplier<CompletionStage<Void>> nextPublish =
+                                    initialLate.isEmpty() ? null : publish;
+                            return afterPublish.thenCompose(
+                                    late -> {
+                                        CompletionStage<CompletionStage<Void>> suffix =
+                                                late.isEmpty()
+                                                        ? CompletableFuture.completedFuture(
+                                                                CompletableFuture.completedFuture(
+                                                                        null))
+                                                        : replayBacklog(
+                                                                staged,
+                                                                List.of(),
+                                                                List.of(),
+                                                                late,
+                                                                replayer,
+                                                                probe,
+                                                                temporaryOffset + temporary.size(),
+                                                                pendingOffset + late.size(),
+                                                                nextPublish);
+                                        return suffix.thenApply(
+                                                lateTerminal -> {
+                                                    observed.add(
+                                                            lateTerminal.toCompletableFuture());
+                                                    var terminal =
+                                                            CompletableFuture.allOf(
+                                                                    observed.toArray(
+                                                                            CompletableFuture[]
+                                                                                    ::new));
+                                                    terminal.whenComplete(
+                                                            (ignored, failure) -> {
+                                                                if (terminal.isCancelled()) {
+                                                                    accepted.forEach(
+                                                                            entry ->
+                                                                                    entry.cancel(
+                                                                                            false));
+                                                                    lateTerminal
+                                                                            .toCompletableFuture()
+                                                                            .cancel(false);
+                                                                }
+                                                            });
+                                                    return terminal;
                                                 });
-                                        return terminal;
                                     });
                         });
     }
@@ -560,7 +600,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                 });
     }
 
-    void publishDirectJoinHidden(DirectJoinReplay replay, long targetOwnerGeneration) {
+    CompletionStage<Void> publishDirectJoinHidden(
+            DirectJoinReplay replay, long targetOwnerGeneration) {
         Objects.requireNonNull(replay, "replay");
         Staged staged = replay.staged;
         requireActive(staged);
@@ -568,8 +609,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             throw new IllegalStateException(
                     "direct Join durable backlog publication fence is invalid");
         }
-        backend.publish(staged.actor(), staged.request(), targetOwnerGeneration);
-        staged.markPublished();
+        return backend.publish(staged.actor(), staged.request(), targetOwnerGeneration)
+                .thenRun(staged::markPublished);
     }
 
     CompletionStage<Void> prepareDirectJoinBoundSession(
@@ -691,16 +732,15 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         }
     }
 
-    private void publish(Staged staged) {
+    private CompletionStage<Void> publish(Staged staged) {
         requireActive(staged);
-        backend.publish(staged.actor(), staged.request());
-        staged.markPublished();
+        return backend.publish(staged.actor(), staged.request()).thenRun(staged::markPublished);
     }
 
-    private void publish(Staged staged, long targetOwnerGeneration) {
+    private CompletionStage<Void> publish(Staged staged, long targetOwnerGeneration) {
         requireActive(staged);
-        backend.publish(staged.actor(), staged.request(), targetOwnerGeneration);
-        staged.markPublished();
+        return backend.publish(staged.actor(), staged.request(), targetOwnerGeneration)
+                .thenRun(staged::markPublished);
     }
 
     void openAdmission(Staged staged) {
@@ -838,6 +878,10 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     private static <T> T inStateLane(Staged staged, Supplier<T> work) {
         return staged.stateLane.awaitResult(work);
+    }
+
+    private static <T> CompletionStage<T> inStateLaneAsync(Staged staged, Supplier<T> work) {
+        return staged.stateLane.runAsync(work);
     }
 
     record Request(
@@ -1031,15 +1075,19 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
         default void setCommittedAuthority(Object actor, ZLinkAuthoritySnapshot snapshot) {}
 
-        default void publish(Object actor, Request request) {
-            throw new IllegalStateException("Actor publication requires a target owner generation");
+        default CompletionStage<Void> publish(Object actor, Request request) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException(
+                            "Actor publication requires a target owner generation"));
         }
 
-        default void publish(Object actor, Request request, long targetOwnerGeneration) {
+        default CompletionStage<Void> publish(
+                Object actor, Request request, long targetOwnerGeneration) {
             if (targetOwnerGeneration <= 0) {
-                throw new IllegalArgumentException("target owner generation must be positive");
+                return CompletableFuture.failedFuture(
+                        new IllegalArgumentException("target owner generation must be positive"));
             }
-            publish(actor, request);
+            return publish(actor, request);
         }
 
         default CompletionStage<Void> prepareBoundSession(
@@ -1132,17 +1180,21 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         }
 
         @Override
-        public void publish(Object actor, Request request) {
-            throw new IllegalStateException(
-                    "standalone Actor publication requires the committed owner generation");
+        public CompletionStage<Void> publish(Object actor, Request request) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException(
+                            "standalone Actor publication requires the committed owner"
+                                    + " generation"));
         }
 
         @Override
-        public void publish(Object actor, Request request, long targetOwnerGeneration) {
+        public CompletionStage<Void> publish(
+                Object actor, Request request, long targetOwnerGeneration) {
             if (targetOwnerGeneration <= 0) {
-                throw new IllegalArgumentException("target owner generation must be positive");
+                return CompletableFuture.failedFuture(
+                        new IllegalArgumentException("target owner generation must be positive"));
             }
-            actors.publishRelocatedActor(
+            return actors.publishRelocatedActor(
                     (ZLinkActorRuntime.PreparedTransferredActor) actor,
                     request.targetSpotId(),
                     targetOwnerGeneration,

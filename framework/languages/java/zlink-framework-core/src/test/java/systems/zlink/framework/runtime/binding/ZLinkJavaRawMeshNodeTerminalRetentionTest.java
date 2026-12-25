@@ -69,7 +69,7 @@ final class ZLinkJavaRawMeshNodeTerminalRetentionTest {
         var key =
                 new ZLinkJavaRawMeshNode.UserSpotOperationKey(
                         RoutingId.from("source"), 1L, 1L, operation);
-        return node.admitUserSpotOperation(key, fingerprint, deadline);
+        return node.admitUserSpotClose(key, fingerprint, deadline);
     }
 
     private static void complete(ZLinkJavaRawMeshNode.UserSpotTerminalSlot slot) {

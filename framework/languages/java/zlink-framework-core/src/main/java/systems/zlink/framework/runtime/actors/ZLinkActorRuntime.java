@@ -1476,7 +1476,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     transferState,
                                     factoryType,
                                     reentryActorRef)
-                            .thenApply(prepared -> publishPreparedTransferredActor(prepared));
+                            .thenCompose(prepared -> publishPreparedTransferredActor(prepared));
                 });
     }
 
@@ -1629,54 +1629,125 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 cause);
     }
 
-    public ZLinkActor publishPreparedTransferredActor(PreparedTransferredActor prepared) {
+    public CompletionStage<ZLinkActor> publishPreparedTransferredActor(
+            PreparedTransferredActor prepared) {
         return publishPreparedTransferredActor(prepared, null, 0, null);
     }
 
-    public ZLinkActor publishPreparedTransferredActor(
+    public CompletionStage<ZLinkActor> publishPreparedTransferredActor(
             PreparedTransferredActor prepared,
             String targetSpotId,
             long authorityOwnerGeneration,
             ZLinkSpot<?> membershipSpot) {
-        return inStateLane(
-                () -> {
-                    PublishPreparedTransfer publish =
-                            publishPreparedTransferredActorInStateLane(
-                                    prepared, targetSpotId, authorityOwnerGeneration);
-                    if (membershipSpot != null) {
-                        markJoinedState(
-                                prepared.actor, prepared.actorRef, targetSpotId, membershipSpot);
-                    }
-                    if (publish.targetSpotId() != null) {
-                        spotNode.registerTransferredActor(
-                                publish.actorRef(),
-                                publish.targetSpotId(),
-                                1L,
-                                publish.authorityOwnerGeneration(),
-                                spotNode.localAuthorityLeaseGeneration());
-                        locations.setActorRef(
-                                prepared.actorType,
-                                prepared.actorId,
-                                publicRefFor(publish.actor()));
-                    }
-                    // Tracking starts before the relocation writes this record again.
-                    if (prepared.context.execution != null)
-                        prepared.context.execution.ready(prepared.committed);
-                    return publish.actor();
-                });
-    }
-
-    private PublishPreparedTransfer publishPreparedTransferredActorInStateLane(
-            PreparedTransferredActor prepared, String targetSpotId, long authorityOwnerGeneration) {
         Objects.requireNonNull(prepared, "prepared");
         prepared.requireOwner(this);
+        // Register the ActorRef in LocationLifecycle before ready() so execution tracking resolves
+        // its authority key, while keeping the Actor out of actorRegistry and routing until ready()
+        // confirms (Location runtime §3.5, §5.1, §7).
+        boolean setActorRef = targetSpotId != null;
+        var existingOwner = new java.util.concurrent.atomic.AtomicBoolean();
+        return inOwnerTurn(
+                        () -> {
+                            requirePublishableTransferredActor(prepared, existingOwner);
+                            return null;
+                        })
+                .thenCompose(
+                        ignored -> {
+                            if (setActorRef) {
+                                locations.setActorRef(
+                                        prepared.actorType,
+                                        prepared.actorId,
+                                        new ActorRef(
+                                                prepared.actorId,
+                                                prepared.actorRef.generation(),
+                                                meshName,
+                                                prepared.actorRef.nodeRid()));
+                            }
+                            CompletionStage<Void> ready =
+                                    prepared.context.execution == null
+                                            ? CompletableFuture.completedFuture(null)
+                                            : prepared.context.execution.ready(prepared.committed);
+                            return ready.thenCompose(
+                                            readyIgnored ->
+                                                    inOwnerTurn(
+                                                            () ->
+                                                                    publishConfirmedTransferredActor(
+                                                                            prepared,
+                                                                            targetSpotId,
+                                                                            authorityOwnerGeneration,
+                                                                            membershipSpot,
+                                                                            existingOwner)))
+                                    .whenComplete(
+                                            (published, failure) -> {
+                                                if (failure != null) {
+                                                    cleanupFailedTransferredPublication(
+                                                            prepared,
+                                                            setActorRef && !existingOwner.get());
+                                                }
+                                            });
+                        });
+    }
+
+    private void requirePublishableTransferredActor(
+            PreparedTransferredActor prepared,
+            java.util.concurrent.atomic.AtomicBoolean existingOwner) {
         if (prepared.terminal) {
             throw new IllegalStateException("prepared Actor activation is already terminal");
         }
         if (actorRegistry.contains(prepared.actorId)) {
+            existingOwner.set(true);
             throw new ZLinkConfigurationException(
                     "target runtime already owns actor: " + prepared.actorId);
         }
+    }
+
+    private ZLinkActor publishConfirmedTransferredActor(
+            PreparedTransferredActor prepared,
+            String targetSpotId,
+            long authorityOwnerGeneration,
+            ZLinkSpot<?> membershipSpot,
+            java.util.concurrent.atomic.AtomicBoolean existingOwner) {
+        PublishPreparedTransfer publish =
+                publishPreparedTransferredActorInStateLane(
+                        prepared, targetSpotId, authorityOwnerGeneration, existingOwner);
+        try {
+            if (membershipSpot != null) {
+                markJoinedState(prepared.actor, prepared.actorRef, targetSpotId, membershipSpot);
+            }
+            if (publish.targetSpotId() != null) {
+                spotNode.registerTransferredActor(
+                        publish.actorRef(),
+                        publish.targetSpotId(),
+                        1L,
+                        publish.authorityOwnerGeneration(),
+                        spotNode.localAuthorityLeaseGeneration());
+            }
+            return publish.actor();
+        } catch (RuntimeException failure) {
+            actorRegistry.remove(prepared.actorId, prepared.actor);
+            prepared.published = false;
+            throw failure;
+        }
+    }
+
+    private void cleanupFailedTransferredPublication(
+            PreparedTransferredActor prepared, boolean releaseActorRef) {
+        if (releaseActorRef) {
+            locations.abandonActor(prepared.actorId);
+        }
+        if (prepared.context.execution != null) {
+            prepared.context.execution.close();
+        }
+    }
+
+    private PublishPreparedTransfer publishPreparedTransferredActorInStateLane(
+            PreparedTransferredActor prepared,
+            String targetSpotId,
+            long authorityOwnerGeneration,
+            java.util.concurrent.atomic.AtomicBoolean existingOwner) {
+        Objects.requireNonNull(prepared, "prepared");
+        prepared.requireOwner(this);
+        requirePublishableTransferredActor(prepared, existingOwner);
         actorRegistry.register(
                 prepared.actorId, prepared.actorType, prepared.actor, prepared.context);
         actorRegistry.markTransferred(prepared.actorId);
@@ -2387,17 +2458,21 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         if (context == null) {
             return CompletableFuture.completedFuture(null);
         }
-        if (committed != null) {
-            // §7: publish the Actor authority route only after Ready is confirmed in the Store.
-            spotNode.rememberActorAuthority(
-                    refFor(actor),
-                    committed.authorityOwnerGeneration(),
-                    committed.ownerLeaseGeneration(),
-                    committed.allocation().descriptorLifecycleGeneration());
+        CompletionStage<Void> ready =
+                context.execution == null
+                        ? CompletableFuture.completedFuture(null)
+                        : context.execution.ready(committed);
+        if (committed == null) {
+            return ready;
         }
-        return context.execution == null
-                ? CompletableFuture.completedFuture(null)
-                : context.execution.ready(committed);
+        // §7: publish the Actor authority route only after execution tracking confirms Ready.
+        return ready.thenRun(
+                () ->
+                        spotNode.rememberActorAuthority(
+                                refFor(actor),
+                                committed.authorityOwnerGeneration(),
+                                committed.ownerLeaseGeneration(),
+                                committed.allocation().descriptorLifecycleGeneration()));
     }
 
     private CompletionStage<Void> discardExecution(DefaultActorContext context) {

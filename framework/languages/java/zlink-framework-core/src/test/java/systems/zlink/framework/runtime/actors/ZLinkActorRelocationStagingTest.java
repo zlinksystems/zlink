@@ -42,7 +42,9 @@ final class ZLinkActorRelocationStagingTest {
         assertTrue(
                 runtime.localActor("actor-a").isEmpty(),
                 "factory completion must not expose partial target staging");
-        assertSame(prepared.actor(), runtime.publishPreparedTransferredActor(prepared));
+        assertSame(
+                prepared.actor(),
+                runtime.publishPreparedTransferredActor(prepared).toCompletableFuture().join());
         assertSame(prepared.actor(), runtime.localActor("actor-a").orElseThrow());
         runtime.completePreparedTransferredActor(prepared);
         assertEquals(0, destroys.get());
@@ -63,7 +65,7 @@ final class ZLinkActorRelocationStagingTest {
                         .toCompletableFuture()
                         .join();
 
-        runtime.publishPreparedTransferredActor(prepared);
+        runtime.publishPreparedTransferredActor(prepared).toCompletableFuture().join();
         CompletionStage<Void> completion = runtime.awaitMoveCompletion(prepared.actor());
 
         assertFalse(completion.toCompletableFuture().isDone());
@@ -89,9 +91,14 @@ final class ZLinkActorRelocationStagingTest {
 
         assertTrue(runtime.localActor("actor-b").isEmpty());
         assertEquals(1, destroys.get());
-        assertThrows(
-                IllegalStateException.class,
-                () -> runtime.publishPreparedTransferredActor(prepared));
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                runtime.publishPreparedTransferredActor(prepared)
+                                        .toCompletableFuture()
+                                        .join());
+        assertInstanceOf(IllegalStateException.class, failure.getCause());
     }
 
     @Test
@@ -311,7 +318,7 @@ final class ZLinkActorRelocationStagingTest {
                                 actorId, "probe", new byte[0], false, null, () -> false, null)
                         .toCompletableFuture()
                         .join();
-        runtime.publishPreparedTransferredActor(prepared);
+        runtime.publishPreparedTransferredActor(prepared).toCompletableFuture().join();
         runtime.completePreparedTransferredActor(prepared);
         return prepared;
     }

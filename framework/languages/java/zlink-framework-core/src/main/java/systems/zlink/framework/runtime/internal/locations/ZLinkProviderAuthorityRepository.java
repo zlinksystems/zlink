@@ -1077,7 +1077,7 @@ final class ZLinkProviderAuthorityRepository {
             if (reclaimVersion != null && !current.storeVersion().equals(reclaimVersion))
                 return completed(new ZLinkObjectConflict(current));
             return tryReclaimStaleAuthority(
-                            key, found, record, opaqueCancellation, request, null, null, null)
+                            key, found, record, opaqueCancellation, null, null, null)
                     .thenCompose(
                             reclaim ->
                                     switch (reclaim) {
@@ -1339,36 +1339,20 @@ final class ZLinkProviderAuthorityRepository {
         Objects.requireNonNull(discarded, "discarded");
         Objects.requireNonNull(currentOwner, "currentOwner");
         return releaseEndedReservation(
-                key, null, adapt(cancellation), null, null, discarded, currentOwner);
+                key, null, adapt(cancellation), null, discarded, currentOwner);
     }
 
     CompletionStage<Boolean> releaseEndedReservation(
             String key,
             String expectedStoreVersion,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        return releaseEndedReservation(
-                key, expectedStoreVersion, cancellation, null, null, null, null);
-    }
-
-    CompletionStage<Boolean> releaseEndedReservation(
-            ZLinkObjectReservationRequest request,
-            String expectedStoreVersion,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        return releaseEndedReservation(
-                request.authorityKey(),
-                expectedStoreVersion,
-                cancellation,
-                request,
-                null,
-                null,
-                null);
+        return releaseEndedReservation(key, expectedStoreVersion, cancellation, null, null, null);
     }
 
     private CompletionStage<Boolean> releaseEndedReservation(
             String key,
             String expectedStoreVersion,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
-            ZLinkObjectReservationRequest request,
             ZLinkLocationOwnerToken requiredOwner,
             ZLinkAuthoritySnapshot discarded,
             ZLinkLocationOwnerToken currentOwner) {
@@ -1391,18 +1375,11 @@ final class ZLinkProviderAuthorityRepository {
                                 if (expectedStoreVersion != null && !versionMatches)
                                     return completed(false);
                             }
-                            if (request != null
-                                    && (current.allocation().objectKind() != request.objectKind()
-                                            || !current.allocation()
-                                                    .stableType()
-                                                    .equals(request.stableType())))
-                                return completed(false);
                             return tryReclaimStaleAuthority(
                                             rowKey,
                                             found,
                                             current,
                                             cancellation,
-                                            request,
                                             requiredOwner,
                                             discarded == null ? null : currentOwner,
                                             key)
@@ -1413,7 +1390,6 @@ final class ZLinkProviderAuthorityRepository {
                                                                     key,
                                                                     found.value().version().value(),
                                                                     cancellation,
-                                                                    request,
                                                                     requiredOwner,
                                                                     discarded,
                                                                     currentOwner)
@@ -1430,7 +1406,6 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreReadFound authority,
             AuthorityRecord current,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
-            ZLinkObjectReservationRequest request,
             ZLinkLocationOwnerToken requiredOwner,
             ZLinkLocationOwnerToken discardedOwner,
             String discardedKey) {
@@ -1439,17 +1414,13 @@ final class ZLinkProviderAuthorityRepository {
         var currentSnapshot =
                 snapshot(
                         current, authority.value().version().value(), authority.value().storeNow());
-        boolean actorClosing = currentSnapshot.actorClosing();
-        if ((active
-                        ? request == null && !discarded && !actorClosing
-                        : discarded || current.pendingCreation().isEmpty())
-                || (!active
-                        && (current.aggregate() != null
-                                || current.relocation() != null
-                                || ZLinkCanonicalRelocationAuthorityStateCodec.decode(
-                                                current.payload())
-                                        != null)))
-            return completed(StaleAuthorityReclaim.NOT_RECLAIMABLE);
+        if (!active
+                && (discarded
+                        || current.pendingCreation().isEmpty()
+                        || current.aggregate() != null
+                        || current.relocation() != null
+                        || ZLinkCanonicalRelocationAuthorityStateCodec.decode(current.payload())
+                                != null)) return completed(StaleAuthorityReclaim.NOT_RECLAIMABLE);
         boolean steadyReady =
                 active && current.aggregate() == null && currentSnapshot.steadyReady();
         CompletionStage<ZLinkAuthorityReadResult> evidence =
@@ -1532,66 +1503,55 @@ final class ZLinkProviderAuthorityRepository {
                                                                         new ZLinkStoreMissingCondition(
                                                                                 sourceKey);
                                                             }
-                                                            return creationPolicyCondition(
+                                                            return readEndedMembers(
+                                                                            current,
                                                                             active,
-                                                                            discarded
-                                                                                    || actorClosing,
-                                                                            request,
-                                                                            sourceKey,
-                                                                            descriptor,
+                                                                            discarded,
                                                                             cancellation)
                                                                     .thenCompose(
-                                                                            targetCondition ->
-                                                                                    readEndedMembers(
-                                                                                                    current,
-                                                                                                    active,
-                                                                                                    discarded,
-                                                                                                    cancellation)
-                                                                                            .thenCompose(
-                                                                                                    ended -> {
-                                                                                                        if (discarded
-                                                                                                                && !ended
-                                                                                                                        .isEmpty()) {
-                                                                                                            return completed(
-                                                                                                                    StaleAuthorityReclaim
-                                                                                                                            .NOT_RECLAIMABLE);
-                                                                                                        }
-                                                                                                        if (discarded
-                                                                                                                && ownerLive) {
-                                                                                                            return compareExchange(
-                                                                                                                            discardedKey,
-                                                                                                                            new ZLinkAuthorityExpectFound(
-                                                                                                                                    authority
-                                                                                                                                            .value()
-                                                                                                                                            .version()
-                                                                                                                                            .value()),
-                                                                                                                            new ZLinkAuthorityDelete(),
-                                                                                                                            cancellation
-                                                                                                                                    ::isCancellationRequested)
-                                                                                                                    .thenApply(
-                                                                                                                            result ->
-                                                                                                                                    result
-                                                                                                                                                    instanceof
-                                                                                                                                                    ZLinkAuthorityDeleted
-                                                                                                                                            ? StaleAuthorityReclaim
-                                                                                                                                                    .RECLAIMED
-                                                                                                                                            : StaleAuthorityReclaim
-                                                                                                                                                    .CONFLICT);
-                                                                                                        }
-                                                                                                        return releaseEndedAuthority(
-                                                                                                                authorityKey,
-                                                                                                                authority,
-                                                                                                                current,
-                                                                                                                active,
-                                                                                                                owner
-                                                                                                                        .ownerId(),
-                                                                                                                lease,
-                                                                                                                sourceCondition,
-                                                                                                                targetCondition,
-                                                                                                                ended,
-                                                                                                                authorityOwnerWaiting,
-                                                                                                                cancellation);
-                                                                                                    }));
+                                                                            ended -> {
+                                                                                if (discarded
+                                                                                        && !ended
+                                                                                                .isEmpty()) {
+                                                                                    return completed(
+                                                                                            StaleAuthorityReclaim
+                                                                                                    .NOT_RECLAIMABLE);
+                                                                                }
+                                                                                if (discarded
+                                                                                        && ownerLive) {
+                                                                                    return compareExchange(
+                                                                                                    discardedKey,
+                                                                                                    new ZLinkAuthorityExpectFound(
+                                                                                                            authority
+                                                                                                                    .value()
+                                                                                                                    .version()
+                                                                                                                    .value()),
+                                                                                                    new ZLinkAuthorityDelete(),
+                                                                                                    cancellation
+                                                                                                            ::isCancellationRequested)
+                                                                                            .thenApply(
+                                                                                                    result ->
+                                                                                                            result
+                                                                                                                            instanceof
+                                                                                                                            ZLinkAuthorityDeleted
+                                                                                                                    ? StaleAuthorityReclaim
+                                                                                                                            .RECLAIMED
+                                                                                                                    : StaleAuthorityReclaim
+                                                                                                                            .CONFLICT);
+                                                                                }
+                                                                                return releaseEndedAuthority(
+                                                                                        authorityKey,
+                                                                                        authority,
+                                                                                        current,
+                                                                                        active,
+                                                                                        owner
+                                                                                                .ownerId(),
+                                                                                        lease,
+                                                                                        sourceCondition,
+                                                                                        ended,
+                                                                                        authorityOwnerWaiting,
+                                                                                        cancellation);
+                                                                            });
                                                         });
                                     });
                 });
@@ -1618,34 +1578,6 @@ final class ZLinkProviderAuthorityRepository {
                 new ArrayList<>(),
                 cancellation,
                 !discarded);
-    }
-
-    private CompletionStage<ZLinkStoreCondition> creationPolicyCondition(
-            boolean active,
-            boolean policyExempt,
-            ZLinkObjectReservationRequest request,
-            ZLinkStoreKey sourceKey,
-            ZLinkStoreReadResult source,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        if (!active || policyExempt) return completed(null);
-        var target = request.targetDescriptor();
-        var targetKey = ZLinkProviderDescriptorRepository.meshKey(target.meshName(), target.rid());
-        var sameKey = targetKey.equals(sourceKey);
-        return (sameKey ? completed(source) : provider.read(targetKey, cancellation))
-                .thenApply(
-                        targetRead -> {
-                            var found = targetRead instanceof ZLinkStoreReadFound row ? row : null;
-                            ZLinkAuthorityCleanup.requireDisabledCreationPolicy(
-                                    request,
-                                    found == null
-                                            ? null
-                                            : ZLinkProviderDescriptorRepository
-                                                    .decodeMeshNodeRecord(found.value().bytes()));
-                            return sameKey
-                                    ? null
-                                    : new ZLinkStoreVersionCondition(
-                                            targetKey, found.value().version());
-                        });
     }
 
     /** An Actor membership of an ended User Spot incarnation, read from one scan snapshot. */
@@ -1803,7 +1735,6 @@ final class ZLinkProviderAuthorityRepository {
             String ownerId,
             ZLinkStoreReadResult ownerLease,
             ZLinkStoreCondition descriptorCondition,
-            ZLinkStoreCondition targetCondition,
             List<EndedMember> members,
             boolean authorityOwnerWaiting,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
@@ -1842,7 +1773,6 @@ final class ZLinkProviderAuthorityRepository {
                             new ZLinkStoreVersionCondition(
                                     authorityKey, authority.value().version()));
                     conditions.add(descriptorCondition);
-                    if (targetCondition != null) conditions.add(targetCondition);
                     mutations.add(new ZLinkStoreDelete(authorityKey));
                     for (var member : members) {
                         if (ZLinkProviderOwnerLeaseRepository.isLive(
@@ -3841,7 +3771,6 @@ final class ZLinkProviderAuthorityRepository {
                                                                                                                     .version()
                                                                                                                     .value(),
                                                                                                             cancellation,
-                                                                                                            null,
                                                                                                             owner,
                                                                                                             null,
                                                                                                             null)

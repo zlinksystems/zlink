@@ -1087,6 +1087,8 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         /** The operation the application holds, when this request is only one step of it. */
         private Operation<?> application;
 
+        private volatile boolean ended;
+
         private final UUID id;
 
         private ZLinkFlowContext.State flow;
@@ -1154,6 +1156,15 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
 
         public CompletableFuture<T> completion() {
             return this;
+        }
+
+        void markEnded() {
+            ended = true;
+        }
+
+        /** Whether a terminal decision was recorded, even before completion dispatch finishes. */
+        public boolean isEnded() {
+            return ended || isDone();
         }
 
         void clearCancellation() {
@@ -1325,7 +1336,10 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         }
 
         private void completeWithoutValue(int kind, Throwable failure) {
-            if (completion instanceof Operation<?> operation) operation.cancelForwardedWaiter();
+            if (completion instanceof Operation<?> operation) {
+                operation.markEnded();
+                operation.cancelForwardedWaiter();
+            }
             terminalKind = kind;
             terminalFailure = failure;
         }

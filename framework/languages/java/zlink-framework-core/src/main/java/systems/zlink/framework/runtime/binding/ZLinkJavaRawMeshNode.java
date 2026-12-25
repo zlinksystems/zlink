@@ -423,8 +423,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             sessionRelocationSealHandler;
     private volatile ZLinkInternalMeshNode.BoundSessionSendHandler boundSessionSendHandler;
     private volatile ZLinkInternalMeshNode.BoundSessionReplacedHandler boundSessionReplacedHandler;
-    private final Map<UserSpotOperationKey, UserSpotTerminalSlot> userSpotTerminals =
-            new HashMap<>();
+    private final Map<UserSpotOperationKey, UserSpotCreateSlot> userSpotCreates = new HashMap<>();
+    private final Map<UserSpotOperationKey, UserSpotTerminalSlot> userSpotCloses = new HashMap<>();
 
     ZLinkJavaRawMeshNode(Context context, String meshName) {
         this(
@@ -8157,8 +8157,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         command.sourceNodeGeneration(),
                         command.operationHigh(),
                         command.operationLow());
-        UserSpotTerminalAdmission admission =
-                admitUserSpotOperation(
+        UserSpotCreateAdmission admission =
+                admitUserSpotCreate(
                         operationKey,
                         fingerprint(
                                 statefulWire.encodeUserSpotCreateHeader(
@@ -8173,22 +8173,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 command.targetNodeRid(),
                                                 command.targetNodeGeneration(),
                                                 command.payload(),
-                                                command.deadlineUnixMs()))),
-                        command.deadlineUnixMs(),
-                        true);
+                                                command.deadlineUnixMs()))));
         if (admission.fingerprintMismatch()) {
             replyUserSpotCreateFailure(
                     inbound,
                     command,
                     RequestResult.INVALID_ARGUMENT.value(),
-                    FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
-            return;
-        }
-        if (admission.expiredNew()) {
-            replyUserSpotCreateFailure(
-                    inbound,
-                    command,
-                    RequestResult.TIMED_OUT.value(),
                     FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             return;
         }
@@ -8227,7 +8217,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                             command.payload(),
                                             command.deadlineUnixMs())));
         } catch (RuntimeException failure) {
-            completeUserSpotCreateTerminal(admission.slot(), inbound, command, null, failure);
+            completeUserSpotCreateTerminal(
+                    operationKey, admission.slot(), inbound, command, null, failure);
             return;
         }
         completion.whenComplete(
@@ -8241,11 +8232,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                     instanceof
                                     systems.zlink.framework.runtime.internal.locations
                                             .ZLinkTargetReservation.OutcomeUnconfirmedException) {
-                        // §7: target sends no reply and leaves no terminal slot when its lease
+                        // §7: target sends no reply and removes the in-flight entry when its lease
                         // ends after submitting an unconfirmed final-result write.
                         closeUserSpotApplicationReply(result);
-                        removeUserSpotOperation(operationKey, admission.slot());
-                        admission.slot().terminal.complete(null);
+                        finishUserSpotCreate(
+                                operationKey, admission.slot(), null, inbound, command);
                         return;
                     }
                     if (failure != null
@@ -8256,7 +8247,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                     .EXISTING
                                     && !result.applicationReply().isEmpty())) {
                         completeUserSpotCreateTerminal(
-                                admission.slot(), inbound, command, result, failure);
+                                operationKey, admission.slot(), inbound, command, result, failure);
                         return;
                     }
                     try {
@@ -8283,8 +8274,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                 result.objectGeneration()),
                                         null,
                                         application);
-                        admission.slot().terminal.complete(reply);
-                        sendUserSpotCreateTerminal(inbound, command, reply);
+                        finishUserSpotCreate(
+                                operationKey, admission.slot(), reply, inbound, command);
                     } finally {
                         closeUserSpotApplicationReply(result);
                     }
@@ -8393,7 +8384,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         command.operationHigh(),
                         command.operationLow());
         UserSpotTerminalAdmission admission =
-                admitUserSpotOperation(
+                admitUserSpotClose(
                         operationKey,
                         fingerprint(
                                 statefulWire.encodeUserSpotCloseHeader(
@@ -8529,13 +8520,31 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     private void completeUserSpotCreateTerminal(
-            UserSpotTerminalSlot slot,
+            UserSpotOperationKey operationKey,
+            UserSpotCreateSlot slot,
             ZLinkJavaRawServicePort.Inbound inbound,
             ZLinkServiceM6BWireCodec.UserSpotCreate command,
             ZLinkInternalMeshNode.UserSpotCreateResponse result,
             Throwable failure) {
         closeUserSpotApplicationReply(result);
-        UserSpotTerminalReply reply = terminalFailure(failure);
+        finishUserSpotCreate(operationKey, slot, terminalFailure(failure), inbound, command);
+    }
+
+    /**
+     * Removes the in-flight creation entry before waking duplicate callers or replying so a retry
+     * carrying the same operation ID is processed again against the stored outcome (§7, §7.1).
+     */
+    private void finishUserSpotCreate(
+            UserSpotOperationKey operationKey,
+            UserSpotCreateSlot slot,
+            UserSpotTerminalReply reply,
+            ZLinkJavaRawServicePort.Inbound inbound,
+            ZLinkServiceM6BWireCodec.UserSpotCreate command) {
+        inUserSpotTerminalStateLane(
+                () -> {
+                    userSpotCreates.remove(operationKey, slot);
+                    return null;
+                });
         slot.terminal.complete(reply);
         sendUserSpotCreateTerminal(inbound, command, reply);
     }
@@ -10368,26 +10377,29 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return ZLinkBackendRequestResult.fromWireTerminal(wireValue);
     }
 
-    UserSpotTerminalAdmission admitUserSpotOperation(
-            UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs) {
-        return admitUserSpotOperation(key, fingerprint, deadlineUnixMs, false);
-    }
-
-    private void removeUserSpotOperation(UserSpotOperationKey key, UserSpotTerminalSlot slot) {
-        inUserSpotTerminalStateLane(
+    private UserSpotCreateAdmission admitUserSpotCreate(
+            UserSpotOperationKey key, byte[] fingerprint) {
+        return inUserSpotTerminalStateLane(
                 () -> {
-                    userSpotTerminals.remove(key, slot);
-                    return null;
+                    UserSpotCreateSlot existing = userSpotCreates.get(key);
+                    if (existing != null) {
+                        return MessageDigest.isEqual(existing.fingerprint, fingerprint)
+                                ? new UserSpotCreateAdmission(existing, false, false)
+                                : new UserSpotCreateAdmission(null, false, true);
+                    }
+                    UserSpotCreateSlot created = new UserSpotCreateSlot(fingerprint.clone());
+                    userSpotCreates.put(key, created);
+                    return new UserSpotCreateAdmission(created, true, false);
                 });
     }
 
-    private UserSpotTerminalAdmission admitUserSpotOperation(
-            UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs, boolean creation) {
+    UserSpotTerminalAdmission admitUserSpotClose(
+            UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs) {
         return inUserSpotTerminalStateLane(
                 () -> {
                     long now = currentTimeMillis.getAsLong();
                     long nowNanos = nanoTime.getAsLong();
-                    userSpotTerminals
+                    userSpotCloses
                             .entrySet()
                             .removeIf(
                                     entry ->
@@ -10396,14 +10408,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                                     - entry.getValue()
                                                                             .retentionDeadlineNanos
                                                             > 0);
-                    UserSpotTerminalSlot existing = userSpotTerminals.get(key);
+                    UserSpotTerminalSlot existing = userSpotCloses.get(key);
                     if (existing != null) {
                         return MessageDigest.isEqual(existing.fingerprint, fingerprint)
                                 ? new UserSpotTerminalAdmission(existing, false, false, false)
                                 : new UserSpotTerminalAdmission(null, false, true, false);
                     }
-                    // Creation must consult the durable outcome or abort its exact reservation.
-                    if (!creation && deadlineUnixMs < now) {
+                    if (deadlineUnixMs < now) {
                         return new UserSpotTerminalAdmission(null, false, false, true);
                     }
                     UserSpotTerminalSlot created =
@@ -10411,7 +10422,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                     fingerprint.clone(),
                                     nowNanos,
                                     TimeUnit.MILLISECONDS.toNanos(deadlineUnixMs - now));
-                    userSpotTerminals.put(key, created);
+                    userSpotCloses.put(key, created);
                     return new UserSpotTerminalAdmission(created, true, false, false);
                 });
     }
@@ -10507,6 +10518,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             }
         }
     }
+
+    private static final class UserSpotCreateSlot {
+        private final byte[] fingerprint;
+        final CompletableFuture<UserSpotTerminalReply> terminal = new CompletableFuture<>();
+
+        private UserSpotCreateSlot(byte[] fingerprint) {
+            this.fingerprint = fingerprint;
+        }
+    }
+
+    private record UserSpotCreateAdmission(
+            UserSpotCreateSlot slot, boolean owner, boolean fingerprintMismatch) {}
 
     static final class UserSpotTerminalSlot {
         private final byte[] fingerprint;

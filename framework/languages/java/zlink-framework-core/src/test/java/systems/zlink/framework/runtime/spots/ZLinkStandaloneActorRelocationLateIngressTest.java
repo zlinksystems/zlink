@@ -119,7 +119,7 @@ final class ZLinkStandaloneActorRelocationLateIngressTest {
                                                 .ZLinkAuthorityKeyCodec.actor(ACTOR_ID),
                                         new systems.zlink.framework.runtime.internal.locations
                                                 .ZLinkLocationOwnerToken("owner", 1)));
-                owner.publishHidden(backlog, 11);
+                owner.publishHidden(backlog, 11).toCompletableFuture().join();
                 owner.openAdmission(staged);
                 terminal.toCompletableFuture()
                         .get(WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);

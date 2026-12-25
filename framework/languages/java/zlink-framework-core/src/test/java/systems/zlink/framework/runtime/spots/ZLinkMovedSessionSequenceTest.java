@@ -580,8 +580,10 @@ final class ZLinkMovedSessionSequenceTest {
             }
 
             @Override
-            public void publish(
-                    Object actor, ZLinkStandaloneActorRelocationStagingOwner.Request request) {}
+            public CompletionStage<Void> publish(
+                    Object actor, ZLinkStandaloneActorRelocationStagingOwner.Request request) {
+                return CompletableFuture.completedFuture(null);
+            }
 
             @Override
             public void openAdmission(Object actor) {

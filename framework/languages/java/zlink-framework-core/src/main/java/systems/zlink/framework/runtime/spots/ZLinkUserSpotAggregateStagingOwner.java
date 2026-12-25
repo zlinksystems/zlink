@@ -289,14 +289,21 @@ final class ZLinkUserSpotAggregateStagingOwner {
                     "aggregate durable backlog publication fence is invalid");
         }
         Objects.requireNonNull(actorOwnerGenerations, "actorOwnerGenerations");
+        CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         for (int index = 0; index < staged.actors.size(); index++) {
             Object actor = staged.actors.get(index);
             String actorId = backlog.finalRequest.actors().get(index).actorId();
             Long ownerGeneration = actorOwnerGenerations.get(actorId);
-            backend.publishActor(
-                    staged.spot, actor, backlog.finalRequest.spotId(), ownerGeneration);
+            chain =
+                    chain.thenCompose(
+                            ignored ->
+                                    backend.publishActor(
+                                            staged.spot,
+                                            actor,
+                                            backlog.finalRequest.spotId(),
+                                            ownerGeneration));
         }
-        return backend.publishSpot(staged.spot)
+        return chain.thenCompose(ignored -> backend.publishSpot(staged.spot))
                 .thenRun(
                         () -> {
                             staged.published = true;
@@ -1053,7 +1060,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
         default void setCommittedActorAuthority(
                 Object preparedActor, ZLinkAuthoritySnapshot snapshot) {}
 
-        void publishActor(
+        CompletionStage<Void> publishActor(
                 PreparedSpot preparedSpot,
                 Object preparedActor,
                 String targetSpotId,
@@ -1418,15 +1425,18 @@ final class ZLinkUserSpotAggregateStagingOwner {
         }
 
         @Override
-        public void publishActor(
+        public CompletionStage<Void> publishActor(
                 PreparedSpot spot, Object value, String targetSpotId, Long targetOwnerGeneration) {
             var prepared = (ZLinkActorRuntime.PreparedTransferredActor) value;
-            if (targetOwnerGeneration == null) {
-                actors.publishPreparedTransferredActor(prepared);
-            } else {
-                actors.publishPreparedTransferredActor(
-                        prepared, targetSpotId, targetOwnerGeneration, spot.actorSpot());
-            }
+            var published =
+                    targetOwnerGeneration == null
+                            ? actors.publishPreparedTransferredActor(prepared)
+                            : actors.publishPreparedTransferredActor(
+                                    prepared,
+                                    targetSpotId,
+                                    targetOwnerGeneration,
+                                    spot.actorSpot());
+            return published.thenApply(ignored -> null);
         }
 
         @Override

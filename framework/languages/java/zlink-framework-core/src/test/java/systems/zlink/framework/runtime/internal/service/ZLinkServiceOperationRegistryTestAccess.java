@@ -45,4 +45,8 @@ public final class ZLinkServiceOperationRegistryTestAccess {
         return registry.maintenanceTickForTest() == -2
                 && registry.maintenance.getState() == Thread.State.WAITING;
     }
+
+    public static void markEndedForTest(ZLinkServiceOperationRegistry.Operation<?> operation) {
+        operation.markEnded();
+    }
 }

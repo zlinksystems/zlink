@@ -402,30 +402,42 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                     source.requestUserSpotCreate(
                             targetRid, intent, Duration.ofSeconds(2), 71, 73, application);
             var created = firstCreate.toCompletableFuture().get(2, TimeUnit.SECONDS);
-            var duplicateCreate =
+            // A finished Create is not cached by operation ID; the retry runs the handler again
+            // against the stored outcome (§7, §7.1).
+            var retriedCreate =
                     source.requestUserSpotCreate(
                             targetRid, intent, Duration.ofSeconds(2), 71, 73, application);
-            var replayed = duplicateCreate.toCompletableFuture().get(2, TimeUnit.SECONDS);
+            var retried = retriedCreate.toCompletableFuture().get(2, TimeUnit.SECONDS);
             targetClock.set(deadline + 200);
-            var replayedAfterDeadline =
-                    source.requestUserSpotCreate(
-                                    targetRid, intent, Duration.ofSeconds(2), 71, 73, application)
-                            .toCompletableFuture()
-                            .get(2, TimeUnit.SECONDS);
+            var retriedAfterDeadline =
+                    assertThrows(
+                            ExecutionException.class,
+                            () ->
+                                    source.requestUserSpotCreate(
+                                                    targetRid,
+                                                    intent,
+                                                    Duration.ofSeconds(2),
+                                                    71,
+                                                    73,
+                                                    application)
+                                            .toCompletableFuture()
+                                            .get(2, TimeUnit.SECONDS));
             try {
                 assertEquals(
                         ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED, created.result());
                 assertEquals(spotId, created.spotId());
                 assertEquals(17, created.objectGeneration());
                 assertEquals("created", created.applicationReply().getLast().toUtf8String());
-                assertEquals("created", replayed.applicationReply().getLast().toUtf8String());
+                assertEquals("created", retried.applicationReply().getLast().toUtf8String());
                 assertEquals(
-                        "created",
-                        replayedAfterDeadline.applicationReply().getLast().toUtf8String());
+                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                        assertInstanceOf(
+                                        ZLinkFrameworkException.class,
+                                        retriedAfterDeadline.getCause())
+                                .kind());
             } finally {
                 created.applicationReply().forEach(Message::close);
-                replayed.applicationReply().forEach(Message::close);
-                replayedAfterDeadline.applicationReply().forEach(Message::close);
+                retried.applicationReply().forEach(Message::close);
             }
 
             var expiredCreate =
@@ -465,7 +477,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
             assertTrue(closed.closed());
-            assertEquals(2, createCalls.get());
+            assertEquals(4, createCalls.get());
             assertEquals(1, closeCalls.get());
         }
     }
