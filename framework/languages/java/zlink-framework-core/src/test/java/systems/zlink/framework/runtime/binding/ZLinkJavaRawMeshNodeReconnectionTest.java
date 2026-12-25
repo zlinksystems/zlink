@@ -76,16 +76,7 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
     void admitAfterARefusedHelloDoesNotReadyTheRoute() throws Exception {
         try (var fixture = new Fixture()) {
             fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
-            var connected = fixture.node.router;
-            // Core refuses a send on this socket: it has no route to the peer.
-            fixture.node.router = fixture.port.openRouter(RoutingId.from("unconnected"), true);
-            try {
-                fixture.node.tickLiveness(System.nanoTime());
-                var refused = fixture.node.helloExchanges.get(fixture.peerRid).submission();
-                assertThrows(ExecutionException.class, () -> refused.get(5, TimeUnit.SECONDS));
-            } finally {
-                fixture.node.router = connected;
-            }
+            fixture.refuseHello();
 
             fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
             fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
@@ -93,6 +84,31 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
 
             fixture.node.tickLiveness(System.nanoTime() + Duration.ofSeconds(5).toNanos());
+            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+        }
+    }
+
+    /**
+     * An ADMIT that comes before Core accepts the HELLO can answer it or an earlier route's HELLO.
+     * The node asks again when Core accepts, instead of trusting it or waiting for the next period.
+     */
+    @Test
+    void admitBeforeCoreAcceptsTheHelloIsAskedForAgain() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            var exchange = fixture.refuseHello();
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+
+            // Core's answer to a HELLO that had to wait, which here comes after the ADMIT.
+            fixture.node
+                    .helloAccepted(exchange, fixture.hello())
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
             fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
             fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
             fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
@@ -228,6 +244,25 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             assertEquals(command, command(inbound));
             assertEquals(localRoute, inbound.routeGeneration());
             return inbound;
+        }
+
+        /** Submits the due HELLO on a socket without a route to the peer, so Core refuses it. */
+        ZLinkJavaRawMeshNode.HelloExchange refuseHello() {
+            node.router = port.openRouter(RoutingId.from("unconnected"), true);
+            try {
+                node.tickLiveness(System.nanoTime());
+                var exchange = node.helloExchanges.get(peerRid);
+                assertThrows(
+                        ExecutionException.class,
+                        () -> exchange.submission().get(5, TimeUnit.SECONDS));
+                return exchange;
+            } finally {
+                node.router = router;
+            }
+        }
+
+        byte[] hello() {
+            return wire.encodeAdmission(ServiceRecord.HELLO_FIELD_NUMBER, descriptor(localRid));
         }
 
         /** Starts a request that waits for the peer. */

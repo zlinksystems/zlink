@@ -279,8 +279,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         // Written once in the descriptor lane, retained until the exchange ends.
         private ZLinkServiceNodeDescriptor snapshot;
         CompletableFuture<Void> admitSubmission;
-        // Owned by the transport lane: this route's HELLO was given to Core.
+        // Owned by the transport lane: Core accepted this route's HELLO.
         private boolean helloSubmitted;
+        // An ADMIT came before Core accepted the HELLO.
+        private boolean admitIgnored;
 
         HelloExchange(
                 RoutingId target,
@@ -9241,30 +9243,24 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         admissionSnapshot(exchange.target, exchange.routeGeneration()));
         return port.inStateLane(
                 () -> {
-                    boolean first = !exchange.helloSubmitted;
-                    // Before the submit: its ADMIT can arrive before Core's answer to it.
-                    exchange.helloSubmitted = true;
-                    var submitted = trySendAdmissionControl(exchange.target, List.of(hello));
-                    if (!first) return submitted;
-                    return submitted.whenComplete(
-                            (ignored, failure) -> {
-                                if (failure != null) retractHello(exchange);
-                            });
+                    exchange.admitIgnored = false;
+                    return trySendAdmissionControl(exchange.target, List.of(hello))
+                            .thenCompose(ignored -> helloAccepted(exchange, hello));
                 });
     }
 
-    private void retractHello(HelloExchange exchange) {
-        // Core can refuse at once, inside the turn that submits.
-        if (port.stateLane().isOnLane()) {
-            exchange.helloSubmitted = false;
-            return;
+    CompletionStage<Void> helloAccepted(HelloExchange exchange, byte[] hello) {
+        // Core usually accepts inside the turn that submits, so no ADMIT comes before this mark.
+        if (!port.stateLane().isOnLane()) {
+            return port.stateLane()
+                    .runNowOrQueue(() -> helloAccepted(exchange, hello))
+                    .thenCompose(repeated -> repeated);
         }
-        port.stateLane()
-                .runNowOrQueue(
-                        () -> {
-                            exchange.helloSubmitted = false;
-                            return null;
-                        });
+        exchange.helloSubmitted = true;
+        if (!exchange.admitIgnored) return CompletableFuture.completedStage(null);
+        // The ADMIT ignored meanwhile may have answered this HELLO. The peer answers another one.
+        exchange.admitIgnored = false;
+        return trySendAdmissionControl(exchange.target, List.of(hello));
     }
 
     /**
@@ -9275,9 +9271,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private boolean admitsWithoutHello(RoutingId peerRid, long generation) {
         if (topology.isRouteReady(peerRid, routeConnectionId(generation))) return false;
         var exchange = helloExchanges.get(peerRid);
-        return exchange == null
-                || exchange.routeGeneration() != generation
-                || !exchange.helloSubmitted;
+        if (exchange == null || exchange.routeGeneration() != generation) return true;
+        if (exchange.helloSubmitted) return false;
+        exchange.admitIgnored = true;
+        return true;
     }
 
     private CompletionStage<Void> trySendAdmissionControl(RoutingId target, List<byte[]> frames) {
