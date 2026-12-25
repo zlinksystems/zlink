@@ -1050,18 +1050,7 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
           : (source_preserved && _state->spot_state->stopping.load (std::memory_order_acquire))
             ? framework_error_kind_t::shutting_down
             : framework_error_kind_t::internal_failure;
-        if (deliver_source_preserved && source_preserved && s->completion_requested) {
-            const auto failures = _state->spot_state->runtime_failures ();
-            const actor_join_failed_t completion{s->completion_operation_id_high,
-                                                 s->completion_operation_id_low, failure_kind};
-            auto delivery = spot.deliver_actor_join_completion (
-              s->actor, completion, "Actor Join stopped after source preserved ownership");
-            detail::observe_task_terminal (
-              delivery, [failures] (const result_t<result_t<void>> &result) {
-                  if (auto failure = result ? result.value ().exception () : result.exception ())
-                      failures->report (std::move (failure));
-              });
-        }
+        (void) deliver_source_preserved;
         throw framework_exception_t (
           failure_kind,
           "canonical Actor Join relocation did not complete (terminal="

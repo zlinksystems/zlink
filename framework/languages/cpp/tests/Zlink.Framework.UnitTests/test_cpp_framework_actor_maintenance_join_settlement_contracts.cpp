@@ -674,7 +674,7 @@ TEST (ActorMaintenanceJoinSettlementContracts, HostRelocationRejectsCreateAndJoi
     ASSERT_FALSE (admission);
     EXPECT_EQ (admission.error_kind (), fw::framework_error_kind_t::unavailable);
 
-    // leaveActor must reject with Unavailable without altering membership or calling OnLeaveActor.
+    // leave_actor must reject with Unavailable without altering membership or calling on_leave_actor.
     const auto leave_before = [&] {
         std::lock_guard lock (evidence->mutex);
         return std::pair{evidence->entry_left, evidence->leave_entered};

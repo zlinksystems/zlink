@@ -595,12 +595,13 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
     std::vector<std::string> readiness_meshes;
     std::vector<std::string> sealed_meshes;
     std::map<std::string, detail::spot_node_runtime_t::relocation_units_t> inventory;
-    auto release_inventory_seals = [&] () -> task_t<void> {
-        for (const auto &mesh : sealed_meshes) {
-            if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh))
+    const auto release_inventory_seals = [] (detail::app_state_t &owner,
+                                             std::vector<std::string> &meshes) -> task_t<void> {
+        for (const auto &mesh : meshes) {
+            if (auto runtime = detail::spot_node_runtime_t::from (owner.zlink, mesh))
                 co_await runtime->end_relocation_units ();
         }
-        sealed_meshes.clear ();
+        meshes.clear ();
     };
     std::map<std::string, std::vector<spot_id_t>> relocated_ready_spots;
     std::size_t committed_units = 0;
@@ -698,13 +699,13 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 }
             }
             if (shutdown_requested ()) {
-                co_await release_inventory_seals ();
+                co_await release_inventory_seals (state, sealed_meshes);
                 terminal.reason = relocation_reason_t::shutdown_requested;
                 complete (terminal);
                 co_return;
             }
             if (std::chrono::steady_clock::now () >= deadline_at) {
-                co_await release_inventory_seals ();
+                co_await release_inventory_seals (state, sealed_meshes);
                 terminal.reason = relocation_reason_t::deadline_exceeded;
                 complete (terminal);
                 co_return;
@@ -713,7 +714,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
               state, operation.options, inventory, false);
             if (!post_seal.blocker)
                 break;
-            co_await release_inventory_seals ();
+            co_await release_inventory_seals (state, sealed_meshes);
             for (const auto &mesh_name : readiness_meshes) {
                 if (auto runtime = detail::spot_node_runtime_t::from (state.zlink, mesh_name))
                     runtime->end_relocation_readiness ({});
@@ -733,14 +734,14 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
             }
         }
         if (!publish_mesh_descriptor_state (state, framework_runtime_state_t::relocating)) {
-            co_await release_inventory_seals ();
+            co_await release_inventory_seals (state, sealed_meshes);
             terminal.reason = relocation_reason_t::store_unavailable;
             complete (terminal);
             co_return;
         }
         state.runtime_state.store (framework_runtime_state_t::relocating,
                                    std::memory_order_release);
-        co_await release_inventory_seals ();
+        co_await release_inventory_seals (state, sealed_meshes);
 
         struct mesh_relocation_plan_t
         {
@@ -981,7 +982,7 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
     catch (...) {
         terminal.reason = relocation_reason_t::store_unavailable;
     }
-    co_await release_inventory_seals ();
+    co_await release_inventory_seals (state, sealed_meshes);
     complete (terminal);
     co_return;
 }

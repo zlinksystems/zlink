@@ -492,8 +492,8 @@ task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::begin_reloc
 {
     const auto state = _state;
     // Host relocation §7.1 / §15:
-    // 1. Close admission for new create, Join (both directions), and leaveActor.
-    // 2. Wait for already-admitted leaveActor and Join operations to complete.
+    // 1. Close admission for new create, Join (both directions), and leave_actor.
+    // 2. Wait for already-admitted leave_actor and Join operations to complete.
     // 3. Snapshot inventory once to fix relocation targets.
     bool spot_seal_acquired = false;
     bool native_seal_acquired = false;

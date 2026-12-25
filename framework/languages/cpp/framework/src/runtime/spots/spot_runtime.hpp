@@ -211,7 +211,7 @@ class spot_node_builder_state_t
         return drain_flag && drain_flag->load (std::memory_order_acquire);
     }
     /* Host relocation §7.1 / §15: reject new create, Join (both directions), and
-     * leaveActor once Relocating admission closes or the host enters
+     * leave_actor once Relocating admission closes or the host enters
      * Relocating, Relocated, or Draining. */
     std::atomic_bool relocation_admission_sealed{false};
     std::size_t active_leave_actors = 0;
