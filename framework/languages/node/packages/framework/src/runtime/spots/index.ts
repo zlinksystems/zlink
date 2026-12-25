@@ -1616,9 +1616,11 @@ export class DefaultZLinkSpotManager {
         this.activations.finishClose(meshName, spotId);
         operation.activation.serial.rejectPendingReplays(error);
         operation.activation.serial.closeAdmission();
+        operation.activation.markClosed();
         throw error;
       }
     } else {
+      operation.activation.markClosed();
       await operation.authority?.release();
       operation.activation.serial.closeAdmission();
       if (!operation.activation.executionBarrier.isSealed) {
@@ -1677,7 +1679,12 @@ export class DefaultZLinkSpotManager {
       })
     );
     operation.authorityDecision = authorityPromise.then(
-      () => undefined,
+      (authority) => {
+        // Publish Closing before waking relocation waiters so isSpotClosing is already true.
+        if (authority !== undefined && seal !== undefined) {
+          operation.authority = authority;
+        }
+      },
       () => undefined
     );
     const authority = await authorityPromise;

@@ -195,7 +195,8 @@ internal sealed class ZLinkSerialWorkItem
     internal ZLinkSerialWorkPreparation? Preparation { get; set; }
     internal ZLinkApplicationJobQueueInvocation.Scope? QueuedAdmission;
 
-    // The caller terminal returned the admission this accepted record was queued with.
+    // The FIFO took this record over behind durable work and returned the permit it was
+    // queued with, or its caller ended. The record's turn counts the permit again.
     internal bool QueuedAdmissionReturned =>
         QueuedAdmission is { } scope && Volatile.Read(ref scope.Lease) is not { IsReleased: false };
 
@@ -332,6 +333,8 @@ internal sealed class ZLinkSerialWorkItem
                 return result;
             }
             Preparation?.Complete();
+            if (QueuedAdmissionReturned)
+                QueuedAdmission!.CountAgain();
             var operation = _callback(cancellationToken);
             if (operation.IsCompletedSuccessfully)
             {

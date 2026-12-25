@@ -2329,6 +2329,7 @@ export class ZLinkFrameworkRuntimeHost
 
     let storeUnavailable = false;
     while (performance.now() < deadlineAt) {
+      if (!this.hasLocalStatefulRelocationWork()) return undefined;
       try {
         if (await this.hasExactAutomaticPeerReadiness(location, targetApplicationVersion))
           return undefined;
@@ -2336,6 +2337,7 @@ export class ZLinkFrameworkRuntimeHost
       } catch {
         storeUnavailable = true;
       }
+      if (!this.hasLocalStatefulRelocationWork()) return undefined;
       await new Promise<void>((resolve) =>
         scheduleDeadline(
           resolve,
@@ -2347,6 +2349,7 @@ export class ZLinkFrameworkRuntimeHost
         )
       );
     }
+    if (!this.hasLocalStatefulRelocationWork()) return undefined;
     return storeUnavailable
       ? ZLinkFrameworkRelocationReason.StoreUnavailable
       : ZLinkFrameworkRelocationReason.TargetUnavailable;
@@ -2356,10 +2359,19 @@ export class ZLinkFrameworkRuntimeHost
     const spotManager = this.spotManager;
     if (spotManager !== undefined) {
       for (const meshName of this.options.registration.spotNodes.keys()) {
-        if (spotManager.relocationActivations(meshName).length > 0) return true;
+        if (
+          spotManager
+            .relocationActivations(meshName)
+            .some((activation) => !spotManager.isSpotClosing(meshName, activation.spotId))
+        )
+          return true;
       }
     }
-    return this.actorManager?.snapshotStates().some((state) => state.hasActorOrCreation) ?? false;
+    return (
+      this.actorManager
+        ?.snapshotStates()
+        .some((state) => state.hasActorOrCreation && !state.isClosingConfirmed) ?? false
+    );
   }
 
   private async hasExactAutomaticPeerReadiness(
