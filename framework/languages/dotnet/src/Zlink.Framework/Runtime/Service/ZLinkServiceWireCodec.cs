@@ -18,7 +18,11 @@ internal static partial class ZLinkServiceWireCodec
         TruncatedField,
     }
 
-    internal readonly record struct LivenessRecord(WireCommand Command, ulong ProbeId);
+    internal readonly record struct LivenessRecord(
+        WireCommand Command,
+        ulong ProbeId,
+        ZLinkExecutionRight.StoreNews? StoreTime = null
+    );
 
     internal readonly record struct ApplicationRecord(
         WireCommand Command,
@@ -86,7 +90,11 @@ internal static partial class ZLinkServiceWireCodec
         Pb.RouteMeshAdmission? Descriptor
     );
 
-    internal static byte[] EncodeLiveness(WireCommand command, ulong probeId)
+    internal static byte[] EncodeLiveness(
+        WireCommand command,
+        ulong probeId,
+        ZLinkExecutionRight.StoreNews? storeTime = null
+    )
     {
         var wire = command switch
         {
@@ -96,7 +104,17 @@ internal static partial class ZLinkServiceWireCodec
             },
             WireCommand.LivenessAck => new Pb.ServiceRecord
             {
-                LivenessAck = new() { ProbeId = probeId },
+                LivenessAck = new()
+                {
+                    ProbeId = probeId,
+                    StoreTime = storeTime is null
+                        ? null
+                        : new()
+                        {
+                            StoreId = ByteString.CopyFrom(storeTime.StoreId.ToBytes()),
+                            StoreTimeMs = checked((ulong)Math.Max(0, storeTime.StoreNow.ToUnixTimeMilliseconds())),
+                        },
+                },
             },
             _ => throw new ArgumentOutOfRangeException(nameof(command)),
         };
@@ -108,7 +126,17 @@ internal static partial class ZLinkServiceWireCodec
     internal static bool TryProjectLiveness(Pb.ServiceRecord wire, out LivenessRecord record)
     {
         var probeId = wire.LivenessProbe?.ProbeId ?? wire.LivenessAck?.ProbeId;
-        record = probeId is { } id ? new(wire.CommandCase, id) : default;
+        ZLinkExecutionRight.StoreNews? storeTime = null;
+        if (
+            wire.LivenessAck?.StoreTime is { } news
+            && news.StoreId.Length == ZLinkStoreId.Size
+            && news.StoreTimeMs <= long.MaxValue
+        )
+            storeTime = new(
+                ZLinkStoreId.Read(news.StoreId.Span),
+                DateTimeOffset.FromUnixTimeMilliseconds((long)news.StoreTimeMs)
+            );
+        record = probeId is { } id ? new(wire.CommandCase, id, storeTime) : default;
         return probeId.HasValue;
     }
 

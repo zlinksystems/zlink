@@ -99,11 +99,9 @@ public sealed class LocationResolverTests
             RouteCacheMaxAge = TimeSpan.FromSeconds(15),
             OwnerLeaseFencingMargin = TimeSpan.FromSeconds(5),
         };
-        var resolvers = new ZLinkStoreLocationResolvers(
-            fixture.Store,
-            new ZLinkOwnerLeaseTracker(fixture.Store, options, fixture.Time),
-            options: options
-        );
+        var leases = new ZLinkOwnerLeaseTracker(fixture.Store, options, fixture.Time);
+        leases.BindStoreTimeObserver(storeTime => fixture.Time.GetUtcNow() >= storeTime);
+        var resolvers = new ZLinkStoreLocationResolvers(fixture.Store, leases, options: options);
         await AuthorityLocationTestFixture.PublishActorAsync(
             fixture.Store,
             InMemoryLocationStoreTests.Actor(OwnerA)
@@ -117,10 +115,12 @@ public sealed class LocationResolverTests
             replace: true
         );
 
-        fixture.Time.AdvanceMonotonicOnly(TimeSpan.FromSeconds(9));
+        // Local monotonic elapsed time alone does not evict the cached route before
+        // confirmed Store time reaches the owner lease expiry.
+        fixture.Time.AdvanceMonotonicOnly(TimeSpan.FromSeconds(10));
         Assert.Equal(OwnerA, (await resolvers.ResolveActorRowAsync(ActorKey))!.OwnerId);
 
-        fixture.Time.AdvanceMonotonicOnly(TimeSpan.FromSeconds(1));
+        fixture.Time.Advance(options.OwnerLeaseTtl);
         Assert.Equal(OwnerB, (await resolvers.ResolveActorRowAsync(ActorKey))!.OwnerId);
     }
 

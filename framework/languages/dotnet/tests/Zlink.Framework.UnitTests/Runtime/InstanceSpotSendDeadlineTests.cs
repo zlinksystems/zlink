@@ -455,7 +455,7 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             await PublishCandidateAsync(
-                RequireLocationStore(runtime),
+                runtime,
                 "remote-instance-owner",
                 RoutingId.From("remote-instance-node"),
                 TimeSpan.FromMinutes(1)
@@ -711,7 +711,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var loserNode = new CapturingSpotNode();
             loserNode.SetRoutingId(RoutingId.From("reserve-loser-node"));
             var loserOwner = await PublishCandidateAsync(
-                store,
+                runtime,
                 "reserve-loser-owner",
                 loserNode.RoutingId,
                 TimeSpan.FromMinutes(5)
@@ -1285,7 +1285,7 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             await PublishCandidateAsync(
-                RequireLocationStore(runtime),
+                runtime,
                 "remote-instance-owner",
                 RoutingId.From("remote-instance-node"),
                 TimeSpan.FromMinutes(1)
