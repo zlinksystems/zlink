@@ -12,6 +12,8 @@ import java.util.function.Consumer;
 public final class ZLinkRuntimeEventDispatcher {
     private static final String RUNTIME_ERROR_EVENT = "zlink.runtime_error";
     public static final String WRONG_CHANNEL_EVENT = "zlink.runtime.client_server.wrong_channel";
+    public static final String REPLY_WAIT_STALLED_EVENT =
+            "zlink.runtime.client_server.reply_wait_stalled";
     private static final Logger LOGGER = LoggerFactory.getLogger("systems.zlink.framework.runtime");
     private final CopyOnWriteArrayList<Consumer<WrongChannelEvent>> wrongChannelListeners =
             new CopyOnWriteArrayList<>();
@@ -60,6 +62,22 @@ public final class ZLinkRuntimeEventDispatcher {
                 listener.accept(record);
             }
         }
+    }
+
+    public static void publishClientServerReplyWaitStalled(
+            String serverChannel, String clientRid, long stallSeconds) {
+        String resolvedRid = clientRid == null || clientRid.isBlank() ? "unknown" : clientRid;
+        LOGGER.atError()
+                .addKeyValue("event", REPLY_WAIT_STALLED_EVENT)
+                .addKeyValue("server_channel", serverChannel)
+                .addKeyValue("client_rid", resolvedRid)
+                .addKeyValue("stall_seconds", stallSeconds)
+                .log(
+                        "event={} server_channel={} client_rid={} stall_seconds={}",
+                        REPLY_WAIT_STALLED_EVENT,
+                        serverChannel,
+                        resolvedRid,
+                        stallSeconds);
     }
 
     public void publishRuntimeTaskFailure(String taskName, Throwable failure) {

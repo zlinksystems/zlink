@@ -14,6 +14,7 @@
 #include "utils/atomic_ptr.hpp"
 #include "stddef.h"
 #include "utils/stdint.hpp"
+#include "core/connection_close.hpp"
 #include "core/internal_defs.hpp"
 #include "transports/tcp/tcp_address.hpp"
 
@@ -64,7 +65,8 @@ struct transport_pair_state_t
         ready_lanes (0),
         expected_lane_count (0),
         reset_active (false),
-        intent_retired (false)
+        intent_retired (false),
+        lanes_end (std::make_shared<lane_set_end_t> ())
     {
     }
 
@@ -78,6 +80,7 @@ struct transport_pair_state_t
             uint64_t next = current == UINT64_MAX ? 1 : current + 1;
             generation.store (next, std::memory_order_release);
             ready_lanes.store (0, std::memory_order_release);
+            lanes_end = std::make_shared<lane_set_end_t> ();
             return next;
         }
         return generation.load (std::memory_order_acquire);
@@ -98,6 +101,13 @@ struct transport_pair_state_t
     uint64_t current_generation () const
     {
         return generation.load (std::memory_order_acquire);
+    }
+
+    std::shared_ptr<lane_set_end_t> lane_set_end (uint64_t generation_)
+    {
+        std::lock_guard<std::mutex> registration_lock (registration_sync);
+        return generation_ == current_generation () ? lanes_end
+                                                    : std::shared_ptr<lane_set_end_t> ();
     }
 
     void mark_ready (transport_lane_t lane_, uint64_t generation_)
@@ -149,6 +159,8 @@ struct transport_pair_state_t
     // publishes an optional Completion child for that exact generation. Slow
     // address resolution happens before this lease is acquired.
     std::mutex registration_sync;
+    // The current generation's, guarded by registration_sync.
+    std::shared_ptr<lane_set_end_t> lanes_end;
 };
 
 struct connection_attempt_result_t;
@@ -366,10 +378,6 @@ struct options_t
 
     // Use zero copy strategy for storing message content when decoding.
     bool zero_copy;
-
-    // Core-socket-owned monitor emission policy.
-    // This stays in the shared bag, but monitor sequencing interprets it.
-    int monitor_event_version;
 
     // Protocol-owned handshake payloads.
     // Session/pipe owners interpret these rather than the central bag.

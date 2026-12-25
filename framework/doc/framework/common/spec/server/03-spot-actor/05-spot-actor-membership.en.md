@@ -417,7 +417,7 @@ declines isn't an error, so it's `Rejected`, not `Failed`.
 | The Actor generation differs from the current value. | `InvalidOperation` |
 | The owner or membership fence differs, or the Actor is moving. This also includes a membership change to the target User Spot rejected under the `SpotWide` aggregate constraints in [Location runtime §8.1](../05-location-relocation/01-location-runtime.en.md#81-values-distinguishing-the-same-move-and-target-request). | `Unavailable` |
 | Runtime shutdown started first and interrupted before relay-ready was accepted. | `ShuttingDown` |
-| The target User Spot was discarded under [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage) and interrupted before relay-ready was accepted ([Relocation flow §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover)). | `Unavailable` |
+| The target User Spot was discarded under [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin) and interrupted before relay-ready was accepted ([Relocation flow §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover)). | `Unavailable` |
 
 `Accepted` means location and membership change was committed. It doesn't
 mean the completion callback execution has finished too. The framework
@@ -1025,10 +1025,11 @@ Because of retries within the same process, factory, `Restore`, and
 lifecycle callback can be called more than once. A callback must converge
 even when it receives the same object generation and input again, and
 must not assume exactly-once external side effects. A previous owner that
-resumes after a process pause can't perform message, timer, phase update,
+resumes after a process pause can't perform new message, timer, phase update,
 or cleanup work, due to a stale
 [AuthorityOwnerGeneration](../00-foundation/02-glossary.en.md#authorityownergeneration),
-owner lease, and local admission deadline.
+owner lease, and the
+[execution right decision](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin).
 
 ## 9. Message Follow
 

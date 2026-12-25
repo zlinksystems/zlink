@@ -250,11 +250,10 @@ The caller doesn't specify the following values as an Actor message target.
 
 - `Missing`, `Creating`, and Store failure results aren't stored in a negative
   cache.
-- The positive cache holding the current Ready location is also used only
-  within the current owner lease's local admission deadline and the public
-  `RouteCacheMaxAge`.
+- The lifetime of the positive cache holding the current Ready location follows
+  [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner).
 - The positive cache is invalidated immediately on confirming a larger
-  StoreVersion, a stale result, or a Store recovery event.
+  StoreVersion or a stale result.
 - `ObjectGeneration` isn't a target-match condition for an Actor direct
   message.
 - If, after resolve, an Actor is destroyed by the same owner and re-created
@@ -613,6 +612,11 @@ to its state before the destroy.** The authority stays `Ready` and the Actor kee
 admission and teardown marking this attempt closed are rolled back, and a later destroy call for the same
 incarnation doesn't join this failure; it starts a new attempt from step 1. Calls that joined before the
 attempt was rolled back receive the same failure.
+
+If a notification that the Actor's Session disconnected arrives while the owner waits for the result of step 1, the owner
+holds it. If the CAS fails, the owner delivers the held notification to the Actor; if it succeeds, the owner discards the
+notification without running it and doesn't record an error. This way an Actor whose step 1 failed because the Location
+Store didn't respond still learns that its Session disconnected.
 
 Only the Actor's owner node runs a destroy. When destroy is called on a node that isn't the owner,
 that node sends command 27 `actorDestroy`

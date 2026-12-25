@@ -10,6 +10,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
@@ -33,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 final class ZLinkJavaRawMeshNodeLivenessPauseTest {
     @Test
@@ -99,6 +101,74 @@ final class ZLinkJavaRawMeshNodeLivenessPauseTest {
                 assertTrue(System.nanoTime() < until, "the pause must end by reading the ROUTER");
                 Thread.sleep(5);
             }
+        }
+    }
+
+    @Test
+    void pauseEndsWithoutAReadableSignalWhenTheLastRecordUsedTheLastPermit() throws Exception {
+        String endpoint = "inproc://pause-last-permit-" + UUID.randomUUID();
+        var peer = RoutingId.from("pause-last-permit-source");
+        try (var context = Zlink.createContext();
+                var queue =
+                        ZLinkApplicationJobQueueTesting.withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                4096L);
+                // No probe is due during the test, and the DEALER sends nothing but its HELLO.
+                var node =
+                        new ZLinkJavaRawMeshNode(
+                                context,
+                                "pause-batch",
+                                System::currentTimeMillis,
+                                System::nanoTime,
+                                Duration.ofSeconds(30),
+                                Duration.ofSeconds(90));
+                var source = context.createDealerSocket()) {
+            node.setApplicationJobQueue(queue);
+            node.setRoutingId(RoutingId.from("pause-last-permit-target"));
+            node.setBind(endpoint);
+            node.start();
+            source.setRoutingId(peer);
+            source.connect(endpoint);
+            await(
+                    () -> node.observePeerRoute(peer).selectedGeneration() != 0,
+                    "the target must have the route of the source");
+            // One queued job reaches the memory limit.
+            try (var first = acquire(queue);
+                    var second = acquire(queue)) {
+                first.queued();
+                // The limit also stops the source. The HELLO stands for a record sent before that.
+                node.router.options().receiveFlowState(ReceiveFlowState.RUNNING);
+                try (var hello = Message.from(helloHead(peer))) {
+                    source.send().message(hello).submit_sync();
+                }
+                await(
+                        () -> node.livenessForTest().isReceivePaused(),
+                        "waiting for a permit must pause receive");
+
+                // On the pump, so that the read granted here finds no permit after its record.
+                node.pumpForTest()
+                        .execute(
+                                () -> {
+                                    first.close();
+                                    second.queued();
+                                });
+                node.signalReceiveOwnerForTest();
+                await(
+                        () -> node.port.inStateLane(() -> node.topology.peer(peer).isPresent()),
+                        "the granted permit must read the last record");
+                assertTrue(
+                        node.livenessForTest().isReceivePaused(),
+                        "the pause must last until the ROUTER is read until empty");
+            }
+
+            await(
+                    () -> !node.livenessForTest().isReceivePaused(),
+                    "the pause must end by reading the ROUTER");
         }
     }
 
@@ -306,6 +376,18 @@ final class ZLinkJavaRawMeshNodeLivenessPauseTest {
         }
     }
 
+    private static ZLinkApplicationJobQueue.Permit acquire(ZLinkApplicationJobQueue queue) {
+        return queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+    }
+
+    private static void await(BooleanSupplier condition, String message) throws Exception {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!condition.getAsBoolean()) {
+            assertTrue(System.nanoTime() < until, message);
+            Thread.sleep(5);
+        }
+    }
+
     /** A send is rejected until the sender has its own route, whatever the receiver sees. */
     private static void awaitRoute(ZLinkJavaRawMeshNode node, RoutingId peer) throws Exception {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -317,7 +399,16 @@ final class ZLinkJavaRawMeshNodeLivenessPauseTest {
 
     private static ZLinkJavaRawMeshNode.ClaimedRecord helloClaim(
             RoutingId source, List<Received> owned) {
-        var wire = new ZLinkServiceM6AWireCodec();
+        byte[] head = helloHead(source);
+        var received = new Received(source, new Message[] {Message.from(head)});
+        owned.add(received);
+        var inbound = new ZLinkJavaRawServicePort.Inbound(source, null, received);
+        var record = ZLinkJavaRawMeshNodeTesting.record(head);
+        return new ZLinkJavaRawMeshNode.ClaimedRecord(
+                inbound, null, 0L, record.getCommandCase(), record, () -> {}, null);
+    }
+
+    private static byte[] helloHead(RoutingId source) {
         var descriptor =
                 new ZLinkServiceNodeDescriptor(
                         "pause-batch",
@@ -336,12 +427,7 @@ final class ZLinkJavaRawMeshNodeLivenessPauseTest {
                         0,
                         0,
                         0);
-        byte[] head = wire.encodeAdmission(CommandCase.HELLO.getNumber(), descriptor);
-        var received = new Received(source, new Message[] {Message.from(head)});
-        owned.add(received);
-        var inbound = new ZLinkJavaRawServicePort.Inbound(source, null, received);
-        var record = ZLinkJavaRawMeshNodeTesting.record(head);
-        return new ZLinkJavaRawMeshNode.ClaimedRecord(
-                inbound, null, 0L, record.getCommandCase(), record, () -> {}, null);
+        return new ZLinkServiceM6AWireCodec()
+                .encodeAdmission(CommandCase.HELLO.getNumber(), descriptor);
     }
 }

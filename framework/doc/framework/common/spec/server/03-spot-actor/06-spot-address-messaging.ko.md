@@ -453,8 +453,12 @@ source와 연결에서 온 message, 같은 host에서 보낸 message에 같은 �
 - **기다림:** 앞 message의 Store 읽기나 local Spot 준비가 끝나지 않았으면 같은 Spot의 뒤 message는 기다린다. 앞 message가
   실패하거나 만료되면 그 message만 끝내고 다음 message로 넘어간다. 각 message는 queue에 들어갈 때 이 절과
   [§7](#7-close와-generation-경계)의 수락 조건을 따른다.
-- **기다림의 끝:** Request는 자기 deadline을 쓴다. Deadline이 없는 one-way send를 위한 Store 읽기에는 target MeshNode의 기본
-  request timeout을 쓴다. 그 안에 읽지 못하면 그 send를 실패로 끝내고 diagnostics에 남긴다. 이 시한은
+- **기다림의 끝:** Request는 자기 deadline을 쓴다. Source는 `spotRequest`의 `ChannelHeader.deadline`에 그 request의 timeout이
+  끝나는 UTC 시각을 [ClientServer Channel §5.4](../02-channel-transport/03-client-server-channel.ko.md#54-보낼-자리를-기다리는-reply)와
+  같은 형식으로 적는다. Target은 값이 없거나, 읽을 수 없거나, 받은 때 이미 지난 값이면 deadline이 없는 request로 다룬다.
+  받은 때 유효했던 deadline이 기다리는 동안 지나면 그 request를 만료로 끝내고, 그 request를 위한 Store 읽기를 새로 시작하지 않는다.
+  Deadline이 없는 request와 one-way send를 위한 Store 읽기에는 target MeshNode의 기본
+  request timeout을 쓴다. 그 안에 읽지 못하면 그 message를 실패로 끝내고 diagnostics에 남긴다. 이 시한은
   factory가 local Spot을 준비하는 시간에는 적용하지 않으며, 준비 시간에는 따로 정한 상한이 없다.
 - **다른 일을 막지 않음:** 이 기다림은 그 연결의 receive를 멈추지 않는다. 다른 Spot의 message는
   [Application job queue와 backpressure](../01-execution/04-application-job-queue-and-backpressure.ko.md)의 공용 한도 안에서 따로 진행한다.
@@ -545,6 +549,12 @@ Close 완료를 기다리지 않는다 — Close는 그 callback이 끝나 Ready
 완료될 수 없다. 새 User Spot 생성, Instance Spot cold activation이나 `Reincarnate`가 Ready 전에 거부·실패해 끝나면 닫을 incarnation이
 없으므로 그 Close는 idempotent `false`로 끝난다. Relocation target 초기화는 authority CAS 뒤에 실행되므로 이 규칙에
 들지 않으며, 그 실패는 [relocation 규칙](../05-location-relocation/04-relocation-flow.ko.md#46-target은-기존-작업부터-점진적으로-queue를-연다)을 따른다.
+
+<a id="self-close-wait"></a>
+**Handler와 timer callback은 자기 Spot의 Close를 요청할 수 있지만 그 완료를 기다리지 않는다.** Close는 이미 시작한
+handler와 timer callback이 끝나야 진행한다. 그래서 그 안에서 기다리면 handler와 Close가 서로를 기다려 둘 다 끝나지 않는다.
+Handler가 시작한 다른 비동기 작업이 Close를 기다리고 handler가 그 작업을 기다리는 것도 같다. Application은 Close를 요청한 뒤
+handler를 끝낸다. Runtime은 Close를 부른 때에 caller가 기다릴지 알 수 없으므로 이 호출을 거부하지 않는다.
 
 Close 작업 뒤에 놓인 message 가운데 Instance intent가 없는 message는 [§9](#9-실패와-관측)의 결과로
 끝난다. 같은 incarnation이 이미 없으면 idempotent `false`, 같은 Spot ID의 다른 generation이 있으면

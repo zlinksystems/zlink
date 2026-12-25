@@ -96,11 +96,6 @@ int register_monitor_pull_state (zlink::socket_base_t *socket_,
                                  void *snapshot_subject_);
 
 int socket_monitor_snapshot_provider (void *subject_, zlink_monitor_status_t *out_);
-void *open_socket_monitor_internal (
-  void *socket_,
-  zlink_socket_monitor_event_mask_t events_,
-  int event_version_);
-
 int recv_socket_monitor_event_unchecked (void *monitor_socket_,
                                          zlink_monitor_event_t *event_,
                                          int flags_);
