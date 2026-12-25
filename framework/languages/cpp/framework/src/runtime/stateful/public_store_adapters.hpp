@@ -635,6 +635,31 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         }
     }
 
+    owner_lease_observation_t
+    observe_owner_lease (const location_owner_token_t &owner,
+                         location_store_cancellation_t cancellation = {}) override
+    {
+        try {
+            const auto read_started_at = std::chrono::steady_clock::now ();
+            const auto lease = infrastructure_result ([&] {
+                                   return _store->read_owner_lease (owner.owner_id, cancellation);
+                               }).value ();
+            const auto *found = std::get_if<owner_lease_found_t> (&lease);
+            if (!found || found->token.owner_id != owner.owner_id
+                || found->token.lease_generation != owner.lease_generation
+                || found->lease_expires_at <= found->store_now) {
+                return {owner_lease_state_t::expired,
+                        std::chrono::steady_clock::time_point::min ()};
+            }
+            const auto remaining = std::chrono::duration_cast<std::chrono::steady_clock::duration> (
+              found->lease_expires_at - found->store_now);
+            return {owner_lease_state_t::live, read_started_at + remaining};
+        }
+        catch (...) {
+            return {};
+        }
+    }
+
     std::optional<authority_relocation_reference_t> read (object_kind_t kind,
                                                           const std::string &key) override
     {
