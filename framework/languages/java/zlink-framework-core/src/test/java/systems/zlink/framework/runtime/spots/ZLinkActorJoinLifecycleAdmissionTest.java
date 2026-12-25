@@ -365,9 +365,6 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
                 systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode mode)
                 throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
-            if (mode == systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode.PER_ACTOR)
-                options.addRelocationStore(
-                        new systems.zlink.framework.runtime.InMemoryRelocationStore());
             options.addLocationStore(new ZLinkInMemoryLocationStore());
             var node = options.addRouteMesh("join-admission");
             node.listen("inproc://join-admission-" + UUID.randomUUID()).setRoutingId(NODE);

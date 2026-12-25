@@ -30,7 +30,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -389,10 +388,9 @@ class ZLinkSentRequestShutdownTest {
     @Test
     void closeEndsARequestToADiscoveredServerWithShuttingDown() throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
-        var options = options(SOURCE, locations, relocations);
+        var options = options(SOURCE, locations);
         options.addClientServerChannel(CLIENT_SERVER).client();
-        try (var target = start(server(TARGET, locations, relocations));
+        try (var target = start(server(TARGET, locations));
                 var source = start(options)) {
             var gate = gate("held");
             var reply =
@@ -580,10 +578,9 @@ class ZLinkSentRequestShutdownTest {
                 Duration sourceDefaultTimeout)
                 throws Exception {
             var locations = new ZLinkInMemoryLocationStore();
-            var relocations = new InMemoryRelocationStore();
-            var target = start(server(TARGET, locations, relocations));
+            var target = start(server(TARGET, locations));
             try {
-                var options = options(SOURCE, locations, relocations);
+                var options = options(SOURCE, locations);
                 options.setDefaultRequestTimeout(sourceDefaultTimeout);
                 var mesh =
                         options.addRouteMesh(MESH).setRoutingId(SOURCE).listen("tcp://127.0.0.1:0");
@@ -613,12 +610,7 @@ class ZLinkSentRequestShutdownTest {
         }
 
         static Hosts single() throws Exception {
-            var host =
-                    start(
-                            server(
-                                    SOURCE,
-                                    new ZLinkInMemoryLocationStore(),
-                                    new InMemoryRelocationStore()));
+            var host = start(server(SOURCE, new ZLinkInMemoryLocationStore()));
             return new Hosts(host, host).withObjects(host, SOURCE);
         }
 
@@ -653,9 +645,7 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations) {
+            RoutingId rid, ZLinkInMemoryLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
         if (rid.equals(SOURCE)) {
             // Only the stopping host reports its drain stages.
@@ -663,16 +653,13 @@ class ZLinkSentRequestShutdownTest {
         }
         if (locations != null) {
             options.addLocationStore(locations);
-            options.addRelocationStore(relocations);
         }
         return options;
     }
 
     private static DefaultZLinkFrameworkOptions server(
-            RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations) {
-        var options = options(rid, locations, relocations);
+            RoutingId rid, ZLinkInMemoryLocationStore locations) {
+        var options = options(rid, locations);
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingId(rid)
@@ -703,13 +690,13 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static ZLinkFrameworkRuntime client(String endpoint) throws Exception {
-        var options = options(SOURCE, null, null);
+        var options = options(SOURCE, null);
         options.addClientServerChannel(CLIENT_SERVER).client().connect(endpoint);
         return start(options);
     }
 
     private static ZLinkFrameworkRuntime meshClient(String endpoint) {
-        var options = options(SOURCE, null, null);
+        var options = options(SOURCE, null);
         options.addRouteMesh(MESH)
                 .setRoutingId(SOURCE)
                 .listen("tcp://127.0.0.1:0")

@@ -17,8 +17,6 @@ import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
@@ -46,7 +44,6 @@ import systems.zlink.samples.zoneworld.server.zone.spots.ZoneSpot;
 import systems.zlink.samples.zoneworld.shared.ZoneWorldNames;
 
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.concurrent.Flow;
 
 @EnableZLinkFramework
@@ -85,15 +82,6 @@ public final class Program {
     @Bean
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
-    }
-
-    @Bean
-    ZLinkRedisRelocationStore relocationStore(SampleTopology topology) {
-        return new ZLinkRedisRelocationStore(
-                new ZLinkRedisRelocationOptions()
-                        .setConnectionString(topology.redisEndpoint())
-                        .setKeyPrefix(topology.redisKeyPrefix() + "relocation:")
-                        .setCommandTimeout(Duration.ofMillis(500)));
     }
 
     @Bean(destroyMethod = "close")
@@ -140,14 +128,11 @@ public final class Program {
 
     @Bean
     ZLinkFrameworkConfigurer zoneWorldFramework(
-            SampleTopology topology,
-            ZLinkRedisLocationStore locations,
-            ZLinkRedisRelocationStore relocationStore) {
+            SampleTopology topology, ZLinkRedisLocationStore locations) {
         topology.validateServer();
         return options -> {
             options.configureLocations();
             options.addLocationStore(locations);
-            options.addRelocationStore(relocationStore);
             options.addHandlersFromPackageOf(Program.class);
             // --8<-- [start:doc-monitoring-flow]
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

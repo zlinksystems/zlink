@@ -9,7 +9,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
@@ -186,7 +185,6 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         }
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("inproc://deadline-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from(TARGET))
