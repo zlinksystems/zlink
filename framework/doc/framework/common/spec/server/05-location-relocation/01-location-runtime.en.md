@@ -2461,7 +2461,9 @@ store record golden fixture. Each item maps to one test.
   holds whether the renewal timer runs before or after a new turn. A late
   ACK for a probe sent before the pause does not count as this confirmation. At 15 seconds the confirmation
   ends whether or not both have arrived, and the host evaluates rules 1 to 4 and the publication state again. Another
-  pause in the meantime does not restart the 15 seconds. If the process resumes from that pause after those 15 seconds,
+  pause in the meantime does not restart the 15 seconds. If the process resumes from that pause within those 15 seconds,
+  the earlier renewal result and the ACKs for the earlier IDs do not count, and the host confirms with the renewal and the
+  new IDs that it started again. If the process resumes from that pause after those 15 seconds,
   the host does not open on the earlier confirmation. It closes again and starts no new turn until it has confirmed both
   a new renewal and the ACKs for new IDs, or until 15 seconds have passed since it closed again.
 - When a renewal of the same token succeeds after a discard under rule 2, the discarded objects do not run, and newly
