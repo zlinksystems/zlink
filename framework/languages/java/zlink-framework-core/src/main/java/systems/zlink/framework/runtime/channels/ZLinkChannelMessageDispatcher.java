@@ -167,6 +167,7 @@ final class ZLinkChannelMessageDispatcher {
                 !registry.isClosing() && serverState != null && !serverState.isAcceptingWork();
         if (isRequest && received.getRoutingId().isPresent() && replyHeader != null) {
             errors.replyError(
+                    replyOrigin(serverState, received),
                     received,
                     ZLinkDispatchErrorSurface.CHANNEL,
                     ZLinkDispatchMessageKind.REQUEST,
@@ -244,6 +245,7 @@ final class ZLinkChannelMessageDispatcher {
         if (isRequest && sourceRid != null && replyHeader != null && record.tryBeginReply()) {
             try {
                 errors.replyError(
+                        record,
                         received,
                         ZLinkDispatchErrorSurface.CHANNEL,
                         kind,
@@ -297,6 +299,7 @@ final class ZLinkChannelMessageDispatcher {
                     && replyHeader != null
                     && record.tryBeginReply()) {
                 errors.replyError(
+                        record,
                         received,
                         ZLinkDispatchErrorSurface.CHANNEL,
                         ZLinkDispatchMessageKind.REQUEST,
@@ -380,6 +383,7 @@ final class ZLinkChannelMessageDispatcher {
                                         + "'");
                 if (isRequest && packet.header().canCorrelateReply() && record.tryBeginReply()) {
                     errors.replyError(
+                            record,
                             received,
                             ZLinkDispatchErrorSurface.CHANNEL,
                             ZLinkDispatchMessageKind.REQUEST,
@@ -420,6 +424,7 @@ final class ZLinkChannelMessageDispatcher {
                                         + (isRequest ? "request" : "send"));
                 if (isRequest && packet.header().canCorrelateReply() && record.tryBeginReply()) {
                     errors.replyError(
+                            record,
                             received,
                             ZLinkDispatchErrorSurface.CHANNEL,
                             ZLinkDispatchMessageKind.REQUEST,
@@ -519,6 +524,7 @@ final class ZLinkChannelMessageDispatcher {
             if (registration == null) {
                 if (record.tryBeginReply()) {
                     errors.replyError(
+                            record,
                             received,
                             ZLinkDispatchErrorSurface.CHANNEL,
                             ZLinkDispatchMessageKind.REQUEST,
@@ -777,6 +783,7 @@ final class ZLinkChannelMessageDispatcher {
         }
         if (error != null) {
             errors.replyError(
+                    record,
                     received,
                     ZLinkDispatchErrorSurface.CHANNEL,
                     ZLinkDispatchMessageKind.REQUEST,
@@ -788,26 +795,27 @@ final class ZLinkChannelMessageDispatcher {
                     error);
             return;
         }
+        boolean encoded = false;
         try {
-            errors.replyRegisteredPayloadAndClose(
-                    received,
-                    packet.header(),
-                    reply,
-                    registration.channelEnvelopeNames(),
-                    registration.envelopeNames(),
-                    ZLinkDispatchErrorSurface.CHANNEL);
-            traceFlow(
-                    ZLinkMessageFlowOutcome.REPLIED,
-                    ZLinkDispatchMessageKind.REQUEST,
-                    packetName,
-                    channelName,
-                    null,
-                    0L);
+            Message message =
+                    errors.encodeRegisteredReply(
+                            packet.header(),
+                            reply,
+                            registration.channelEnvelopeNames(),
+                            registration.envelopeNames(),
+                            ZLinkDispatchErrorSurface.CHANNEL);
+            encoded = true;
+            if (errors.replyRawMessageAndClose(record, received, message, packet.header(), null)) {
+                traceReplied(channelName, packetName);
+            }
         } catch (RuntimeException | Error replyFailure) {
             String sourceRid = senderRidObj.toString();
-            if (isMessageTooLarge(replyFailure) && packet.header().canCorrelateReply()) {
+            // The connection holds the reply token until Core takes an answer.
+            if ((!encoded || isMessageTooLarge(replyFailure))
+                    && packet.header().canCorrelateReply()) {
                 try {
                     errors.replyError(
+                            record,
                             received,
                             ZLinkDispatchErrorSurface.CHANNEL,
                             ZLinkDispatchMessageKind.REQUEST,
@@ -816,10 +824,12 @@ final class ZLinkChannelMessageDispatcher {
                             channelName,
                             sourceRid,
                             packet.header(),
-                            new ZLinkFrameworkException(
-                                    ZLinkFrameworkErrorKind.REJECTED,
-                                    "server reply exceeded maximum message size",
-                                    replyFailure));
+                            isMessageTooLarge(replyFailure)
+                                    ? new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.REJECTED,
+                                            "server reply exceeded maximum message size",
+                                            replyFailure)
+                                    : replyFailure);
                     return;
                 } catch (RuntimeException | Error errorReplyFailure) {
                     replyFailure.addSuppressed(errorReplyFailure);
@@ -835,6 +845,71 @@ final class ZLinkChannelMessageDispatcher {
                     sourceRid,
                     replyFailure);
         }
+    }
+
+    private static ZLinkClientServerReplyQueue.Origin replyOrigin(
+            ZLinkClientServerServerState serverState, Received received) {
+        ZLinkClientServerReplyQueue replies = serverState == null ? null : serverState.replies();
+        return replies == null ? null : replies.origin(received);
+    }
+
+    /** Records how the replies of one Server channel that Core did not take at once ended. */
+    ZLinkClientServerReplyQueue.Outcomes replyOutcomes(String channelName) {
+        return new ZLinkClientServerReplyQueue.Outcomes() {
+            @Override
+            public void sent(ZLinkClientServerReplyQueue.WaitingReply reply) {
+                if (reply.replaced()) {
+                    return;
+                }
+                if (reply.failure == null) {
+                    try (var flowScope = enterFlow(reply)) {
+                        traceReplied(channelName, reply.request.messageName());
+                    }
+                } else {
+                    failed(
+                            reply,
+                            reply.failure.reason(),
+                            ZLinkDispatchErrorAction.REPLY_ERROR,
+                            null);
+                }
+            }
+
+            @Override
+            public void failed(
+                    ZLinkClientServerReplyQueue.WaitingReply reply,
+                    ZLinkDispatchErrorReason reason,
+                    ZLinkDispatchErrorAction action,
+                    Throwable cause) {
+                try (var flowScope = enterFlow(reply)) {
+                    errors.report(
+                            ZLinkDispatchErrorSurface.CHANNEL,
+                            ZLinkDispatchMessageKind.REQUEST,
+                            reason,
+                            action,
+                            reply.request.messageName(),
+                            channelName,
+                            reply.client.toString(),
+                            cause == null && reply.failure != null ? reply.failure.cause() : cause);
+                }
+            }
+
+            private ZLinkFlowContext.Scope enterFlow(
+                    ZLinkClientServerReplyQueue.WaitingReply reply) {
+                return reply.flow == null
+                        ? ZLinkFlowContext.suppress()
+                        : ZLinkFlowContext.enter(reply.flow);
+            }
+        };
+    }
+
+    private void traceReplied(String channelName, String packetName) {
+        traceFlow(
+                ZLinkMessageFlowOutcome.REPLIED,
+                ZLinkDispatchMessageKind.REQUEST,
+                packetName,
+                channelName,
+                null,
+                0L);
     }
 
     private void traceReceivedRequest(String channelName, String packetName, long requestSeq) {

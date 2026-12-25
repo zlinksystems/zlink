@@ -29,6 +29,12 @@ public final class ZLinkChannelRuntimeTestAccess {
         return runtime.sockets.operationLane();
     }
 
+    /** Whether a reply of this ClientServer Server waits for send space. */
+    public static boolean repliesWait(ZLinkChannelRuntime runtime, String channelName) {
+        var server = runtime.sockets.clientServerServerState(channelName);
+        return server != null && server.replies().hasWaiting();
+    }
+
     public static ExecutorService infrastructureExecutor(ZLinkChannelRuntime runtime) {
         return runtime.infrastructureExecutor;
     }
