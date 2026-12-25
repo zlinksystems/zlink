@@ -914,6 +914,8 @@ void spot_context_state_t::defer_relocation_ready ()
           return owner->lane.run_task ([self, owner] {
               queues_t queues;
               const auto coordinator = self->ensure_spot_serial_executor ();
+              if (!coordinator)
+                  return queues;
               for (const auto &[key, membership] : owner->actor_spot_ids) {
                   if (membership == self->spot_id)
                       queues.push_back (coordinator->actor_executor (key)->queue ());
@@ -930,6 +932,8 @@ void spot_context_state_t::defer_relocation_ready ()
     // capture, a closed boundary takes the completion at once and never reads as ready.
     const auto completion_barrier =
       state_sync ([this, barrier = reserved.value (), registering_turn] {
+          if (closed)
+              return std::pair{false, barrier};
           relocation_ready.turn = registering_turn;
           if (relocation_boundary_active) {
               relocation_ready.phase = relocation_ready_phase_t::source_registered;
@@ -939,9 +943,12 @@ void spot_context_state_t::defer_relocation_ready ()
           relocation_ready.phase = relocation_ready_phase_t::completing;
           return std::pair{true, barrier};
       });
-    if (completion_barrier.first)
+    if (completion_barrier.first) {
         run_relocation_ready_completion (completion_barrier.second,
                                          spot_relocation_ready_outcome_t::continued);
+    } else if (completion_barrier.second) {
+        completion_barrier.second->cancel ();
+    }
 }
 
 void spot_context_state_t::ensure_relocation_turn_open () const
@@ -992,12 +999,13 @@ void spot_context_state_t::end_relocation_ready ()
 void spot_context_state_t::run_relocation_ready_completion (
   std::shared_ptr<deferred_barrier_t> barrier, spot_relocation_ready_outcome_t outcome)
 {
-    const auto complete = [this, outcome] {
+    const auto complete = [self = shared_from_this (), outcome] {
         std::shared_ptr<void> instance;
         std::function<void (void *, const spot_relocation_ready_completion_t &)> callback;
-        std::tie (instance, callback) = state_sync ([this] {
-            relocation_ready = {};
-            return std::make_pair (spot_instance, lifecycle.on_relocation_ready_completed);
+        std::tie (instance, callback) = self->state_sync ([self] {
+            self->relocation_ready = {};
+            return std::make_pair (self->spot_instance,
+                                   self->lifecycle.on_relocation_ready_completed);
         });
         if (instance && callback)
             callback (instance.get (), spot_relocation_ready_completion_t{outcome});

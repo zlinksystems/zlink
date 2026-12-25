@@ -1476,4 +1476,94 @@ bool verify_close_follows_readiness_on_a_retired_source ()
     fixture.spot->end_relocation_ready ();
     return fixture.close_with_readiness ("readiness-before-close", true);
 }
+
+// Asynchronous relocation readiness completion must keep spot_context_state_t alive until
+// complete() returns, even after all external shared_ptr references have been dropped.
+bool verify_relocation_ready_completion_keeps_spot_state_alive ()
+{
+    namespace fw = zlink::framework;
+    auto mesh = fw::test::runtime_failure_fixture<fw::detail::mesh_node_builder_state_t> (
+      "readiness-completion-lifetime");
+    auto node = mesh->spot_state;
+    node->worker_executor =
+      std::make_shared<fw::runtime::offload_executor_t> (2, "readiness-completion-lifetime");
+
+    auto spot = std::make_shared<fw::detail::spot_context_state_t> ();
+    spot->lane_owner = node;
+    spot->node = node;
+    spot->spot_id = fw::spot_id_t ("readiness-completion-lifetime");
+    spot->spot_instance = std::make_shared<int> (1);
+    spot->serial_executor = node->worker_executor;
+    spot->relocation_coordination_mode =
+      fw::spot_relocation_coordination_mode_t::application_signaled;
+    spot->relocation_boundary_active = false;
+    auto coordinator = spot->ensure_spot_serial_executor ();
+    auto queue = coordinator->spot_queue ();
+    spot->serial_queue = queue;
+
+    const std::weak_ptr<fw::detail::spot_context_state_t> weak_spot = spot;
+    std::atomic_bool callback_ran{false};
+    std::atomic_bool alive_in_callback{false};
+    std::atomic_bool outcome_continued{false};
+    auto callback_done = std::make_shared<std::promise<void>> ();
+    auto callback_finished = callback_done->get_future ();
+    spot->lifecycle.on_relocation_ready_completed =
+      [weak_spot, &callback_ran, &alive_in_callback, &outcome_continued,
+       callback_done] (void *, const fw::spot_relocation_ready_completion_t &completion) {
+          callback_ran.store (true, std::memory_order_release);
+          alive_in_callback.store (!weak_spot.expired (), std::memory_order_release);
+          const bool is_continued =
+            completion.outcome == fw::spot_relocation_ready_outcome_t::continued;
+          outcome_continued.store (is_continued, std::memory_order_release);
+          callback_done->set_value ();
+      };
+
+    auto turn_entered = std::make_shared<std::promise<void>> ();
+    auto entered = turn_entered->get_future ();
+    auto turn_release = std::make_shared<std::promise<void>> ();
+    auto release = turn_release->get_future ().share ();
+    queue->post ("hold-turn", [turn_entered, release] {
+        turn_entered->set_value ();
+        release.wait ();
+    });
+    if (!readiness_close_fixture_t::arrived (entered)) {
+        turn_release->set_value ();
+        coordinator->close ();
+        queue->drain ();
+        node->worker_executor->drain ();
+        return false;
+    }
+
+    auto reserved = queue->reserve_barrier_next ("relocation-ready-lifetime");
+    if (!reserved) {
+        turn_release->set_value ();
+        coordinator->close ();
+        queue->drain ();
+        node->worker_executor->drain ();
+        return false;
+    }
+    auto barrier = reserved.value ();
+    spot->relocation_ready.phase = fw::detail::relocation_ready_phase_t::completing;
+    spot->run_relocation_ready_completion (barrier, fw::spot_relocation_ready_outcome_t::continued);
+
+    // Drop every external reference to spot while completion is queued behind hold-turn.
+    spot.reset ();
+    const bool alive_while_queued = !weak_spot.expired ();
+
+    turn_release->set_value ();
+    const bool finished = readiness_close_fixture_t::arrived (callback_finished);
+    barrier.reset ();
+    coordinator->close ();
+    queue->drain ();
+    node->worker_executor->drain ();
+    const bool expired_after_drain = weak_spot.expired ();
+
+    std::cout << "readiness-completion-lifetime alive_while_queued=" << alive_while_queued
+              << " finished=" << finished << " callback_ran=" << callback_ran.load ()
+              << " alive_in_callback=" << alive_in_callback.load ()
+              << " outcome_continued=" << outcome_continued.load ()
+              << " expired_after_drain=" << expired_after_drain << '\n';
+    return alive_while_queued && finished && callback_ran.load () && alive_in_callback.load ()
+           && outcome_continued.load () && expired_after_drain;
+}
 }
