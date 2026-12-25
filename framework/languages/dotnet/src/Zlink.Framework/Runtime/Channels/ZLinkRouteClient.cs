@@ -16,7 +16,7 @@ internal sealed class ZLinkChannelRequestTerminalTrace(
     string? channelName = null,
     string? meshName = null,
     string? targetRid = null
-) : IDisposable
+) : IZLinkRequestTerminalTrace, IDisposable
 {
     private readonly long _started = Stopwatch.GetTimestamp();
     private string? _correlationId;
@@ -26,6 +26,8 @@ internal sealed class ZLinkChannelRequestTerminalTrace(
     public void SetCorrelation(string? correlationId) => _correlationId = correlationId;
 
     public void Succeeded() => _result = ZLinkMessageFlowResult.Succeeded;
+
+    public void EncodeFailed() => _emitted = 1;
 
     public void Failed(Exception failure)
     {
@@ -281,7 +283,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
             TReply decoded;
             if (clientServer)
             {
-                var record = runtime.EncodeClientServerChannelCall(header, request);
+                var record = runtime.EncodeClientServerChannelCall(header, request, terminal);
                 var remaining = timeout - timeProvider.GetElapsedTime(startedTimestamp);
                 if (remaining <= TimeSpan.Zero)
                 {
@@ -312,7 +314,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
             }
             else
             {
-                var parts = runtime.EncodeChannelCall(header, request);
+                var parts = runtime.EncodeChannelCall(header, request, terminal);
                 requestAdmission?.CountIn(runtime.SentMeshRequests);
                 ZLinkBackendRouteReceived reply;
                 try
@@ -437,7 +439,15 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
             _messageName,
             encoding: prefix
         );
-        return ZLinkClientCallCodec.EncodeEnvelopeParts(
+        return ZLinkClientCallCodec.EncodeOutboundParts(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.Node,
+                ZLinkDispatchMessageKind.Send,
+                _messageName,
+                MeshName: meshName,
+                TargetRid: targetNodeRid
+            ),
             header,
             message,
             runtime.Registration.Codecs
@@ -532,7 +542,17 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
             );
             terminal?.SetCorrelation(header.CorrelationId);
             var metadata = ZLinkCallMetadata.Encode(_metadata);
-            var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+            var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+                runtime.Flow,
+                new ZLinkOutboundMessage(
+                    ZLinkDispatchErrorSurface.Node,
+                    ZLinkDispatchMessageKind.Request,
+                    packetName,
+                    MeshName: meshName,
+                    TargetRid: targetNodeRid,
+                    CorrelationId: header.CorrelationId,
+                    Terminal: terminal
+                ),
                 header,
                 request,
                 runtime.Registration.Codecs
@@ -597,11 +617,12 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
     }
 }
 
+// A null instanceSpotType is no Instance Spot intent; an empty one is an intent without a type.
 internal sealed class ZLinkRouteSpotSendCall<TMessage>(
     ZLinkFrameworkRuntime runtime,
     ZLinkResolvedSpotHandle target,
     TMessage message,
-    bool instanceIntent = false
+    string? instanceSpotType = null
 ) : IZLinkSendCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -630,7 +651,19 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
             snapshot.RouterChannelId,
             ZLinkMessageNameResolver.ResolveFromMessage(message)
         );
-        var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+        var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                instanceSpotType is not null
+                    ? ZLinkDispatchErrorSurface.InstanceSpot
+                    : ZLinkDispatchErrorSurface.SpotRoute,
+                ZLinkDispatchMessageKind.Send,
+                header.MessageName,
+                MeshName: snapshot.RouterChannelId,
+                SpotId: snapshot.SpotId,
+                InstanceSpotType: instanceSpotType,
+                TargetRid: snapshot.NodeRid
+            ),
             header,
             message,
             runtime.Registration.Codecs
@@ -649,7 +682,10 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
                     parts,
                     cancellationToken,
                     ZLinkCallMetadata.Encode(_metadata),
-                    ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, instanceIntent)
+                    ZLinkServiceWireCodec.CreateInstanceReadyRoute(
+                        snapshot,
+                        instanceSpotType is not null
+                    )
                 )
                 .ConfigureAwait(false);
             ZLinkOneWaySubmitOutcome.EnsureAccepted(
@@ -660,7 +696,7 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
         }
         catch (Exception error)
         {
-            if (instanceIntent)
+            if (instanceSpotType is not null)
                 runtime.ReportInstanceSpotFailure(
                     snapshot.RouterChannelId,
                     snapshot.NodeRid,
@@ -680,11 +716,12 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
     }
 }
 
+// A null instanceSpotType is no Instance Spot intent; an empty one is an intent without a type.
 internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
     ZLinkFrameworkRuntime runtime,
     ZLinkResolvedSpotHandle target,
     TRequest request,
-    bool instanceIntent = false
+    string? instanceSpotType = null
 ) : IZLinkRequestCall
 {
     private ZLinkCallMetadata? _metadata;
@@ -779,7 +816,20 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                     packetName,
                     timeout
                 );
-                var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+                var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+                    runtime.Flow,
+                    new ZLinkOutboundMessage(
+                        instanceSpotType is not null
+                            ? ZLinkDispatchErrorSurface.InstanceSpot
+                            : ZLinkDispatchErrorSurface.SpotRoute,
+                        ZLinkDispatchMessageKind.Request,
+                        packetName,
+                        MeshName: snapshot.RouterChannelId,
+                        SpotId: snapshot.SpotId,
+                        InstanceSpotType: instanceSpotType,
+                        TargetRid: snapshot.NodeRid,
+                        CorrelationId: header.CorrelationId
+                    ),
                     header,
                     request,
                     runtime.Registration.Codecs
@@ -801,7 +851,7 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                             ZLinkCallMetadata.Encode(_metadata),
                             ZLinkServiceWireCodec.CreateInstanceReadyRoute(
                                 snapshot,
-                                instanceIntent
+                                instanceSpotType is not null
                             ),
                             requestAdmission: requestAdmission
                         )
@@ -817,7 +867,7 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                 }
                 catch (Exception failure)
                 {
-                    if (instanceIntent)
+                    if (instanceSpotType is not null)
                         runtime.ReportInstanceSpotFailure(
                             snapshot.RouterChannelId,
                             snapshot.NodeRid,

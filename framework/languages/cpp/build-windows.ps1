@@ -10,6 +10,8 @@ param(
     [int]$Parallel = 8,
     [string[]]$Target = @(),
     [switch]$IncludeTests,
+    # Builds the product libraries and only the tests whose name matches this regular expression.
+    [string]$OnlyTests = "",
     [switch]$Install
 )
 
@@ -122,6 +124,15 @@ if (-not (Test-Path $Toolchain)) {
 if ($IncludeTests -and $Install) {
     throw "-IncludeTests enables test probes; use a separate build without -IncludeTests to install."
 }
+if ($OnlyTests) {
+    if (-not $IncludeTests) {
+        throw "-OnlyTests needs -IncludeTests."
+    }
+    if ($Target.Count -gt 0) {
+        throw "Give -OnlyTests or -Target, not both."
+    }
+    $Target = @("zlink_framework", "zlink_http_client", "zlink_stream_connector", "zlink_cpp_picked_tests")
+}
 $InstallEnabled = if ($IncludeTests) { "OFF" } else { "ON" }
 $TestsEnabled = if ($IncludeTests) { "ON" } else { "OFF" }
 
@@ -148,6 +159,8 @@ $ConfigureArguments = @(
     # Without the issuer the connect token tests are replaced by one that reports a skip.
     "-DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=$TestsEnabled",
     "-DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=$TestsEnabled",
+    # Always given, so that a build without -OnlyTests clears the value an earlier one left in the cache.
+    "-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=$OnlyTests",
     "-DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=ON",
     "-DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=$InstallEnabled"
 )

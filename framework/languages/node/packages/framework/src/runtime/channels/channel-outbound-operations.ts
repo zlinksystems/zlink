@@ -260,6 +260,8 @@ export class ZLinkChannelOutboundOperations {
         `Channel request '${channelName}'`,
         deadlineMs
       );
+      // The user codec can cancel the request while it encodes.
+      if (isSignalAborted(signal)) throw signal!.reason ?? createAbortError();
       let submission: import('../backend/contracts').ZLinkBackendRequestSubmission;
       try {
         submission = dealer.submitRequest(payload, submitTimeoutMs, deadlineMs);
@@ -341,61 +343,52 @@ export class ZLinkChannelOutboundOperations {
       }
       // Backpressured slow path (or caller-supplied existing operation in tests):
       // register one logical entry bounded by the original deadline.
-      let boundToRuntime = false;
-      const isBoundToRuntime = (): boolean => boundToRuntime;
-      try {
-        const remaining = remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs);
-        const operation = this.requests.begin(remaining, signal, existing, undefined, replyType);
-        const pending = this.requests.run<TReply>(
-          operation,
-          (receiver) => {
-            this.measureRequest(channelName, operation);
-            operation.mapCaller(
-              (value) => {
-                traceTerminal('succeeded');
-                return value;
-              },
-              (error) => {
-                if (!isRemoteChannelErrorReply(error))
-                  traceTerminal(requestTerminalResult(error, signal));
-                throw error;
-              }
-            );
-            boundToRuntime = true;
-            bindingRequestReply(
-              submission as unknown as import('@zlink-systems/zlink').RequestSubmission,
-              receiver,
-              operation,
-              undefined,
-              onAdmitted
-            );
-          },
-          (raw) => {
-            const replyParts = raw as readonly Message[];
-            try {
-              return decodeChannelReply<TReply>(
-                replyParts,
-                this.codecs,
-                operation.replyType,
-                undefined,
-                true
-              );
-            } finally {
-              closeMessages(replyParts);
+      const operation = this.requests.begin(timeoutMs, signal, existing, deadlineMs, replyType);
+      const pending = this.requests.run<TReply>(
+        operation,
+        (receiver) => {
+          this.measureRequest(channelName, operation);
+          operation.mapCaller(
+            (value) => {
+              traceTerminal('succeeded');
+              return value;
+            },
+            (error) => {
+              if (!isRemoteChannelErrorReply(error))
+                traceTerminal(requestTerminalResult(error, signal));
+              throw error;
             }
-          },
-          (error) => mapClientServerRequestError(channelName, error, signal)
-        );
-        return {
-          pending,
-          decode: identityRequestReply<TReply>,
-          mapFailure: identityRequestReply,
-          operation: operation as PendingOperation<TReply>
-        };
-      } catch (error) {
-        if (!isBoundToRuntime()) consumeAbandonedSubmission(submission);
-        throw error;
-      }
+          );
+          bindingRequestReply(
+            submission as unknown as import('@zlink-systems/zlink').RequestSubmission,
+            receiver,
+            operation,
+            undefined,
+            onAdmitted
+          );
+        },
+        (raw) => {
+          const replyParts = raw as readonly Message[];
+          try {
+            return decodeChannelReply<TReply>(
+              replyParts,
+              this.codecs,
+              operation.replyType,
+              undefined,
+              true
+            );
+          } finally {
+            closeMessages(replyParts);
+          }
+        },
+        (error) => mapClientServerRequestError(channelName, error, signal)
+      );
+      return {
+        pending,
+        decode: identityRequestReply<TReply>,
+        mapFailure: identityRequestReply,
+        operation: operation as PendingOperation<TReply>
+      };
     } catch (error) {
       if (!isRemoteChannelErrorReply(error)) traceTerminal(requestTerminalResult(error, signal));
       if (existing !== undefined && existing.isPending()) {
@@ -682,6 +675,8 @@ export class ZLinkChannelOutboundOperations {
             correlationId,
             targetRid: targetNodeRid
           });
+          // The user codec can cancel the request while it encodes.
+          if (!requestOperation.isPending()) return;
           router.request(targetNodeRid, parts, timeoutMs, onAdmitted, requestOperation, receiver);
         },
         (raw) => {
