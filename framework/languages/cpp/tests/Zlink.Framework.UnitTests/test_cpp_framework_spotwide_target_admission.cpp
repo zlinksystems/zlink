@@ -10,6 +10,7 @@
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
+#include "../support/raw_stateful_dispatch_test_access.hpp"
 
 #include <future>
 #include <gtest/gtest.h>
@@ -444,43 +445,58 @@ TEST_P (RelocationTargetDelivery, DeliversForwardedRecordsAcrossAuthorityCommit)
         ASSERT_EQ (authority.first, sf::stateful_error_t::none);
         ASSERT_TRUE (authority.second);
         ASSERT_TRUE (authority.second->committed_target);
-        ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
-                   sf::stateful_error_t::none);
-        ASSERT_EQ (objects.commit_relocation_restore (committed, identity),
-                   sf::stateful_error_t::none);
-        const auto forwarded = frozen_probe_record (
-          kind, staged, descriptor.node_routing_id, descriptor.lifecycle_generation, source_rid,
-          source_gen, static_cast<std::uint64_t> (lease->lease_generation), 2, request);
-        const auto outcome =
-          objects
-            .enqueue_admitted (
-              staged,
-              [&] (const sf::relocation_seal_binding_t *) {
-                  return sf::stateful_object_runtime_t::admitted_turn_t{
-                    sf::stateful_error_t::none, {.sequence = 2, .application_record = forwarded}};
-              },
-              false, authority.second->committed_target.get ())
+
+        auto target_after_auth = std::make_shared<host::public_host_runtime_t> (
+          host::host_options_t{mesh::raw_mesh_node_options_t{
+            .descriptor = descriptor,
+            .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+        auto &after_objects = target_after_auth->objects ();
+        ASSERT_EQ (
+          after_objects
+            .restore_relocation ({.owner = source, .stable_type = "unit"}, staged, identity)
             .result ()
-            .value ();
-        ASSERT_EQ (outcome.error, sf::stateful_error_t::none);
-        EXPECT_EQ (objects.pending (committed, sf::turn_domain_t::application), 2u);
-        const auto op_low = [] (const sf::turn_record_t &turn) {
-            return turn.application_record ? turn.application_record->operation.low
-                                           : turn.frozen_record->record.operation_id ().low ();
-        };
-        auto [err1, first] = objects.try_claim (committed, sf::turn_domain_t::application);
-        ASSERT_EQ (err1, sf::stateful_error_t::none);
-        ASSERT_TRUE (first);
-        EXPECT_EQ (op_low (*first), 1u);
-        ASSERT_EQ (objects.complete_claim (committed, sf::turn_domain_t::application),
+            .value (),
+          sf::stateful_error_t::none);
+        sf::raw_stateful_dispatch_t after_dispatch (
+          after_objects, target_after_auth->transport (),
+          [&, captured = *authority.second] (const sf::accepted_record_authority_query_t &)
+            -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {
+              EXPECT_EQ (
+                after_objects.reconcile_relocation_restore_authority (staged, committed, identity),
+                sf::stateful_error_t::none);
+              EXPECT_EQ (after_objects.commit_relocation_restore (committed, identity),
+                         sf::stateful_error_t::none);
+              co_return captured;
+          });
+        ASSERT_EQ (after_dispatch.stage_relocated (staged, {.application_record = saved}, {})
+                     .result ()
+                     .value (),
                    sf::stateful_error_t::none);
-        auto [err2, second] = objects.try_claim (committed, sf::turn_domain_t::application);
-        ASSERT_EQ (err2, sf::stateful_error_t::none);
-        ASSERT_TRUE (second);
-        EXPECT_EQ (op_low (*second), 2u);
-        ASSERT_EQ (objects.complete_claim (committed, sf::turn_domain_t::application),
-                   sf::stateful_error_t::none);
-        EXPECT_FALSE (objects.try_claim (committed, sf::turn_domain_t::application).second);
+
+        const auto slot = publish_forwarded_record (
+          *target_after_auth, kind, staged, descriptor.node_routing_id,
+          descriptor.lifecycle_generation, source_rid, source_gen,
+          static_cast<std::uint64_t> (lease->lease_generation), 2, request);
+        auto accepted_owner = staged;
+        ASSERT_EQ (
+          after_dispatch.ingest_claimed (staged, slot, std::nullopt, std::nullopt, &accepted_owner)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+        EXPECT_EQ (accepted_owner, committed);
+        EXPECT_EQ (sf::raw_stateful_dispatch_test_access_t::pending_owner (after_dispatch,
+                                                                           accepted_owner, 2u),
+                   committed);
+        for (const auto expected_op : {1u, 2u}) {
+            auto [error, delivery] = after_dispatch.try_claim (accepted_owner);
+            ASSERT_EQ (error, sf::stateful_error_t::none);
+            ASSERT_TRUE (delivery);
+            EXPECT_EQ (delivery->frozen.operation.low, expected_op);
+            EXPECT_EQ (delivery->request, expected_op == 2u && request);
+            ASSERT_EQ (after_dispatch.release_application_claim (accepted_owner),
+                       sf::stateful_error_t::none);
+        }
+        EXPECT_FALSE (after_dispatch.try_claim (accepted_owner).second);
         return;
     }
 
@@ -562,87 +578,169 @@ TEST (RelocationTargetDelivery, DeliversInstanceSpotFollowAcrossAuthorityCommit)
                sf::stateful_error_t::none);
     ASSERT_EQ (objects.commit_relocation_restore (committed, identity), sf::stateful_error_t::none);
 
+    auto accepted_owner = staged;
     const auto follow =
       frozen_probe_record (sf::object_kind_t::instance_spot, staged, descriptor.node_routing_id,
                            descriptor.lifecycle_generation, source_rid, 1,
                            static_cast<std::uint64_t> (lease->lease_generation), 2, false);
-    ASSERT_EQ (dispatch.stage_relocated (staged, {.application_record = follow}, {}, &identity)
-                 .result ()
-                 .value (),
-               sf::stateful_error_t::none);
+    ASSERT_EQ (
+      dispatch
+        .stage_relocated (staged, {.application_record = follow}, {}, &identity, &accepted_owner)
+        .result ()
+        .value (),
+      sf::stateful_error_t::none);
+    EXPECT_EQ (accepted_owner, committed);
+    EXPECT_EQ (
+      sf::raw_stateful_dispatch_test_access_t::pending_owner (dispatch, accepted_owner, 2u),
+      committed);
     for (const auto expected_op : {1u, 2u}) {
-        auto [error, delivery] = dispatch.try_claim (committed);
+        auto [error, delivery] = dispatch.try_claim (accepted_owner);
         ASSERT_EQ (error, sf::stateful_error_t::none);
         ASSERT_TRUE (delivery);
         EXPECT_EQ (delivery->frozen.operation.low, expected_op);
-        ASSERT_EQ (dispatch.release_application_claim (committed), sf::stateful_error_t::none);
+        ASSERT_EQ (dispatch.release_application_claim (accepted_owner), sf::stateful_error_t::none);
     }
-    EXPECT_FALSE (dispatch.try_claim (committed).second);
+    EXPECT_FALSE (dispatch.try_claim (accepted_owner).second);
 }
 
 TEST (RelocationTargetDelivery, RejectsPriorAttemptAfterReplacementRestore)
 {
-    sf::stateful_object_runtime_t objects;
+    const auto admit_with_committed =
+      [] (sf::stateful_object_runtime_t &objects, const sf::object_ref_t &owner,
+          const sf::committed_target_ingress_t &committed, std::uint64_t sequence) {
+          return objects
+            .enqueue_admitted (
+              owner,
+              [sequence] (const sf::relocation_seal_binding_t *) {
+                  return sf::stateful_object_runtime_t::admitted_turn_t{sf::stateful_error_t::none,
+                                                                        {.sequence = sequence}};
+              },
+              false, &committed)
+            .result ()
+            .value ();
+      };
+    const auto admit_with_temporary =
+      [] (sf::stateful_object_runtime_t &objects, const sf::object_ref_t &owner,
+          const sf::relocation_restore_identity_t &identity, std::uint64_t sequence) {
+          return objects
+            .enqueue_admitted (
+              owner,
+              [sequence] (const sf::relocation_seal_binding_t *) {
+                  return sf::stateful_object_runtime_t::admitted_turn_t{sf::stateful_error_t::none,
+                                                                        {.sequence = sequence}};
+              },
+              false, nullptr, &identity)
+            .result ()
+            .value ();
+      };
+
     const sf::object_ref_t source{sf::object_kind_t::user_spot, "room", 3, 4, "mesh", "source"};
     auto staged = source;
     staged.node_id = "target";
     auto committed = staged;
     committed.authority_owner_generation = 19;
     const sf::relocation_restore_identity_t first_identity{"relocation/first", 101};
-    ASSERT_EQ (
-      objects.restore_relocation ({.owner = source, .stable_type = "room"}, staged, first_identity)
-        .result ()
-        .value (),
-      sf::stateful_error_t::none);
-    ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, first_identity),
-               sf::stateful_error_t::none);
-    ASSERT_EQ (objects.commit_relocation_restore (committed, first_identity),
-               sf::stateful_error_t::none);
-
-    const auto seal = objects.try_seal_relocation_aggregate ({committed}).result ().value ();
-    ASSERT_EQ (seal.error, sf::stateful_error_t::none);
-    ASSERT_EQ (objects.begin_relocation_boundary (seal.seal.token, {}, {}).first,
-               sf::stateful_error_t::none);
-    ASSERT_EQ (objects.finalize_relocation_cutover (seal.seal.token).result ().value (),
-               sf::stateful_error_t::none);
-
-    auto returning_source = committed;
-    returning_source.node_id = "third";
-    returning_source.authority_owner_generation = 25;
-    auto returning_target = returning_source;
-    returning_target.node_id = "target";
-    returning_target.authority_owner_generation = 31;
     const sf::relocation_restore_identity_t second_identity{"relocation/second", 202};
-    ASSERT_EQ (objects
-                 .restore_relocation ({.owner = returning_source, .stable_type = "room"},
-                                      returning_target, second_identity)
-                 .result ()
-                 .value (),
-               sf::stateful_error_t::none);
-    ASSERT_EQ (objects.commit_relocation_restore (returning_target, second_identity),
-               sf::stateful_error_t::none);
 
-    const sf::committed_target_ingress_t prior{staged, first_identity};
-    const auto stale_committed = objects
-                                   .enqueue_admitted (
-                                     staged,
-                                     [] (const sf::relocation_seal_binding_t *) {
-                                         return sf::stateful_object_runtime_t::admitted_turn_t{};
-                                     },
-                                     false, &prior)
-                                   .result ()
-                                   .value ();
-    EXPECT_EQ (stale_committed.error, sf::stateful_error_t::generation_stale);
+    // Case 1: replacement restore after a return relocation.
+    {
+        sf::stateful_object_runtime_t objects;
+        ASSERT_EQ (
+          objects
+            .restore_relocation ({.owner = source, .stable_type = "room"}, staged, first_identity)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (
+          objects.reconcile_relocation_restore_authority (staged, committed, first_identity),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (objects.commit_relocation_restore (committed, first_identity),
+                   sf::stateful_error_t::none);
 
-    const auto stale_temporary = objects
-                                   .enqueue_admitted (
-                                     staged,
-                                     [] (const sf::relocation_seal_binding_t *) {
-                                         return sf::stateful_object_runtime_t::admitted_turn_t{};
-                                     },
-                                     false, nullptr, &first_identity)
-                                   .result ()
-                                   .value ();
-    EXPECT_EQ (stale_temporary.error, sf::stateful_error_t::generation_stale);
+        const auto seal = objects.try_seal_relocation_aggregate ({committed}).result ().value ();
+        ASSERT_EQ (seal.error, sf::stateful_error_t::none);
+        ASSERT_EQ (objects.begin_relocation_boundary (seal.seal.token, {}, {}).first,
+                   sf::stateful_error_t::none);
+        ASSERT_EQ (objects.finalize_relocation_cutover (seal.seal.token).result ().value (),
+                   sf::stateful_error_t::none);
+
+        auto returning_source = committed;
+        returning_source.node_id = "third";
+        returning_source.authority_owner_generation = 25;
+        auto returning_target = returning_source;
+        returning_target.node_id = "target";
+        returning_target.authority_owner_generation = 31;
+        ASSERT_EQ (objects
+                     .restore_relocation ({.owner = returning_source, .stable_type = "room"},
+                                          returning_target, second_identity)
+                     .result ()
+                     .value (),
+                   sf::stateful_error_t::none);
+        ASSERT_EQ (objects.commit_relocation_restore (returning_target, second_identity),
+                   sf::stateful_error_t::none);
+
+        EXPECT_EQ (admit_with_committed (objects, staged, {staged, first_identity}, 1).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (
+          admit_with_committed (objects, staged, {returning_target, first_identity}, 2).error,
+          sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_temporary (objects, staged, first_identity, 3).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_temporary (objects, returning_target, first_identity, 4).error,
+                   sf::stateful_error_t::generation_stale);
+
+        auto returning_prior = returning_target;
+        returning_prior.authority_owner_generation = 25;
+        EXPECT_EQ (
+          admit_with_committed (objects, returning_prior, {returning_prior, second_identity}, 5)
+            .error,
+          sf::stateful_error_t::none);
+        EXPECT_EQ (admit_with_temporary (objects, returning_prior, second_identity, 6).error,
+                   sf::stateful_error_t::none);
+    }
+
+    // Case 2: retry restore with the same source generation (recovering and committed).
+    {
+        sf::stateful_object_runtime_t objects;
+        ASSERT_EQ (
+          objects
+            .restore_relocation ({.owner = source, .stable_type = "room"}, staged, first_identity)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (
+          objects.abort_relocation_restore_async (staged, first_identity).result ().value (),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (
+          objects
+            .restore_relocation ({.owner = source, .stable_type = "room"}, staged, second_identity)
+            .result ()
+            .value (),
+          sf::stateful_error_t::none);
+
+        EXPECT_EQ (admit_with_committed (objects, staged, {staged, first_identity}, 1).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_temporary (objects, staged, first_identity, 2).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_committed (objects, staged, {staged, second_identity}, 3).error,
+                   sf::stateful_error_t::none);
+        EXPECT_EQ (admit_with_temporary (objects, staged, second_identity, 4).error,
+                   sf::stateful_error_t::none);
+
+        ASSERT_EQ (
+          objects.reconcile_relocation_restore_authority (staged, committed, second_identity),
+          sf::stateful_error_t::none);
+        ASSERT_EQ (objects.commit_relocation_restore (committed, second_identity),
+                   sf::stateful_error_t::none);
+
+        EXPECT_EQ (admit_with_committed (objects, staged, {committed, first_identity}, 5).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_temporary (objects, committed, first_identity, 6).error,
+                   sf::stateful_error_t::generation_stale);
+        EXPECT_EQ (admit_with_committed (objects, staged, {staged, second_identity}, 7).error,
+                   sf::stateful_error_t::none);
+        EXPECT_EQ (admit_with_temporary (objects, staged, second_identity, 8).error,
+                   sf::stateful_error_t::none);
+    }
 }
 } // namespace
