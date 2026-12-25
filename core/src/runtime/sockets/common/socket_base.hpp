@@ -906,6 +906,10 @@ class socket_base_t : public own_t,
 
     bool is_ctx_terminated () const;
 
+    // The linger period that applies now. Sessions keep only the value from
+    // the time of their connect.
+    int linger () const { return options.linger.load (); }
+
     //  CONNECT_ROUTING_ID (next-connect alias) binding. A routing socket
     //  snapshots the alias synchronously at zlink_connect(), keyed by the
     //  transport pair id of that connect, then re-applies it to the locally

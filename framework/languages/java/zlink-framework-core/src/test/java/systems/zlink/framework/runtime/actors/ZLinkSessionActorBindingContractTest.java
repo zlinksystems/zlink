@@ -2001,6 +2001,9 @@ final class ZLinkSessionActorBindingContractTest {
                 String certificatePath, String keyPath, boolean requireClientCertificate) {}
 
         @Override
+        public void setLinger(java.time.Duration linger) {}
+
+        @Override
         public void setMaxMessageSize(long value) {}
 
         @Override
