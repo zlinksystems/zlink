@@ -1,0 +1,11 @@
+FOLLOW=test/contract/instance-message-follow-reply.test.js
+NEW="test/contract/instance-isolation-lease.test.js test/contract/instance-failure-reply.test.js test/contract/instance-ready-materialization-reply.test.js $FOLLOW"
+N22=$(dirname $(which node)); build; one n22 $N22; unit n22 $N22
+if [ $JOB = linux ]; then
+  (cd ../../..; bash scripts/ci/apt-drop-microsoft-source.sh; sudo apt-get update; sudo apt-get install --yes redis-server) > $OUT/redis.log 2>&1; redis-server --version
+  N20=$(node20); one n20 $N20; unit n20 $N20; checks
+  related 'follow|location|lease|isolat|instance|spot|relocat|actor|authority|activation' $N22
+  SKIP=preparation_kept_after_failed_read; mutants p; m6 m6a m6b m6c
+  rep n22 $N22 50 > $OUT/r22 2>&1 & rep n20 $N20 50 > $OUT/r20 2>&1 & wait; cat $OUT/r22 $OUT/r20
+  (cd ../../.. && git apply -R --include='*/src/*' $D/part2-on-624.patch); build; echo "== before part 2"; one before $N22; each $OUT/unit.n22.log
+else rep $JOB $N22 20; fi

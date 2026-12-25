@@ -174,7 +174,8 @@ interface ServiceSpotMessageFollowState {
   target?: ServiceDirectSpotRouteFence & { readonly ownerId?: string };
   suppressionFence?: MessageFollowSuppressionFence;
   expiresAtMs?: number;
-  draining: boolean;
+  /** Sent to the target and waiting there. Only that forwarding answers it and takes it out. */
+  forwarding?: ServiceSpotMessageFollowRecord;
 }
 
 export interface ServiceStatefulResult {
@@ -1481,8 +1482,7 @@ export class ServiceStatefulRuntime {
       queuedHead: 0,
       frozenCount: 0,
       queuedCount: 0,
-      queuedBytes: 0,
-      draining: false
+      queuedBytes: 0
     });
     return seal;
   }
@@ -1591,7 +1591,13 @@ export class ServiceStatefulRuntime {
     this.spotMessageFollowSuppression.retainRoute(state.suppressionFence);
     state.expiresAtMs = durationMs === 0 ? Number.MAX_SAFE_INTEGER : performance.now() + durationMs;
     await this.drainSpotMessageFollow(state);
-    if (durationMs === 0) this.removeSpotMessageFollow(state);
+    if (durationMs === 0) {
+      // Messages that arrived while this commit ended have no route.
+      this.failExpiredSpotMessageFollow(
+        state,
+        new ServiceStaleGenerationError('spot', state.source.spot.spotId)
+      );
+    }
     return true;
   }
 
@@ -2592,7 +2598,7 @@ export class ServiceStatefulRuntime {
     this.spotRoutes.clear();
     this.directSpotRoutes.clear();
     for (const state of this.spotMessageFollow.values()) {
-      while (state.queuedCount > 0) this.takeSpotMessageFollow(state);
+      this.endWaitingSpotMessages(state);
     }
     this.spotMessageFollow.clear();
   }
@@ -3103,6 +3109,7 @@ export class ServiceStatefulRuntime {
         ownedIngress,
         record,
         payloadFrame,
+        localReply,
         metadataFrame
       ).finally(() => ownedIngress.applicationJobOwner?.close());
       ingress.onAdmitted?.();
@@ -3291,6 +3298,7 @@ export class ServiceStatefulRuntime {
       { readonly kind: 'instanceSpot'; readonly activation: 'ready' }
     >,
     payloadFrame: Buffer,
+    localReply?: NonNullable<ServiceStatefulMailboxData['reply']>,
     metadataFrame?: ServiceMetadataWire
   ): Promise<void> {
     try {
@@ -3328,7 +3336,7 @@ export class ServiceStatefulRuntime {
         record,
         payloadFrame,
         spot,
-        undefined,
+        localReply,
         this.instanceApplicationTerminalCompletion(this.instanceApplicationTarget(refreshedRecord)),
         metadataFrame,
         undefined,
@@ -3342,14 +3350,8 @@ export class ServiceStatefulRuntime {
         this.reportInstanceSpotDrop(record, record.route.targetSpotId, error);
         return;
       }
-      if (
-        record.operationKind !== 'request' ||
-        record.replyRouteId === undefined ||
-        ingress.requestSequence === undefined
-      )
-        return;
-      const result = failure(error);
-      this.replyWire(ingress, record.replyRouteId, result.terminalResult, result.failureCode);
+      if (record.operationKind === 'request')
+        this.replyFailure(ingress, record.replyRouteId, error, localReply);
     }
   }
 
@@ -3379,27 +3381,19 @@ export class ServiceStatefulRuntime {
     };
     const onTerminalCompletion = (): Promise<void> =>
       (completion ??= (async () => {
-        let authorityCompletionSignaled = !started;
+        let released: ServiceInstanceRouteFence | undefined;
+        let authorityReleased = false;
         try {
-          const released = await this.asyncInstanceAuthority?.complete(target, route);
-          if (!authorityCompletionSignaled) {
-            this.completeInstanceAuthorityOperation(target.targetSpotId);
-            authorityCompletionSignaled = true;
-          }
-          if (released !== undefined) {
-            const authorityReleased =
-              (await this.instanceApplicationLifecycle?.completeTerminal(applicationTarget)) ??
-              false;
-            if (!authorityReleased) {
-              this.replaceCommittedInstanceRoute(target.stableType, route, released);
-            } else {
-              this.forgetClosedInstanceRoute(released);
-            }
-          }
+          released = await this.asyncInstanceAuthority?.complete(target, route);
         } finally {
-          if (!authorityCompletionSignaled) {
-            this.completeInstanceAuthorityOperation(target.targetSpotId);
-          }
+          // The execution has ended even when its authority record cannot be read.
+          if (started) this.completeInstanceAuthorityOperation(target.targetSpotId);
+          authorityReleased =
+            (await this.instanceApplicationLifecycle?.completeTerminal(applicationTarget)) ?? false;
+          if (authorityReleased) this.forgetClosedInstanceRoute(released ?? route);
+        }
+        if (released !== undefined && !authorityReleased) {
+          this.replaceCommittedInstanceRoute(target.stableType, route, released);
         }
       })());
     return { onTerminalCompletion, onHandlerTurnStarted };
@@ -3487,12 +3481,7 @@ export class ServiceStatefulRuntime {
   ): void {
     if (record.operationKind === 'request') {
       if (record.deadlineUnixMs <= BigInt(Date.now())) return;
-      const result = failure(error);
-      if (localReply !== undefined) {
-        localReply(result.terminalResult, result.failureCode);
-      } else if (ingress.requestSequence !== undefined && record.replyRouteId !== undefined) {
-        this.replyWire(ingress, record.replyRouteId, result.terminalResult, result.failureCode);
-      }
+      this.replyFailure(ingress, record.replyRouteId, error, localReply);
       return;
     }
     const reporter = this.dispatchErrors;
@@ -5003,6 +4992,25 @@ export class ServiceStatefulRuntime {
     this.raw.replyService(ingress, parts);
   }
 
+  /** Nobody awaits the work that answers here, so a reply that cannot be sent is reported. */
+  private replyFailure(
+    ingress: RawServiceIngressRecord,
+    correlation: bigint | undefined,
+    error: unknown,
+    localReply?: ServiceStatefulMailboxData['reply']
+  ): void {
+    const result = failure(error);
+    try {
+      if (localReply !== undefined) {
+        localReply(result.terminalResult, result.failureCode);
+      } else if (ingress.requestSequence !== undefined && correlation !== undefined) {
+        this.replyWire(ingress, correlation, result.terminalResult, result.failureCode);
+      }
+    } catch (replyError) {
+      this.reportRelocationAdmissionError(ingress, replyError);
+    }
+  }
+
   private handleUserSpotOperation(
     ingress: RawServiceIngressRecord,
     record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord
@@ -5093,8 +5101,8 @@ export class ServiceStatefulRuntime {
         })
         .catch(() => undefined);
     }
-    void admitted.result.then(
-      (result) => {
+    void admitted.result
+      .then((result) => {
         if (this.closed) return;
         this.replyWire(
           ingress,
@@ -5104,13 +5112,10 @@ export class ServiceStatefulRuntime {
           result.payload,
           result.tail
         );
-      },
-      (error) => {
-        if (this.closed) return;
-        const failed = failure(error);
-        this.replyWire(ingress, record.correlation, failed.terminalResult, failed.failureCode);
-      }
-    );
+      })
+      .catch((error) => {
+        if (!this.closed) this.replyFailure(ingress, record.correlation, error);
+      });
     return 'infrastructure';
   }
 
@@ -6338,11 +6343,11 @@ export class ServiceStatefulRuntime {
   }
 
   private async drainSpotMessageFollow(state: ServiceSpotMessageFollowState): Promise<void> {
-    if (state.draining || state.target === undefined) return;
-    state.draining = true;
+    if (state.forwarding !== undefined || state.target === undefined) return;
     try {
       while (state.queuedCount > 0 && this.findSpotMessageFollow(state.source) === state) {
         const current = this.peekSpotMessageFollow(state)!;
+        state.forwarding = current;
         try {
           const { wire } = current;
           const correlation = statefulCorrelation(wire);
@@ -6360,15 +6365,12 @@ export class ServiceStatefulRuntime {
             wire.kind === 'instanceSpot' ? 0 : wire.messageFollowHopCount
           );
           if (hop === undefined) {
-            if (correlation !== undefined) {
-              const result = failure(
-                new ServiceStaleGenerationError('spot', state.source.spot.spotId)
-              );
-              (current.localReply ?? this.replyPort(current.ingress, correlation))(
-                result.terminalResult,
-                result.failureCode
-              );
-            }
+            this.replyFailure(
+              current.ingress,
+              correlation,
+              new ServiceStaleGenerationError('spot', state.source.spot.spotId),
+              current.localReply
+            );
             continue;
           }
           const header =
@@ -6432,22 +6434,16 @@ export class ServiceStatefulRuntime {
                 current.localReply(terminal.terminalResult, terminal.failureCode, terminal.payload);
               }
             } catch (error) {
-              const result = failure(error);
-              (current.localReply ?? this.replyPort(current.ingress, correlation))(
-                result.terminalResult,
-                result.failureCode
-              );
+              this.replyFailure(current.ingress, correlation, error, current.localReply);
             }
           }
           await this.notifySpotMessageFollowSource(state, current);
         } finally {
-          if (this.peekSpotMessageFollow(state) === current) {
-            this.takeSpotMessageFollow(state);
-          }
+          this.takeSpotMessageFollow(state);
         }
       }
     } finally {
-      state.draining = false;
+      state.forwarding = undefined;
     }
   }
 
@@ -6487,20 +6483,27 @@ export class ServiceStatefulRuntime {
 
   private failExpiredSpotMessageFollow(state: ServiceSpotMessageFollowState, error: Error): void {
     this.removeSpotMessageFollow(state);
-    while (state.queuedCount > 0) {
-      const current = this.peekSpotMessageFollow(state)!;
+    this.endWaitingSpotMessages(state, (current) => {
       const correlation = statefulCorrelation(current.wire);
       if (current.wire.kind === 'instanceSpot' && current.wire.operationKind === 'send') {
         const spotId = state.source.spot.spotId;
         this.reportInstanceSpotDrop(current.wire, spotId, instanceSpotFollowUnavailable(spotId));
-      } else if (correlation !== undefined) {
-        const result = failure(error);
-        (current.localReply ?? this.replyPort(current.ingress, correlation))(
-          result.terminalResult,
-          result.failureCode
-        );
+      } else {
+        this.replyFailure(current.ingress, correlation, error, current.localReply);
       }
-      this.takeSpotMessageFollow(state);
+    });
+  }
+
+  /** Ends and takes out every record that is not being forwarded. */
+  private endWaitingSpotMessages(
+    state: ServiceSpotMessageFollowState,
+    end?: (record: ServiceSpotMessageFollowRecord) => void
+  ): void {
+    for (let index = state.queuedHead; index < state.queued.length; index++) {
+      const record = state.queued[index];
+      if (record === undefined || record === state.forwarding) continue;
+      end?.(record);
+      this.releaseSpotMessageFollowRecord(state, index);
     }
   }
 
