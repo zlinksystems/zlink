@@ -7,6 +7,7 @@ import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
@@ -532,13 +533,18 @@ final class SpotActivation extends SpotActivationBase<DefaultSpotContext>
                                                                                                                 spot)
                                                                                                         .onActorJoin(
                                                                                                                 actorId,
-                                                                                                                ZLinkMessage
-                                                                                                                        .fromEncoded(
-                                                                                                                                ZLinkEncodedPayloadAccess
-                                                                                                                                        .fromOwned(
-                                                                                                                                                payload),
-                                                                                                                                host
-                                                                                                                                        .serializerForSpot()))))));
+                                                                                                                joinMessage(
+                                                                                                                        canonicalJoin,
+                                                                                                                        payload))))));
+    }
+
+    private ZLinkMessage joinMessage(ServiceWireV1.ActorJoin canonicalJoin, byte[] payload) {
+        return ZLinkReceivedPayload.fromEncoded(
+                ZLinkEncodedPayloadAccess.fromOwned(payload),
+                host.serializerForSpot(),
+                canonicalJoin.hasPayloadDescriptor()
+                        ? canonicalJoin.getPayloadDescriptor().getContentType()
+                        : null);
     }
 
     CompletionStage<Void> closeAsync() {

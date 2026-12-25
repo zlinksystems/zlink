@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
@@ -633,9 +634,10 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         ZLinkMessage reply =
                 recovery.replyContentType() == null
                         ? ZLinkMessage.empty()
-                        : ZLinkMessage.fromEncoded(
+                        : ZLinkReceivedPayload.fromEncoded(
                                 ZLinkEncodedPayload.from(recovery.reply()),
-                                spots.serializerForSpot());
+                                spots.serializerForSpot(),
+                                recovery.replyContentType());
         Admission claimed =
                 new Admission(
                         relocationId,

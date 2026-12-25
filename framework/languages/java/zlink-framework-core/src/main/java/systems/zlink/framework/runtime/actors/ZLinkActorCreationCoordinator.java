@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -604,8 +605,10 @@ public final class ZLinkActorCreationCoordinator
                                             new IllegalArgumentException(
                                                     "Invalid creation request record")));
             createRequest =
-                    ZLinkMessage.fromEncoded(
-                            ZLinkEncodedPayload.from(application.payload()), serializer);
+                    ZLinkReceivedPayload.fromEncoded(
+                            ZLinkEncodedPayload.from(application.payload()),
+                            serializer,
+                            application.contentType());
         } catch (IllegalArgumentException invalid) {
             return failReserved(request, operation, reservation, actorCreateFailed(invalid));
         }
@@ -960,8 +963,10 @@ public final class ZLinkActorCreationCoordinator
             ZLinkMessage reply =
                     application == null
                             ? null
-                            : ZLinkMessage.fromEncoded(
-                                    ZLinkEncodedPayload.from(application.payload()), serializer);
+                            : ZLinkReceivedPayload.fromEncoded(
+                                    ZLinkEncodedPayload.from(application.payload()),
+                                    serializer,
+                                    application.contentType());
             return CompletableFuture.completedFuture(
                     switch (terminal.creation().result()) {
                         case EXISTING ->

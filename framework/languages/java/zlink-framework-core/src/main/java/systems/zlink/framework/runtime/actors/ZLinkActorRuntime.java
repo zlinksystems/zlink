@@ -64,6 +64,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteIntent;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
+import systems.zlink.framework.runtime.internal.messaging.ZLinkLocalActorJoiner;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
@@ -276,8 +277,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     private Supplier<Object> actorCreateContextSupplier = () -> null;
     private Function<ZLinkActor, CompletionStage<Void>> disconnectedNotifier =
             ignored -> CompletableFuture.completedFuture(null);
-    private LocalActorJoiner localActorJoiner =
-            (actor, spotId, request, deadlineNanos) ->
+    private ZLinkLocalActorJoiner localActorJoiner =
+            (actor, spotId, request, contentType, deadlineNanos) ->
                     CompletableFuture.failedFuture(
                             new ZLinkConfigurationException("local Actor Join is unavailable"));
     private Function<String, ZLinkSpot<?>> spotResolver = ignored -> null;
@@ -4476,7 +4477,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     public void setLocalActorJoiner(LocalActorJoiner joiner) {
-        localActorJoiner = Objects.requireNonNull(joiner, "joiner");
+        Objects.requireNonNull(joiner, "joiner");
+        localActorJoiner =
+                joiner instanceof ZLinkLocalActorJoiner typed
+                        ? typed
+                        : (actor, spotId, request, contentType, deadline) ->
+                                joiner.join(actor, spotId, request, deadline);
     }
 
     public CompletionStage<systems.zlink.framework.spots.ZLinkSpotActorJoinResult> joinLocalActor(
@@ -4488,6 +4494,15 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public CompletionStage<systems.zlink.framework.spots.ZLinkSpotActorJoinResult> joinLocalActor(
             ZLinkActor actor, String spotId, Message request, long deadlineNanos) {
         return localActorJoiner.join(actor, spotId, request, deadlineNanos);
+    }
+
+    CompletionStage<systems.zlink.framework.spots.ZLinkSpotActorJoinResult> joinLocalActor(
+            ZLinkActor actor,
+            String spotId,
+            Message request,
+            String contentType,
+            long deadlineNanos) {
+        return localActorJoiner.join(actor, spotId, request, contentType, deadlineNanos);
     }
 
     public void setCreatedNotifier(CreatedNotifier createdNotifier) {

@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.backend.ZLinkUserSpotOperationException;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
@@ -189,8 +190,10 @@ final class ZLinkUserSpotOperationHandler
                                             new IllegalArgumentException(
                                                     "Invalid creation request record")));
             createRequest =
-                    ZLinkMessage.fromEncoded(
-                            ZLinkEncodedPayload.from(application.payload()), serializer);
+                    ZLinkReceivedPayload.fromEncoded(
+                            ZLinkEncodedPayload.from(application.payload()),
+                            serializer,
+                            application.contentType());
         } catch (IllegalArgumentException invalid) {
             return failCreate(request, operation, admission.reservation(), invalid);
         }
@@ -317,8 +320,10 @@ final class ZLinkUserSpotOperationHandler
                 ZLinkMessage reply =
                         frame == null
                                 ? null
-                                : ZLinkMessage.fromEncoded(
-                                        ZLinkEncodedPayload.from(frame.payload()), serializer);
+                                : ZLinkReceivedPayload.fromEncoded(
+                                        ZLinkEncodedPayload.from(frame.payload()),
+                                        serializer,
+                                        frame.contentType());
                 return CompletableFuture.completedFuture(
                         response(
                                 ZLinkServiceM6BWireCodec.UserSpotCreateResult.REJECTED,

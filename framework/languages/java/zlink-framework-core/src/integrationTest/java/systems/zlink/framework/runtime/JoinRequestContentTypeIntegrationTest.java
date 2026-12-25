@@ -27,10 +27,12 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -96,6 +98,34 @@ final class JoinRequestContentTypeIntegrationTest {
     }
 
     @Test
+    void sameNodeReceivedRequestKeepsItsCodecOnTheNextJoin() throws Exception {
+        try (var node =
+                start(
+                        ACTOR_NODE,
+                        new ZLinkInMemoryLocationStore(),
+                        new InMemoryRelocationStore(),
+                        null,
+                        true,
+                        false)) {
+            joinResult = ZLinkSpotActorJoinResult.reject();
+            createActor(node);
+            createRoom(node);
+            requestJoin(node, actor -> actor.joinSpot(ROOM_ID, TICKET));
+
+            assertEquals(TICKET, await(joinRequest).decode(StringValue.class));
+            assertInstanceOf(ZLinkActorJoinCompletion.Rejected.class, await(joinCompletion));
+            var received = await(joinRequest);
+            var codecs = new ZLinkCodecRegistration();
+            var serializer = codecs.serializerWithFallback(new ZLinkJsonMessageSerializer());
+            var encoded = ZLinkPayloadEncoding.encode(serializer, received);
+            try (var payload = encoded.payload()) {
+                assertEquals(PROTOBUF, encoded.contentType());
+                assertEquals(TICKET, StringValue.parseFrom(payload.getFirst().toByteArray()));
+            }
+        }
+    }
+
+    @Test
     void otherNodeRoomReceivesTheProtobufRequestWithItsContentType() throws Exception {
         try (var nodes = new TwoNodes(false)) {
             createRoom(nodes.room);
@@ -115,6 +145,21 @@ final class JoinRequestContentTypeIntegrationTest {
 
             assertDescriptor(PROTOBUF);
             assertAcceptedOn(ROOM_NODE);
+        }
+    }
+
+    @Test
+    void receivedProtobufRequestKeepsItsCodecWhenForwarded() throws Exception {
+        joinResult = ZLinkSpotActorJoinResult.reject();
+        try (var nodes = new TwoNodes(false)) {
+            createRoom(nodes.room);
+            assertRejectedJoin(nodes, PROTOBUF, TICKET);
+            var received = await(joinRequest);
+            assertEquals(TICKET, received.decode(StringValue.class));
+            requestJoin(nodes.actor, actor -> actor.joinSpot(ROOM_ID, received));
+            assertInstanceOf(ZLinkActorJoinCompletion.Rejected.class, await(joinCompletion));
+            assertEquals(TICKET, await(joinRequest).decode(StringValue.class));
+            assertDescriptor(PROTOBUF);
         }
     }
 
@@ -139,6 +184,7 @@ final class JoinRequestContentTypeIntegrationTest {
 
             assertRejectedJoin(nodes, APPLICATION_CODEC, new Ticket("ticket-7"));
             assertEquals(new Ticket("ticket-7"), await(joinRequest).decode(Ticket.class));
+            assertRejectedJoin(nodes, APPLICATION_CODEC, await(joinRequest));
             assertRejectedJoin(nodes, JSON, ZLinkMessage.empty());
             requestJoin(nodes.actor, actor -> actor.joinSpot(ROOM_ID));
             assertDescriptor(JSON);

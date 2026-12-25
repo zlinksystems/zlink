@@ -257,6 +257,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                                         context.actor(),
                                                         target.spotId(),
                                                         requestPart,
+                                                        request.contentType(),
                                                         deadlineNanos)
                                                 .thenApply(
                                                         result ->
