@@ -436,20 +436,13 @@ public sealed class ContractSurfaceCoverage
     }
 
     // Temporary #624 allowlist: spec (#931) landed before .NET code removes
-    // Relocation Store / PostgreSQL / Redis providers and adds #959 options.
+    // Relocation Store / PostgreSQL / Redis providers.
     // Remove each entry as its #624 implementation lands.
     private static readonly HashSet<(
         string QualifiedOwner,
         DeclarationKind Kind,
         string Signature
-    )> PendingIssue624DocumentedMembers =
-    [
-        (
-            "Zlink.Framework::Zlink.Framework.Contracts.Locations.ZLinkLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.Nullable<System.TimeSpan>OwnerIsolationTimeout{get;set;}"
-        ),
-    ];
+    )> PendingIssue624DocumentedMembers = [];
 
     private static readonly HashSet<string> PendingIssue624RemovedTypes = new(
         StringComparer.Ordinal
