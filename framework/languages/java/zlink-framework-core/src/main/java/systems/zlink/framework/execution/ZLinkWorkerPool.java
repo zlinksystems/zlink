@@ -1,5 +1,7 @@
 package systems.zlink.framework.execution;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkDefaultWorkerBudget;
+
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,8 +23,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  * can run it.
  */
 public final class ZLinkWorkerPool implements AutoCloseable {
-    private static final int MIN_DEFAULT_MAX_THREADS = 2;
-    private static final int DEFAULT_THREADS_PER_PROCESSOR = 2;
     private static final AtomicInteger POOL_SEQUENCE = new AtomicInteger();
 
     private final ThreadPoolExecutor executor;
@@ -70,9 +70,7 @@ public final class ZLinkWorkerPool implements AutoCloseable {
     }
 
     public static int defaultMaxThreads() {
-        return Math.max(
-                MIN_DEFAULT_MAX_THREADS,
-                Runtime.getRuntime().availableProcessors() * DEFAULT_THREADS_PER_PROCESSOR);
+        return ZLinkDefaultWorkerBudget.defaultMaxThreads();
     }
 
     /** Submits a task for execution after any work already waiting for a worker. */
