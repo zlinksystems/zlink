@@ -66,6 +66,7 @@ import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.*;
+import java.util.ArrayList;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -450,7 +451,9 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
     @Test
     void aRunningHandlerOfADiscardedSpotHoldsNeitherRenewalsNorOtherObjects() throws Exception {
         String id = RetainedHost.ROOM;
-        try (var f = new RetainedHost("source", null, RetainedHost.store())) {
+        var storeTime = new MutableClock();
+        storeTime.now = Instant.now();
+        try (var f = new RetainedHost("source", null, new ZLinkInMemoryLocationStore(storeTime))) {
             f.create(id);
             var handling = f.holdNext(f.state.handling);
             var running = f.start(id, CompletableFuture.completedFuture(null));
@@ -465,13 +468,22 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             f.locations.isOwnerAdmissionOpen()
                                     && !f.locations.currentOwnerToken().equals(ended));
             assertFalse(withCleanup.isDone());
-            for (int renewal = 0; renewal < 3; renewal++)
-                assertTrue(get(f.locations.renewOwnerLeaseOnce()), f.locations::lastError);
+            // A renewal that starts before the first one has begun the cleanup waits for it too.
+            var renewals = new ArrayList<CompletableFuture<Boolean>>();
+            for (int renewal = 0; renewal < 3; renewal++) {
+                var renewedAt = f.locations.ownerLeaseRenewedAt();
+                storeTime.now = storeTime.now.plusSeconds(1);
+                renewals.add(f.locations.renewOwnerLeaseOnce().toCompletableFuture());
+                RetainedHost.awaitCondition(
+                        () -> "the lease was not renewed: " + f.locations.lastError(),
+                        () -> !renewedAt.equals(f.locations.ownerLeaseRenewedAt()));
+            }
             assertEquals(1, get(f.start(RetainedHost.INSTANCE)).handled());
 
             handling.release().complete(null);
             get(running.handle((reply, failure) -> null));
             assertTrue(get(withCleanup), f.locations::lastError);
+            for (var renewal : renewals) assertTrue(get(renewal), f.locations::lastError);
             f.assertRecordRemoved(id);
             assertEquals(1, get(f.start(id)).handled());
         }
@@ -506,15 +518,14 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                             () -> false));
             assertThrows(ExecutionException.class, () -> get(f.provider.read(key, () -> false)));
 
-            var withCleanup = new CompletableFuture<Void>();
+            var renewals = new ArrayList<CompletionStage<Void>>();
             for (int renewal = 0; renewal < 3; renewal++) {
                 var renewedAt = f.locations.ownerLeaseRenewedAt();
                 storeTime.now = storeTime.now.plusSeconds(1);
                 f.now.incrementAndGet();
-                // The first of these calls also waits for the cleanup, a heartbeat does not.
-                var ended = f.locations.renewOwnerLeaseOnce().handle((done, failure) -> null);
-                if (renewal == 0) ended.thenRun(() -> withCleanup.complete(null));
-                else get(ended);
+                // Such a call can also wait for the cleanup, a heartbeat does not.
+                renewals.add(
+                        f.locations.renewOwnerLeaseOnce().handle((done, failure) -> (Void) null));
                 RetainedHost.awaitCondition(
                         () -> "the lease was not renewed: " + f.locations.lastError(),
                         () -> !renewedAt.equals(f.locations.ownerLeaseRenewedAt()));
@@ -523,7 +534,7 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
 
             handling.release().complete(null);
             get(running.handle((reply, failure) -> null));
-            get(withCleanup);
+            for (var renewal : renewals) get(renewal);
             storeTime.now = storeTime.now.plusSeconds(1);
             f.now.incrementAndGet();
             get(f.locations.renewOwnerLeaseOnce().handle((done, failure) -> null));
