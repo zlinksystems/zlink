@@ -17,7 +17,7 @@ FIFO, source key 수명과 서로 분리된 loss counter를 정의한다. Source
 `location-store-provider-v1.json`은 etcd provider의 공개 검증 항목과 provider 공통 SPI
 항목을 case ID, spec 위치, 필요한 인프라와 기대 관찰로 등록한다. Store 시각을 진행하거나
 만료를 관찰하는 항목은 `requiresStoreManager`로 Store 관리 process가 필요함을 표시한다.
-Redis 전용 항목은 `excludedRequirements`에 적용 제외 근거를 기록한다. Byte 형식은
+Provider를 실행해서 관측할 수 없는 항목은 `excludedRequirements`에 그 까닭을 기록한다. Byte 형식은
 `../protocol/golden/location-store-etcd-v1.json`이 소유한다.
 각 언어 시험은 `{ "language": "cpp|dotnet|jvm|node", "cases": [{ "id": "etcd.…", "status": "passed" }] }`
 형식으로 실제 결과를 제출한다. `node scripts/etcd/check-conformance-coverage.mjs cpp.json dotnet.json jvm.json node.json`은
