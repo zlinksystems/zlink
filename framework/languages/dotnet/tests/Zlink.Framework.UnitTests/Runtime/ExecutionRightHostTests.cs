@@ -1,7 +1,11 @@
 using System.Collections.Concurrent;
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Handlers;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 
@@ -1492,6 +1496,520 @@ public sealed class ExecutionRightHostTests
         );
         Assert.True(stillCached.Hit);
         Assert.NotNull(stillCached.Row);
+    }
+
+    [Fact]
+    public async Task RelocatedActorActivatesOnRejoinedTermAndRunsTurn()
+    {
+        var time = new ControllableTimeProvider();
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var options = new ZLinkLocationOptions();
+        await using var locationRuntime = new ZLinkLocationRuntime(options, store, time);
+
+        Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
+        var initialTerm = locationRuntime.CurrentTerm;
+
+        // Release the lease in the Store; the next renewal observes refusal, advances the term,
+        // and rejoins with a new lease.
+        Assert.Equal(
+            ZLinkOwnerLeaseReleaseResult.Released,
+            await store.Inner.ReleaseOwnerLeaseAsync(locationRuntime.OwnerToken)
+        );
+        Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
+        var rejoinedTerm = locationRuntime.CurrentTerm;
+        Assert.True(rejoinedTerm > initialTerm);
+        Assert.True(locationRuntime.IsOwnerAdmissionOpen);
+
+        var services = new ServiceCollection()
+            .AddSingleton(locationRuntime)
+            .AddScoped<RelocationProbeActorFactory>()
+            .BuildServiceProvider();
+        var registration = new ZLinkFrameworkRegistration
+        {
+            DefaultRequestTimeout = TimeSpan.FromSeconds(1),
+        };
+        registration.SpotNodes["relocation-node"] = new ZLinkSpotNodeRegistration
+        {
+            SpotNodeName = "relocation-node",
+            ActorFactories =
+            {
+                ["probe"] = new ZLinkActorFactoryRegistration(
+                    typeof(RelocationProbeActorFactory),
+                    new ZLinkObjectRelocationRegistration(
+                        typeof(RelocationProbeActor),
+                        new ZLinkObjectPlacementOptions(),
+                        ZLinkObjectRelocationRegistration.RecreatePolicy,
+                        null,
+                        null
+                    )
+                ),
+            },
+        };
+        registration.ActorCatalog.Build(registration.SpotNodes.Values);
+        var hostRuntime = new ZLinkFrameworkRuntime(
+            services,
+            new NullBackendAdapterFactory(),
+            registration,
+            new ZLinkHandlerRegistry([]),
+            new ZLinkHandlerDispatcher(
+                services.GetRequiredService<IServiceScopeFactory>(),
+                registration
+            )
+        );
+        var state = new ZLinkActorRuntimeState("relocated-actor", time, services: services);
+        state._dispatchMailbox.ExecutionAllowed = () => state.ExecutionStatus;
+        ZLinkActorContext EnsureContext() =>
+            state.GetOrCreateContext(() =>
+                new ZLinkActorContext(
+                    hostRuntime,
+                    state,
+                    "mesh",
+                    1UL,
+                    state.SpotId,
+                    new ZLinkBoundSessionService(hostRuntime)
+                )
+            );
+        var coordinator = new ZLinkActorCreationCoordinator(
+            hostRuntime,
+            services,
+            () => null,
+            lifecycle: null,
+            _ => EnsureContext(),
+            (actor, actorState) =>
+            {
+                actorState.BindActorInstance(actor);
+                var context = EnsureContext();
+                if (actorState.TryBeginActorConfiguration())
+                    actor.Configure();
+                return context;
+            },
+            (_, _, _) => ValueTask.CompletedTask
+        );
+
+        var relocation = registration
+            .SpotNodes["relocation-node"]
+            .ActorFactories["probe"]
+            .Relocation;
+        var result = await coordinator.RelocateAndBindActorAsync(
+            state,
+            state.ActorId,
+            "probe",
+            relocation,
+            ReadOnlyMemory<byte>.Empty,
+            objectGeneration: 2UL,
+            authorityOwnerGeneration: 2UL,
+            ZLinkActorClaimMode.StagedRelocation,
+            publishActorRef: false,
+            CancellationToken.None
+        );
+
+        Assert.True(result.Created);
+        Assert.Equal(rejoinedTerm, state.ExecutionTerm);
+        Assert.Equal(locationRuntime.CurrentAttemptNumber, state.CreatedAttempt);
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, state.ExecutionStatus);
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, locationRuntime.GetExecutionStatus(state));
+
+        using (
+            var turn = await state
+                ._dispatchMailbox.EnterAsync(CancellationToken.None)
+                .AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(5))
+        )
+        {
+            Assert.Equal(ZLinkObjectExecutionStatus.Allowed, state.ExecutionStatus);
+        }
+        await state._dispatchMailbox.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task PendingActorStateRemainsUsableAcrossSameTermDiscard()
+    {
+        var time = new ControllableTimeProvider();
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var oldActor = new ZLinkActorRuntimeState("prior-actor", time);
+        oldActor.BeginExecutionIncarnation(runtime.CurrentTerm, runtime.CurrentAttemptNumber);
+        var pendingActor = new ZLinkActorRuntimeState("pending-actor", time);
+        Assert.Equal(ZLinkActorRuntimeState.NoExecutionTerm, pendingActor.ExecutionTerm);
+
+        var discarded = new ConcurrentQueue<object>();
+        var discardDone = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        runtime.CaptureExecutions = () => new HashSet<object> { oldActor, pendingActor };
+        runtime.ExecutionsDiscarded += executions =>
+        {
+            foreach (var execution in executions)
+                discarded.Enqueue(execution);
+            discardDone.TrySetResult();
+        };
+
+        // Release the lease in the Store so renewal triggers a term transition and rejoins;
+        // the initialized prior actor is discarded while the pending state without an
+        // incarnation remains unaffected.
+        Assert.Equal(
+            ZLinkOwnerLeaseReleaseResult.Released,
+            await store.Inner.ReleaseOwnerLeaseAsync(runtime.OwnerToken)
+        );
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        await discardDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Contains(oldActor, discarded);
+        Assert.DoesNotContain(pendingActor, discarded);
+
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, runtime.GetExecutionStatus(pendingActor));
+
+        pendingActor.BeginExecutionIncarnation(runtime.CurrentTerm, runtime.CurrentAttemptNumber);
+        Assert.Equal(ZLinkObjectExecutionStatus.Allowed, runtime.GetExecutionStatus(pendingActor));
+    }
+
+    [Fact]
+    public async Task HighOriginClockKeepsDeadlineTimerAndLeaseEndAligned()
+    {
+        var startUptime = TimeSpan.FromDays(60);
+        var time = new RecordingTimeProvider(startUptime);
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var token = runtime.OwnerToken;
+
+        // Advance well past the 49.7-day Timer.Change limit so rule 4 schedules its confirmation timer.
+        var nextChange = time.WaitForNextChangeAsync(TimeSpan.FromSeconds(5));
+        time.AdvanceMonotonic(TimeSpan.FromDays(60));
+        _ = runtime.ExecutionRight.Current;
+        var lastDue = await nextChange;
+        Assert.InRange(lastDue, TimeSpan.Zero, ZLinkExecutionRight.StallConfirmationLimit);
+
+        // Complete confirmation and check that the deadline timer moves cleanly again.
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+
+        // End the lease and verify GetOwnerLeaseEndedElapsed uses the caller clock's zero origin.
+        var endedAt = time.GetElapsedTime(0);
+        runtime.ExecutionRight.LeaseLost(token);
+        var elapsedAfterEnd = TimeSpan.FromSeconds(3);
+        time.AdvanceMonotonic(elapsedAfterEnd);
+
+        var reportedSameClock = runtime.GetOwnerLeaseEndedElapsed(token, time);
+        Assert.Equal(endedAt, reportedSameClock);
+        Assert.True(time.GetElapsedTime(0) >= reportedSameClock);
+
+        var otherClock = new RecordingTimeProvider(TimeSpan.FromDays(10));
+        var reportedOtherClock = runtime.GetOwnerLeaseEndedElapsed(token, otherClock);
+        Assert.Equal(otherClock.GetElapsedTime(0) - elapsedAfterEnd, reportedOtherClock);
+    }
+
+    [Fact]
+    public async Task SameRidInDifferentMeshAppliesOtherHostRule()
+    {
+        var time = new ControllableTimeProvider();
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var options = new ZLinkLocationOptions();
+        var sharedRid = RoutingId.From("shared-host");
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+        await runtime.StartAsync(sharedRid);
+
+        var ownOwner = runtime.OwnerToken;
+        var ownDescriptor = new ZLinkMeshNodeDescriptor(
+            "mesh-a",
+            sharedRid,
+            1,
+            1,
+            "tcp://127.0.0.1:9100",
+            new Dictionary<string, int>(),
+            "plaintext",
+            ownOwner.OwnerId,
+            ownOwner.LeaseGeneration,
+            time.GetUtcNow()
+        )
+        {
+            ObjectRole = ZLinkMeshNodeObjectRole.Server,
+            EntrySpotId = "entry-a",
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+        await store.Inner.UpdateMeshNodeAsync(ownDescriptor, ZLinkLocationWriteIntent.NewClaim);
+
+        // A second host in a different mesh shares the same RID with its own OwnerId.
+        var otherOwner = await store.Inner.ClaimLiveOwnerAsync(
+            "other-host-owner",
+            TimeSpan.FromMinutes(10)
+        );
+        var otherDescriptor = ownDescriptor with
+        {
+            MeshName = "mesh-b",
+            OwnerId = otherOwner.OwnerId,
+            LeaseGeneration = otherOwner.LeaseGeneration,
+            Endpoint = "tcp://127.0.0.1:9200",
+        };
+        await store.Inner.UpdateMeshNodeAsync(otherDescriptor, ZLinkLocationWriteIntent.NewClaim);
+
+        // Listing mesh-a sees only self, so the background namespace scan runs on renewal.
+        var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
+        var resolvers = new ZLinkStoreLocationResolvers(
+            store,
+            tracker,
+            null,
+            options,
+            time,
+            runtime
+        );
+        await resolvers.ListLiveMeshNodesAsync("mesh-a");
+
+        time.Advance(options.OwnerLeaseRenewInterval);
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        await runtime.WaitForObjectHostScanAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        store.FailAll = true;
+        var isolation = ZLinkLocationTimeRules.IsolationTimeout(options);
+        var elapsed = TimeSpan.Zero;
+        while (elapsed + options.OwnerLeaseRenewInterval < isolation)
+        {
+            time.AdvanceMonotonic(options.OwnerLeaseRenewInterval);
+            elapsed += options.OwnerLeaseRenewInterval;
+            Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+        }
+        time.AdvanceMonotonic(isolation - elapsed);
+        Assert.False(runtime.IsOwnerAdmissionOpen);
+    }
+
+    [Fact]
+    public async Task ResolverMeshListingUsesOwnerIdAndKeepsOtherMeshPositive()
+    {
+        var time = new ControllableTimeProvider();
+        var store = new ControllableOutageStore(new ZLinkInMemoryLocationStore(time));
+        var options = new ZLinkLocationOptions();
+        var sharedRid = RoutingId.From("resolver-shared");
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+        await runtime.StartAsync(sharedRid);
+
+        var ownOwner = runtime.OwnerToken;
+        var otherOwner = await store.Inner.ClaimLiveOwnerAsync(
+            "same-mesh-other-owner",
+            TimeSpan.FromMinutes(10)
+        );
+        var selfMeshA = new ZLinkMeshNodeDescriptor(
+            "mesh-a",
+            sharedRid,
+            1,
+            1,
+            "tcp://127.0.0.1:9300",
+            new Dictionary<string, int>(),
+            "plaintext",
+            ownOwner.OwnerId,
+            ownOwner.LeaseGeneration,
+            time.GetUtcNow()
+        )
+        {
+            ObjectRole = ZLinkMeshNodeObjectRole.Server,
+            EntrySpotId = "entry-a",
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+        var otherMeshA = new ZLinkMeshNodeDescriptor(
+            "mesh-a",
+            sharedRid,
+            2,
+            1,
+            "tcp://127.0.0.1:9301",
+            new Dictionary<string, int>(),
+            "plaintext",
+            otherOwner.OwnerId,
+            otherOwner.LeaseGeneration,
+            time.GetUtcNow()
+        )
+        {
+            ObjectRole = ZLinkMeshNodeObjectRole.Server,
+            EntrySpotId = "entry-a2",
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+        var selfMeshB = selfMeshA with { MeshName = "mesh-b" };
+        Assert.True(runtime.NamesOtherObjectHost([selfMeshA, otherMeshA]));
+        Assert.False(runtime.NamesOtherObjectHost([selfMeshA]));
+
+        var epoch = runtime.ExecutionRight.CurrentStoreEpoch;
+        var storeId = runtime.ExecutionRight.CurrentStoreId;
+        runtime.ReportMeshNodesListed("mesh-a", [otherMeshA], epoch, storeId);
+        // Listing another mesh with only self does not clear mesh-a's positive entry.
+        runtime.ReportMeshNodesListed("mesh-b", [selfMeshB], epoch, storeId);
+
+        store.FailAll = true;
+        var isolation = ZLinkLocationTimeRules.IsolationTimeout(options);
+        var elapsed = TimeSpan.Zero;
+        while (elapsed + options.OwnerLeaseRenewInterval < isolation)
+        {
+            time.AdvanceMonotonic(options.OwnerLeaseRenewInterval);
+            elapsed += options.OwnerLeaseRenewInterval;
+            Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+        }
+        time.AdvanceMonotonic(isolation - elapsed);
+        Assert.False(runtime.IsOwnerAdmissionOpen);
+    }
+
+    [Fact]
+    public async Task StoreReplacementDuringObjectHostScanDiscardsResult()
+    {
+        var time = new ControllableTimeProvider();
+        var backing = new ZLinkInMemoryProviderLocationStore(time);
+        var scanStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseScan = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var gateNextMeshScan = false;
+        var store = new InterceptingLocationStore(backing)
+        {
+            OnScanAsync = async (request, ct, next) =>
+            {
+                if (gateNextMeshScan && request.Prefix == "mesh-node\0")
+                {
+                    gateNextMeshScan = false;
+                    scanStarted.TrySetResult();
+                    await releaseScan.Task.WaitAsync(ct);
+                    return new ZLinkStoreScanResult.Page(
+                        new ZLinkStoreScanPage([], null, time.GetUtcNow())
+                    );
+                }
+                return await next(request, ct);
+            },
+        };
+        var repository = new ZLinkProviderLocationRepository(store, time);
+        var options = new ZLinkLocationOptions();
+        await using var runtime = new ZLinkLocationRuntime(options, repository, time);
+
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        runtime.ReportSameMeshObjectHosts(false);
+
+        gateNextMeshScan = true;
+        time.Advance(options.OwnerLeaseRenewInterval);
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        await scanStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Replace the Store while the empty scan from the prior Store is still in flight.
+        await backing.WriteAsync(
+            new(
+                [],
+                [
+                    new ZLinkStoreMutation.Put(
+                        ZLinkProviderLocationRepository.StoreIdKey,
+                        ZLinkStoreId.Create().ToBytes(),
+                        null
+                    ),
+                ]
+            )
+        );
+        time.Advance(options.OwnerLeaseRenewInterval);
+        _ = await runtime.RenewOwnerLeaseOnceAsync();
+
+        // Complete the old scan with an empty descriptor list; it must not disable rule 3.
+        releaseScan.TrySetResult();
+        await runtime.WaitForObjectHostScanAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        if (!runtime.IsOwnerAdmissionOpen)
+            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.True(runtime.IsOwnerAdmissionOpen);
+
+        // Simulate elapsed time past IsolationTimeout on the new Store; rule 3 remains active.
+        var isolation = ZLinkLocationTimeRules.IsolationTimeout(options);
+        time.AdvanceMonotonic(isolation);
+        Assert.False(runtime.IsOwnerAdmissionOpen);
+    }
+
+    private sealed class RelocationProbeActor(IZLinkActorContext context) : IZLinkActor
+    {
+        public IZLinkActorContext Context { get; } = context;
+
+        public void Configure() { }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class RelocationProbeActorFactory : IZLinkActorFactory
+    {
+        public ValueTask<IZLinkActor> CreateAsync(
+            IZLinkActorContext context,
+            CancellationToken cancellationToken = default
+        ) => ValueTask.FromResult<IZLinkActor>(new RelocationProbeActor(context));
+    }
+
+    private sealed class NullBackendAdapterFactory : IZLinkBackendAdapterFactory
+    {
+        public IZLinkBackendRuntimeContext CreateRuntimeContext() => null!;
+
+        public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() => null!;
+    }
+
+    private sealed class RecordingTimeProvider : TimeProvider
+    {
+        private readonly object _gate = new();
+        private DateTimeOffset _utcNow = new(2026, 7, 2, 0, 0, 0, TimeSpan.Zero);
+        private long _timestamp;
+        private TaskCompletionSource<TimeSpan>? _nextChange;
+
+        internal RecordingTimeProvider(TimeSpan initialTimestamp) =>
+            _timestamp = initialTimestamp.Ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_gate)
+                return _utcNow;
+        }
+
+        public override long GetTimestamp() => Volatile.Read(ref _timestamp);
+
+        internal void AdvanceMonotonic(TimeSpan delta)
+        {
+            lock (_gate)
+                _timestamp = checked(_timestamp + delta.Ticks);
+        }
+
+        internal async Task<TimeSpan> WaitForNextChangeAsync(TimeSpan timeout)
+        {
+            TaskCompletionSource<TimeSpan> waiter;
+            lock (_gate)
+                waiter = _nextChange ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return await waiter.Task.WaitAsync(timeout);
+        }
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period
+        ) => new RecordingTimer(this);
+
+        private sealed class RecordingTimer(RecordingTimeProvider owner) : ITimer
+        {
+            private bool _disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (_disposed)
+                    return false;
+                if (dueTime == Timeout.InfiniteTimeSpan)
+                    return true;
+                lock (owner._gate)
+                {
+                    owner._nextChange?.TrySetResult(dueTime);
+                    owner._nextChange = null;
+                }
+                return true;
+            }
+
+            public void Dispose() => _disposed = true;
+
+            public ValueTask DisposeAsync()
+            {
+                _disposed = true;
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     private sealed class NoOpAutoConnectExecutor : IZLinkAutoConnectExecutor

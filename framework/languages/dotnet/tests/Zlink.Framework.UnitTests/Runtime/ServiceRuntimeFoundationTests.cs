@@ -1607,9 +1607,10 @@ public sealed class ServiceRuntimeFoundationTests
                 .IsType<ZLinkBackendSpotNodeWrapper>(runtime.GetMeshNodeRuntime(meshName).Node)
                 .NativeNode;
             var localEndpoint = local.Status().LocalEndpoint;
-            Assert.True(locations.IsOwnerAdmissionOpen);
+            Assert.False(locations.IsOwnerAdmissionOpen);
             await autoConnect.StartAsync(state);
             autoConnectStarted = true;
+            Assert.True(locations.IsOwnerAdmissionOpen);
 
             await using var context = Systems.Zlink.Zlink.CreateContext();
             await using var peer = new ZLinkManagedMeshNode(context, meshName);

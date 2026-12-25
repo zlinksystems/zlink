@@ -1262,6 +1262,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 //  shutdown) refuses it unless the caller closes an existing object during relocation.
                 if (RefuseClosedApplicationAdmission(allowDuringRelocation) is not null)
                     return null;
+                var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
+                if (phase != ZLinkRuntimeLifecyclePhase.Running || _state is null)
+                    return AdmitOperationOnLane(countAsRequest, ownerAdmissionOpen: null);
                 var executionStatus = boundExecution
                     ? _locationRuntime?.GetExecutionStatus(null)
                         ?? ZLinkObjectExecutionStatus.Allowed

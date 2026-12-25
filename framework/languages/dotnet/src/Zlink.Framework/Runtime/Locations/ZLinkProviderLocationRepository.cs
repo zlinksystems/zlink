@@ -1400,11 +1400,6 @@ internal sealed partial class ZLinkProviderLocationRepository(
 
         private void Rethrow(Exception error, CancellationToken cancellationToken)
         {
-            if (error is TimeoutException)
-            {
-                RecordReachable(false);
-                ExceptionDispatchInfo.Capture(error).Throw();
-            }
             if (ZLinkStoreLifetime.IsCallCancellation(error, cancellationToken))
                 ExceptionDispatchInfo.Capture(error).Throw();
             if (error is ZLinkFrameworkException frameworkError)

@@ -11,6 +11,9 @@ internal sealed class ZLinkElapsedClock(TimeProvider time)
 
     internal ZLinkElapsedPoint Now =>
         new(time.GetElapsedTime(_origin), new TimeSpan(time.GetUtcNow().UtcTicks));
+
+    internal TimeSpan ToElapsedSinceZero(ZLinkElapsedPoint point) =>
+        time.GetElapsedTime(0, _origin) + point.Monotonic;
 }
 
 /// <summary>

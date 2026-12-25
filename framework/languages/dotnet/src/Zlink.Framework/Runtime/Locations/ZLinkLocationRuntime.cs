@@ -51,11 +51,16 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private long _nodeRidSet;
     private RoutingId _nodeRid;
     private string _ownerId = Guid.NewGuid().ToString("n");
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _ownOwnerIds =
+        new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string,
+        bool
+    > _listedObjectHosts = new(StringComparer.Ordinal);
     private ZLinkLocationOwnerToken? _ownerToken;
     private ITimer? _ownerDeadlineTimer;
     private long _lastObservedTerm;
     private bool _lastNotifiedOpen;
-    private int _hasNotifiedOpen;
     private volatile bool _otherObjectHostsInSameMesh = true;
     private bool _started;
     private bool _ownerCleanedForDrain;
@@ -84,6 +89,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             OnExecutionRightChanged
         );
         _lastObservedTerm = _executionRight.Current.Term;
+        _ownOwnerIds.TryAdd(_ownerId, 0);
         _store.BindStoreObserver(
             (storeId, storeNow) => _executionRight.StoreAnswered(new(storeId, storeNow)),
             OnStoreReplaced
@@ -152,14 +158,13 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     internal ZLinkElapsedPoint? GetOwnerLeaseEndedAt(ZLinkLocationOwnerToken owner) =>
         _executionRight.GetLeaseEndedAt(owner);
 
-    internal TimeSpan? GetOwnerLeaseEndedElapsed(ZLinkLocationOwnerToken owner, TimeProvider clock)
-    {
-        if (_executionRight.GetLeaseEndedAt(owner) is not { } endedAt)
-            return null;
-        return ReferenceEquals(clock, _time)
-            ? endedAt.Monotonic
-            : clock.GetElapsedTime(0) - (_time.GetElapsedTime(0) - endedAt.Monotonic);
-    }
+    internal TimeSpan? GetOwnerLeaseEndedElapsed(
+        ZLinkLocationOwnerToken owner,
+        TimeProvider clock
+    ) =>
+        _executionRight.GetLeaseEndedAt(owner) is { } endedAt
+            ? _executionRight.ElapsedSinceZero(endedAt, clock)
+            : null;
 
     // Decision ③: Store reachability from the most recent completed Store call.
     internal bool IsStoreReachable => _store.IsStoreReachable;
@@ -204,6 +209,31 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     internal void NotifyDescriptorPublished(ZLinkLocationOwnerToken owner) =>
         _executionRight.DescriptorPublished(owner);
 
+    internal bool NamesOtherObjectHost(IEnumerable<ZLinkMeshNodeDescriptor> descriptors) =>
+        descriptors.Any(descriptor =>
+            descriptor.ObjectRole == ZLinkMeshNodeObjectRole.Server
+            && !_ownOwnerIds.ContainsKey(descriptor.OwnerId)
+        );
+
+    internal void ReportMeshNodesListed(
+        string meshName,
+        IReadOnlyList<ZLinkMeshNodeDescriptor> descriptors,
+        long expectedStoreEpoch,
+        ZLinkStoreId? expectedStoreId
+    )
+    {
+        if (
+            _executionRight.CurrentStoreEpoch != expectedStoreEpoch
+            || _executionRight.CurrentStoreId != expectedStoreId
+        )
+            return;
+        var hasOther = NamesOtherObjectHost(descriptors);
+        _listedObjectHosts[meshName] = hasOther;
+        _otherObjectHostsInSameMesh = _listedObjectHosts.Values.Any(static present => present);
+        if (hasOther)
+            _executionRight.OtherObjectHostsListed(true, expectedStoreEpoch, expectedStoreId);
+    }
+
     internal void ReportSameMeshObjectHosts(bool hasOtherObjectHost)
     {
         _otherObjectHostsInSameMesh = hasOtherObjectHost;
@@ -232,7 +262,16 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 ? ZLinkObjectExecutionStatus.Allowed
                 : ZLinkObjectExecutionStatus.Paused;
         if (execution is ZLinkActorRuntimeState actor)
-            return _executionRight.Check(actor.ExecutionTerm);
+        {
+            var term = actor.ExecutionTerm;
+            return term == ZLinkActorRuntimeState.NoExecutionTerm
+                ? (
+                    _executionRight.Current.IsOpen
+                        ? ZLinkObjectExecutionStatus.Allowed
+                        : ZLinkObjectExecutionStatus.Paused
+                )
+                : _executionRight.Check(term);
+        }
         if (execution is ZLinkSpotActivation spot)
             return _executionRight.Check(spot.ExecutionTerm);
         return _executionRight.Current.IsOpen
@@ -264,6 +303,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     _nodeRid = nodeRid;
                     Volatile.Write(ref _nodeRidSet, 1);
                     _ownerId = Guid.NewGuid().ToString("n");
+                    _ownOwnerIds.TryAdd(_ownerId, 0);
                     _store.ForgetStore();
                     _ownerToken = null;
                     _ownerCleanedForDrain = false;
@@ -293,7 +333,14 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await _lane.RunAsync(() => _ownerToken = null).ConfigureAwait(false);
+            await _lane
+                .RunAsync(() =>
+                {
+                    _ownerToken = null;
+                    _ownerDeadlineTimer?.Dispose();
+                    _ownerDeadlineTimer = null;
+                })
+                .ConfigureAwait(false);
             throw;
         }
         finally
@@ -327,13 +374,13 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             var stop = await _lane
                 .RunAsync(() =>
                 {
+                    _ownerDeadlineTimer?.Dispose();
+                    _ownerDeadlineTimer = null;
                     if (!_started)
                         return (StopState?)null;
 
                     _started = false;
                     _suppressLeaseClaim = true;
-                    _ownerDeadlineTimer?.Dispose();
-                    _ownerDeadlineTimer = null;
                     return new StopState(
                         _heartbeatCts,
                         _heartbeatLoop,
@@ -1148,14 +1195,23 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             return;
         if (Interlocked.CompareExchange(ref _objectHostScanInFlight, 1, 0) != 0)
             return;
+        var scannedStoreEpoch = _executionRight.CurrentStoreEpoch;
+        var scannedStoreId = _executionRight.CurrentStoreId;
         var scanCts = CancellationTokenSource.CreateLinkedTokenSource(heartbeatToken);
         Volatile.Write(ref _objectHostScanCts, scanCts);
         _objectHostScanTask = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
-            Task.Run(() => ScanAllObjectHostsOutsideTimeoutAsync(scanCts).AsTask())
+            Task.Run(() =>
+                ScanAllObjectHostsOutsideTimeoutAsync(scanCts, scannedStoreEpoch, scannedStoreId)
+                    .AsTask()
+            )
         );
     }
 
-    private async ValueTask ScanAllObjectHostsOutsideTimeoutAsync(CancellationTokenSource scanCts)
+    private async ValueTask ScanAllObjectHostsOutsideTimeoutAsync(
+        CancellationTokenSource scanCts,
+        long scannedStoreEpoch,
+        ZLinkStoreId? scannedStoreId
+    )
     {
         try
         {
@@ -1169,11 +1225,10 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 .AsTask()
                 .WaitAsync(linked.Token)
                 .ConfigureAwait(false);
-            var hasOther = descriptors.Any(descriptor =>
-                descriptor.ObjectRole == ZLinkMeshNodeObjectRole.Server
-                && (Volatile.Read(ref _nodeRidSet) == 0 || descriptor.Rid != _nodeRid)
-            );
-            _executionRight.OtherObjectHostsListed(hasOther);
+            if (Volatile.Read(ref _disposeState) != 0 || scanCts.IsCancellationRequested)
+                return;
+            var hasOther = NamesOtherObjectHost(descriptors);
+            _executionRight.OtherObjectHostsListed(hasOther, scannedStoreEpoch, scannedStoreId);
         }
         catch (NotSupportedException) { }
         catch (Exception)
@@ -1202,10 +1257,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 _lastObservedTerm = judgment.Term;
                 discard = true;
             }
-            if (_hasNotifiedOpen == 0 || _lastNotifiedOpen != judgment.IsOpen)
+            if (judgment.IsOpen != _lastNotifiedOpen)
             {
-                opened = _hasNotifiedOpen != 0 && !_lastNotifiedOpen && judgment.IsOpen;
-                _hasNotifiedOpen = 1;
+                opened = judgment.IsOpen;
                 _lastNotifiedOpen = judgment.IsOpen;
                 notifyAdmission = true;
             }
@@ -1228,6 +1282,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     private void OnStoreReplaced()
     {
+        _listedObjectHosts.Clear();
+        _otherObjectHostsInSameMesh = true;
         _executionRight.StoreReplaced();
         StoreReplaced?.Invoke();
         _ = _lane.RunAsync(() =>
@@ -1235,11 +1291,14 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             _store.ForgetStore();
             _ownerToken = null;
             _ownerId = Guid.NewGuid().ToString("n");
+            _ownOwnerIds.TryAdd(_ownerId, 0);
         });
     }
 
     private async ValueTask HandleStoreReplacedAsync()
     {
+        _listedObjectHosts.Clear();
+        _otherObjectHostsInSameMesh = true;
         _executionRight.StoreReplaced();
         StoreReplaced?.Invoke();
         await _lane
@@ -1248,6 +1307,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 _store.ForgetStore();
                 _ownerToken = null;
                 _ownerId = Guid.NewGuid().ToString("n");
+                _ownOwnerIds.TryAdd(_ownerId, 0);
             })
             .ConfigureAwait(false);
     }
@@ -1295,7 +1355,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 _ownerDeadlineTimer = null;
                 return;
             }
-            var remaining = new ZLinkElapsedClock(_time).Now.Until(due);
+            var remaining = _executionRight.RemainingUntil(due);
             using (ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow())
             {
                 if (_ownerDeadlineTimer is null)

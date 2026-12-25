@@ -99,6 +99,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
     )
     {
         var read = Interlocked.Increment(ref _lastMeshRead);
+        var scannedStoreEpoch = _runtime?.ExecutionRight.CurrentStoreEpoch ?? 0;
+        var scannedStoreId = _runtime?.ExecutionRight.CurrentStoreId;
         var rows = await ZLinkLocationStoreRead
             .ExecuteAsync(
                 _health,
@@ -112,12 +114,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         );
         // Location runtime §5.1 rule 3: judge other object hosts from the unfiltered descriptor list.
         if (_runtime is not null)
-            _runtime.ReportSameMeshObjectHosts(
-                rows.Any(row =>
-                    row.ObjectRole == ZLinkMeshNodeObjectRole.Server
-                    && (_runtime.NodeRid.IsEmpty || row.Rid != _runtime.NodeRid)
-                )
-            );
+            _runtime.ReportMeshNodesListed(meshName, rows, scannedStoreEpoch, scannedStoreId);
 
         var live = await _liveRows
             .FilterAsync(

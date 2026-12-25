@@ -454,6 +454,10 @@ public sealed class RelocationClosingRaceTests
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, closeError.Kind);
         await readBackFailed.Task.WaitAsync(Wait);
+        // Complete a Store read so reachability reflects the recovered Store before relocation.
+        _ = await source
+            .Runtime.Services.GetRequiredService<ZLinkLocationRuntime>()
+            .Store.ReadAuthorityAsync(targetObject.AuthorityKey, CancellationToken.None);
 
         var result = await source.RelocateAsync().WaitAsync(Wait);
         Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);

@@ -173,7 +173,9 @@ public sealed partial class LocationRuntimeTests
                 if (stage == "discard-drain-snapshot")
                 {
                     store.Stale = true;
-                    Assert.False(
+                    store.MissingRead = true;
+                    store.ConflictClaim = true;
+                    Assert.Throws<ZLinkOwnerLeaseClaimRejectedException>(() =>
                         locations
                             .RenewOwnerLeaseOnceAsync()
                             .AsTask()
@@ -181,6 +183,8 @@ public sealed partial class LocationRuntimeTests
                             .GetAwaiter()
                             .GetResult()
                     );
+                    store.MissingRead = false;
+                    store.ConflictClaim = false;
                     Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, actor.ExecutionStatus);
                     discarding = runtime.DiscardLocationExecutionAsync(actor).AsTask();
                 }
@@ -312,13 +316,18 @@ public sealed partial class LocationRuntimeTests
                 {
                     Assert.False(shutdown.IsCancellationRequested);
                     store.Stale = true;
-                    Assert.False(
-                        host.Locations.RenewOwnerLeaseOnceAsync()
+                    store.MissingRead = true;
+                    store.ConflictClaim = true;
+                    Assert.Throws<ZLinkOwnerLeaseClaimRejectedException>(() =>
+                        host
+                            .Locations.RenewOwnerLeaseOnceAsync()
                             .AsTask()
                             .WaitAsync(timeout)
                             .GetAwaiter()
                             .GetResult()
                     );
+                    store.MissingRead = false;
+                    store.ConflictClaim = false;
                     Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, spot.ExecutionStatus);
                     discarding = runtime.DiscardLocationExecutionAsync(spot).AsTask();
                     Assert.True(SpinWait.SpinUntil(() => nodeRuntime.Spots.Count == 0, timeout));

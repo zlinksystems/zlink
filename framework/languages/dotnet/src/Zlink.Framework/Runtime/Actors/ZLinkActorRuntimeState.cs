@@ -348,7 +348,8 @@ internal sealed class ZLinkActorRuntimeState(
 
     private readonly ZLinkLocationRuntime? _locationRuntime =
         services?.GetService<ZLinkLocationRuntime>();
-    private long _executionTerm;
+    internal const long NoExecutionTerm = -1;
+    private long _executionTerm = NoExecutionTerm;
     private long _createdAttempt;
 
     internal long ExecutionTerm => Volatile.Read(ref _executionTerm);

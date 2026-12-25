@@ -56,6 +56,7 @@ internal sealed class ZLinkExecutionRight
 
     private const long NoStoreTime = long.MinValue;
 
+    private readonly TimeProvider _time;
     private readonly ZLinkElapsedClock _clock;
     private readonly TimeSpan _stallLimit;
     private readonly TimeSpan _renewTimeout;
@@ -72,6 +73,7 @@ internal sealed class ZLinkExecutionRight
     private readonly Dictionary<PeerConnection, StoreNews?> _readyPeers = [];
     private readonly Dictionary<ZLinkLocationOwnerToken, ZLinkElapsedPoint> _endedLeaseTimes = [];
     private long _term;
+    private long _storeEpoch;
     private ZLinkStoreId? _storeId;
     private Lease? _lease;
     private long _attempts;
@@ -102,6 +104,7 @@ internal sealed class ZLinkExecutionRight
         Action changed
     )
     {
+        _time = time;
         _clock = new ZLinkElapsedClock(time);
         _stallLimit = renewInterval + renewTimeout;
         _renewTimeout = renewTimeout;
@@ -201,6 +204,31 @@ internal sealed class ZLinkExecutionRight
                 return _attempts;
         }
     }
+
+    internal long CurrentStoreEpoch
+    {
+        get
+        {
+            lock (_gate)
+                return _storeEpoch;
+        }
+    }
+
+    internal ZLinkStoreId? CurrentStoreId
+    {
+        get
+        {
+            lock (_gate)
+                return _storeId;
+        }
+    }
+
+    internal TimeSpan RemainingUntil(ZLinkElapsedPoint due) => _clock.Now.Until(due);
+
+    internal TimeSpan ElapsedSinceZero(ZLinkElapsedPoint point, TimeProvider clock) =>
+        ReferenceEquals(clock, _time)
+            ? _clock.ToElapsedSinceZero(point)
+            : clock.GetElapsedTime(0) - (_clock.Now.Monotonic - point.Monotonic);
 
     internal ZLinkElapsedPoint? GetLeaseEndedAt(ZLinkLocationOwnerToken token)
     {
@@ -309,6 +337,22 @@ internal sealed class ZLinkExecutionRight
     /// <summary>A complete MeshNode descriptor list was read.</summary>
     /// <param name="present">Whether it names another host that can create objects.</param>
     internal void OtherObjectHostsListed(bool present) => Apply(_ => _otherObjectHosts = present);
+
+    /// <summary>
+    /// Applies a descriptor listing only if the joined Store and epoch match those captured when
+    /// the listing started.
+    /// </summary>
+    internal void OtherObjectHostsListed(
+        bool present,
+        long expectedStoreEpoch,
+        ZLinkStoreId? expectedStoreId
+    ) =>
+        Apply(_ =>
+        {
+            if (_storeEpoch != expectedStoreEpoch || _storeId != expectedStoreId)
+                return;
+            _otherObjectHosts = present;
+        });
 
     internal void PeerReady(PeerConnection connection) =>
         Apply(_ => _readyPeers.TryAdd(connection, null));
@@ -532,6 +576,7 @@ internal sealed class ZLinkExecutionRight
         if (_lease is { } ended)
             RecordLeaseEnded(ended.Token, _clock.Now);
         _term++;
+        _storeEpoch++;
         _lease = null;
         _storeId = null;
         _directNews = null;

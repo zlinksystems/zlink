@@ -228,14 +228,22 @@ internal sealed class RecreateHost : IAsyncDisposable
     {
         var lost = _locations.OwnerToken;
         var renewed = NextRenewalAsync();
-        _time.Advance(
-            _options.OwnerLeaseTtl
-                + _options.OwnerLeaseFencingMargin
-                + _options.OwnerLeaseRenewInterval
-        );
-        await renewed;
-        Assert.NotEqual(lost, _locations.OwnerToken);
-        await _locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+        Store.HoldAuthorityDelete = true;
+        try
+        {
+            _time.Advance(
+                _options.OwnerLeaseTtl
+                    + _options.OwnerLeaseFencingMargin
+                    + _options.OwnerLeaseRenewInterval
+            );
+            await renewed;
+            Assert.NotEqual(lost, _locations.OwnerToken);
+            await _locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Store.HoldAuthorityDelete = false;
+        }
     }
 
     /// <summary>Starts the release wait of the lost token (§6.1, t0).</summary>
@@ -248,8 +256,9 @@ internal sealed class RecreateHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// No timer runs, so neither does the heartbeat that owns the cleanup. With
-    /// <paramref name="cleanupFirst"/> that heartbeat runs, and finishes, before this returns.
+    /// Advances past the release wait. With <paramref name="cleanupFirst"/>, the discarded
+    /// authority is cleaned up before returning; otherwise authority deletion is deferred for
+    /// this renewal so the caller can recreate first.
     /// </summary>
     internal async Task PassReleaseWaitAsync(bool cleanupFirst)
     {
@@ -257,7 +266,19 @@ internal sealed class RecreateHost : IAsyncDisposable
         _time.AdjustUtc(releaseWait);
         _time.AdvanceMonotonicWithoutTimers(releaseWait);
         if (cleanupFirst)
+        {
             await RenewAsync();
+            return;
+        }
+        Store.HoldAuthorityDelete = true;
+        try
+        {
+            await RenewAsync();
+        }
+        finally
+        {
+            Store.HoldAuthorityDelete = false;
+        }
     }
 
     /// <summary>
@@ -265,6 +286,7 @@ internal sealed class RecreateHost : IAsyncDisposable
     /// </summary>
     internal void CloseAdmission()
     {
+        Store.HoldLeaseWrites();
         _time.AdvanceMonotonicWithoutTimers(_options.OwnerLeaseTtl);
         Assert.False(IsAdmissionOpen);
     }
@@ -273,6 +295,7 @@ internal sealed class RecreateHost : IAsyncDisposable
     internal async Task RenewAsync()
     {
         var renewed = NextRenewalAsync();
+        Store.ReleaseLeaseWrites();
         _time.Advance(_options.OwnerLeaseRenewInterval);
         await renewed;
     }
@@ -301,6 +324,7 @@ internal sealed class RecreateHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        Store.ReleaseLeaseWrites();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await _app.StopAsync(deadline.Token);
         _app.Dispose();
@@ -311,11 +335,28 @@ internal sealed class RecreateHost : IAsyncDisposable
 internal sealed class CreationCommitStore(IZLinkLocationStore inner) : IZLinkLocationStore
 {
     private Func<Task>? _afterCreationCommit;
+    private int _holdAuthorityDelete;
+    private TaskCompletionSource? _leaseWriteGate;
 
     internal Func<Task>? AfterCreationCommit
     {
         set => Volatile.Write(ref _afterCreationCommit, value);
     }
+
+    internal bool HoldAuthorityDelete
+    {
+        get => Volatile.Read(ref _holdAuthorityDelete) != 0;
+        set => Volatile.Write(ref _holdAuthorityDelete, value ? 1 : 0);
+    }
+
+    internal void HoldLeaseWrites()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.CompareExchange(ref _leaseWriteGate, gate, null);
+    }
+
+    internal void ReleaseLeaseWrites() =>
+        Interlocked.Exchange(ref _leaseWriteGate, null)?.TrySetResult();
 
     public ValueTask<ZLinkStoreReadResult> ReadAsync(
         ZLinkStoreKey key,
@@ -327,6 +368,20 @@ internal sealed class CreationCommitStore(IZLinkLocationStore inner) : IZLinkLoc
         CancellationToken cancellationToken = default
     )
     {
+        if (
+            Volatile.Read(ref _leaseWriteGate) is { } gate
+            && request
+                .Mutations.OfType<ZLinkStoreMutation.Put>()
+                .Any(put => put.Key.Value.StartsWith("owner-lease\0", StringComparison.Ordinal))
+        )
+            await gate.Task.WaitAsync(cancellationToken);
+        if (
+            HoldAuthorityDelete
+            && request
+                .Mutations.OfType<ZLinkStoreMutation.Delete>()
+                .Any(del => del.Key.Value.StartsWith("authority\0", StringComparison.Ordinal))
+        )
+            throw new TimeoutException("Deferred authority cleanup.");
         var result = await inner.WriteAsync(request, cancellationToken);
         if (
             result is ZLinkStoreWriteResult.Applied

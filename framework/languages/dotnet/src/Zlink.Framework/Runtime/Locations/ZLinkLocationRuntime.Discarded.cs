@@ -85,7 +85,10 @@ internal sealed partial class ZLinkLocationRuntime
     private static long ExecutionTerm(object execution) =>
         execution switch
         {
-            ZLinkActorRuntimeState actor => actor.ExecutionTerm,
+            ZLinkActorRuntimeState actor => actor.ExecutionTerm
+            == ZLinkActorRuntimeState.NoExecutionTerm
+                ? long.MaxValue
+                : actor.ExecutionTerm,
             ZLinkSpotActivation spot => spot.ExecutionTerm,
             _ => long.MaxValue,
         };
@@ -142,8 +145,7 @@ internal sealed partial class ZLinkLocationRuntime
                     return (true, keys, []);
                 var active = CaptureExecutions?.Invoke() ?? new HashSet<object>();
                 var deferred = new HashSet<ZLinkAuthorityKey>();
-                var attemptNumber =
-                    renewal is null ? 0 : Volatile.Read(ref renewal.AttemptNumber);
+                var attemptNumber = renewal is null ? 0 : Volatile.Read(ref renewal.AttemptNumber);
                 if (keys.Count != 0 && renewal is not null)
                     foreach (var execution in active)
                         if (
@@ -394,12 +396,7 @@ internal sealed partial class ZLinkLocationRuntime
                     && (
                         !TryGetLiveOwnerToken(out var owner)
                         || !await _store
-                            .CleanupDiscardedAuthorityAsync(
-                                key,
-                                snapshot,
-                                owner,
-                                cancellationToken
-                            )
+                            .CleanupDiscardedAuthorityAsync(key, snapshot, owner, cancellationToken)
                             .AsTask()
                             .WaitAsync(cancellationToken)
                             .ConfigureAwait(false)

@@ -140,7 +140,9 @@ internal sealed class ZLinkActorOperationTarget(
                         request,
                         snapshot.ObjectGeneration,
                         snapshot.AuthorityOwnerGeneration,
-                        cancellationToken
+                        cancellationToken,
+                        creationTerm,
+                        createdAttempt
                     )
                     .ConfigureAwait(false);
                 if (prepared.Response is not { Accepted: false })
@@ -151,11 +153,10 @@ internal sealed class ZLinkActorOperationTarget(
                         != ZLinkObjectExecutionStatus.Allowed
                     )
                         throw new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.Unavailable,
+                            ZLinkFrameworkErrorKind.ShuttingDown,
                             $"Actor '{operation.ActorId}' execution right changed before creation completed."
                         );
                     reserved = runtime.RequireReservedActor(published);
-                    reserved.BeginExecutionIncarnation(creationTerm, createdAttempt);
                 }
             }
             catch (Exception exception)
@@ -289,7 +290,7 @@ internal sealed class ZLinkActorOperationTarget(
                 != ZLinkObjectExecutionStatus.Allowed
             )
                 throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
+                    ZLinkFrameworkErrorKind.ShuttingDown,
                     $"Actor '{operation.ActorId}' execution right changed before Ready write."
                 );
             committed =

@@ -684,6 +684,9 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         {
             Assert.IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(key));
             time.Advance(TimeSpan.FromSeconds(15));
+            await host
+                .Runtime.Services.GetRequiredService<ZLinkLocationRuntime>()
+                .RenewOwnerLeaseOnceAsync();
             var afterWait = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await host
                     .Manager.GetOrCreate("expired-ready-room", SpotCloseHost.SpotType)
