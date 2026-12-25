@@ -198,6 +198,28 @@ final class ZLinkLocationStoreFormatStartupTest {
     }
 
     @Test
+    void failedWritesOfDifferentKeysCountTogether() {
+        var store = new CountingConversionStore();
+        store.onWrite =
+                (request, attempt) -> {
+                    boolean floor =
+                            request.mutations().stream()
+                                    .map(ZLinkStoreMutation::key)
+                                    .anyMatch(FLOOR::equals);
+                    if (floor) put(store.inner, FLOOR, "1");
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException(floor ? "floor" : "format"));
+                };
+
+        var failure = conversionFailure(store, () -> false);
+
+        assertInstanceOf(ZLinkLocationStoreFailureException.class, failure);
+        assertEquals("format", failure.getCause().getMessage());
+        assertEquals(1, store.writeCount(FLOOR));
+        assertEquals(1, store.writeCount(FORMAT));
+    }
+
+    @Test
     void cancellationDuringTheAggregateScanStaysACancellation() {
         var cancelled = new AtomicBoolean();
         var store = new CountingConversionStore();
