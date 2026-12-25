@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <future>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -401,7 +402,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ForcedStreamCloseCannotOutliveReader
     client.connect ({boost::asio::ip::make_address ("127.0.0.1"), port});
     ASSERT_EQ (std::future_status::ready, observed.wait_for (std::chrono::seconds (5)));
     auto [listener, connection] = observed.get ();
-    auto forced = std::async (std::launch::async, std::move (force_close));
+    // The callback owns the listener, and a moved-from std::function may still hold a copy of it.
+    auto forced = std::async (std::launch::async, std::exchange (force_close, nullptr));
     ASSERT_EQ (std::future_status::ready, reached_pause.wait_for (std::chrono::seconds (5)));
     const bool in_lane = reached_pause.get ();
     client.close ();

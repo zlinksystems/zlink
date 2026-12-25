@@ -729,8 +729,11 @@ void verify_backpressured_send_waits_for_admission ()
         terminals.fetch_add (1, std::memory_order_release);
         terminal_observed.set_value ();
     });
+    // Some systems run timers tens of milliseconds late, so the wait ends with the result.
     const auto held_until = std::chrono::steady_clock::now () + 4 * raw_request_capacity_timeout;
-    while (std::chrono::steady_clock::now () < held_until) {
+    const auto give_up_at = std::chrono::steady_clock::now () + raw_route_fixture_timeout;
+    while (std::chrono::steady_clock::now () < held_until
+           || (!request.await_ready () && std::chrono::steady_clock::now () < give_up_at)) {
         zlink::poll_event_t event;
         (void) source_poller.wait (&event, 1, raw_route_fixture_poll_interval);
     }
