@@ -1173,8 +1173,8 @@ comes back.
 When the connection actually ends depends on the transport. Over TCP it ends
 after the output already accepted is handed to the transport, so a peer that
 does not read delays it. Over inproc termination starts without waiting for
-queued records to drain, and records that the peer has not received yet are
-discarded.
+queued records to drain, and records still queued when the peer processes the
+termination are discarded.
 
 **Returns:** `ZLINK_CONNECT_OK` on success. Missing target maps to
 `ZLINK_CONNECT_NOT_FOUND`, duplicate routing id maps to
@@ -1723,14 +1723,17 @@ connection, options, send/receive/completion functions, return values, and
 - When a DEALER connected with `zlink_connect()` ends its peer with
   `zlink_disconnect_rid()`, the connection state row stays, and a new send
   arrives after the reconnect.
-- On a DEALER with one registered address, `zlink_disconnect_rid()` ends
-  neither a wait token nor a `NONE` wait. `zlink_disconnect()` produces one
+- On a DEALER with one registered address, `zlink_disconnect_rid()` produces no
+  `NOT_FOUND` result for a wait token or a `NONE` wait. Ending with
+  `ZLINK_SEND_ADMITTED` or `ZLINK_SUBMIT_OK` after the reconnect is correct.
+- On a DEALER with one registered address, a peer that does not read, no send
+  capacity left, and `SNDTIMEO` set to `-1`, `zlink_disconnect()` produces one
   WRITABLE record with `ZLINK_SEND_NOT_FOUND` and `ENOENT` for a wait token and
   ends a `NONE` wait with `ZLINK_SUBMIT_NOT_FOUND` and `ENOENT`. SEND and
   REQUEST behave the same.
 - On a DEALER with two registered addresses, when `zlink_disconnect()` removes
-  one, neither a wait token nor a `NONE` wait ends, even while the remaining
-  address is reconnecting.
+  one, neither a wait token nor a `NONE` wait gets a `NOT_FOUND` result, even
+  while the remaining address is reconnecting.
 
 - Calling `zlink_bind` on the same address right after `zlink_unbind` (or `zlink_close` of
   the bound socket) returns succeeds on every supported transport, and a connect arriving

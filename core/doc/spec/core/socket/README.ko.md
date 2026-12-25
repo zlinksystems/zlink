@@ -1096,7 +1096,7 @@ ROUTER와 STREAM은 routing map을 사용해 대상을 찾는다. STREAM에서�
 
 연결이 실제로 끝나는 때는 transport에 따라 다르다. TCP에서는 이미 받아들인 출력을 transport에 넘긴 뒤에
 끝나므로, 상대가 읽지 않으면 그만큼 늦어진다. inproc에서는 대기 중인 record가
-소진되기를 기다리지 않고 종료를 시작하며, 상대가 아직 받지 않은 record는 버려진다.
+소진되기를 기다리지 않고 종료를 시작하며, 상대가 그 종료를 처리할 때까지 queue에 남아 있는 record는 버려진다.
 
 **반환값:** 성공 시 `ZLINK_CONNECT_OK`. 대상 없음은
 `ZLINK_CONNECT_NOT_FOUND`, 중복 routing id는 `ZLINK_CONNECT_CONFLICT`,
@@ -1529,8 +1529,9 @@ reconnect, TCP keepalive, kernel buffer, TOS, handshake interval과 TLS field는
 - `zlink_bind`는 사용 중인 주소에 `EADDRINUSE`, 없는 interface에 `EADDRNOTAVAIL`, 지원하지 않는 transport에 `EPROTONOSUPPORT`이며, TCP port 0으로 bind하면 `ZLINK_OPT_LAST_ENDPOINT`로 실제 endpoint를 조회할 수 있다.
 - `zlink_disconnect_rid`는 대상 없음에 `ZLINK_CONNECT_NOT_FOUND`, 중복 routing id에 `ZLINK_CONNECT_CONFLICT`, lifecycle 소유권 충돌에 `ZLINK_CONNECT_BUSY`다.
 - `zlink_connect()`로 연결한 DEALER가 `zlink_disconnect_rid()`로 상대를 끊으면 연결 상태 행이 남고, 다시 연결된 뒤 새 보내기가 도착한다.
-- 등록한 주소가 하나인 DEALER에서 `zlink_disconnect_rid()`는 대기 토큰과 `NONE` wait를 끝내지 않는다. `zlink_disconnect()`는 대기 토큰에 `ZLINK_SEND_NOT_FOUND`+`ENOENT` WRITABLE record 하나를 만들고 `NONE` wait를 `ZLINK_SUBMIT_NOT_FOUND`+`ENOENT`로 끝낸다. SEND와 REQUEST가 같다.
-- 등록한 주소가 둘인 DEALER에서 하나를 `zlink_disconnect()`로 끊으면, 남은 주소가 재연결 중이어도 대기 토큰과 `NONE` wait는 끝나지 않는다.
+- 등록한 주소가 하나인 DEALER에서 `zlink_disconnect_rid()`는 대기 토큰과 `NONE` wait에 `NOT_FOUND` 결과를 만들지 않는다. 다시 연결되어 `ZLINK_SEND_ADMITTED`나 `ZLINK_SUBMIT_OK`로 끝나는 것은 정상이다.
+- 등록한 주소가 하나이고 상대가 읽지 않아 자리가 없으며 `SNDTIMEO`가 `-1`인 DEALER에서 `zlink_disconnect()`는 대기 토큰에 `ZLINK_SEND_NOT_FOUND`+`ENOENT` WRITABLE record 하나를 만들고 `NONE` wait를 `ZLINK_SUBMIT_NOT_FOUND`+`ENOENT`로 끝낸다. SEND와 REQUEST가 같다.
+- 등록한 주소가 둘인 DEALER에서 하나를 `zlink_disconnect()`로 끊으면, 남은 주소가 재연결 중이어도 대기 토큰과 `NONE` wait에 `NOT_FOUND` 결과가 생기지 않는다.
 
 - `zlink_unbind` 또는 bind한 socket의 `zlink_close`가 반환한 직후 같은 주소로 `zlink_bind`하면
   지원하는 각 transport에서 성공하고, 그 뒤 도착한 connect는 새 listener에만 도달한다.
