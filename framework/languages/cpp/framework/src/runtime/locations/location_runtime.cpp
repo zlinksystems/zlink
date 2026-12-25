@@ -388,9 +388,9 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                 }
                 co_await heartbeat_failure (attempt, failure);
                 co_await heartbeat_lost (attempt, request.attempt (), *owner_token);
-                if (!scheduled)
-                    co_return outcome;
             }
+            if (!scheduled)
+                co_return outcome;
         }
 
         const auto format = co_await await_heartbeat_store (

@@ -1074,7 +1074,7 @@ TEST_P (DiscardedAuthority, PreserveRequiresDifferentGenerationEvenWhenCurrentTo
     EXPECT_EQ (read (actor_authority_key ("actor")).store_version, before.store_version);
 }
 
-TEST_P (DiscardedAuthority, ReservedAuthorityRejectsPreserveAndCleanup)
+TEST_P (DiscardedAuthority, ReservedAuthorityRejectsPreserveAndReleasesEndedOwner)
 {
     const auto r = request ("reserved");
     const auto reserved = std::get<object_reserved_t> (repository->reserve (r).result ().value ());
@@ -1088,8 +1088,8 @@ TEST_P (DiscardedAuthority, ReservedAuthorityRejectsPreserveAndCleanup)
                           .value ();
     EXPECT_TRUE (std::holds_alternative<authority_conflict_t> (result));
     EXPECT_TRUE (repository->cleanup_discarded (key, before, next).result ().value ());
-    EXPECT_TRUE (
-      std::holds_alternative<authority_missing_t> (repository->read_authority (key).result ().value ()));
+    const auto after = repository->read_authority (key).result ().value ();
+    EXPECT_TRUE (std::holds_alternative<authority_missing_t> (after));
 }
 
 TEST_P (DiscardedAuthority, SpotCleanupRequiresEveryMemberToBeRemoved)
