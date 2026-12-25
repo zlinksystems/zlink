@@ -3261,6 +3261,11 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreScanCursor cursor,
             List<ZLinkStoreScanItem> items,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+        if (cancellation.isCancellationRequested()) {
+            return CompletableFuture.failedFuture(
+                    new java.util.concurrent.CancellationException(
+                            "Location Store conversion cancelled"));
+        }
         return provider.scan(
                         new ZLinkStoreScanRequest(
                                 AGGREGATE_PREFIX,

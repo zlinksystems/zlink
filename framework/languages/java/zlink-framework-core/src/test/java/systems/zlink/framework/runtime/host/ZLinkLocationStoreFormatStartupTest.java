@@ -154,18 +154,7 @@ final class ZLinkLocationStoreFormatStartupTest {
                     injected.add(error);
                     return CompletableFuture.failedFuture(error);
                 };
-        var repository = new ZLinkProviderLocationRepository(store);
-
-        var failure =
-                assertThrows(
-                                CompletionException.class,
-                                () ->
-                                        repository
-                                                .convertStoreFormat(() -> false)
-                                                .toCompletableFuture()
-                                                .orTimeout(10, TimeUnit.SECONDS)
-                                                .join())
-                        .getCause();
+        var failure = conversionFailure(store, () -> false);
 
         assertInstanceOf(ZLinkLocationStoreFailureException.class, failure);
         assertEquals(2, injected.size());
@@ -181,7 +170,7 @@ final class ZLinkLocationStoreFormatStartupTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"zlink:v12:format", "zlink:v12:generation-floor"})
-    void conflictBetweenWriteFailuresStillRetries(String key) throws Exception {
+    void secondWriteFailureEndsTheConversionAlsoAfterAConflict(String key) {
         var target = new ZLinkStoreKey(key);
         var store = new CountingConversionStore();
         store.onWrite =
@@ -199,13 +188,44 @@ final class ZLinkLocationStoreFormatStartupTest {
                         default -> null;
                     };
                 };
-        var repository = new ZLinkProviderLocationRepository(store);
 
-        repository.convertStoreFormat(() -> false).toCompletableFuture().get(10, TimeUnit.SECONDS);
+        var failure = conversionFailure(store, () -> false);
 
-        assertEquals("1", value(store.inner, FLOOR));
-        assertEquals("single-store", value(store.inner, FORMAT));
-        assertEquals(4, store.writeCount(target));
+        assertInstanceOf(ZLinkLocationStoreFailureException.class, failure);
+        assertEquals("write refused 3", failure.getCause().getMessage());
+        assertEquals(3, store.writeCount(target));
+    }
+
+    @Test
+    void cancellationDuringTheAggregateScanStaysACancellation() {
+        var cancelled = new AtomicBoolean();
+        var store = new CountingConversionStore();
+        store.onScan =
+                request -> {
+                    if (cancelled.getAndSet(true))
+                        return CompletableFuture.failedFuture(
+                                new IllegalArgumentException("unexpected scan"));
+                    return CompletableFuture.completedFuture(new ZLinkStoreScanExpired());
+                };
+
+        var failure = conversionFailure(store, cancelled::get);
+
+        assertInstanceOf(CancellationException.class, failure);
+        assertEquals(1, store.scans.get());
+        assertEquals(List.of(), store.writes);
+    }
+
+    private static Throwable conversionFailure(
+            ZLinkLocationStore store, ZLinkStoreCancellation cancellation) {
+        return assertThrows(
+                        CompletionException.class,
+                        () ->
+                                new ZLinkProviderLocationRepository(store)
+                                        .convertStoreFormat(cancellation)
+                                        .toCompletableFuture()
+                                        .orTimeout(10, TimeUnit.SECONDS)
+                                        .join())
+                .getCause();
     }
 
     @ParameterizedTest
@@ -229,18 +249,7 @@ final class ZLinkLocationStoreFormatStartupTest {
                     return CompletableFuture.completedFuture(
                             new ZLinkStoreWriteConflict(Instant.now()));
                 };
-        var repository = new ZLinkProviderLocationRepository(store);
-
-        var failure =
-                assertThrows(
-                                CompletionException.class,
-                                () ->
-                                        repository
-                                                .convertStoreFormat(cancelled::get)
-                                                .toCompletableFuture()
-                                                .orTimeout(10, TimeUnit.SECONDS)
-                                                .join())
-                        .getCause();
+        var failure = conversionFailure(store, cancelled::get);
 
         assertInstanceOf(CancellationException.class, failure);
         assertEquals(1, store.writeCount(target));
@@ -281,18 +290,7 @@ final class ZLinkLocationStoreFormatStartupTest {
                     return CompletableFuture.failedFuture(
                             new IllegalStateException("write refused"));
                 };
-        var repository = new ZLinkProviderLocationRepository(store);
-
-        var failure =
-                assertThrows(
-                                CompletionException.class,
-                                () ->
-                                        repository
-                                                .convertStoreFormat(cancelled::get)
-                                                .toCompletableFuture()
-                                                .orTimeout(10, TimeUnit.SECONDS)
-                                                .join())
-                        .getCause();
+        var failure = conversionFailure(store, cancelled::get);
 
         assertInstanceOf(CancellationException.class, failure);
         assertTrue(cancelled.get());
@@ -329,6 +327,9 @@ final class ZLinkLocationStoreFormatStartupTest {
         private java.util.function.BiFunction<
                         ZLinkStoreWriteRequest, Integer, CompletionStage<ZLinkStoreWriteResult>>
                 onWrite = (request, attempt) -> null;
+        private java.util.function.Function<
+                        ZLinkStoreScanRequest, CompletionStage<ZLinkStoreScanResult>>
+                onScan = request -> null;
 
         long writeCount(ZLinkStoreKey key) {
             return writes.stream().filter(key::equals).count();
@@ -365,7 +366,8 @@ final class ZLinkLocationStoreFormatStartupTest {
         public CompletionStage<ZLinkStoreScanResult> scan(
                 ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
             scans.incrementAndGet();
-            return inner.scan(request, cancellation);
+            var intercepted = onScan.apply(request);
+            return intercepted != null ? intercepted : inner.scan(request, cancellation);
         }
     }
 
