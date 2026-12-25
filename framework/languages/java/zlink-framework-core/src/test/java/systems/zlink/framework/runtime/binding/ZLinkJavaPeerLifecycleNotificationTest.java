@@ -19,6 +19,7 @@ import systems.zlink.framework.testsupport.CommonPoolOccupation;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -231,6 +232,8 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
             awaitReady(source, peer.routingId());
             awaitReady(peer, source.routingId());
             long route = source.observePeerRoute(peer.routingId()).selectedGeneration();
+            // A receive turn still running here would send the HELLO without being woken.
+            awaitReceiveOwnersAsleep();
 
             source.forgetPeerAdmissionExpectation(peer.routingId())
                     .toCompletableFuture()
@@ -281,6 +284,26 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
                 throw new AssertionError("no local send");
             }
         };
+    }
+
+    /** Waits until both receive threads block in Core; the handshake left them nothing to do. */
+    private static void awaitReceiveOwnersAsleep() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (Thread.getAllStackTraces().entrySet().stream()
+                        .filter(thread -> thread.getKey().getName().endsWith("-keeping"))
+                        .filter(
+                                thread ->
+                                        Arrays.stream(thread.getValue())
+                                                .anyMatch(
+                                                        frame ->
+                                                                frame.getMethodName()
+                                                                        .equals(
+                                                                                "waitForOwnerReady")))
+                        .count()
+                != 2) {
+            assertTrue(System.nanoTime() < deadline, "both receive threads must wait for Core");
+            Thread.yield();
+        }
     }
 
     /** Waits for the node's own route notification; registration reports the current state once. */

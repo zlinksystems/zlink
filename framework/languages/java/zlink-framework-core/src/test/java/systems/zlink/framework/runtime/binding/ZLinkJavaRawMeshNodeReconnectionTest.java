@@ -228,12 +228,15 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
 
             fixture.node.tickLiveness(System.nanoTime());
             fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.node.publishLocalDescriptor(Fixture.descriptor(fixture.localRid, 2));
             fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
             fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
             assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
-            // The exchange ends, and a newer descriptor can follow, only after that ADMIT.
+            // The newer descriptor follows only after Core accepted this node's own ADMIT.
             assertEquals(exchangeOpen, fixture.node.helloExchanges.containsKey(fixture.peerRid));
             admitToPeer.complete(null);
+            fixture.assertPeerReceives(ServiceRecord.UPDATE_FIELD_NUMBER);
+            assertFalse(fixture.node.helloExchanges.containsKey(fixture.peerRid));
         }
     }
 
@@ -266,17 +269,41 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         }
     }
 
+    /**
+     * MeshNode §7.1: only the admission seal stops HELLO. The refusal ends with the expectation
+     * that caused it, so the peer is asked again like any other peer on a selected route.
+     */
+    @Test
+    void removalAfterThisNodeRefusedThePeerSendsHello() throws Exception {
+        try (var fixture = new Fixture(true)) {
+            fixture.admitRoute();
+            // The peer is admitted when the node learns that it must have another lifecycle.
+            fixture.expectPeer(2);
+            fixture.send(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.assertPeerReceives(ServiceRecord.REJECT_FIELD_NUMBER);
+            fixture.forgetPeer();
+            assertTrue(fixture.node.rejectedPeers.contains(fixture.peerRid));
+
+            fixture.node.removePeerConnection(fixture.intent);
+            fixture.node.tickLiveness(System.nanoTime());
+            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+        }
+    }
+
     private enum NoHello {
         HOST_SEALED,
         REFUSED_BY_PEER,
-        REFUSED_HERE,
         ROUTE_ENDED
     }
 
-    /** MeshNode §7.1: a removal sends no HELLO here; REFUSED_BY_PEER waits for the next period. */
+    /** MeshNode §7.1: after the peer's REJECT the next HELLO waits for its period. */
     @ParameterizedTest
     @EnumSource(NoHello.class)
-    void removalSendsNoHelloThatThePeerOrThisNodeRefuses(NoHello reason) throws Exception {
+    void removalSendsNoHelloWhenNoneIsDue(NoHello reason) throws Exception {
         try (var fixture = new Fixture(reason != NoHello.ROUTE_ENDED)) {
             fixture.admitRoute();
             if (reason == NoHello.HOST_SEALED) fixture.node.peerAdmissionSealed = () -> true;
@@ -288,18 +315,7 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
                 fixture.send(ServiceRecord.REJECT_FIELD_NUMBER);
                 fixture.dispatch(ServiceRecord.REJECT_FIELD_NUMBER);
             }
-            if (reason == NoHello.REFUSED_HERE) {
-                // The peer is admitted when the node learns that it must have another lifecycle.
-                fixture.expectPeer(1);
-                fixture.node.removePeerConnection(fixture.intent);
-                fixture.expectPeer(2);
-                fixture.send(ServiceRecord.HELLO_FIELD_NUMBER);
-                fixture.dispatch(ServiceRecord.HELLO_FIELD_NUMBER);
-                fixture.assertPeerReceives(ServiceRecord.REJECT_FIELD_NUMBER);
-                fixture.forgetPeer();
-            } else {
-                fixture.node.removePeerConnection(fixture.intent);
-            }
+            fixture.node.removePeerConnection(fixture.intent);
             assertEquals(List.of(), fixture.node.topology.peers());
 
             if (reason == NoHello.ROUTE_ENDED) {
@@ -326,6 +342,10 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
             fixture.assertPeerReceives(ServiceRecord.UPDATE_FIELD_NUMBER);
+            if (reason == NoHello.REFUSED_BY_PEER) {
+                fixture.node.tickLiveness(System.nanoTime() + Duration.ofSeconds(5).toNanos());
+                fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            }
         }
     }
 
@@ -568,11 +588,15 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         }
 
         private static ZLinkServiceNodeDescriptor descriptor(RoutingId rid) {
+            return descriptor(rid, 1);
+        }
+
+        private static ZLinkServiceNodeDescriptor descriptor(RoutingId rid, long revision) {
             return new ZLinkServiceNodeDescriptor(
                     "reconnection",
                     rid,
                     1,
-                    1,
+                    revision,
                     "inproc://" + rid,
                     List.of(),
                     ZLinkServiceNodeDescriptor.State.SERVING,
