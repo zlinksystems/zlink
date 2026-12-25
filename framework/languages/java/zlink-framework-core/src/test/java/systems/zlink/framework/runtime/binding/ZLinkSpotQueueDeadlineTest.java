@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -67,8 +69,17 @@ final class ZLinkSpotQueueDeadlineTest {
     private static final Duration LONG = Duration.ofSeconds(30);
     private static final long PAST_LONG_NANOS = Duration.ofSeconds(31).toNanos();
 
-    @Test
-    void sameHostUserSpotRequestThatExpiresAfterAcceptedDoesNotEnterHandler() throws Exception {
+    /** How far the end of an expired request on this host has got. */
+    private enum Expiry {
+        PAST_DEADLINE,
+        REMOVED_FROM_REGISTRY,
+        COMPLETED
+    }
+
+    @ParameterizedTest
+    @EnumSource(Expiry.class)
+    void sameHostUserSpotRequestThatExpiresAfterAcceptedDoesNotEnterHandler(Expiry expiry)
+            throws Exception {
         try (var jobs = jobQueue();
                 var fixture = new Fixture(false)) {
             var spot = fixture.registerUserSpot("spot");
@@ -83,7 +94,12 @@ final class ZLinkSpotQueueDeadlineTest {
                             fixture.node.spotIngressOrder.leaving(
                                     earlierPlace, fixture.node.applicationDispatch));
 
-            try (var operations = new ZLinkServiceOperationRegistry()) {
+            var passed = new AtomicLong();
+            try (var operations =
+                    new ZLinkServiceOperationRegistry(
+                            new IllegalStateException("closed"),
+                            () -> new IllegalStateException("not expected"),
+                            () -> System.nanoTime() + passed.get())) {
                 var operation =
                         operations
                                 .<ZLinkBackendReceived>register(LONG)
@@ -125,12 +141,19 @@ final class ZLinkSpotQueueDeadlineTest {
                 assertEquals(List.of("A"), fixture.entered);
                 assertEquals(1, fixture.tasks.size(), "R must wait on the executor");
 
-                operation
-                        .completion()
-                        .completeExceptionally(
-                                new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, "deadline"));
+                var deadline =
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, "deadline");
+                switch (expiry) {
+                    case PAST_DEADLINE -> passed.set(PAST_LONG_NANOS);
+                    case REMOVED_FROM_REGISTRY ->
+                            assertTrue(operations.discard(operation.id()), "must be pending");
+                    case COMPLETED -> operation.completion().completeExceptionally(deadline);
+                }
                 fixture.runNext();
+                assertEquals(List.of("A"), fixture.entered);
+                if (expiry == Expiry.REMOVED_FROM_REGISTRY)
+                    operation.completion().completeExceptionally(deadline);
 
                 var failed =
                         assertThrows(

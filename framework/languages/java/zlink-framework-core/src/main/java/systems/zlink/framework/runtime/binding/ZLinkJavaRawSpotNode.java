@@ -4700,7 +4700,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                         parts,
                         waiting -> {
                             var ended = operation.completion();
-                            if (ended.isDone())
+                            // The registry ends a request before the completion hears of it.
+                            if (ended.isDone() || !operations.isPending(operation.id()))
                                 return ended.handle(
                                                 (reply, failure) ->
                                                         failure != null
@@ -4709,6 +4710,9 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                 : ZLinkJavaRawMeshNode
                                                                         .waitDeadlineExceeded())
                                         .thenCompose(CompletableFuture::failedFuture);
+                            if (operations.remainingTimeout(operation.id()).isZero())
+                                return CompletableFuture.failedFuture(
+                                        ZLinkJavaRawMeshNode.waitDeadlineExceeded());
                             return requestToLocalSpot(
                                     source,
                                     targetNodeRid,
