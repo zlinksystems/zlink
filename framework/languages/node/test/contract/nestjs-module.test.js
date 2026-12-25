@@ -3982,6 +3982,249 @@ test('Nest RouteMesh Server builder accepts the common 0..10000 weight contract'
   );
 });
 
+test('default-scope handler depending on request-scoped providers receives fresh instances per message while pure default-scope handlers create zero contexts', async () => {
+  const { ContextIdFactory, ModuleRef, REQUEST } = require('@nestjs/core');
+  let requestStateSequence = 0;
+  let implicitServiceSequence = 0;
+  let propertyServiceSequence = 0;
+  let factoryServiceSequence = 0;
+  let pureServiceSequence = 0;
+  let explicitRequestHandlerSequence = 0;
+  const IMPLICIT_FACTORY_SERVICE = Symbol('implicit-factory-service');
+
+  class RequestState {
+    constructor(request) {
+      this.id = ++requestStateSequence;
+      this.packetName = request?.zlinkContext?.packetName;
+    }
+  }
+  Inject(REQUEST)(RequestState, undefined, 0);
+  Injectable({ scope: Scope.REQUEST })(RequestState);
+
+  class RequestStateModule {}
+  Module({
+    providers: [RequestState],
+    exports: [RequestState]
+  })(RequestStateModule);
+
+  class ImplicitlyScopedService {
+    constructor(state) {
+      this.serviceId = ++implicitServiceSequence;
+      this.state = state;
+    }
+  }
+  Inject(RequestState)(ImplicitlyScopedService, undefined, 0);
+  Injectable()(ImplicitlyScopedService);
+
+  class PropertyScopedService {
+    constructor() {
+      this.serviceId = ++propertyServiceSequence;
+    }
+  }
+  Inject(RequestState)(PropertyScopedService.prototype, 'state');
+  Injectable()(PropertyScopedService);
+
+  class ImplicitlyScopedHandler {
+    constructor(service, propertyService, factoryService) {
+      this.service = service;
+      this.propertyService = propertyService;
+      this.factoryService = factoryService;
+    }
+
+    handle(request) {
+      return {
+        key: request.key,
+        serviceId: this.service?.serviceId ?? 0,
+        stateId: this.service?.state?.id ?? 0,
+        propertyServiceId: this.propertyService?.serviceId ?? 0,
+        propertyStateId: this.propertyService?.state?.id ?? 0,
+        factoryServiceId: this.factoryService?.factoryId ?? 0,
+        factoryStateId: this.factoryService?.state?.id ?? 0,
+        packetName: this.service?.state?.packetName ?? ''
+      };
+    }
+  }
+  Inject(ImplicitlyScopedService)(ImplicitlyScopedHandler, undefined, 0);
+  Inject(PropertyScopedService)(ImplicitlyScopedHandler, undefined, 1);
+  Inject(IMPLICIT_FACTORY_SERVICE)(ImplicitlyScopedHandler, undefined, 2);
+  Injectable()(ImplicitlyScopedHandler);
+  nestjs.zlinkRequestHandler('api', 'GetImplicitScoped')(ImplicitlyScopedHandler);
+
+  class PureDefaultService {
+    constructor() {
+      this.serviceId = ++pureServiceSequence;
+    }
+  }
+  Injectable()(PureDefaultService);
+
+  class PureDefaultHandler {
+    constructor(service) {
+      this.service = service;
+    }
+
+    handle(request) {
+      return {
+        key: request.key,
+        serviceId: this.service.serviceId
+      };
+    }
+  }
+  Inject(PureDefaultService)(PureDefaultHandler, undefined, 0);
+  Injectable()(PureDefaultHandler);
+  nestjs.zlinkRequestHandler('api', 'GetPureDefault')(PureDefaultHandler);
+
+  class ExplicitRequestHandler {
+    constructor() {
+      this.handlerId = ++explicitRequestHandlerSequence;
+    }
+
+    handle(request) {
+      return {
+        key: request.key,
+        handlerId: this.handlerId
+      };
+    }
+  }
+  Injectable({ scope: Scope.REQUEST })(ExplicitRequestHandler);
+  nestjs.zlinkRequestHandler('api', 'GetExplicitRequest')(ExplicitRequestHandler);
+
+  const frameworkOptions = nestjs.zlinkFramework();
+  frameworkOptions.addClientServerChannel('api').server().listen().addHandlerGroup('api');
+
+  class AppModule {}
+  Module({
+    imports: [nestjs.ZLinkModule.forRoot(frameworkOptions.build()), RequestStateModule],
+    providers: [
+      ImplicitlyScopedService,
+      PropertyScopedService,
+      {
+        provide: IMPLICIT_FACTORY_SERVICE,
+        inject: [RequestState],
+        useFactory: (state) => ({
+          factoryId: ++factoryServiceSequence,
+          state
+        })
+      },
+      ImplicitlyScopedHandler,
+      PureDefaultService,
+      PureDefaultHandler,
+      ExplicitRequestHandler
+    ]
+  })(AppModule);
+
+  const app = await NestFactory.createApplicationContext(AppModule, {
+    logger: false,
+    abortOnError: false
+  });
+  const apiEndpoint = app
+    .get(nestjs.ZLINK_FRAMEWORK_RUNTIME)
+    .getListenerStatus('clientServer', 'api').endpoint;
+  const clientRegistration = framework.createFrameworkRegistration({
+    channels: { api: { client: { manualConnections: [apiEndpoint] } } }
+  });
+  const clientRuntime = new framework.ZLinkFrameworkRuntimeHost({
+    registration: clientRegistration
+  });
+
+  const originalCreate = ContextIdFactory.create;
+  const originalRegister = ModuleRef.prototype.registerRequestByContextId;
+  let contextCreatedCount = 0;
+  let contextRegisteredCount = 0;
+  ContextIdFactory.create = function (...args) {
+    contextCreatedCount += 1;
+    return originalCreate.apply(this, args);
+  };
+  ModuleRef.prototype.registerRequestByContextId = function (...args) {
+    contextRegisteredCount += 1;
+    return originalRegister.apply(this, args);
+  };
+
+  try {
+    await clientRuntime.start();
+    await waitForClientServerTargets(clientRuntime.clientServerRuntime, 'api', 1);
+    const client = new framework.DefaultZLinkChannelClient(
+      clientRegistration,
+      clientRuntime.channelTransport
+    );
+
+    class GetPureDefault {
+      constructor(key) {
+        this.key = key;
+      }
+    }
+    contextCreatedCount = 0;
+    contextRegisteredCount = 0;
+    const pureFirst = await client
+      .requestToChannel('api', new GetPureDefault('d1'))
+      .timeout(1000)
+      .submit();
+    const pureSecond = await client
+      .requestToChannel('api', new GetPureDefault('d2'))
+      .timeout(1000)
+      .submit();
+    assert.deepEqual(pureFirst, { key: 'd1', serviceId: 1 });
+    assert.deepEqual(pureSecond, { key: 'd2', serviceId: 1 });
+    assert.equal(contextCreatedCount, 0);
+    assert.equal(contextRegisteredCount, 0);
+
+    class GetImplicitScoped {
+      constructor(key) {
+        this.key = key;
+      }
+    }
+    contextCreatedCount = 0;
+    contextRegisteredCount = 0;
+    const implicitFirst = await client
+      .requestToChannel('api', new GetImplicitScoped('r1'))
+      .timeout(1000)
+      .submit();
+    const implicitSecond = await client
+      .requestToChannel('api', new GetImplicitScoped('r2'))
+      .timeout(1000)
+      .submit();
+    assert.equal(contextCreatedCount, 2);
+    assert.equal(contextRegisteredCount, 2);
+    assert.equal(implicitFirst.key, 'r1');
+    assert.equal(implicitSecond.key, 'r2');
+    assert.equal(implicitFirst.packetName, 'GetImplicitScoped');
+    assert.equal(implicitSecond.packetName, 'GetImplicitScoped');
+    assert.ok(implicitFirst.serviceId > 0 && implicitSecond.serviceId > 0);
+    assert.ok(implicitFirst.stateId > 0 && implicitSecond.stateId > 0);
+    assert.notEqual(implicitFirst.serviceId, implicitSecond.serviceId);
+    assert.notEqual(implicitFirst.stateId, implicitSecond.stateId);
+    assert.notEqual(implicitFirst.propertyServiceId, implicitSecond.propertyServiceId);
+    assert.notEqual(implicitFirst.factoryServiceId, implicitSecond.factoryServiceId);
+    assert.equal(implicitFirst.stateId, implicitFirst.propertyStateId);
+    assert.equal(implicitFirst.stateId, implicitFirst.factoryStateId);
+    assert.equal(implicitSecond.stateId, implicitSecond.propertyStateId);
+    assert.equal(implicitSecond.stateId, implicitSecond.factoryStateId);
+
+    class GetExplicitRequest {
+      constructor(key) {
+        this.key = key;
+      }
+    }
+    contextCreatedCount = 0;
+    contextRegisteredCount = 0;
+    const explicitFirst = await client
+      .requestToChannel('api', new GetExplicitRequest('e1'))
+      .timeout(1000)
+      .submit();
+    const explicitSecond = await client
+      .requestToChannel('api', new GetExplicitRequest('e2'))
+      .timeout(1000)
+      .submit();
+    assert.equal(contextCreatedCount, 2);
+    assert.equal(contextRegisteredCount, 2);
+    assert.notEqual(explicitFirst.handlerId, explicitSecond.handlerId);
+  } finally {
+    ContextIdFactory.create = originalCreate;
+    ModuleRef.prototype.registerRequestByContextId = originalRegister;
+    await clientRuntime.stop();
+    await app.close();
+  }
+});
+
 async function waitForCondition(predicate, label, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

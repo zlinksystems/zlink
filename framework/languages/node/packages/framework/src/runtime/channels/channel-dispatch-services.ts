@@ -118,86 +118,35 @@ export class ZLinkChannelDispatchServices {
   }
 
   channelRequestHandler(handlerType: Type): ZLinkChannelRequestHandler {
-    const activate =
-      this.registration.filterTypes.length === 0
-        ? prepareHandlerInstance(
-            this.providerResolver,
-            handlerType as Type<ZLinkChannelRequestHandler>
-          )
-        : undefined;
-    if (activate !== undefined)
-      return {
-        handle: (payload, context) => this.invokeScopeFreeHandler(activate, payload, context)
-      };
-    return {
-      handle: (payload, context) =>
-        this.withHandlerScope(context, async (scope) => {
-          const handler = await scope.resolve(handlerType as Type<ZLinkChannelRequestHandler>);
-          return handler.handle(payload, context);
-        })
-    };
+    return this.handlerInvoker(handlerType as Type<ZLinkChannelRequestHandler>);
   }
 
   channelSendHandler(handlerType: Type): ZLinkChannelSendHandler {
-    const activate =
-      this.registration.filterTypes.length === 0
-        ? prepareHandlerInstance(
-            this.providerResolver,
-            handlerType as Type<ZLinkChannelSendHandler>
-          )
-        : undefined;
-    if (activate !== undefined)
-      return {
-        handle: (payload, context) => this.invokeScopeFreeHandler(activate, payload, context)
-      };
-    return {
-      handle: (payload, context) =>
-        this.withHandlerScope(context, async (scope) => {
-          const handler = await scope.resolve(handlerType as Type<ZLinkChannelSendHandler>);
-          await handler.handle(payload, context);
-        })
-    };
+    return this.handlerInvoker(handlerType as Type<ZLinkChannelSendHandler>);
   }
 
   routeRequestHandler(handlerType: Type): ZLinkRouteRuntimeRequestHandler {
-    const activate =
-      this.registration.filterTypes.length === 0
-        ? prepareHandlerInstance(
-            this.providerResolver,
-            handlerType as Type<ZLinkRouteRuntimeRequestHandler>
-          )
-        : undefined;
-    if (activate !== undefined)
-      return {
-        handle: (payload, context) => this.invokeScopeFreeHandler(activate, payload, context)
-      };
-    return {
-      handle: (payload, context) =>
-        this.withHandlerScope(context, async (scope) => {
-          const handler = await scope.resolve(handlerType as Type<ZLinkRouteRuntimeRequestHandler>);
-          return handler.handle(payload, context);
-        })
-    };
+    return this.handlerInvoker(handlerType as Type<ZLinkRouteRuntimeRequestHandler>);
   }
 
   routeSendHandler(handlerType: Type): ZLinkRouteRuntimeSendHandler {
-    const activate =
-      this.registration.filterTypes.length === 0
-        ? prepareHandlerInstance(
-            this.providerResolver,
-            handlerType as Type<ZLinkRouteRuntimeSendHandler>
-          )
-        : undefined;
-    if (activate !== undefined)
-      return {
-        handle: (payload, context) => this.invokeScopeFreeHandler(activate, payload, context)
-      };
+    return this.handlerInvoker(handlerType as Type<ZLinkRouteRuntimeSendHandler>);
+  }
+
+  private handlerInvoker<TContext extends ZLinkMessageContext, TResult>(
+    handlerType: Type<{ handle(payload: unknown, context: TContext): TResult | Promise<TResult> }>
+  ): { handle(payload: unknown, context: TContext): TResult | Promise<TResult> } {
+    const prepared = prepareHandlerInstance(this.providerResolver, handlerType);
     return {
-      handle: (payload, context) =>
-        this.withHandlerScope(context, async (scope) => {
-          const handler = await scope.resolve(handlerType as Type<ZLinkRouteRuntimeSendHandler>);
-          await handler.handle(payload, context);
-        })
+      handle: (payload, context) => {
+        const activate =
+          this.registration.filterTypes.length === 0 ? prepared.scopeFree : undefined;
+        if (activate !== undefined) return this.invokeScopeFreeHandler(activate, payload, context);
+        return this.withHandlerScope(context, async (scope) => {
+          const handler = await scope.resolve(handlerType);
+          return handler.handle(payload, context);
+        });
+      }
     };
   }
 

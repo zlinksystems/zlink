@@ -59,11 +59,11 @@ export interface ZLinkNestIntegrationRuntimeHost extends Pick<
 }
 
 export interface ZLinkRouteChannelSendHandler {
-  handle(payload: unknown, context: ZLinkRouteMessageContext): Promise<void>;
+  handle(payload: unknown, context: ZLinkRouteMessageContext): void | Promise<void>;
 }
 
 export interface ZLinkRouteChannelRequestHandler {
-  handle(payload: unknown, context: ZLinkRouteMessageContext): Promise<unknown>;
+  handle(payload: unknown, context: ZLinkRouteMessageContext): unknown | Promise<unknown>;
 }
 
 // These records describe the private composition bridge between the Nest
@@ -402,20 +402,24 @@ export interface ZLinkChannelPublishHandlerRegistration {
   readonly packetName: string;
   readonly messageType?: ZLinkHandlerMessageType;
   readonly handler: {
-    handle(payload: unknown, context: ZLinkPublishMessageContext): Promise<void>;
+    handle(payload: unknown, context: ZLinkPublishMessageContext): void | Promise<void>;
   };
 }
 
 export interface ZLinkChannelRequestHandlerRegistration {
   readonly packetName: string;
   readonly messageType?: ZLinkHandlerMessageType;
-  readonly handler: { handle(payload: unknown, context: ZLinkMessageContext): Promise<unknown> };
+  readonly handler: {
+    handle(payload: unknown, context: ZLinkMessageContext): unknown | Promise<unknown>;
+  };
 }
 
 export interface ZLinkChannelSendHandlerRegistration {
   readonly packetName: string;
   readonly messageType?: ZLinkHandlerMessageType;
-  readonly handler: { handle(payload: unknown, context: ZLinkMessageContext): Promise<void> };
+  readonly handler: {
+    handle(payload: unknown, context: ZLinkMessageContext): void | Promise<void>;
+  };
 }
 
 export interface ZLinkEntrySpotTimerHandlerRegistration {

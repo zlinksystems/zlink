@@ -66,7 +66,8 @@ test('prepared singleton constructor and property dependencies stay synchronous'
       return Promise.resolve(dependency);
     }
   };
-  const factory = prepareNestHandlerFactory(Handler, ref);
+  const factory = prepareNestHandlerFactory(Handler);
+  factory.complete(ref);
   const result = factory(ref, {}, new Map());
   assert.equal(result instanceof Promise, false);
   assert.equal(result.dependency, dependency);
@@ -92,7 +93,8 @@ test('prepared request-scoped dependencies retain asynchronous lookup and per-co
       return Promise.resolve(context.dependency);
     }
   };
-  const factory = prepareNestHandlerFactory(Handler, ref);
+  const factory = prepareNestHandlerFactory(Handler);
+  factory.complete(ref);
   const first = new Dependency(),
     second = new Dependency();
   const a = await factory(ref, { dependency: first }, new Map());
