@@ -919,7 +919,9 @@ procedure.
   every object. It drops every value it read from the old Store, such as the remembered Store ID, the
   confirmed Store time, the generation starting value, and the location cache. Then it **creates a new
   `OwnerId`** and rejoins. The order is the same as for a host that starts for the first time: storage format decision, Store ID,
-  storage format preparation, owner lease claim, descriptor publication. If it used the same `OwnerId`,
+  storage format preparation, owner lease claim, descriptor publication. When the host rejoins, the first three steps
+  together also end within the renew timeout. If they exceed it, that attempt counts as failed, and the host starts over at
+  the next renew interval. If it used the same `OwnerId`,
   the emptied Store could issue the same `LeaseGeneration` again, and an old write that arrives late could
   be accepted as a write of the new lease. A process that dropped its values this way has no remembered value,
   so if it reaches the emptied Store before any other host, it creates the Store ID. It has already recorded
@@ -2456,16 +2458,16 @@ store record golden fixture. Each item maps to one test.
   contact.
 - A renewal that started 10 seconds after the request start of the last successful renewal and lost its response
   postpones the expiry. A renewal that started more than 10 seconds after it does not.
-- When a process is paused for more than 8 seconds and resumed, it starts no new turn until it has confirmed
-  both the renewal result and the ACKs for the new IDs, or until 15 seconds have passed since it first closed. This
-  holds whether the renewal timer runs before or after a new turn. A late
-  ACK for a probe sent before the pause does not count as this confirmation. At 15 seconds the confirmation
-  ends whether or not both have arrived, and the host evaluates rules 1 to 4 and the publication state again. Another
-  pause in the meantime does not restart the 15 seconds. If the process resumes from that pause within those 15 seconds,
-  the earlier renewal result and the ACKs for the earlier IDs do not count, and the host confirms with the renewal and the
-  new IDs that it started again. If the process resumes from that pause after those 15 seconds,
-  the host does not open on the earlier confirmation. It closes again and starts no new turn until it has confirmed both
-  a new renewal and the ACKs for new IDs, or until 15 seconds have passed since it closed again.
+- When a process is paused for more than 8 seconds and resumed, it starts no new turn until the confirmation of rule 4
+  ends, whether the renewal timer runs before or after a new turn. The confirmation ends when the renewal has a result and,
+  for each recorded contact, the ACK for the new ID has arrived or the connection has dropped, and at the latest 15 seconds
+  after the host first closed. A late ACK for a probe sent before the pause does not count. When the confirmation ends, the
+  host evaluates rules 1 to 4 and the publication state again.
+- If during that confirmation the host again fails to start its next renewal attempt for more than 8 seconds, it was paused
+  again. If it resumes within 15 seconds of first closing, the earlier renewal result and the ACKs for the earlier IDs do
+  not count, it confirms with a restarted renewal and new IDs, and the 15 seconds do not restart. If it resumes after those
+  15 seconds, it does not open on the earlier confirmation: it closes again and confirms from the start, with a new 15
+  seconds. A pause of 8 seconds or less does not restart the confirmation.
 - When a renewal of the same token succeeds after a discard under rule 2, the discarded objects do not run, and newly
   created objects run without a new claim.
 - Store news with a different Store ID is not applied to the confirmed Store time, and the peer that sent it does not count
@@ -2473,7 +2475,7 @@ store record golden fixture. Each item maps to one test.
   time, and raises it if it is larger than the current value.
 - When a renewal of the same token succeeds, execution continues without reading object authorities one by one.
   When every reason for closing is gone, held work runs once.
-- When a host resumes from a pause, one contact keeps its connection, the host is not paused again during the
+- When a host resumes from a pause, one contact keeps its connection, the host is not paused again by the measure of rule 4 during the
   confirmation, and no other reason for closing exists, held
   work runs once at the earlier of two times, and has run 0 times before then. The first time is when the renewal has
   finished and the ACK for the new ID has been received. The second is when 15 seconds have passed since the host first
