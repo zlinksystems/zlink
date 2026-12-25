@@ -82,8 +82,7 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
                   || relocation_target_terminal (found->second))
                   return std::nullopt;
               found->second.ready_fences_confirmed = true;
-              if (found->second.requires_join_dispatch_open
-                  && found->second.join_dispatch_opened)
+              if (found->second.requires_join_dispatch_open && found->second.join_dispatch_opened)
                   return found->second.sources.front ().kind;
               return std::nullopt;
           });
@@ -247,8 +246,8 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
         actor_join_dispatch_open = [weak = weak_from_this (), key] {
             if (const auto host = weak.lock ()) {
                 try {
-                    std::optional<std::pair<stateful::object_kind_t,
-                                            std::chrono::steady_clock::time_point>>
+                    std::optional<
+                      std::pair<stateful::object_kind_t, std::chrono::steady_clock::time_point>>
                       resumed;
                     const auto ready = host->_relocation_session_terminal_lane.run_sync ([&] {
                         const auto found = host->_relocation_target_attempts.find (key);

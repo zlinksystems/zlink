@@ -403,13 +403,12 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
                 const auto previous = _state->spot_contexts_by_id.find (id_value);
                 const bool replacing_closed_instance =
                   previous != _state->spot_contexts_by_id.end () && previous->second._state
-                  && previous->second._state->is_instance_spot ()
-                  && previous->second._state->closed && object_generation != 0
+                  && previous->second._state->is_instance_spot () && previous->second._state->closed
+                  && object_generation != 0
                   && previous->second._state->object_generation != object_generation;
                 if ((previous != _state->spot_contexts_by_id.end () && !replacing_closed_instance
                      && (!retained_queue || !previous->second._state->closed))
-                    || (!replacing_closed_instance
-                        && _state->native_spots_by_id.contains (id_value)
+                    || (!replacing_closed_instance && _state->native_spots_by_id.contains (id_value)
                         && _state->native_spots_by_id.at (id_value) != native)) {
                     return false;
                 }
