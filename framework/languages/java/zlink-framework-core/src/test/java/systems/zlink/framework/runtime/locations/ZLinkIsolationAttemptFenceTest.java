@@ -330,10 +330,66 @@ final class ZLinkIsolationAttemptFenceTest {
 
             store.heldScan.complete(heldResult);
             assertTrue(await(attempt));
+
+            // The lease that this attempt wrote needs the closed admission (§3.5 item 3).
+            assertTrue(execution.discarded());
+            assertTrue(store.wroteAcknowledgment());
+        } finally {
+            store.releaseIfHeld();
+        }
+    }
+
+    /** §3.5 item 2: a disposal that fails after the isolation began is repeated. */
+    @Test
+    void isolationThatBeginsDuringANormalCleanupRepeatsItsFailedDisposal() throws Exception {
+        var nanos = new AtomicLong();
+        var backing =
+                new ZLinkInMemoryProviderLocationStore(
+                        new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
+        var store = new ControlledIsolationStore(backing);
+        var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        var key = ZLinkAuthorityKeyCodec.actor("actor-disposal");
+        try (var runtime = runtime(repository, nanos, scheduler)) {
+            await(runtime.start(RoutingId.from("node")));
+            var disposals = new CopyOnWriteArrayList<CompletableFuture<Void>>();
+            var execution =
+                    runtime.executionAsync(
+                            () -> key,
+                            () -> true,
+                            () -> false,
+                            () -> null,
+                            () -> {
+                                var disposal = new CompletableFuture<Void>();
+                                disposals.add(disposal);
+                                return disposal;
+                            });
+            await(
+                    execution.ready(
+                            ZLinkLocationRuntimeTestAccess.committed(
+                                    key, runtime.currentOwnerToken())));
+            execution.discard();
+            // The cleanup of a discarded object starts here and waits for its disposal.
+            var normal = runtime.renewOwnerLeaseOnce();
+            isolateAt(backing, repository, nanos, key, Duration.ofSeconds(1));
+            store.writes.clear();
+            var isolated = runtime.renewOwnerLeaseOnce();
+            await(runtime.stateLane.runAsync(() -> null));
+            assertFalse(execution.authorityConfirmed());
+
+            disposals.getFirst().completeExceptionally(new IllegalStateException("disposal"));
+            await(normal);
+            await(isolated);
             assertFalse(store.wroteAcknowledgment());
 
+            var repeated = runtime.renewOwnerLeaseOnce();
+            await(runtime.stateLane.runAsync(() -> null));
+            assertEquals(2, disposals.size());
+            assertFalse(store.wroteAcknowledgment());
+
+            disposals.getLast().complete(null);
+            await(repeated);
             assertTrue(await(runtime.renewOwnerLeaseOnce()));
-            assertTrue(execution.discarded());
             assertTrue(store.wroteAcknowledgment());
         } finally {
             store.releaseIfHeld();

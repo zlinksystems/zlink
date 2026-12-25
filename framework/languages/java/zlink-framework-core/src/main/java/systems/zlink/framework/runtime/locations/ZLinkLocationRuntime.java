@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight.Ad
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight.Attempt;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight.State;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight.StoreNews;
+import systems.zlink.framework.runtime.internal.locations.ZLinkIsolationScanOutdatedException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationStoreFailure;
@@ -534,6 +535,17 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     if (!right.isCurrentAttempt(attempt)
                             || expectedToken != null && !expectedToken.equals(ownerToken))
                         throw new CancellationException("Owner lease attempt ended");
+                    // This scan can be older than an object that became ready after the attempt
+                    // started. The next scan is newer than all of them and decides.
+                    boolean outdated = false;
+                    for (var execution : executions.values()) {
+                        if (execution.key == null
+                                || !isolated.contains(execution.key)
+                                || execution.readyAttempt < attempt.number()) continue;
+                        execution.readyAttempt = attempt.number() - 1;
+                        outdated = true;
+                    }
+                    if (outdated) throw new ZLinkIsolationScanOutdatedException();
                     var previous = isolatedAuthorities;
                     isolatedAuthorities =
                             isolated.isEmpty() ? Set.of() : new java.util.HashSet<>(isolated);
@@ -552,13 +564,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     var unfinished = new java.util.HashSet<String>();
                     for (var execution : List.copyOf(executions.values())) {
                         if (execution.key == null || !isolated.contains(execution.key)) continue;
-                        // This scan can be older than an execution that became ready after the
-                        // attempt started. The lease does not acknowledge its ID, and the next
-                        // heartbeat decides with a newer scan.
-                        if (execution.readyAttempt >= attempt.number()) {
-                            unfinished.add(execution.key);
-                            continue;
-                        }
                         // Only the isolation repository may release this raw version.
                         // Normal incarnation cleanup requires a readable authority.
                         execution.confirmed = null;
@@ -963,6 +968,20 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 () -> {
                     publishesDescriptors = true;
                     return null;
+                });
+    }
+
+    /**
+     * Runs {@code work} unless the Store was replaced since {@code owner} was issued. The
+     * replacement and the work never overlap. True means that it ran.
+     */
+    public CompletionStage<Boolean> runIfOwnerRemains(
+            ZLinkLocationOwnerToken owner, Runnable work) {
+        return stateLane.runAsync(
+                () -> {
+                    if (!owner.ownerId().equals(ownerId)) return false;
+                    work.run();
+                    return true;
                 });
     }
 
@@ -1868,7 +1887,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 done ->
                         stateLane.runAsync(
                                 () -> {
-                                    if (done) {
+                                    if (done && !isolationDisposalPendingCore(execution)) {
                                         executions.remove(execution, execution);
                                         executions.remove(
                                                 execution.key == null ? execution : execution.key,
@@ -1876,6 +1895,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     }
                                     return null;
                                 }));
+    }
+
+    /** Isolation can begin while a normal cleanup, which needs no proof of disposal, runs. */
+    private boolean isolationDisposalPendingCore(Execution execution) {
+        if (execution.key == null || !isolatedAuthorities.contains(execution.key)) return false;
+        var disposal = execution.localCompletion.get();
+        return !disposal.isDone() || disposal.isCompletedExceptionally();
     }
 
     private boolean isTrackedCore(Execution execution) {

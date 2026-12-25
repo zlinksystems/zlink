@@ -4,6 +4,7 @@ package systems.zlink.framework.runtime.internal.locations;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 import systems.zlink.framework.testing.ZLinkMonotonicClock;
+import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -35,10 +37,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Verifies descriptor removal during shutdown: live leases with closed admission still remove their
@@ -149,6 +153,44 @@ final class ZLinkObjectServerDescriptorPublisherTest {
         }
     }
 
+    /** The replaced Store cleared the fence, and the answer to an older write arrives after it. */
+    @Test
+    void aWriteAnsweredAfterTheStoreWasReplacedDoesNotConfirmItsOwner() throws Exception {
+        var backing = new ZLinkReplaceableStore();
+        var store = new ControlledDescriptorStore(new ZLinkProviderLocationRepository(backing));
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store), TTL, RENEW_INTERVAL)) {
+            runtime.awaitDescriptorPublication();
+            var fence = new CopyOnWriteArrayList<String>();
+            runtime.setStoreReplacedListener(fence::clear);
+            await(runtime.start(NODE_RID));
+            var published = new CopyOnWriteArrayList<String>();
+            var publisher = publisher(store, runtime, fence::add, published::add);
+            await(publisher.recoverAfterOwnerLease(ZLinkFrameworkRuntimeState.PREPARING, null));
+            var before = runtime.descriptorPublicationOwnerToken();
+            assertEquals(List.of(before.ownerId()), fence);
+            assertEquals(List.of(before.ownerId()), published);
+
+            store.holdNextRenewAnswer();
+            var renew = publisher.publish(ZLinkFrameworkRuntimeState.DRAINING);
+            await(store.renewEntered);
+            backing.empty();
+            await(runtime.renewOwnerLeaseOnce());
+            assertNotEquals(before.ownerId(), runtime.descriptorPublicationOwnerToken().ownerId());
+            assertEquals(List.of(), fence);
+
+            store.releaseRenew.complete(null);
+            await(renew.handle((ignored, failure) -> null));
+
+            assertEquals(List.of(), fence);
+            assertEquals(List.of(before.ownerId()), published);
+        } finally {
+            store.releaseRenew.complete(null);
+            store.releaseRemove.complete(null);
+        }
+    }
+
     @Test
     void renewQueuedAfterRemoveStartsDoesNotRecreateDescriptor() throws Exception {
         var nanos = new AtomicLong();
@@ -194,14 +236,25 @@ final class ZLinkObjectServerDescriptorPublisherTest {
 
     private static ZLinkObjectServerDescriptorPublisher publisher(
             ZLinkLocationRepository store, ZLinkLocationRuntime runtime) {
+        return publisher(store, runtime, ownerId -> {}, ownerId -> {});
+    }
+
+    private static ZLinkObjectServerDescriptorPublisher publisher(
+            ZLinkLocationRepository store,
+            ZLinkLocationRuntime runtime,
+            Consumer<String> fence,
+            Consumer<String> published) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addRouteMesh(MESH).listen("inproc://publisher-test").setRoutingId(NODE_RID);
         return new ZLinkObjectServerDescriptorPublisher(
                 store,
                 runtime,
                 options.registration(),
-                Map.of(MESH, stubMeshNode()),
-                descriptor -> CompletableFuture.completedFuture(null));
+                Map.of(MESH, stubMeshNode(fence)),
+                descriptor -> {
+                    published.accept(descriptor.ownerId());
+                    return CompletableFuture.completedFuture(null);
+                });
     }
 
     private static ZLinkMeshNodeDescriptor descriptor(ZLinkLocationOwnerToken owner) {
@@ -230,7 +283,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
                 Instant.EPOCH);
     }
 
-    private static ZLinkInternalMeshNode stubMeshNode() {
+    private static ZLinkInternalMeshNode stubMeshNode(Consumer<String> fence) {
         return (ZLinkInternalMeshNode)
                 Proxy.newProxyInstance(
                         ZLinkInternalMeshNode.class.getClassLoader(),
@@ -257,7 +310,12 @@ final class ZLinkObjectServerDescriptorPublisherTest {
                                     case "advertisedEndpoint" -> "inproc://publisher-test";
                                     case "channelWeights" -> Map.of();
                                     case "placementWeight" -> 100;
-                                    case "confirmLocalOwnerFence", "clearLocalOwnerFence" -> null;
+                                    case "confirmLocalOwnerFence" -> {
+                                        fence.accept(
+                                                ((ZLinkInternalMeshNode.PeerAuthorityFence) args[0])
+                                                        .ownerId());
+                                        yield null;
+                                    }
                                     case "toString" -> "StubMeshNode";
                                     case "hashCode" -> System.identityHashCode(proxy);
                                     case "equals" -> proxy == args[0];
@@ -279,6 +337,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
     private static final class ControlledDescriptorStore extends ZLinkLocationStoreTestAdapter {
         private final ZLinkProviderLocationRepository delegate;
         private final AtomicBoolean holdRenew = new AtomicBoolean();
+        private final AtomicBoolean holdRenewAnswer = new AtomicBoolean();
         private final AtomicBoolean holdRemove = new AtomicBoolean();
         final AtomicInteger renewCount = new AtomicInteger();
         final CompletableFuture<Void> renewEntered = new CompletableFuture<>();
@@ -292,6 +351,11 @@ final class ZLinkObjectServerDescriptorPublisherTest {
 
         void holdNextRenew() {
             holdRenew.set(true);
+        }
+
+        /** The Store holds the descriptor, and only the answer waits. */
+        void holdNextRenewAnswer() {
+            holdRenewAnswer.set(true);
         }
 
         void holdNextRemove() {
@@ -372,6 +436,14 @@ final class ZLinkObjectServerDescriptorPublisherTest {
                 ZLinkMeshNodeDescriptor descriptor, ZLinkDescriptorWriteIntent intent) {
             if (intent == ZLinkLocationWriteIntent.RENEW) {
                 renewCount.incrementAndGet();
+                if (holdRenewAnswer.compareAndSet(true, false)) {
+                    return delegate.updateMeshNode(descriptor, intent)
+                            .thenCompose(
+                                    result -> {
+                                        renewEntered.complete(null);
+                                        return releaseRenew.thenApply(ignored -> result);
+                                    });
+                }
                 if (holdRenew.compareAndSet(true, false)) {
                     renewEntered.complete(null);
                     return releaseRenew.thenCompose(

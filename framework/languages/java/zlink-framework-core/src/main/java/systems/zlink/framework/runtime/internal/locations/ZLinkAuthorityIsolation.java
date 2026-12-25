@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -252,23 +253,42 @@ final class ZLinkAuthorityIsolation {
             ZLinkLocationOwnerToken token,
             Function<Set<String>, CompletionStage<Set<String>>> discard,
             ZLinkStoreCancellation cancellation) {
+        return closeIsolated(discard, cancellation)
+                .thenCompose(
+                        closed ->
+                                missingAcknowledgments(closed.due(), token, cancellation)
+                                        .thenCompose(
+                                                acknowledgments ->
+                                                        writeLeaseBatches(
+                                                                closed.snapshot(),
+                                                                request,
+                                                                acknowledgments,
+                                                                cancellation)));
+    }
+
+    /** A scan whose IDs are all closed, and the markers that this lease acknowledges now. */
+    private record Closed(Snapshot snapshot, List<Marker> due) {}
+
+    /** Closes the admission of every isolated ID, with a scan that no object is newer than. */
+    private CompletionStage<Closed> closeIsolated(
+            Function<Set<String>, CompletionStage<Set<String>>> discard,
+            ZLinkStoreCancellation cancellation) {
         return snapshot(cancellation)
                 .thenCompose(
                         snapshot ->
                                 discard.apply(snapshot.keys())
-                                        .thenCompose(
+                                        .thenApply(
                                                 putOff ->
-                                                        missingAcknowledgments(
-                                                                        due(snapshot, putOff),
-                                                                        token,
-                                                                        cancellation)
-                                                                .thenCompose(
-                                                                        acknowledgments ->
-                                                                                writeLeaseBatches(
-                                                                                        snapshot,
-                                                                                        request,
-                                                                                        acknowledgments,
-                                                                                        cancellation))));
+                                                        new Closed(
+                                                                snapshot, due(snapshot, putOff))))
+                .exceptionallyCompose(
+                        failure ->
+                                failure instanceof CompletionException wrapped
+                                                && wrapped.getCause()
+                                                        instanceof
+                                                        ZLinkIsolationScanOutdatedException
+                                        ? closeIsolated(discard, cancellation)
+                                        : CompletableFuture.failedFuture(failure));
     }
 
     /** The markers that this lease acknowledges now. */
@@ -393,49 +413,38 @@ final class ZLinkAuthorityIsolation {
             ZLinkLocationOwnerToken token,
             Function<Set<String>, CompletionStage<Set<String>>> discard,
             ZLinkStoreCancellation cancellation) {
-        return snapshot(cancellation)
+        return closeIsolated(discard, cancellation)
                 .thenCompose(
-                        snapshot ->
-                                discard.apply(snapshot.keys())
+                        closed ->
+                                missingAcknowledgments(closed.due(), token, cancellation)
                                         .thenCompose(
-                                                putOff ->
-                                                        missingAcknowledgments(
-                                                                        due(snapshot, putOff),
-                                                                        token,
-                                                                        cancellation)
-                                                                .thenCompose(
-                                                                        missing -> {
-                                                                            if (!missing.isEmpty())
-                                                                                return CompletableFuture
-                                                                                        .failedFuture(
-                                                                                                new IllegalStateException(
-                                                                                                        "Cannot confirm owner lease acknowledgments"));
-                                                                            List<
-                                                                                            ZLinkStoreCondition>
-                                                                                    conditions =
-                                                                                            new ArrayList<>();
-                                                                            conditions.add(
+                                                missing -> {
+                                                    if (!missing.isEmpty())
+                                                        return CompletableFuture.failedFuture(
+                                                                unconfirmedLease());
+                                                    return provider.write(
+                                                                    new ZLinkStoreWriteRequest(
+                                                                            List.of(
                                                                                     new ZLinkStoreVersionCondition(
                                                                                             key,
-                                                                                            version));
-                                                                            conditions.add(
-                                                                                    snapshot.revision()
-                                                                                            .condition());
-                                                                            return provider.write(
-                                                                                            new ZLinkStoreWriteRequest(
-                                                                                                    conditions,
-                                                                                                    List
-                                                                                                            .of()),
-                                                                                            cancellation)
-                                                                                    .thenAccept(
-                                                                                            result -> {
-                                                                                                if (!(result
-                                                                                                        instanceof
-                                                                                                        ZLinkStoreWriteApplied))
-                                                                                                    throw new IllegalStateException(
-                                                                                                            "Cannot confirm owner lease acknowledgments");
-                                                                                            });
-                                                                        })));
+                                                                                            version),
+                                                                                    closed.snapshot()
+                                                                                            .revision()
+                                                                                            .condition()),
+                                                                            List.of()),
+                                                                    cancellation)
+                                                            .thenAccept(
+                                                                    result -> {
+                                                                        if (!(result
+                                                                                instanceof
+                                                                                ZLinkStoreWriteApplied))
+                                                                            throw unconfirmedLease();
+                                                                    });
+                                                }));
+    }
+
+    private static IllegalStateException unconfirmedLease() {
+        return new IllegalStateException("Cannot confirm owner lease acknowledgments");
     }
 
     /** A large aggregate cannot carry one independent condition per participant. */

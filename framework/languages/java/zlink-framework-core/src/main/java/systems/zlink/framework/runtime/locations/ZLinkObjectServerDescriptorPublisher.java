@@ -162,14 +162,24 @@ public final class ZLinkObjectServerDescriptorPublisher {
                             synchronized (inFlightWrites) {
                                 if (removing) return CompletableFuture.completedFuture(null);
                             }
-                            nodes.get(descriptor.meshName())
-                                    .confirmLocalOwnerFence(
-                                            new ZLinkInternalMeshNode.PeerAuthorityFence(
-                                                    descriptor.rid(),
-                                                    descriptor.lifecycleGeneration(),
-                                                    descriptor.ownerId(),
-                                                    descriptor.leaseGeneration()));
-                            return observePublication.apply(descriptor);
+                            var node = nodes.get(descriptor.meshName());
+                            var fence =
+                                    new ZLinkInternalMeshNode.PeerAuthorityFence(
+                                            descriptor.rid(),
+                                            descriptor.lifecycleGeneration(),
+                                            descriptor.ownerId(),
+                                            descriptor.leaseGeneration());
+                            // A replaced Store clears the fence, and this owner must not return
+                            // after that.
+                            return runtime.runIfOwnerRemains(
+                                            attempt.owner(),
+                                            () -> node.confirmLocalOwnerFence(fence))
+                                    .thenCompose(
+                                            ran ->
+                                                    ran
+                                                            ? observePublication.apply(descriptor)
+                                                            : CompletableFuture
+                                                                    .<Void>completedFuture(null));
                         });
     }
 
