@@ -62,7 +62,8 @@ export interface IsolationCleanup extends ZLinkStoreWriteRequest {
 
 export interface IsolationHost {
   readonly releaseAfterMs: number;
-  close(keys: ReadonlySet<string>): Promise<void>;
+  /** Closes local admission and returns the keys whose cleanup has not ended yet. */
+  close(keys: ReadonlySet<string>): ReadonlySet<string>;
 }
 
 function markerKey(key: ZLinkStoreKey): ZLinkStoreKey {
@@ -355,9 +356,9 @@ export class AuthorityIsolation {
     const { before, markers } = await this.markerSnapshot(signal);
     const closed = new Set(markers.map(({ key }) => key.value));
     if (host === undefined && closed.size > 0) throw unavailable();
-    await host?.close(closed);
+    const unfinished = host?.close(closed) ?? new Set<string>();
     signal?.throwIfAborted();
-    return { before, markers, closed };
+    return { before, markers, closed, unfinished };
   }
 
   async eligible({ before, markers }: IsolationScan, releaseAfterMs: number) {
@@ -532,7 +533,8 @@ export class AuthorityIsolation {
     for (const { marker } of markers) {
       const { key, record } = acknowledgment(marker, owner);
       const ack = await this.provider.read(key, signal);
-      if (ack.kind === 'missing' || !confirms(record, ack.value.bytes)) throw unavailable();
+      // The claim leaves out an acknowledgment whose cleanup had not ended. A renewal adds it.
+      if (ack.kind === 'found' && !confirms(record, ack.value.bytes)) throw unavailable();
     }
     if (!(await this.revisionUnchanged(before, signal))) throw unavailable();
   }
@@ -563,11 +565,13 @@ export class AuthorityIsolation {
     signal?: AbortSignal
   ) {
     for (;;) {
-      const { before, markers, closed } = await this.scan(host, signal);
+      const { before, markers, closed, unfinished } = await this.scan(host, signal);
       const fence = conditionFor(revisionKey, before);
       const conditions = [...request.conditions, fence];
       const missing: ZLinkStoreMutation[] = [];
-      for (const { marker } of markers) {
+      for (const { marker, key: authority } of markers) {
+        // Without its acknowledgment, this live lease keeps the row from removal.
+        if (unfinished.has(authority.value)) continue;
         const { key, record } = acknowledgment(marker, owner);
         const ack = await this.provider.read(key, signal);
         if (ack.kind === 'missing')

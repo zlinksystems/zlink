@@ -485,6 +485,28 @@ HWM in total, the receiver never receives the record even though the sender repo
 one part or raise the receiver's HWM. Either way frames cannot accumulate without a bound. Core adds neither known-total metadata nor a
 whole-transaction reservation for this exception.
 
+On PAIR, DEALER, ROUTER, and STREAM, when there is no room for a message's accounted size, later
+messages to the same peer are not admitted either until that room is there, even when they are small
+enough for the room that is left. For a message larger than the HWM, that room is there once every
+earlier message has left the pipe. Until then a later `NONE` submission waits as well, and a
+`DONTWAIT` submission ends with `ZLINK_SUBMIT_BACKPRESSURED`. Messages to other peers are not
+affected. DEALER skips a peer that is blocked this way and picks another candidate. Only when no
+candidate can admit the message does `NONE` wait and `DONTWAIT` end with
+`ZLINK_SUBMIT_BACKPRESSURED`.
+
+When a waiting `NONE` submission ends without success, for example because its time limit passed or
+its target was removed, the block it caused ends too. Unless another message blocks the same peer,
+later messages are judged by their own size.
+
+A message refused with `DONTWAIT` is different: even if it is not sent again, later messages are not
+admitted until there is room for its size. The block ends when that room is there. WRITABLE can
+arrive before there is that much room. A `NONE` submission with `ZLINK_OPT_SNDTIMEO` 0 that is
+refused for lack of room leaves the same block, but creates no wait token.
+
+Which of the submissions of several threads is admitted first once there is room is not specified.
+For a multipart record judged one frame at a time, this applies each time there is room for its
+leading frames.
+
 Admission charges one frame at a time. An ordinary frame is charged its
 payload byte count plus `sizeof(zlink_msg_t)`, so an empty frame is not free
 and a pipe holding many small frames reaches its HWM before its payload sum
@@ -692,7 +714,18 @@ ZLINK_EXPORT zlink_close_result_t zlink_close (void *s_);
 
 Closes the socket and releases all associated resources. Any outstanding
 messages in the send queue are discarded or sent depending on the
-`ZLINK_OPT_LINGER` setting. Public handles follow a tiered contract: hot-path
+`ZLINK_OPT_LINGER` setting.
+
+Once a connection has sent everything it had to send, Core ends its sending side
+first, discards what still arrives until the peer closes, and then closes the
+connection. It waits for the rest of the `ZLINK_OPT_LINGER` period or one second,
+whichever is shorter; for one second with `-1`, and not at all with `0`. Messages
+that the peer does not receive within that time may not be delivered. A connection
+whose required transport or protocol handshake is not complete is closed at once.
+The waits of several connections run at the same time and do not add up. The
+`zlink_close` call itself does not wait for this.
+
+Public handles follow a tiered contract: hot-path
 send operations can be called concurrently from multiple threads,
 low-frequency control paths serialize for correctness, and close/destroy uses
 a stricter lifecycle gate. If another thread has an in-flight API call on the
@@ -1129,6 +1162,20 @@ ROUTER and STREAM use their routing maps for lookup. For STREAM,
 the current connected-pipe source routing id snapshot. If more than one pipe
 has the same routing id, the target is ambiguous and the call fails.
 
+This function ends only the connection that exists now. The connection
+registration made by `zlink_connect()`, its automatic reconnect intent, and its
+[connection state row](#zlink_socket_connection_attempts_snapshot) stay. When
+automatic reconnect is enabled, Core connects to the same address again. To remove the registration as well, call
+`zlink_disconnect(endpoint)`. A connection accepted through `zlink_bind()` has no
+local connection registration; the peer's registration decides whether it
+comes back.
+
+When the connection actually ends depends on the transport. Over TCP it ends
+after the output already accepted is handed to the transport, so a peer that
+does not read delays it. Over inproc termination starts without waiting for
+queued records to drain, and records still queued when the peer processes the
+termination are discarded.
+
 **Returns:** `ZLINK_CONNECT_OK` on success. Missing target maps to
 `ZLINK_CONNECT_NOT_FOUND`, duplicate routing id maps to
 `ZLINK_CONNECT_CONFLICT`, and lifecycle ownership conflict maps to
@@ -1261,8 +1308,8 @@ to release the reservation. The completion reservation limit above bounds the nu
 that have not ended.
 
 Besides the resource-recovery WRITABLE record above, a PAIR, DEALER, or
-ROUTER wait token ends in two ways: (a) explicit removal of the target (`zlink_disconnect_rid`, endpoint termination
-for that RID), which produces a WRITABLE record with
+ROUTER wait token ends in two ways: (a) explicit removal of the target (for ROUTER, `zlink_disconnect_rid` or endpoint termination
+for that RID; for DEALER, the rule below), which produces a WRITABLE record with
 `send_result == ZLINK_SEND_NOT_FOUND` and `send_terminal_errno == ENOENT`; (b)
 socket close or context termination, where Core releases the token internally and
 delivers no record. A peer
@@ -1275,6 +1322,14 @@ returned completes synchronously: target removal returns
 returns `ZLINK_SUBMIT_OUT_OF_MEMORY` with `ENOMEM`; another runtime failure
 returns `ZLINK_SUBMIT_INTERNAL_ERROR` with `EIO`. All carry ID `0`, produce no
 completion, and consume every input slot.
+
+The target of a DEALER is its whole set of candidate peers. A connected peer
+and an address registered with `zlink_connect()` are candidates, including an
+address that is reconnecting. An address therefore stays a candidate after
+`zlink_disconnect_rid()` ends the connection of a peer that has a connection
+registration. While at least one candidate is left after an explicit removal,
+neither a wait token nor a `NONE` wait ends. When an explicit removal leaves no
+candidate, both end at once with the target-removal results above.
 
 After admission with ID `0`, the payload follows the existing
 transport-delivery contract. Core creates no separate application-record copy,
@@ -1448,7 +1503,7 @@ not a capability for a later send target.
 |---|---|---|
 | Target write credit restored or valid reply | `ZLINK_SEND_ADMITTED`, errno 0 | `ZLINK_REQUEST_OK` or wire error-reply mapping |
 | Request reply timeout | not applicable | `ZLINK_REQUEST_TIMED_OUT` |
-| Explicit endpoint or logical RID removal | `ZLINK_SEND_NOT_FOUND`, `ENOENT` | `ZLINK_REQUEST_NOT_FOUND` |
+| Explicit endpoint or logical RID removal | `ZLINK_SEND_NOT_FOUND`, `ENOENT`. For DEALER, only when no candidate is left | `ZLINK_REQUEST_NOT_FOUND` |
 | Permanent peer-type rejection | not applicable; the wait token follows the common termination rules | `ZLINK_REQUEST_REJECTED` |
 | Malformed protocol | not applicable; the wait token follows the common termination rules | `ZLINK_REQUEST_PROTOCOL_ERROR` |
 | Allocation or runtime failure after acceptance | not applicable; Core retains no payload | `ZLINK_REQUEST_INTERNAL_ERROR` |
@@ -1621,6 +1676,9 @@ connection, options, send/receive/completion functions, return values, and
 
 **HWM admission** ([Transport/Buffer](#transportbuffer))
 - Queue-byte accounting and oversize admission verification refer to [Auto HWM message processing sequence](../systems/06-auto-hwm.en.md#message-processing-sequence); completion-lane HWM and accounting verification refer to [Auto HWM §2 completion-lane HWM and accounting](../systems/06-auto-hwm.en.md#2-auto-hwm-budget-calculation).
+- While a message larger than the HWM waits for room, a later small message to the same peer ends with `ZLINK_SUBMIT_BACKPRESSURED` under `DONTWAIT`, and a ROUTER still admits messages to other peers. Once every earlier message has been read and no other submission competes, the waiting large message is admitted.
+- When a waiting `NONE` submission ends without success, later messages that fit the remaining room are admitted.
+- When a large message was refused with `DONTWAIT` and is not sent again, later messages are admitted once every earlier message has been read.
 
 **Receive**
 - `zlink_recv` succeeds only on raw `PAIR`, `DEALER`, and `STREAM`. On raw
@@ -1662,6 +1720,20 @@ connection, options, send/receive/completion functions, return values, and
 - `zlink_disconnect_rid` produces `ZLINK_CONNECT_NOT_FOUND` for no target,
   `ZLINK_CONNECT_CONFLICT` for a duplicate routing ID, and
   `ZLINK_CONNECT_BUSY` for a lifecycle ownership conflict.
+- When a DEALER connected with `zlink_connect()` ends its peer with
+  `zlink_disconnect_rid()`, the connection state row stays, and a new send
+  arrives after the reconnect.
+- On a DEALER with one registered address, `zlink_disconnect_rid()` produces no
+  `NOT_FOUND` result for a wait token or a `NONE` wait. Ending with
+  `ZLINK_SEND_ADMITTED` or `ZLINK_SUBMIT_OK` after the reconnect is correct.
+- On a DEALER with one registered address, a peer that does not read, no send
+  capacity left, and `SNDTIMEO` set to `-1`, `zlink_disconnect()` produces one
+  WRITABLE record with `ZLINK_SEND_NOT_FOUND` and `ENOENT` for a wait token and
+  ends a `NONE` wait with `ZLINK_SUBMIT_NOT_FOUND` and `ENOENT`. SEND and
+  REQUEST behave the same.
+- On a DEALER with two registered addresses, when `zlink_disconnect()` removes
+  one, neither a wait token nor a `NONE` wait gets a `NOT_FOUND` result, even
+  while the remaining address is reconnecting.
 
 - Calling `zlink_bind` on the same address right after `zlink_unbind` (or `zlink_close` of
   the bound socket) returns succeeds on every supported transport, and a connect arriving
