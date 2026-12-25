@@ -234,6 +234,14 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
             // The exchange ends, and the newer descriptor is sent, with this node's own ADMIT.
             assertEquals(exchangeOpen, fixture.node.helloExchanges.containsKey(fixture.peerRid));
+            if (exchangeOpen) {
+                // An UPDATE sent before this record would reach the peer first.
+                fixture.port
+                        .send(fixture.router, fixture.peerRid, List.of(fixture.hello()))
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+                fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            }
             admitToPeer.complete(null);
             fixture.assertPeerReceives(ServiceRecord.UPDATE_FIELD_NUMBER);
             assertFalse(fixture.node.helloExchanges.containsKey(fixture.peerRid));
