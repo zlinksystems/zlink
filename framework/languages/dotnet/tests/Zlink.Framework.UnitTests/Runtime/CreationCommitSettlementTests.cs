@@ -38,7 +38,7 @@ public sealed class CreationCommitSettlementTests
 
         await host.AssertServesAsync();
         await host.WaitForReleasedAdmissionAsync();
-        await host.AssertFirstMessageHandledOnceAsync();
+        host.AssertFirstMessageHandledOnce();
     }
 
     [Theory]
@@ -59,7 +59,7 @@ public sealed class CreationCommitSettlementTests
 
         await host.AssertServesAsync();
         await host.WaitForReleasedAdmissionAsync();
-        await host.AssertFirstMessageHandledOnceAsync();
+        host.AssertFirstMessageHandledOnce();
     }
 
     [Theory]
@@ -75,7 +75,6 @@ public sealed class CreationCommitSettlementTests
         await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync());
         await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
-        Assert.Equal(0, host.StoredFirstMessages);
 
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.AssertServesAsync();
@@ -111,7 +110,7 @@ public sealed class CreationCommitSettlementTests
         // MeshNode §5.1: the activation is over only when its outcome is known.
         Assert.Equal(1, heldWhileUnknown);
         await host.WaitForReleasedAdmissionAsync();
-        await host.AssertFirstMessageHandledOnceAsync();
+        host.AssertFirstMessageHandledOnce();
     }
 
     [Theory]
@@ -136,7 +135,7 @@ public sealed class CreationCommitSettlementTests
         await host.WaitUntilServesAsync();
         Assert.Equal(CreatedAs.Existing, await host.GetOrCreateAsync());
         await host.WaitForReleasedAdmissionAsync();
-        await host.AssertFirstMessageHandledOnceAsync();
+        host.AssertFirstMessageHandledOnce();
     }
 
     [Theory]
@@ -164,8 +163,8 @@ public sealed class CreationCommitSettlementTests
     }
 
     /// <summary>
-    /// Object lifecycle §3: only the same node run resumes a stored creation. The caller has seen
-    /// its first message fail, so a later run must not handle it.
+    /// Location runtime §2: the first message exists only in the run that received it, so a later
+    /// run cannot handle it.
     /// </summary>
     [Fact]
     public async Task A_new_host_does_not_handle_a_first_message_whose_commit_stayed_unknown()
@@ -181,11 +180,8 @@ public sealed class CreationCommitSettlementTests
         };
         await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync(request.Token));
         await host.Store.WaitForFailedTerminalReadsAsync(4);
-        // Ready may point at the stored message, so it stays while nobody knows.
-        var storedWhileUnknown = host.StoredFirstMessages;
 
         await host.StopAsync().WaitAsync(TimeSpan.FromSeconds(20));
-        var storedAfterStop = host.StoredFirstMessages;
         host.Store.FailTerminalReads(0);
         await using var next = await host.StartNextAsync();
 
@@ -193,8 +189,6 @@ public sealed class CreationCommitSettlementTests
         await next.AssertServesAsync();
         host.AssertFirstMessageNotHandled();
         next.AssertFirstMessageNotHandled();
-        Assert.Equal(1, storedWhileUnknown);
-        Assert.Equal(1, storedAfterStop);
     }
 
     [Theory]
@@ -217,7 +211,7 @@ public sealed class CreationCommitSettlementTests
 
         await host.AssertServesAsync();
         await host.WaitForReleasedAdmissionAsync();
-        await host.AssertFirstMessageHandledOnceAsync();
+        host.AssertFirstMessageHandledOnce();
     }
 
     /// <summary>
@@ -255,15 +249,9 @@ public sealed class CreationCommitSettlementTests
         Assert.False(host.HasLocalObject);
         await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
-        // §6.1 leaves a Ready record that still points at its first message to recovery, so the ID
-        // of an Instance Spot is not free at this point.
-        if (kind == Instance)
-        {
-            Assert.Equal(1, host.StoredFirstMessages);
-            return;
-        }
-        await host.BeginReleaseWaitAsync();
-        host.PassReleaseWait();
+        // Location runtime §5.1: the host that discarded its own object cleans it up without
+        // waiting for the release wait.
+        await host.RenewAsync(host.RenewInterval);
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.AssertServesAsync();
     }
@@ -275,6 +263,7 @@ public sealed class CreationCommitSettlementTests
     [Theory]
     [InlineData(Actor)]
     [InlineData(Spot)]
+    [InlineData(Instance)]
     public async Task The_authority_of_an_object_whose_lease_ended_before_it_opened_is_cleaned_up(
         string kind
     )
@@ -287,13 +276,13 @@ public sealed class CreationCommitSettlementTests
             await host.LoseLeaseAndReclaimAsync();
             return applied;
         };
-        Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+        if (kind == Instance)
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(() => host.GetOrCreateAsync());
+        else
+            Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.DrainDiscardedAsync();
-        Assert.True(await host.HasAuthorityAsync());
-
-        // The first cleanup starts the release wait of the lost lease, a later one may end it.
-        await host.RenewAsync(host.RenewInterval);
-        host.PassReleaseWait();
+        // Location runtime §5.1: the host that discarded its own object cleans it up without
+        // waiting for the release wait.
         await host.RenewAsync(host.RenewInterval);
 
         Assert.False(await host.HasAuthorityAsync());
@@ -336,12 +325,6 @@ public sealed class CreationCommitSettlementTests
         Assert.False(host.HasLocalObject);
         await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
-        // §6.1 leaves a Ready record that still points at its first message to recovery.
-        if (kind == Instance)
-        {
-            Assert.Equal(1, host.StoredFirstMessages);
-            return;
-        }
         await host.RenewAsync(host.RenewInterval);
         host.PassReleaseWait();
         await host.RenewAsync(host.RenewInterval);
@@ -353,11 +336,11 @@ public sealed class CreationCommitSettlementTests
     }
 
     /// <summary>
-    /// Location runtime §7.1: a reservation that the Store has made points at the stored first
-    /// message, also when its answer was lost.
+    /// Location runtime §7.1: the reservation ID, made before the request, tells its own
+    /// reservation after a lost answer.
     /// </summary>
     [Fact]
-    public async Task A_lost_reservation_response_keeps_the_first_message()
+    public async Task A_lost_reservation_response_still_opens_the_instance()
     {
         await using var host = await SettlementHost.StartAsync(Instance);
         host.Store.OnReserve = async (apply, _) =>
@@ -369,27 +352,8 @@ public sealed class CreationCommitSettlementTests
         await host.GetOrCreateAsync();
 
         await host.AssertServesAsync();
-        await host.AssertFirstMessageHandledOnceAsync();
+        host.AssertFirstMessageHandledOnce();
         await host.WaitForReleasedAdmissionAsync();
-    }
-
-    /// <summary>
-    /// Location runtime §7.1: only a reservation that may have been made keeps the stored message. A
-    /// request that is refused before that, here while the old lease is waited for, keeps nothing.
-    /// </summary>
-    [Fact]
-    public async Task A_request_refused_before_its_reservation_leaves_no_stored_message()
-    {
-        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
-        await using var host = await SettlementHost.StartAsync(Instance, time);
-        Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
-        await host.AssertFirstMessageHandledOnceAsync();
-        await host.LoseLeaseAndReclaimAsync();
-        await host.DrainDiscardedAsync();
-
-        await host.BeginReleaseWaitAsync();
-
-        Assert.Equal(0, host.StoredFirstMessages);
     }
 
     [Fact]
@@ -410,7 +374,39 @@ public sealed class CreationCommitSettlementTests
 
         await host.AssertServesAsync();
         host.AssertFirstMessageNotHandled();
-        Assert.Equal(0, host.StoredFirstMessages);
+    }
+
+    /// <summary>
+    /// Location runtime §7.1: a reservation can take effect after the operation that submitted it
+    /// has ended. The owner lease renewal finds and removes it.
+    /// </summary>
+    [Fact]
+    public async Task A_reservation_that_takes_effect_after_its_request_ended_is_removed()
+    {
+        var time = new ControllableTimeProvider(DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+        await using var host = await SettlementHost.StartAsync(Instance, time);
+        using var request = new CancellationTokenSource();
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<Task<ZLinkStoreWriteResult>>? reserve = null;
+        host.Store.OnReserve = (apply, _) =>
+        {
+            reserve = apply;
+            host.Store.NextAuthorityRead = released;
+            request.Cancel();
+            throw new TimeoutException("The Store response was lost.");
+        };
+        await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync(request.Token));
+        // The ended operation found nothing to remove.
+        await released.Task.WaitAsync(TestTimeouts.Hang);
+        Assert.False(await host.HasAuthorityAsync());
+
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(await reserve!());
+        Assert.True(await host.HasAuthorityAsync());
+        await host.RenewAsync(host.RenewInterval);
+
+        await host.WaitUntilReleasedAsync();
+        host.AssertFirstMessageNotHandled();
+        Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
     }
 
     [Theory]
@@ -637,9 +633,6 @@ internal sealed class SettlementHost : IAsyncDisposable
                 .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
                 .Spots.Any(static spot => spot.SpotId == Id);
 
-    /// <summary>First messages kept for recovery.</summary>
-    internal int StoredFirstMessages => _relocations.Payloads.Count;
-
     internal static Task<SettlementHost> StartAsync(
         string kind,
         ControllableTimeProvider? time = null
@@ -671,23 +664,38 @@ internal sealed class SettlementHost : IAsyncDisposable
         var host = await SpotCloseHost.StartAsync(
             new SpotCloseFaultStore(store),
             timeProvider: time,
-            relocationStore: relocations
+            relocationStore: relocations,
+            configureLocations: locations =>
+            {
+                if (time is null)
+                    return;
+                // The release wait is 23 seconds, so the host passes it and keeps its lease.
+                locations.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
+                locations.OwnerIsolationTimeout = TimeSpan.FromSeconds(48);
+            }
         );
         return new SettlementHost(host, store, relocations, kind, time) { _messages = messages };
     }
 
     internal void AssertFirstMessageNotHandled() => Assert.Equal(0, FirstMessageHandled);
 
-    /// <summary>Also waits until the Store no longer keeps the message for recovery.</summary>
-    internal async Task AssertFirstMessageHandledOnceAsync()
+    /// <summary>The Store keeps no copy of the message at any time (Location runtime §2).</summary>
+    internal void AssertFirstMessageHandledOnce()
     {
         if (_kind != "instance")
             return;
-        using var deadline = new CancellationTokenSource(TestTimeouts.Hang);
-        while (StoredFirstMessages != 0 && !deadline.IsCancellationRequested)
-            await Task.Delay(20);
-        Assert.Equal(0, StoredFirstMessages);
+        Assert.Empty(_relocations.Payloads);
         Assert.Equal(1, FirstMessageHandled);
+    }
+
+    internal async Task WaitUntilReleasedAsync()
+    {
+        using var deadline = new CancellationTokenSource(TestTimeouts.Hang);
+        while (await HasAuthorityAsync())
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            await Task.Delay(20);
+        }
     }
 
     private int FirstMessageHandled =>
@@ -795,13 +803,13 @@ internal sealed class SettlementHost : IAsyncDisposable
         }
     }
 
-    /// <summary>One renewal fails, which opens the outage. The Store answers again after it.</summary>
+    /// <summary>One renewal fails. The Store answers again after it.</summary>
     internal async Task StartStoreOutageAsync()
     {
         Store.FailOwnerLease = true;
         Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
         Store.FailOwnerLease = false;
-        Assert.NotNull(_locations.GetHealthSnapshot().StoreOutage);
+        Assert.False(_locations.IsStoreReachable);
     }
 
     /// <summary>
@@ -821,12 +829,27 @@ internal sealed class SettlementHost : IAsyncDisposable
     internal async Task LoseLeaseAndReclaimAsync()
     {
         var lost = _locations.OwnerToken;
-        await RenewAsync(
-            _options.OwnerLeaseTtl
-                + _options.OwnerLeaseFencingMargin
-                + _options.OwnerLeaseRenewInterval
-        );
+        // Release the lease in the Store so rule 1 discards and the next attempt claims a new token.
+        await _locations.Store.ReleaseOwnerLeaseAsync(lost);
+        await RenewAsync(host_renew: true);
         Assert.NotEqual(lost, _locations.OwnerToken);
+
+        async Task RenewAsync(bool host_renew)
+        {
+            _ = host_renew;
+            var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnRenewed(ZLinkOwnerLeaseRenewal _) => renewed.TrySetResult();
+            _locations.OwnerLeaseRenewed += OnRenewed;
+            try
+            {
+                _time!.Advance(_options.OwnerLeaseRenewInterval);
+                await renewed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                _locations.OwnerLeaseRenewed -= OnRenewed;
+            }
+        }
     }
 
     internal Task DrainDiscardedAsync() =>
@@ -840,8 +863,9 @@ internal sealed class SettlementHost : IAsyncDisposable
 
     internal void PassReleaseWait()
     {
-        var margin = _options.OwnerLeaseFencingMargin;
-        _time!.AdvanceMonotonicWithoutTimers(margin + margin + margin);
+        var releaseWait = ZLinkLocationTimeRules.ReleaseWait(_options);
+        _time!.AdjustUtc(releaseWait);
+        _time.AdvanceMonotonicWithoutTimers(releaseWait);
     }
 
     internal Task StopAsync() => _host.StopAsync();
@@ -863,6 +887,7 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
 
     private ReadyCommit? _onReadyCommit;
     private ReadyCommit? _onReserve;
+    private TaskCompletionSource? _nextAuthorityRead;
     private volatile bool _failOwnerLease;
     private int _terminalReadsToFail;
     private readonly SemaphoreSlim _failedTerminalReads = new(0);
@@ -877,6 +902,18 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
     {
         set => Volatile.Write(ref _onReserve, value);
     }
+
+    /// <summary>Completes after the next read of an object's authority.</summary>
+    internal TaskCompletionSource? NextAuthorityRead
+    {
+        set => Volatile.Write(ref _nextAuthorityRead, value);
+    }
+
+    /// <summary>Runs before each read of an object's authority.</summary>
+    internal Func<Task>? BeforeAuthorityRead { get; set; }
+
+    /// <summary>Runs after each read, before its caller has the answer.</summary>
+    internal Action<ZLinkStoreKey>? OnRead { get; set; }
 
     internal bool FailOwnerLease
     {
@@ -915,7 +952,16 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
             throw new TimeoutException("The Store read was lost.");
         }
         ThrowIfOwnerLeaseFails(key);
-        return await inner.ReadAsync(key, cancellationToken);
+        if (
+            BeforeAuthorityRead is { } before
+            && key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+        )
+            await before();
+        var result = await inner.ReadAsync(key, cancellationToken);
+        if (key.Value.StartsWith("authority\0", StringComparison.Ordinal))
+            Interlocked.Exchange(ref _nextAuthorityRead, null)?.TrySetResult();
+        OnRead?.Invoke(key);
+        return result;
     }
 
     public async ValueTask<ZLinkStoreWriteResult> WriteAsync(

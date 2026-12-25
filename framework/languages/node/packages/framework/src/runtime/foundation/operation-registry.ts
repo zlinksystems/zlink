@@ -1,6 +1,8 @@
 import type { Type } from '../../contracts/Common/CoreTypes';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createAbortError, NORMAL_COMPLETION } from '../abort';
+import { ZLinkSentRequests } from './sent-requests';
+import type { ZLinkOutboundCall } from '../diagnostics/encode-failure';
 export interface OperationClock {
   now(): number;
 }
@@ -34,11 +36,13 @@ export interface NodeRequestProgress {
   localDispatchMs?: number;
 }
 
-export interface OperationHandle<T> extends NodeRequestProgress {
+export interface OperationHandle<T> extends NodeRequestProgress, ZLinkOutboundCall {
   readonly id: bigint;
   readonly deadlineMs: number | undefined;
   readonly signal: AbortSignal;
   readonly promise?: Promise<T>;
+  /** Takes back a request that waits for room; one that was sent is left alone. */
+  withdraw?: () => boolean;
   complete(value: T): boolean;
   fail(reason: unknown): boolean;
   takeFailure(reason: unknown): boolean;
@@ -54,6 +58,8 @@ export interface OperationHandle<T> extends NodeRequestProgress {
   replyFailure(reason: unknown): boolean;
   setSignal(signal: AbortSignal | undefined): void;
   mapCaller(onValue: (value: unknown) => unknown, onFailure: (error: unknown) => unknown): boolean;
+  /** Counts this request as sent until its result. A request that already ended is not counted. */
+  markSent(): void;
 }
 
 export interface PendingOperation<T> extends OperationHandle<T> {
@@ -82,12 +88,15 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   declare bindingAdmittedMs?: number;
   declare replyReceivedMs?: number;
   declare localDispatchMs?: number;
+  declare withdraw?: () => boolean;
+  declare payloadEncodeFailed?: boolean;
   promise?: Promise<T>;
   resolve?: (value: T | PromiseLike<T>) => void;
   reject?: (reason: unknown) => void;
   observer?: OperationObserver<T, Context>;
   failureDispatcher?: (reason: unknown) => void;
   private stop?: AbortController;
+  sent = false;
   private callerValue?: (value: unknown) => unknown;
   private callerFailure?: (error: unknown) => unknown;
   constructor(
@@ -130,6 +139,8 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
     this.fail((event.target as AbortSignal).reason ?? createAbortError());
   }
   endAdmission(): void {
+    // Spec 01 §9: the caller has its result only after its request can no longer be sent.
+    this.withdraw?.();
     this.stop?.abort(NORMAL_COMPLETION);
   }
   mapCaller(onValue: (value: unknown) => unknown, onFailure: (error: unknown) => unknown): boolean {
@@ -171,6 +182,11 @@ class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObse
   }
   isPending(): boolean {
     return this.registry.isPending(this.id);
+  }
+  markSent(): void {
+    if (!this.isPending()) return;
+    this.sent = true;
+    this.registry.sentRequests.begin();
   }
   setFailureDispatcher(dispatcher: (reason: unknown) => void): void {
     if (!this.registry.setFailureDispatcher(this.id, dispatcher) && this.promise !== undefined)
@@ -235,6 +251,7 @@ const systemClock: OperationClock = {
 
 /** Owns request completion so reply, timeout, cancellation, and shutdown race safely. */
 export class OperationRegistry<T, Context = unknown> {
+  readonly sentRequests = new ZLinkSentRequests();
   private readonly entries = new Map<bigint, Entry<T, Context>>();
   private nextId = 1n;
   private nextRotationMs: number;
@@ -456,6 +473,7 @@ export class OperationRegistry<T, Context = unknown> {
       this.removeDeadline(entry);
     }
     entry.endAdmission();
+    if (entry.sent) this.sentRequests.end();
     if (this.entries.size === 0) this.onPendingChanged?.();
     return entry;
   }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import fs from "node:fs";
+import os from "node:os";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -276,8 +277,8 @@ test("adapter conversion failures and crashes remain adapter errors", async () =
   console.log("adapter-error: unknown kind, invalid base64 and crash rejected");
 });
 
-test("all 35 functions are registered; removing a function fails coverage and restoration passes", () => {
-  assert.equal(inventory.cases.length, 35);
+test("all 38 functions are registered; removing a function fails coverage and restoration passes", () => {
+  assert.equal(inventory.cases.length, 38);
   assert.deepEqual(checkExecutors(inventory, cases), []);
   const id = inventory.cases[0].id,
     original = cases[id];
@@ -291,7 +292,7 @@ test("all 35 functions are registered; removing a function fails coverage and re
     cases[id] = original;
   }
   assert.deepEqual(checkExecutors(inventory, cases), []);
-  console.log("coverage restored: PASS (35 functions)");
+  console.log("coverage restored: PASS (38 functions)");
   const runner = new URL("./conformance-runner.mjs", import.meta.url).href;
   const module = new URL("./conformance-cases.cjs", import.meta.url).href;
   const code = `import {createRequire} from 'node:module'; import {runConformance} from ${JSON.stringify(runner)}; const {cases}=createRequire(${JSON.stringify(module)})('./conformance-cases.cjs'); delete cases[${JSON.stringify(id)}]; await runConformance();`;
@@ -390,6 +391,431 @@ test("pair coverage requires complete matrices and permits only explicit host-cl
     () => replaceExactly("target target", "target", "replacement"),
     /not-built/,
   );
+});
+
+test("not-applicable status is allowed only for declared language exceptions with a reason", () => {
+  const id = "etcd.concurrent-cancel-isolation";
+  const all = reports(inventory.languages);
+  const cpp = all.find((r) => r.language === "cpp");
+  const cppCase = cpp.cases.find((c) => c.id === id);
+  cppCase.status = "not-applicable";
+  cppCase.reason = "no per-batch cancellation token";
+  assert.deepEqual(checkCoverage(inventory, all), []);
+
+  for (const mutate of [
+    (r) => {
+      const target = r.find((x) => x.language === "cpp");
+      target.cases = target.cases.filter((c) => c.id !== id);
+    },
+    (r) => {
+      r.find((x) => x.language === "cpp").cases.find((c) => c.id === id).status =
+        "skipped";
+    },
+    (r) => {
+      r.find((x) => x.language === "cpp").cases.find((c) => c.id === id).reason =
+        "";
+    },
+    (r) => {
+      const other = r
+        .find((x) => x.language === "cpp")
+        .cases.find((c) => c.id === "etcd.concurrent-counter-limit");
+      other.status = "not-applicable";
+      other.reason = "not declared";
+    },
+    ...["node", "dotnet", "jvm"].flatMap((lang) => [
+      (r) => {
+        const entry = r
+          .find((x) => x.language === lang)
+          .cases.find((c) => c.id === id);
+        entry.status = "not-applicable";
+        entry.reason = "not allowed";
+      },
+      (r) => {
+        const target = r.find((x) => x.language === lang);
+        target.cases = target.cases.filter((c) => c.id !== id);
+      },
+    ]),
+  ]) {
+    const bad = structuredClone(all);
+    mutate(bad);
+    assert.ok(checkCoverage(inventory, bad).length);
+  }
+  console.log(
+    "not-applicable coverage: cpp with reason PASS; missing/skipped/empty-reason/other-language rejected",
+  );
+});
+
+function fakeCounterHarness({
+  exceedLimit = false,
+  writeConflictPut = false,
+  driftCounter = false,
+  onlyFirstApplied = false,
+  corruptAll = false,
+  corruptMutates = false,
+} = {}) {
+  const rows = new Map();
+  const now = new Date(1000);
+  let appliedCount = 0;
+  const read = async (k) => {
+    const bytes = rows.get(k.value);
+    if (!bytes) return { kind: "missing", storeNow: now };
+    return {
+      kind: "found",
+      value: {
+        bytes: Buffer.from(bytes),
+        version: { value: "e1:0000000000000001:1" },
+        storeNow: now,
+      },
+    };
+  };
+  let batchCorrupted = false;
+  const pendingWrites = [];
+  const write = async (req) => {
+    const snapshot = { req, resolved: null };
+    pendingWrites.push(snapshot);
+    await Promise.resolve();
+    const isBadCounter = req.conditions.some(
+      (c) =>
+        c.kind === "sumAtMost" &&
+        c.keys.some((k) => {
+          const raw = rows.get(k.value);
+          return raw && !/^(0|[1-9][0-9]*)$/.test(raw.toString("utf8"));
+        }),
+    );
+    if (isBadCounter) batchCorrupted = true;
+    await Promise.resolve();
+    if (corruptAll && batchCorrupted) {
+      return { kind: "corrupt", storeNow: now };
+    }
+    if (isBadCounter) {
+      if (corruptMutates) {
+        for (const m of req.mutations)
+          if (m.kind === "put") rows.set(m.key.value, Buffer.from(m.bytes));
+      }
+      return { kind: "corrupt", storeNow: now };
+    }
+    for (const c of req.conditions) {
+      if (c.kind === "sumAtMost") {
+        const sum = c.keys.reduce(
+          (acc, k) => acc + BigInt(rows.get(k.value)?.toString("utf8") || "0"),
+          0n,
+        );
+        if (
+          (onlyFirstApplied && appliedCount > 0) ||
+          (!exceedLimit && sum + c.delta > c.limit)
+        ) {
+          if (writeConflictPut) {
+            for (const m of req.mutations)
+              if (m.kind === "put") rows.set(m.key.value, Buffer.from(m.bytes));
+          }
+          return { kind: "conflict", storeNow: now };
+        }
+      }
+    }
+    appliedCount++;
+    const putVersions = [];
+    for (const m of req.mutations) {
+      if (m.kind === "add") {
+        const prev = BigInt(rows.get(m.key.value)?.toString("utf8") || "0");
+        const next = prev + m.delta + (driftCounter ? 1n : 0n);
+        rows.set(m.key.value, Buffer.from(String(next)));
+      } else if (m.kind === "put") {
+        rows.set(m.key.value, Buffer.from(m.bytes));
+      } else if (m.kind === "delete") {
+        rows.delete(m.key.value);
+      }
+      if (m.kind !== "delete")
+        putVersions.push({
+          key: m.key,
+          version: { value: "e1:0000000000000001:2" },
+        });
+    }
+    return { kind: "applied", storeNow: now, putVersions };
+  };
+  const store = { read, write };
+  return {
+    h: {
+      language: "node",
+      store: () => store,
+      pair: async (_f, subject, bytes) => {
+        rows.set(subject, Buffer.from(bytes));
+      },
+    },
+    f: { namespace: "ns", store },
+  };
+}
+
+test("concurrent counter limit catches providers that exceed limit, store conflict writes, or drift", async () => {
+  const good = fakeCounterHarness();
+  await cases["etcd.concurrent-counter-limit"](good.h, good.f);
+  for (const [name, options] of [
+    ["exceed-limit", { exceedLimit: true }],
+    ["only-first-applied", { onlyFirstApplied: true }],
+    ["write-conflict-put", { writeConflictPut: true }],
+    ["drift-counter", { driftCounter: true }],
+  ]) {
+    const bad = fakeCounterHarness(options);
+    await assert.rejects(
+      cases["etcd.concurrent-counter-limit"](bad.h, bad.f),
+      assert.AssertionError,
+      name,
+    );
+    console.log(`concurrent-counter-limit negative (${name}): caught`);
+  }
+});
+
+test("concurrent corrupt counter isolation catches providers that corrupt healthy batches", async () => {
+  const good = fakeCounterHarness();
+  await cases["etcd.concurrent-corrupt-counter-isolation"](good.h, good.f);
+  for (const [name, options] of [
+    ["corrupt-all", { corruptAll: true }],
+    ["corrupt-mutates", { corruptMutates: true }],
+  ]) {
+    const bad = fakeCounterHarness(options);
+    await assert.rejects(
+      cases["etcd.concurrent-corrupt-counter-isolation"](bad.h, bad.f),
+      assert.AssertionError,
+      name,
+    );
+    console.log(`concurrent-corrupt-counter-isolation negative (${name}): caught`);
+  }
+});
+
+function fakeCancelHarness({
+  victimOutcome = "unknown",
+  ignoreCancel = false,
+  cancelSiblings = false,
+  bundle = false,
+  serial = false,
+  language = "node",
+} = {}) {
+  const rows = new Map();
+  const now = new Date(1000);
+  const gates = new Map();
+  const keyNames = ["cancel/victim", "cancel/other-applied", "cancel/other-conflict"];
+  const createGate = () => {
+    let resolveEntered, resolveReleased;
+    const entered = new Promise((r) => {
+      resolveEntered = r;
+    });
+    const released = new Promise((r) => {
+      resolveReleased = r;
+    });
+    return {
+      entered,
+      released,
+      resolveEntered,
+      release: () => resolveReleased(),
+    };
+  };
+  const sharedGate = bundle ? createGate() : null;
+  const victimEnded = Promise.withResolvers();
+  let aborted = false;
+  const abortListeners = [];
+  const notifyAbort = () => {
+    aborted = true;
+    while (abortListeners.length) abortListeners.shift()();
+  };
+  const waitRelease = (keyName) =>
+    bundle ? sharedGate.released : gates.get(keyName).released;
+  const enter = (keyName) => {
+    if (bundle) {
+      for (const name of keyNames) gates.get(name)?.resolveEntered();
+    } else {
+      gates.get(keyName)?.resolveEntered();
+    }
+  };
+  const read = async (k) => {
+    const bytes = rows.get(k.value);
+    if (!bytes) return { kind: "missing", storeNow: now };
+    return {
+      kind: "found",
+      value: {
+        bytes: Buffer.from(bytes),
+        version: { value: "e1:0000000000000001:1" },
+        storeNow: now,
+      },
+    };
+  };
+  const write = async (req, signal) => {
+    const keyName = req.mutations.find((m) => m.kind === "put")?.key.value;
+    const isVictim = keyName === "cancel/victim";
+    if (isVictim) {
+      signal?.addEventListener("abort", notifyAbort, { once: true });
+      if (signal?.aborted) notifyAbort();
+      enter(keyName);
+      if (ignoreCancel) {
+        await waitRelease(keyName);
+      } else {
+        await Promise.race([
+          waitRelease(keyName),
+          new Promise((resolve) => {
+            if (aborted) resolve();
+            else abortListeners.push(resolve);
+          }),
+        ]);
+      }
+      if (aborted) {
+        if (victimOutcome === "applied") {
+          rows.set("cancel/victim", Buffer.from("victim"));
+          return {
+            kind: "applied",
+            storeNow: now,
+            putVersions: [
+              {
+                key: { value: "cancel/victim" },
+                version: { value: "e1:0000000000000001:2" },
+              },
+            ],
+          };
+        }
+        if (victimOutcome === "conflict") {
+          return { kind: "conflict", storeNow: now };
+        }
+        victimEnded.resolve();
+        throw Object.assign(new Error("cancelled"), {
+          category: "store-failure",
+          commit: victimOutcome,
+        });
+      }
+    } else {
+      if (serial) await victimEnded.promise;
+      enter(keyName);
+      if (cancelSiblings) {
+        await Promise.race([
+          waitRelease(keyName),
+          new Promise((resolve) => {
+            if (aborted) resolve();
+            else abortListeners.push(resolve);
+          }),
+        ]);
+        if (aborted) {
+          throw Object.assign(new Error("sibling cancelled"), {
+            category: "store-failure",
+            commit: "unknown",
+          });
+        }
+      } else {
+        await waitRelease(keyName);
+      }
+    }
+    for (const c of req.conditions) {
+      if (c.kind === "missing" && rows.has(c.key.value))
+        return { kind: "conflict", storeNow: now };
+    }
+    const putVersions = [];
+    for (const m of req.mutations) {
+      if (m.kind === "put") {
+        rows.set(m.key.value, Buffer.from(m.bytes));
+        putVersions.push({
+          key: m.key,
+          version: { value: "e1:0000000000000001:2" },
+        });
+      }
+    }
+    return { kind: "applied", storeNow: now, putVersions };
+  };
+  const store = { read, write };
+  return {
+    h: {
+      language,
+      cluster: { endpoints: ["http://127.0.0.1:1"] },
+      put: async (_f, subject, bytes) => {
+        rows.set(subject, Buffer.from(bytes));
+      },
+      proxy: async () => ({
+        endpoint: "http://127.0.0.1:2",
+        arm: ({ key }) => {
+          const name = Buffer.from(key).toString("utf8");
+          const gate = createGate();
+          gates.set(name, gate);
+          return {
+            entered: gate.entered,
+            release: () => {
+              gate.release();
+              if (bundle) sharedGate.release();
+            },
+          };
+        },
+      }),
+      store: () => store,
+    },
+    f: {
+      namespace: "ns",
+      keys: { metadata: (k) => k },
+      store,
+    },
+  };
+}
+
+test("concurrent cancel isolation accepts separate, bundled and serial batches and catches wrong cancellation", async () => {
+  for (const options of [{}, { bundle: true }, { serial: true }]) {
+    const good = fakeCancelHarness(options);
+    await cases["etcd.concurrent-cancel-isolation"](good.h, good.f);
+  }
+  for (const [name, options] of [
+    ["ignore-cancel", { ignoreCancel: true }],
+    ["cancel-siblings", { cancelSiblings: true }],
+    ["cancel-siblings-bundled", { cancelSiblings: true, bundle: true }],
+    ["victim-applied", { victimOutcome: "applied" }],
+    ["victim-conflict", { victimOutcome: "conflict" }],
+    ["commit-denied", { victimOutcome: "none" }],
+    ["commit-denied-bundled", { victimOutcome: "none", bundle: true }],
+    ["cpp-not-applicable", { language: "cpp" }],
+  ]) {
+    const bad = fakeCancelHarness(options);
+    await assert.rejects(
+      cases["etcd.concurrent-cancel-isolation"](bad.h, bad.f),
+      assert.AssertionError,
+      name,
+    );
+    console.log(`concurrent-cancel-isolation negative (${name}): caught`);
+  }
+});
+
+test("adapter process encodes sumAtMost/add and decodes corrupt results", async () => {
+  const errors = [];
+  const capture = path.join(
+    os.tmpdir(),
+    `zlink-etcd-adapter-capture-${process.pid}-${Date.now()}.json`,
+  );
+  const script = `const fs=require('node:fs'); require('node:readline').createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line); if(m.op==='write') fs.writeFileSync(process.argv[1], JSON.stringify(m.request)); const result=m.op==='create'?{kind:'created'}:m.op==='dispose'?{kind:'disposed'}:{kind:'corrupt',storeNowMs:'1234'}; process.stdout.write(JSON.stringify({v:1,id:m.id,ok:true,result})+'\\n');});`;
+  const client = new AdapterProcess(
+    { command: process.execPath, args: ["-e", script, capture] },
+    errors,
+  );
+  const store = client.store({});
+  try {
+    const result = await store.write({
+      conditions: [
+        {
+          kind: "sumAtMost",
+          keys: [{ value: "a" }, { value: "b" }],
+          delta: 2n,
+          limit: 9223372036854775807n,
+        },
+      ],
+      mutations: [{ kind: "add", key: { value: "a" }, delta: -1n }],
+    });
+    assert.deepEqual(result, { kind: "corrupt", storeNow: new Date(1234) });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(capture, "utf8")), {
+      conditions: [
+        {
+          kind: "sumAtMost",
+          keys: ["a", "b"],
+          delta: "2",
+          limit: "9223372036854775807",
+        },
+      ],
+      mutations: [{ kind: "add", key: "a", delta: "-1" }],
+    });
+    console.log("adapter sumAtMost/add/corrupt round-trip: PASS");
+  } finally {
+    await store.dispose();
+    await client.close();
+    fs.rmSync(capture, { force: true });
+  }
 });
 
 test("gRPC proxy preserves exact wire bytes, selects semantic boundaries, forwards Auth and cuts connections", async () => {
@@ -543,6 +969,28 @@ test("gRPC proxy preserves exact wire bytes, selects semantic boundaries, forwar
     const result = await call(auth, authBytes);
     assert.equal(auth.responseDeserialize(result).token, "test-token");
     assert.deepEqual(received.at(-1).bytes, authBytes);
+    const keyB = Buffer.from("n\0m\0b");
+    const gateA = proxy.arm({ boundary: "apply-before", key });
+    const gateB = proxy.arm({ boundary: "apply-before", key: keyB });
+    const bundledCount = received.length;
+    let bundledDone = false;
+    const bundled = call(
+      txn,
+      txn.requestSerialize({
+        success: [{ request_put: { key } }, { request_put: { key: keyB } }],
+      }),
+    ).then((v) => {
+      bundledDone = true;
+      return v;
+    });
+    await Promise.all([gateA.entered, gateB.entered]);
+    gateA.release();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(bundledDone, false);
+    assert.equal(received.length, bundledCount);
+    gateB.release();
+    await bundled;
+    assert.equal(received.length, bundledCount + 1);
     const lost = proxy.arm({ boundary: "txn-response", key });
     const pending = call(
       txn,

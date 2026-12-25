@@ -25,7 +25,6 @@ public sealed class NodesAndServicesTests : RegistrationValidationSupport
             {
                 options.DisableImplicitHandlerAutoRegistration();
                 options.AddLocationStore(store);
-                options.ConfigureLocations().OwnerLeaseFencingMargin = TimeSpan.FromTicks(1);
                 options
                     .AddRouteMesh("startup-conflict")
                     .Listen("tcp://127.0.0.1:*")

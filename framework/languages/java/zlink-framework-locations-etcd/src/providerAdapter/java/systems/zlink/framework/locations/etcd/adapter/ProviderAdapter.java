@@ -165,16 +165,31 @@ public final class ProviderAdapter {
     private static ZLinkStoreWriteRequest writeRequest(JsonNode input) {
         List<ZLinkStoreCondition> conditions = new ArrayList<>();
         for (JsonNode condition : input.required("conditions")) {
-            ZLinkStoreKey key = new ZLinkStoreKey(text(condition, "key"));
             conditions.add(
                     switch (text(condition, "kind")) {
-                        case "missing" -> new ZLinkStoreMissingCondition(key);
+                        case "missing" ->
+                                new ZLinkStoreMissingCondition(
+                                        new ZLinkStoreKey(text(condition, "key")));
                         case "version" ->
                                 new ZLinkStoreVersionCondition(
-                                        key, new ZLinkStoreVersion(text(condition, "version")));
+                                        new ZLinkStoreKey(text(condition, "key")),
+                                        new ZLinkStoreVersion(text(condition, "version")));
                         case "value" ->
                                 new ZLinkStoreValueCondition(
-                                        key, bytes(condition.get("bytesBase64")));
+                                        new ZLinkStoreKey(text(condition, "key")),
+                                        bytes(condition.get("bytesBase64")));
+                        case "sumAtMost" -> {
+                            List<ZLinkStoreKey> keys = new ArrayList<>();
+                            for (JsonNode item : condition.required("keys")) {
+                                if (!item.isTextual())
+                                    throw new IllegalArgumentException("Expected key string.");
+                                keys.add(new ZLinkStoreKey(item.textValue()));
+                            }
+                            yield new ZLinkStoreSumAtMostCondition(
+                                    keys,
+                                    decimal(condition.required("delta")),
+                                    decimal(condition.required("limit")));
+                        }
                         default -> throw new IllegalArgumentException("Unknown condition.");
                     });
         }
@@ -184,6 +199,7 @@ public final class ProviderAdapter {
             mutations.add(
                     switch (text(mutation, "kind")) {
                         case "delete" -> new ZLinkStoreDelete(key);
+                        case "add" -> new ZLinkStoreAdd(key, decimal(mutation.required("delta")));
                         case "put" ->
                                 new ZLinkStorePut(
                                         key,

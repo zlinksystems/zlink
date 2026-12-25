@@ -242,9 +242,9 @@ connection intents for its targets, and continues liveness checks for existing c
 doesn't connect to a new target outside that list (owned by
 [Location Runtime §10](01-location-runtime.en.md)). Grace
 doesn't extend the owner lease or relocation deadline.
-[Location runtime §5](01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops)
-owns new-work admission and retained execution of steady `Ready` objects. Once the Store recovers, the owner and the full
-descriptor list are re-confirmed, and only the necessary connection changes are applied.
+[Location runtime §5](01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+owns new-work admission and the execution right of running objects. Once the Store recovers, the
+owner and the full descriptor list are re-confirmed, and only the necessary connection changes are applied.
 
 The re-confirmation and payload order for a Store request are defined in the Store-response-loss
 section of [Location Runtime](01-location-runtime.en.md).

@@ -261,12 +261,9 @@ dependencies {
     testRuntimeOnly("io.micrometer:micrometer-core:1.15.8")
     testImplementation(project(":zlink-framework-codec-msgpack"))
     testImplementation(project(":zlink-framework-codec-protobuf"))
-    testImplementation(project(":zlink-framework-locations-redis"))
     testImplementation(project(":zlink-framework-locations-etcd"))
-    testImplementation(project(":zlink-framework-locations-postgresql"))
-    testFixturesImplementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
+    testImplementation(testFixtures(project(":zlink-framework-locations-etcd")))
     testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")
-    add("integrationTestImplementation", project(":zlink-framework-locations-redis"))
     add("integrationTestImplementation", project(":zlink-stream-connector"))
     api(project(":zlink-framework-json-internal"))
     implementation(project(":zlink-framework-binding-internal"))
@@ -285,15 +282,14 @@ tasks.named<ProcessResources>("processTestResources") {
 }
 
 tasks.named<Test>("integrationTest") {
-    inputs.property("redisEndpoint", System.getenv("ZLINK_REDIS_TEST_ENDPOINT") ?: "")
     val matrixMode = providers.environmentVariable("ZLINK_INVENTORY_MATRIX_MODE")
     inputs.property("inventoryMatrixMode", matrixMode.orElse(""))
     if (matrixMode.isPresent) {
-        include("**/ZLinkRedisAggregateInventoryMatrixTest.class")
+        include("**/ZLinkAggregateInventoryMatrixTest.class")
     }
-    // Redis is external state and can differ even for the same matrix namespace.
+    // The Store is external state and can differ even for the same matrix namespace.
     outputs.upToDateWhen { !matrixMode.isPresent }
-    outputs.doNotCacheIf("Inventory matrix reads and writes external Redis") { matrixMode.isPresent }
+    outputs.doNotCacheIf("Inventory matrix reads and writes an external Store") { matrixMode.isPresent }
 }
 
 // Use evaluated publications so conditional and convention-applied publishers are counted.

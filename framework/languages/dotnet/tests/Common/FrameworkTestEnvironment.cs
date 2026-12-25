@@ -179,7 +179,7 @@ internal sealed class TestContext : IContext
 
     public void RecalculateAutoHwm() { }
 
-    public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => throw NotSupported();
+    public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => EmptyCoreHwmBudget.Snapshot;
 
     public void ResetCoreHwmBudgetMetrics() => throw NotSupported();
 
@@ -189,4 +189,12 @@ internal sealed class TestContext : IContext
 
     private static NotSupportedException NotSupported() =>
         new("The test context does not create native sockets.");
+}
+
+/// <summary>A budget snapshot of a Core that detected no memory limit.</summary>
+internal static class EmptyCoreHwmBudget
+{
+    internal static CoreHwmBudgetSnapshot Snapshot { get; } =
+        (CoreHwmBudgetSnapshot)
+            Activator.CreateInstance(typeof(CoreHwmBudgetSnapshot), nonPublic: true)!;
 }

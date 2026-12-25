@@ -154,6 +154,7 @@ public sealed class SourceRequestOwnerContractTests
         );
         var options = new ZLinkLocationOptions { PollingInterval = PollingInterval };
         var leases = new ZLinkOwnerLeaseTracker(store, options, time);
+        leases.BindStoreTimeObserver(storeTime => time.GetUtcNow() >= storeTime);
         var peers = new ZLinkStoreLocationResolvers(store, leases, options: options);
         // The pump does not use its MeshNode until it is started.
         var pump = new ZLinkMeshDispatchPump(null!, new ZLinkMeshCompletionTable());

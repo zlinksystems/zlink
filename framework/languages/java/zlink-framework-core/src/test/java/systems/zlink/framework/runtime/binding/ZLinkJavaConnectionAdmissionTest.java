@@ -135,6 +135,23 @@ final class ZLinkJavaConnectionAdmissionTest {
         }
     }
 
+    /** Submit §5: the baseline is read together with the observer, not before it. */
+    @Test
+    void connectionReplacedBeforeTheObserverIsNotTheBaselineOfTheRequest() throws Exception {
+        try (var source = new Source()) {
+            source.beforeObserver =
+                    () ->
+                            source.attempts =
+                                    List.of(attempt(2, 0, ConnectionAttemptState.CONNECTED));
+            var result = source.request();
+            assertFalse(result.isDone());
+            source.ready = true;
+            source.signal();
+            assertEquals("reply", result.get(1, TimeUnit.SECONDS));
+            assertEquals(1, source.submissions.get());
+        }
+    }
+
     @Test
     void newRequestOnAdmittedRouteIgnoresPastOutgoingFailures() throws Exception {
         try (var source = new Source()) {
@@ -193,6 +210,7 @@ final class ZLinkJavaConnectionAdmissionTest {
         final AtomicInteger ownerTurns = new AtomicInteger();
         final AtomicInteger connectionReads = new AtomicInteger();
         Runnable beforeOwnerTurn = () -> {};
+        Runnable beforeObserver = () -> {};
         List<ConnectionAttempt> attempts =
                 List.of(attempt(1, 0, ConnectionAttemptState.CONNECTING));
         boolean ready;
@@ -212,6 +230,7 @@ final class ZLinkJavaConnectionAdmissionTest {
                             () -> new PeerRouteObservation(ready ? 1 : 0, ready),
                             (changed, ended) -> {
                                 observations.incrementAndGet();
+                                beforeObserver.run();
                                 signal = changed;
                                 return () -> signal = () -> {};
                             },

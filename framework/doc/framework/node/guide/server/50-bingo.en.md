@@ -330,7 +330,8 @@ are covered by [Relocation](37-relocation.en.md).
 
 ## 11. Running and Verifying
 
-One runner starts the Redis container, the server processes and the client scenario together.
+One runner starts the Location server container, the Redis container that holds the waiting-room
+reservations, the server processes and the client scenario together.
 
 ```bash
 framework/languages/node/samples/Bingo.Ts/run_sample.sh

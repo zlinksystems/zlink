@@ -7,6 +7,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.Tests.Common;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
@@ -600,8 +601,7 @@ public sealed class MeshChannelSelectionHotPathTests
                 ulong budgetBytes
             ) { }
 
-            public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() =>
-                throw new NotSupportedException();
+            public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => EmptyCoreHwmBudget.Snapshot;
 
             public void ResetCoreHwmBudgetMetrics() => throw new NotSupportedException();
 
@@ -612,6 +612,8 @@ public sealed class MeshChannelSelectionHotPathTests
             public IDealerSocket CreateDealerSocket() => throw new NotSupportedException();
 
             public IRouterSocket CreateRouterSocket() => throw new NotSupportedException();
+
+            public void Shutdown() { }
 
             public IPubSocket CreatePublisherSocket() => throw new NotSupportedException();
 

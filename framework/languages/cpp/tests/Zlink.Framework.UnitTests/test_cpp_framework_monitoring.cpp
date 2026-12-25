@@ -5,6 +5,7 @@
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/dispatch/host_capacity_runtime.hpp"
 #include "metric_test_reader.hpp"
+#include "../support/one_job_capacity.hpp"
 
 #include <zlink/framework.hpp>
 
@@ -119,17 +120,19 @@ bool capacity_collection_preserves_epoch_without_status_queries ()
     monitoring->diagnostics_logger = logging.create_logger ("capacity-test");
     auto context = std::make_shared<zlink::context_t> ();
     auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
-      fw::runtime::application_job_queue_configuration_t{
-        fw::application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+      zlink::framework::test::one_job_capacity ());
     fw::runtime::host_capacity_runtime_t capacity (context, jobs, std::nullopt, std::nullopt,
                                                    fw::core_hwm_profile_t::balanced, monitoring);
 
-    auto permit = jobs->try_reserve_supply ();
+    auto permit = jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     if (!permit)
         return false;
-    permit->mark_queued ();
+    permit->mark_queued (0);
+    jobs->publish_pressure ();
     auto waiter = jobs->wait_for_supply (
-      [] (auto) {}, zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+      [] (auto) {}, zlink::framework::runtime::application_job_queue_t::origin_t::remote,
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     if (!waiter.cancel ())
         return false;
     // No status query and no collection occurred while the queue accumulated.

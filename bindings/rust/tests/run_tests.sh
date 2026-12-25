@@ -71,6 +71,7 @@ run_check multi_perf_tests cargo test --locked --manifest-path "$PROJECT_DIR/per
 run_check single_perf_runner bash "$PROJECT_DIR/perf/tests/test_single_runner.sh"
 run_check lib_tests cargo test --lib -- --test-threads=1
 
+run_test_file build_script_tests
 run_test_file surface_tests
 run_test_file single_part_or_throw_tests
 run_test_file contract_tests

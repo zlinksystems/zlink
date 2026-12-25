@@ -376,7 +376,7 @@ Framework는 capture 결과를 즉시 복사하고 restore마다 독립된 `Uint
 Adapter가 비동기 호출 뒤 payload를 보관하려면 직접 복사해야 한다.
 
 `capture(...)`가 반환한 `Uint8Array`에는 relocation adapter 전용 size 상한이 없으며 길이가 0인 것은 유효한
-application payload다. Framework는 payload를 Relocation Store에 기록하지 않고, source memory에서
+application payload다. Framework는 payload를 저장소에 기록하지 않고, source memory에서
 `relocationPayloadChunkLimitBytes` 이하의 chunk로 나눠 source–target ordered mesh 연결로 직접
 전송한다. JavaScript runtime에서
 `null`, `undefined` 또는 `Uint8Array`가 아닌 값을 반환하면 adapter failure로 처리하며 빈 payload로 바꾸지 않는다.
@@ -388,7 +388,7 @@ Framework는 resolved array를 callback 완료 직후 복사하므로 adapter는
 끝나고 허용된 attempt를 모두 사용하면 `StateIncompatible`로 분류한다. Operation deadline 때문에 callback을
 취소하면 `DeadlineExceeded`를 사용하고 stale attempt cancellation은 terminal result를 commit하지 못한다. Source
 capture failure는 durable abort 뒤 reversible seal을 해제하고 target restore failure는 staging instance를
-폐기한다. 모든 target이 실패하기 전에는 [deadline](../../../00-foundation/02-glossary.ko.md#deadline) 안에서 replacement를 시도할 수 있다. Relocation Store, authority
+폐기한다. 모든 target이 실패하기 전에는 [deadline](../../../00-foundation/02-glossary.ko.md#deadline) 안에서 replacement를 시도할 수 있다. Location Store, authority
 CAS, recovery transport와 teardown failure는 adapter failure가 아니며 해당
 phase의 `StoreUnavailable`, `RelocationFailed` 또는 `TeardownFailed`로 분류한다.
 
@@ -443,7 +443,7 @@ export declare function ZLinkHandlerGroup(groupName: string): ClassDecorator;
 export interface ZLinkLocationOptionValues {
  readonly ownerLeaseRenewIntervalMs: number;
  readonly ownerLeaseTtlMs: number;
- readonly storeOutageRetention: boolean;
+ readonly ownerIsolationTimeoutMs?: number;
  readonly pollingIntervalMs: number;
  readonly storeFailureGraceMs: number;
  readonly ownerLeaseFencingMarginMs: number;
@@ -486,9 +486,9 @@ export interface ZLinkInboundDispatchOptions {
 
 ```
 
-`ownerLeaseTtlMs` 기본값은 30초다(`30000` ms). `storeOutageRetention`은 startup-only bool option이며 기본값은 `false`다.
-보존 활성 조건·`false`의 admission 한도·domain 동일 설정 요구는
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)을 따른다.
+`ownerLeaseTtlMs` 기본값은 30초다(`30000` ms). `ownerIsolationTimeoutMs`는 Location Store에 닿지 못하고 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간이다.
+Startup에만 정하며, 지정하지 않으면 owner lease TTL에 30초를 더한 값이다. 허용 범위와 같은 namespace의 host들이 맞춰야 하는 조건은
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)가 정한다.
 
 네 진단 수준은 비활성화, 오류만 기록, 주요 전이 기록, 상세 진단을 각각 뜻한다. Startup에서 지정하지 않은
 diagnostics level의 기본값은 `"errors"`다. Dispatch configuration의 diagnostics member는 level, sampling rate와 message size 포함

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -32,6 +33,13 @@ internal readonly record struct ZLinkApplicationJobQueueCapacity(
 internal static class ZLinkApplicationJobQueueCapacityResolver
 {
     private const ulong MaximumQueueLimit = int.MaxValue;
+    internal const ulong MaximumJobMemoryBytes = 512UL * 1024 * 1024;
+
+    // Core reports 0 when neither the option nor the operating system names a limit.
+    internal static ulong ResolveJobMemoryLimit(ulong coreMemoryLimitBytes) =>
+        coreMemoryLimitBytes == 0
+            ? MaximumJobMemoryBytes
+            : Math.Clamp(coreMemoryLimitBytes / 20, 1, MaximumJobMemoryBytes);
 
     internal static ulong ResolveEffectiveProcessorCount(
         int runtimeProcessorCount,
@@ -147,37 +155,56 @@ internal readonly record struct ZLinkApplicationJobQueuePressureMetrics(
     ulong FlowStateConfigFailures
 );
 
-internal enum ZLinkApplicationJobOrigin
+internal enum ZLinkApplicationJobOrigin : byte
 {
     Remote,
     Local,
+
+    /// <summary>
+    /// STREAM, PUB/SUB and Classic fanout: PAUSED cannot tell the peer to stop,
+    /// so the source also stops receiving by the number of its jobs.
+    /// </summary>
+    RemoteWithoutPause,
 }
 
 /// <summary>
-/// Owns the host-wide FIFO permit lifecycle. A permit accounts only a reserved
-/// supply record or a queued application job; running user code is outside it.
+/// Owns the host-wide permit lifecycle. A source takes permits before it receives,
+/// and a received record keeps its permit as a queued job until its handler starts.
+/// The number of queued jobs decides PAUSED and RUNNING; their memory decides
+/// whether to receive (spec 04 §3, §6).
 /// </summary>
-internal sealed class ZLinkApplicationJobQueue : IDisposable
+internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServerReplyMemory
 {
     private readonly ZLinkStateLane _lane = new();
     private readonly ILogger<ZLinkApplicationJobQueue>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly ZLinkRuntimeErrorSink? _loggerFailureSink;
     private readonly TimeProvider _timeProvider;
+
+    // One order for the host. A waiter that has no room keeps its place and holds
+    // back nobody behind it. Every turn grants all waiters that have room before it
+    // ends, so room that a new request finds is room that no waiter could use.
     private readonly LinkedList<Waiter> _waiters = new();
     private readonly ZLinkApplicationJobQueueCapacity _capacity;
+    private readonly ulong _jobMemoryLimitBytes;
     private readonly ZLinkReceiveFlowController _receiveFlowController;
+
+    // Only sources without PAUSED count the permits they hold ahead of a receive.
+    // The reservation of another source changes no value here.
     private ulong _reservedSupplyPermits;
     private ulong _queuedApplicationJobs;
+    private ulong _queuedJobsWithoutPause;
+    private ulong _jobMemoryBytes;
+    private long _replyMemoryBytes;
+    private int _hasWaiters;
+    private int _replyReleaseScheduled;
     private ulong _peakPermitsInUse;
-    private ulong _capacityWaiters;
     private long _localWaiters;
     private bool _localBacklogLogged;
     private ulong _capacityWaitCount;
     private TimeSpan _capacityWaitDuration;
     private ulong _measurementEpoch;
     private ZLinkApplicationJobQueuePressureState _pressureState;
-    private ulong _pressureTransitionSequence;
     private ulong _pausedTransitionCount;
     private ulong _runningTransitionCount;
     private long _pauseStartedTimestamp;
@@ -185,15 +212,21 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
     private TimeSpan _cumulativePauseDuration;
     private bool _disposed;
 
+    // Jobs whose operation had ended when a turn granted them. The flow of that turn
+    // returns them right after it.
+    private List<ZLinkApplicationJobQueueLease>? _endedInTurn;
+
     internal ZLinkApplicationJobQueue(
         ZLinkApplicationJobQueueCapacity capacity,
         TimeProvider? timeProvider = null,
         Action<Exception>? receiveFlowFailureReporter = null,
         ILogger<ZLinkApplicationJobQueue>? logger = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        ZLinkRuntimeErrorSink? loggerFailureSink = null
+        ZLinkRuntimeErrorSink? loggerFailureSink = null,
+        ulong jobMemoryLimitBytes = ZLinkApplicationJobQueueCapacityResolver.MaximumJobMemoryBytes
     )
     {
+        ArgumentOutOfRangeException.ThrowIfZero(jobMemoryLimitBytes);
         if (capacity.EffectiveMaxQueuedApplicationJobs is 0 or > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(capacity));
         ZLinkApplicationJobQueueCapacityResolver.ValidatePressureThresholds(
@@ -201,6 +234,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             capacity.ConfiguredResumeThresholdPercent
         );
         _capacity = capacity;
+        _jobMemoryLimitBytes = jobMemoryLimitBytes;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger;
         _loggerFailureSink = loggerFailureSink;
@@ -208,23 +242,61 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         _receiveFlowController = new ZLinkReceiveFlowController(receiveFlowFailureReporter);
     }
 
-    internal ValueTask<ZLinkApplicationJobQueueLease> AcquireAsync(
-        CancellationToken cancellationToken,
-        ZLinkApplicationJobOrigin origin
-    )
-    {
-        // Queue-turn exceptions keep their synchronous delivery.
-        return ClaimAsync(AcquireBatchAsync(1, cancellationToken, origin));
+    internal ulong JobMemoryLimitBytes => _jobMemoryLimitBytes;
 
-        static async ValueTask<ZLinkApplicationJobQueueLease> ClaimAsync(
-            ValueTask<ZLinkApplicationJobQueueReservation> pending
-        )
-        {
-            var reservation = await pending.ConfigureAwait(false);
-            return reservation.Claim()!;
-        }
+    internal ulong JobMemoryBytes =>
+        AwaitStateLane(_lane.RunAsync(static queue => queue.TotalJobMemoryBytesOnLane(), this));
+
+    public void AddReplyMemory(long payloadBytes)
+    {
+        var bytes = checked(
+            (long)ZLinkApplicationJobQueueLease.MemoryBytesForPayload(payloadBytes)
+        );
+        Interlocked.Add(ref _replyMemoryBytes, bytes);
     }
 
+    public void ReleaseReplyMemory(long payloadBytes)
+    {
+        var bytes = checked(
+            (long)ZLinkApplicationJobQueueLease.MemoryBytesForPayload(payloadBytes)
+        );
+        var after = Interlocked.Add(ref _replyMemoryBytes, -bytes);
+        System.Diagnostics.Debug.Assert(after >= 0, "Waiting reply memory dropped below zero.");
+        if (Volatile.Read(ref _hasWaiters) != 0 && (ulong)Math.Max(0, after) < _jobMemoryLimitBytes)
+            ScheduleReplyMemoryWake();
+    }
+
+    private void ScheduleReplyMemoryWake()
+    {
+        if (Interlocked.CompareExchange(ref _replyReleaseScheduled, 1, 0) != 0)
+            return;
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static queue => queue.DrainReplyMemoryWake(),
+            this,
+            preferLocal: false
+        );
+    }
+
+    private void DrainReplyMemoryWake()
+    {
+        Interlocked.Exchange(ref _replyReleaseScheduled, 0);
+        var released = RunTurn(
+            static queue => queue._disposed ? default : queue.FinishReleaseOnLane(),
+            this
+        );
+        CompleteRelease(released);
+    }
+
+    private ulong TotalJobMemoryBytesOnLane()
+    {
+        var reply = (ulong)Math.Max(0, Volatile.Read(ref _replyMemoryBytes));
+        return reply >= ulong.MaxValue - _jobMemoryBytes ? ulong.MaxValue : _jobMemoryBytes + reply;
+    }
+
+    /// <summary>
+    /// Waits until the source may receive and reserves permits for up to
+    /// <paramref name="maximum"/> records of one receive rotation.
+    /// </summary>
     internal ValueTask<ZLinkApplicationJobQueueReservation> AcquireBatchAsync(
         int maximum,
         CancellationToken cancellationToken,
@@ -232,40 +304,89 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
     )
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximum);
-        return AcquireAsyncCore(maximum, cancellationToken, null, origin);
+        // Queue-turn exceptions keep their synchronous delivery.
+        return ReserveAsync(AcquireAsync(new(origin, maximum), cancellationToken), this, origin);
+
+        static async ValueTask<ZLinkApplicationJobQueueReservation> ReserveAsync(
+            ValueTask<Grant> pending,
+            ZLinkApplicationJobQueue queue,
+            ZLinkApplicationJobOrigin origin
+        ) => new(queue, origin, (await pending.ConfigureAwait(false)).Count);
     }
 
+    /// <summary>
+    /// Waits for job memory and counts the job that a call on this host makes.
+    /// </summary>
+    internal ValueTask<ZLinkApplicationJobQueueLease> AcquireLocalAsync(
+        long payloadBytes,
+        CancellationToken cancellationToken
+    )
+    {
+        return TakeAsync(AcquireAsync(Request.Local(payloadBytes), cancellationToken));
+
+        static async ValueTask<ZLinkApplicationJobQueueLease> TakeAsync(ValueTask<Grant> pending) =>
+            (await pending.ConfigureAwait(false)).Job!;
+    }
+
+    /// <summary>
+    /// Counts a job whose payload this host already holds. Refusing it would free no
+    /// memory, so it never waits and may pass the limits.
+    /// </summary>
+    internal ZLinkApplicationJobQueueLease CountHeld(
+        ZLinkApplicationJobOrigin origin,
+        long payloadBytes
+    )
+    {
+        var (job, pressureChanged) = RunTurn(
+            static state =>
+            {
+                ObjectDisposedException.ThrowIf(state.Queue._disposed, state.Queue);
+                var job = state.Queue.CountQueuedOnLane(state.Origin, state.PayloadBytes);
+                return (job, state.Queue.UpdatePressureStateOnLane());
+            },
+            (Queue: this, Origin: origin, PayloadBytes: payloadBytes)
+        );
+        if (pressureChanged)
+            _receiveFlowController.ApplyCurrent();
+        return job;
+    }
+
+    // The flow that runs the turn also acts on its result: it wakes the granted
+    // waiters and tells the sockets. Turns are short and wait for nothing.
+    private TResult RunTurn<TState, TResult>(Func<TState, TResult> work, TState state) =>
+        _lane.TryRunSynchronously(work, state, out var result)
+            ? result
+            : AwaitStateLane(_lane.RunAsync(work, state));
+
+    /// <summary>Waits as <see cref="AcquireLocalAsync"/> does and posts the job in the order of the grants.</summary>
     internal async Task AcquireAndPostAsync(
+        long payloadBytes,
         CancellationToken cancellationToken,
         ZLinkStateLane destination,
         Action<ZLinkApplicationJobQueueLease> publish,
-        ZLinkApplicationJobOrigin origin,
         CancellationToken lifetime
     )
     {
         ValueTask publication = default;
-        var reservation = await AcquireAsyncCore(
-                1,
-                cancellationToken,
-                granted =>
-                {
-                    granted.BindLifetime(lifetime);
-                    // Only enqueue on the reservation turn. The consumer runs
-                    // on the destination lane, in the order of the queue's grants.
-                    publication = destination.RunAsync(
-                        (Func<ValueTask>)(
-                            () =>
-                            {
-                                publish(granted);
-                                return ValueTask.CompletedTask;
-                            }
-                        )
-                    );
-                },
-                origin
-            )
-            .ConfigureAwait(false);
-        var admission = reservation.Claim()!;
+        var request = Request.Local(
+            payloadBytes,
+            granted =>
+            {
+                granted.BindLifetime(lifetime);
+                // Only enqueue on the grant's turn. The consumer runs on the
+                // destination lane, in the order of the queue's grants.
+                publication = destination.RunAsync(
+                    (Func<ValueTask>)(
+                        () =>
+                        {
+                            publish(granted);
+                            return ValueTask.CompletedTask;
+                        }
+                    )
+                );
+            }
+        );
+        var admission = (await AcquireAsync(request, cancellationToken).ConfigureAwait(false)).Job;
         try
         {
             await publication.ConfigureAwait(false);
@@ -277,29 +398,19 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         }
     }
 
-    private ValueTask<ZLinkApplicationJobQueueReservation> AcquireAsyncCore(
-        int maximum,
-        CancellationToken cancellationToken,
-        Action<ZLinkApplicationJobQueueLease>? onGranted,
-        ZLinkApplicationJobOrigin origin
-    )
+    private ValueTask<Grant> AcquireAsync(Request request, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
-            return ValueTask.FromCanceled<ZLinkApplicationJobQueueReservation>(cancellationToken);
+            return ValueTask.FromCanceled<Grant>(cancellationToken);
 
-        var state = new AcquireState(this, maximum, cancellationToken, onGranted, origin);
-        AcquireResult acquired;
-        if (!_lane.TryRunSynchronously(AcquireOnLane, state, out acquired))
-            acquired = AwaitStateLane(_lane.RunAsync(AcquireOnLane, state));
-
+        var acquired = RunTurn(AcquireOnLane, new AcquireState(this, request, cancellationToken));
         if (acquired.LocalBacklogWarning is { } localWaiters)
             LogLocalBacklog(localWaiters);
         if (acquired.PressureChanged)
-            _receiveFlowController.ApplyPending();
-        if (acquired.Reservation.Count != 0)
-            return ValueTask.FromResult(acquired.Reservation);
-
-        var waiter = acquired.Waiter!;
+            _receiveFlowController.ApplyCurrent();
+        ReleaseEnded(acquired.Ended);
+        if (acquired.Waiter is not { } waiter)
+            return ValueTask.FromResult(acquired.Grant);
 
         if (cancellationToken.CanBeCanceled)
         {
@@ -309,127 +420,127 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
                     var registrationState = (CancellationRegistrationState)state!;
                     registrationState.Owner.CancelWaiter(registrationState.Waiter);
                 },
-                new CancellationRegistrationState(this, waiter!)
+                new CancellationRegistrationState(this, waiter)
             );
-            AwaitStateLane(
+            var waiting = AwaitStateLane(
                 _lane.RunAsync(
                     static state =>
                     {
-                        state.Waiter.CancellationRegistration = state.Registration;
                         if (state.Waiter.State != WaiterState.Waiting)
-                            state.Registration.Dispose();
+                            return false;
+                        state.Waiter.CancellationRegistration = state.Registration;
                         return true;
                     },
                     (Waiter: waiter, Registration: registration)
                 )
             );
+            // Like every registration of this queue, it is disposed outside the turns.
+            if (!waiting)
+                registration.Dispose();
         }
 
-        return new ValueTask<ZLinkApplicationJobQueueReservation>(waiter.Completion.Task);
+        return new ValueTask<Grant>(waiter.Completion.Task);
     }
 
     private static AcquireResult AcquireOnLane(AcquireState state)
     {
         var queue = state.Queue;
-        var reserved = queue.ReserveAvailableOnLane(state.Maximum);
-        if (reserved.Count != 0)
+        ObjectDisposedException.ThrowIf(queue._disposed, queue);
+        var granted = queue.GrantOnLane(state.Request);
+        if (granted.Count != 0)
             return new AcquireResult(
                 null,
-                queue.CreateReservation(reserved.Count, state.Origin, state.OnGranted),
-                reserved.PressureChanged
+                granted,
+                queue.UpdatePressureStateOnLane(),
+                Ended: queue.TakeEndedOnLane()
             );
         var waiter = new Waiter(
+            state.Request,
             state.CancellationToken,
             queue._timeProvider.GetTimestamp(),
-            queue._measurementEpoch,
-            state.OnGranted,
-            state.Origin,
-            state.Maximum
+            queue._measurementEpoch
         );
         waiter.Node = queue._waiters.AddLast(waiter);
-        queue._capacityWaiters = checked(queue._capacityWaiters + 1);
+        // Publish waiter presence before re-checking reply memory so a concurrent
+        // ReleaseReplyMemory cannot miss this waiter.
+        Interlocked.Exchange(ref queue._hasWaiters, 1);
+        if (queue.RoomOnLane(state.Request.Origin, state.Request.Maximum) != 0)
+            queue.ScheduleReplyMemoryWake();
         return new AcquireResult(
             waiter,
             default,
             false,
-            queue.UpdateLocalWaitersOnLane(state.Origin, 1)
+            queue.UpdateLocalWaitersOnLane(state.Request.Origin, 1)
         );
-    }
-
-    internal bool TryAcquire(
-        out ZLinkApplicationJobQueueLease? lease,
-        ZLinkApplicationJobOrigin origin
-    )
-    {
-        lease = AwaitStateLane(TryAcquireAsync(origin));
-        return lease is not null;
-    }
-
-    internal async ValueTask<ZLinkApplicationJobQueueLease?> TryAcquireAsync(
-        ZLinkApplicationJobOrigin origin
-    )
-    {
-        var acquired = await _lane
-            .RunAsync(static queue => queue.ReserveAvailableOnLane(1), this)
-            .ConfigureAwait(false);
-        if (acquired.PressureChanged)
-            _receiveFlowController.ApplyPending();
-        return acquired.Count == 0 ? null : new ZLinkApplicationJobQueueLease(this, origin);
     }
 
     // Spec 08 I1: one receive rotation reserves its permit budget as a count
     // before it claims any record. ZLinkApplicationJobQueueReservation creates
     // a lease only for a claimed record and returns the rest.
-    internal int TryReserveBatch(int maximum)
+    internal int TryReserveBatch(int maximum, ZLinkApplicationJobOrigin origin)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maximum);
-        var acquired = AwaitStateLane(
-            _lane.RunAsync(
-                static state => state.Queue.ReserveAvailableOnLane(state.Maximum),
-                (Queue: this, Maximum: maximum)
-            )
+        return RunTurn(
+            static state =>
+            {
+                ObjectDisposedException.ThrowIf(state.Queue._disposed, state.Queue);
+                return state.Queue.GrantOnLane(new(state.Origin, state.Maximum)).Count;
+            },
+            (Queue: this, Maximum: maximum, Origin: origin)
         );
-        if (acquired.PressureChanged)
-            _receiveFlowController.ApplyPending();
-        return acquired.Count;
     }
 
-    private (int Count, bool PressureChanged) ReserveAvailableOnLane(int maximum)
+    // The one decision whether a source may take new permits, and how many (spec 04
+    // §3). The remaining memory does not limit how many: a record's size is known
+    // only after its receive.
+    private int RoomOnLane(ZLinkApplicationJobOrigin origin, int maximum)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_waiters.Count != 0)
-            return (0, false);
-        return ReserveOnLane(maximum);
+        if (TotalJobMemoryBytesOnLane() >= _jobMemoryLimitBytes)
+            return 0;
+        if (origin != ZLinkApplicationJobOrigin.RemoteWithoutPause)
+            return maximum;
+        var limit = _capacity.EffectiveMaxQueuedApplicationJobs;
+        var taken = checked(_reservedSupplyPermits + _queuedJobsWithoutPause);
+        return taken >= limit ? 0 : (int)Math.Min(limit - taken, (ulong)maximum);
     }
 
-    private (int Count, bool PressureChanged) ReserveOnLane(int maximum)
+    private Grant GrantOnLane(in Request request)
     {
-        var count = (int)
-            Math.Min(
-                (ulong)maximum,
-                _capacity.EffectiveMaxQueuedApplicationJobs - PermitsInUseUnderLock()
-            );
+        var count = RoomOnLane(request.Origin, request.Maximum);
         if (count == 0)
-            return (0, false);
-        _reservedSupplyPermits = checked(_reservedSupplyPermits + (ulong)count);
-        ObservePeakUnderLock();
-        return (count, UpdatePressureStateOnLane());
+            return default;
+        if (request.PayloadBytes is { } payloadBytes)
+        {
+            var job = CountQueuedOnLane(request.Origin, payloadBytes);
+            request.OnGranted?.Invoke(job);
+            return new Grant(count, job);
+        }
+        if (request.Origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
+        {
+            _reservedSupplyPermits = checked(_reservedSupplyPermits + (ulong)count);
+            ObservePeakOnLane();
+        }
+        return new Grant(count, null);
     }
 
-    private ZLinkApplicationJobQueueReservation CreateReservation(
-        int count,
+    private ZLinkApplicationJobQueueLease CountQueuedOnLane(
         ZLinkApplicationJobOrigin origin,
-        Action<ZLinkApplicationJobQueueLease>? onGranted
+        long payloadBytes
     )
     {
-        ZLinkApplicationJobQueueLease? held = null;
-        if (onGranted is not null)
-        {
-            held = new ZLinkApplicationJobQueueLease(this, origin);
-            onGranted(held);
-            count--;
-        }
-        return new ZLinkApplicationJobQueueReservation(this, origin, held, count);
+        var job = new ZLinkApplicationJobQueueLease(this, origin, payloadBytes);
+        CountQueuedOnLane(job);
+        return job;
+    }
+
+    private void CountQueuedOnLane(ZLinkApplicationJobQueueLease job)
+    {
+        job.State = ZLinkApplicationJobQueueLease.LeaseState.Queued;
+        _queuedApplicationJobs = checked(_queuedApplicationJobs + 1);
+        if (job.Origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
+            _queuedJobsWithoutPause = checked(_queuedJobsWithoutPause + 1);
+        _jobMemoryBytes = checked(_jobMemoryBytes + job.MemoryBytes);
+        ObservePeakOnLane();
     }
 
     internal ZLinkApplicationJobQueueStatus GetStatus()
@@ -452,7 +563,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             _queuedApplicationJobs,
             PermitsInUseUnderLock(),
             _peakPermitsInUse,
-            _capacityWaiters,
+            (ulong)_waiters.Count,
             _capacityWaitCount,
             _capacityWaitDuration,
             _pressureState,
@@ -496,209 +607,163 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             _cumulativePauseStartedTimestamp = _timeProvider.GetTimestamp();
     }
 
-    // Marking and releasing only move a permit between counters; the caller
-    // consumes no result. Each joins the lane FIFO before it returns, so every
-    // later acquisition and status turn observes it, and the lease state CAS
-    // decides between a mark and a release of the same lease.
-    internal void MarkQueued(ZLinkApplicationJobQueueLease lease) =>
-        _lane.TryPost(
-            static state => state.Queue.MarkQueuedOnLane(state.Lease),
-            (Queue: this, Lease: lease)
-        );
-
-    // Moves one receive batch's reserved permits to queued in a single lane turn.
-    // Called before any item in the batch is enqueued or signaled so workers
-    // cannot observe those records while their leases are still reserved;
-    // TryMarkQueued CAS still guards against double-counting on any interleaving.
-    internal void MarkQueuedBatch(List<ZLinkApplicationJobQueueLease> leases)
+    internal void MarkQueued(ZLinkApplicationJobQueueLease lease)
     {
-        var count = leases.Count;
-        if (count == 0)
-            return;
-        if (count == 1)
-        {
-            MarkQueued(leases[0]);
-            return;
-        }
         if (
-            !_lane.IsOnLane
-            && _lane.TryRunSynchronously(
-                static state => state.Queue.MarkQueuedBatchOnLane(state.Leases),
-                (Queue: this, Leases: leases),
-                out _
+            RunTurn(
+                static state =>
+                {
+                    state.Queue.MoveToQueuedOnLane(state.Lease);
+                    return state.Queue.UpdatePressureStateOnLane();
+                },
+                (Queue: this, Lease: lease)
             )
         )
+            _receiveFlowController.ApplyCurrent();
+    }
+
+    // Moves one receive batch's permits to queued jobs in a single lane turn.
+    // Called before any item in the batch is enqueued or signaled so workers
+    // cannot observe those records while their leases are still reserved.
+    internal void MarkQueuedBatch(List<ZLinkApplicationJobQueueLease> leases)
+    {
+        if (leases.Count == 0)
             return;
-        var snapshot = leases.ToArray();
-        _lane.TryPost(
-            static state => state.Queue.MarkQueuedBatchOnLane(state.Leases),
-            (Queue: this, Leases: (IReadOnlyList<ZLinkApplicationJobQueueLease>)snapshot)
+        if (
+            RunTurn(
+                static state =>
+                {
+                    foreach (var lease in state.Leases)
+                        state.Queue.MoveToQueuedOnLane(lease);
+                    return state.Queue.UpdatePressureStateOnLane();
+                },
+                (Queue: this, Leases: leases)
+            )
+        )
+            _receiveFlowController.ApplyCurrent();
+    }
+
+    private void MoveToQueuedOnLane(ZLinkApplicationJobQueueLease lease)
+    {
+        if (lease.State != ZLinkApplicationJobQueueLease.LeaseState.Reserved)
+            return;
+        ReturnReservedOnLane(lease.Origin, 1);
+        CountQueuedOnLane(lease);
+    }
+
+    private void ReturnReservedOnLane(ZLinkApplicationJobOrigin origin, ulong count)
+    {
+        if (origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
+            _reservedSupplyPermits = checked(_reservedSupplyPermits - count);
+    }
+
+    internal void Release(ZLinkApplicationJobQueueLease lease) =>
+        CompleteRelease(
+            RunTurn(
+                static state => state.Queue.ReleaseOnLane(state.Lease),
+                (Queue: this, Lease: lease)
+            )
         );
+
+    /// <summary>Returns the permit of a job whose operation ended before its handler started.</summary>
+    internal void EndLifetime(ZLinkApplicationJobQueueLease lease)
+    {
+        if (_lane.IsOnLane)
+            (_endedInTurn ??= []).Add(lease);
+        else
+            lease.Dispose();
     }
 
-    private void MarkQueuedOnLane(ZLinkApplicationJobQueueLease lease)
+    private List<ZLinkApplicationJobQueueLease>? TakeEndedOnLane()
     {
-        if (!lease.TryMarkQueued())
+        var ended = _endedInTurn;
+        _endedInTurn = null;
+        return ended;
+    }
+
+    private static void ReleaseEnded(List<ZLinkApplicationJobQueueLease>? ended)
+    {
+        if (ended is not null)
+            foreach (var lease in ended)
+                lease.Dispose();
+    }
+
+    // The single return of a rotation's reserved permits that no claimed record
+    // took. Only a source without PAUSED counted them.
+    internal void ReleaseReserved(int count, ZLinkApplicationJobOrigin origin)
+    {
+        if (count == 0 || origin != ZLinkApplicationJobOrigin.RemoteWithoutPause)
             return;
-        _reservedSupplyPermits = checked(_reservedSupplyPermits - 1);
-        _queuedApplicationJobs = checked(_queuedApplicationJobs + 1);
-    }
-
-    private bool MarkQueuedBatchOnLane(IReadOnlyList<ZLinkApplicationJobQueueLease> leases)
-    {
-        ulong marked = 0;
-        for (var index = 0; index < leases.Count; index++)
-            if (leases[index].TryMarkQueued())
-                marked++;
-        if (marked == 0)
-            return false;
-        _reservedSupplyPermits = checked(_reservedSupplyPermits - marked);
-        _queuedApplicationJobs = checked(_queuedApplicationJobs + marked);
-        return true;
-    }
-
-    internal void Release(ZLinkApplicationJobQueueLease lease) => _ = ReleaseAsync(lease);
-
-    internal ValueTask ReleaseForHandlerStartAsync(ZLinkApplicationJobQueueLease lease)
-    {
-        try
-        {
-            if (
-                !_lane.IsOnLane
-                && _lane.TryRunSynchronously(
-                    static state => state.Queue.ReleaseOnLane(state.Lease),
-                    (Queue: this, Lease: lease),
-                    out var released
-                )
+        CompleteRelease(
+            RunTurn(
+                static state =>
+                {
+                    state.Queue.ReturnReservedOnLane(state.Origin, state.Count);
+                    return state.Queue.FinishReleaseOnLane();
+                },
+                (Queue: this, Origin: origin, Count: (ulong)count)
             )
-            {
-                CompleteRelease(released);
-                return ValueTask.CompletedTask;
-            }
-            return new ValueTask(ReleaseAsync(lease));
-        }
-        catch (Exception error)
-        {
-            // Match ReleaseAsync's faulted completion instead of throwing at the
-            // call site when the synchronous lane turn fails.
-            return ValueTask.FromException(error);
-        }
-    }
-
-    // The waiter wake and the receive-flow update run after the lane turn,
-    // outside it (spec 06 §5).
-    private async Task ReleaseAsync(ZLinkApplicationJobQueueLease lease)
-    {
-        var released = await (
-            _lane.IsOnLane
-                ? ReleaseAfterCurrentTurnAsync(lease)
-                : _lane.RunAsync(
-                    static state => state.Queue.ReleaseOnLane(state.Lease),
-                    (Queue: this, Lease: lease)
-                )
-        ).ConfigureAwait(false);
-        CompleteRelease(released);
-    }
-
-    private async ValueTask<ReleaseResult> ReleaseAfterCurrentTurnAsync(
-        ZLinkApplicationJobQueueLease lease
-    )
-    {
-        ReleaseResult released = default;
-        await _lane
-            .RunAsync(
-                (Func<ValueTask>)(
-                    () =>
-                    {
-                        released = ReleaseOnLane(lease);
-                        return ValueTask.CompletedTask;
-                    }
-                )
-            )
-            .ConfigureAwait(false);
-        return released;
-    }
-
-    // The single return of a rotation's reserved permits that no claimed
-    // record took. Each returned permit may admit the oldest waiter, as a
-    // released lease does.
-    internal void ReleaseReserved(int count)
-    {
-        if (count > 0)
-            _ = ReleaseReservedAsync(count);
-    }
-
-    private async Task ReleaseReservedAsync(int count)
-    {
-        var released = await _lane
-            .RunAsync(
-                static state => state.Queue.ReleaseReservedOnLane(state.Count),
-                (Queue: this, Count: count)
-            )
-            .ConfigureAwait(false);
-        if (released is not null)
-            foreach (var result in released)
-                CompleteRelease(result);
-    }
-
-    private List<ReleaseResult>? ReleaseReservedOnLane(int count)
-    {
-        _reservedSupplyPermits = checked(_reservedSupplyPermits - (ulong)count);
-        List<ReleaseResult>? results = null;
-        ReleaseResult result;
-        do
-        {
-            result = AdmitNextWaiterOnLane();
-            if (result.AdmittedWaiter is not null || result.PressureChanged)
-                (results ??= []).Add(result);
-        } while (result.AdmittedWaiter is not null);
-        return results;
+        );
     }
 
     private ReleaseResult ReleaseOnLane(ZLinkApplicationJobQueueLease lease)
     {
-        var previous = lease.TryRelease();
+        var previous = lease.State;
         if (previous == ZLinkApplicationJobQueueLease.LeaseState.Released)
             return default;
+        lease.State = ZLinkApplicationJobQueueLease.LeaseState.Released;
         if (previous == ZLinkApplicationJobQueueLease.LeaseState.Reserved)
-            _reservedSupplyPermits = checked(_reservedSupplyPermits - 1);
+            ReturnReservedOnLane(lease.Origin, 1);
         else
+        {
             _queuedApplicationJobs = checked(_queuedApplicationJobs - 1);
-        return AdmitNextWaiterOnLane();
+            if (lease.Origin == ZLinkApplicationJobOrigin.RemoteWithoutPause)
+                _queuedJobsWithoutPause = checked(_queuedJobsWithoutPause - 1);
+            _jobMemoryBytes = checked(_jobMemoryBytes - lease.MemoryBytes);
+        }
+        return FinishReleaseOnLane();
     }
 
-    private ReleaseResult AdmitNextWaiterOnLane()
+    private ReleaseResult FinishReleaseOnLane()
     {
-        if (_waiters.First is { } node)
+        List<Waiter>? granted = null;
+        var node = _waiters.First;
+        // Without memory no source has room, however many of them wait.
+        while (node is not null && RoomOnLane(ZLinkApplicationJobOrigin.Local, 1) != 0)
         {
-            var candidate = node.Value;
-            var reserved = ReserveOnLane(candidate.Maximum);
-            if (reserved.Count != 0)
-            {
-                _waiters.RemoveFirst();
-                candidate.Node = null;
-                candidate.State = WaiterState.Admitted;
-                _capacityWaiters = checked(_capacityWaiters - 1);
-                RecordCompletedWaitUnderLock(candidate);
-                var reservation = CreateReservation(
-                    reserved.Count,
-                    candidate.Origin,
-                    candidate.OnGranted
-                );
-                return new ReleaseResult(candidate, reservation, reserved.PressureChanged);
-            }
+            var waiter = node.Value;
+            node = node.Next;
+            waiter.Grant = GrantOnLane(waiter.Request);
+            if (waiter.Grant.Count == 0)
+                continue;
+            EndWaitOnLane(waiter, WaiterState.Admitted);
+            (granted ??= []).Add(waiter);
         }
-        return new ReleaseResult(null, default, UpdatePressureStateOnLane());
+        // The grants above belong to the same turn, so it changes the state at most once.
+        return new ReleaseResult(granted, UpdatePressureStateOnLane(), TakeEndedOnLane());
+    }
+
+    private void EndWaitOnLane(Waiter waiter, WaiterState state)
+    {
+        waiter.State = state;
+        waiter.Node!.List!.Remove(waiter.Node);
+        waiter.Node = null;
+        if (_waiters.Count == 0)
+            Volatile.Write(ref _hasWaiters, 0);
+        RecordCompletedWaitUnderLock(waiter);
     }
 
     private void CompleteRelease(ReleaseResult released)
     {
         if (released.PressureChanged)
-            _receiveFlowController.ApplyPending();
-        if (released.AdmittedWaiter is not null)
+            _receiveFlowController.ApplyCurrent();
+        ReleaseEnded(released.Ended);
+        if (released.Granted is not { } waiters)
+            return;
+        foreach (var waiter in waiters)
         {
-            released.AdmittedWaiter.CancellationRegistration.Dispose();
-            released.AdmittedWaiter.Completion.TrySetResult(released.Reservation);
+            waiter.CancellationRegistration.Dispose();
+            waiter.Completion.TrySetResult(waiter.Grant);
         }
     }
 
@@ -709,14 +774,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             {
                 if (waiter.State != WaiterState.Waiting)
                     return false;
-                waiter.State = WaiterState.Cancelled;
-                if (waiter.Node is { } node)
-                {
-                    _waiters.Remove(node);
-                    waiter.Node = null;
-                }
-                _capacityWaiters = checked(_capacityWaiters - 1);
-                RecordCompletedWaitUnderLock(waiter);
+                EndWaitOnLane(waiter, WaiterState.Cancelled);
                 return true;
             })
         );
@@ -765,7 +823,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
 
     private void RecordCompletedWaitUnderLock(Waiter waiter)
     {
-        UpdateLocalWaitersOnLane(waiter.Origin, -1);
+        UpdateLocalWaitersOnLane(waiter.Request.Origin, -1);
         if (waiter.MeasurementEpoch != _measurementEpoch)
             return;
         _capacityWaitCount = checked(_capacityWaitCount + 1);
@@ -788,7 +846,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
     private ulong PermitsInUseUnderLock() =>
         checked(_reservedSupplyPermits + _queuedApplicationJobs);
 
-    private void ObservePeakUnderLock()
+    private void ObservePeakOnLane()
     {
         _peakPermitsInUse = Math.Max(_peakPermitsInUse, PermitsInUseUnderLock());
     }
@@ -832,16 +890,16 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
 
     private bool UpdatePressureStateOnLane()
     {
-        var permits = PermitsInUseUnderLock();
+        var jobs = _queuedApplicationJobs;
         var next = _pressureState;
         if (
             _pressureState == ZLinkApplicationJobQueuePressureState.Running
-            && permits >= _capacity.PausePermitCount
+            && jobs >= _capacity.PausePermitCount
         )
             next = ZLinkApplicationJobQueuePressureState.Paused;
         else if (
             _pressureState == ZLinkApplicationJobQueuePressureState.Paused
-            && permits <= _capacity.ResumePermitCount
+            && jobs <= _capacity.ResumePermitCount
         )
             next = ZLinkApplicationJobQueuePressureState.Running;
         if (next == _pressureState)
@@ -849,7 +907,6 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
 
         var now = _timeProvider.GetTimestamp();
         _pressureState = next;
-        _pressureTransitionSequence = checked(_pressureTransitionSequence + 1);
         if (next == ZLinkApplicationJobQueuePressureState.Paused)
         {
             _pausedTransitionCount = checked(_pausedTransitionCount + 1);
@@ -863,7 +920,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             _pauseStartedTimestamp = 0;
             _cumulativePauseStartedTimestamp = 0;
         }
-        _receiveFlowController.Transition(next, _pressureTransitionSequence);
+        _receiveFlowController.Transition(next);
         return true;
     }
 
@@ -914,16 +971,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
                 _disposed = true;
                 _receiveFlowController.BeginClose();
                 var waiting = _waiters.ToArray();
-                _waiters.Clear();
                 foreach (var waiter in waiting)
-                {
-                    waiter.Node = null;
-                    if (waiter.State != WaiterState.Waiting)
-                        continue;
-                    waiter.State = WaiterState.Cancelled;
-                    _capacityWaiters = checked(_capacityWaiters - 1);
-                    RecordCompletedWaitUnderLock(waiter);
-                }
+                    EndWaitOnLane(waiter, WaiterState.Cancelled);
                 return waiting;
             })
         );
@@ -936,23 +985,39 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         }
     }
 
-    private sealed class Waiter(
-        CancellationToken cancellationToken,
-        long startedTimestamp,
-        ulong measurementEpoch,
-        Action<ZLinkApplicationJobQueueLease>? onGranted,
-        ZLinkApplicationJobOrigin origin,
-        int maximum
+    /// <summary>
+    /// What a caller waits for: permits for records it has not received yet, or
+    /// the permit of the one job that a call on this host makes.
+    /// </summary>
+    private readonly record struct Request(
+        ZLinkApplicationJobOrigin Origin,
+        int Maximum,
+        long? PayloadBytes = null,
+        Action<ZLinkApplicationJobQueueLease>? OnGranted = null
     )
     {
-        internal int Maximum { get; } = maximum;
-        internal ZLinkApplicationJobOrigin Origin { get; } = origin;
+        internal static Request Local(
+            long payloadBytes,
+            Action<ZLinkApplicationJobQueueLease>? onGranted = null
+        ) => new(ZLinkApplicationJobOrigin.Local, 1, payloadBytes, onGranted);
+    }
+
+    private readonly record struct Grant(int Count, ZLinkApplicationJobQueueLease? Job);
+
+    private sealed class Waiter(
+        Request request,
+        CancellationToken cancellationToken,
+        long startedTimestamp,
+        ulong measurementEpoch
+    )
+    {
+        internal Request Request { get; } = request;
         internal CancellationToken CancellationToken { get; } = cancellationToken;
         internal long StartedTimestamp { get; } = startedTimestamp;
         internal ulong MeasurementEpoch { get; } = measurementEpoch;
-        internal Action<ZLinkApplicationJobQueueLease>? OnGranted { get; } = onGranted;
-        internal TaskCompletionSource<ZLinkApplicationJobQueueReservation> Completion { get; } =
+        internal TaskCompletionSource<Grant> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Grant Grant { get; set; }
         internal LinkedListNode<Waiter>? Node { get; set; }
         internal CancellationTokenRegistration CancellationRegistration { get; set; }
         internal WaiterState State { get; set; }
@@ -972,23 +1037,22 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
 
     private readonly record struct AcquireState(
         ZLinkApplicationJobQueue Queue,
-        int Maximum,
-        CancellationToken CancellationToken,
-        Action<ZLinkApplicationJobQueueLease>? OnGranted,
-        ZLinkApplicationJobOrigin Origin
+        Request Request,
+        CancellationToken CancellationToken
     );
 
     private readonly record struct AcquireResult(
         Waiter? Waiter,
-        ZLinkApplicationJobQueueReservation Reservation,
+        Grant Grant,
         bool PressureChanged,
-        ulong? LocalBacklogWarning = null
+        ulong? LocalBacklogWarning = null,
+        List<ZLinkApplicationJobQueueLease>? Ended = null
     );
 
     private readonly record struct ReleaseResult(
-        Waiter? AdmittedWaiter,
-        ZLinkApplicationJobQueueReservation Reservation,
-        bool PressureChanged
+        List<Waiter>? Granted,
+        bool PressureChanged,
+        List<ZLinkApplicationJobQueueLease>? Ended
     );
 }
 
@@ -1005,7 +1069,6 @@ internal sealed class ZLinkReceiveFlowController
     private readonly Action<Exception>? _failureReporter;
     private readonly Dictionary<object, Entry> _entries = new(ReferenceEqualityComparer.Instance);
     private ZLinkApplicationJobQueuePressureState _state;
-    private ulong _sequence;
     private ulong _flowStateConfigFailures;
     private bool _closed;
 
@@ -1033,7 +1096,6 @@ internal sealed class ZLinkReceiveFlowController
                 else
                 {
                     entry = new Entry(identity, apply);
-                    entry.Pending.Enqueue(new FlowUpdate(_sequence, _state));
                     _entries.Add(identity, entry);
                 }
                 return entry;
@@ -1063,7 +1125,9 @@ internal sealed class ZLinkReceiveFlowController
     internal void ApplyRegistration(object identity, IAsyncDisposable registration)
     {
         var entry = ((Registration)registration).Entry;
-        Apply(entry, rethrowUnexpected: true);
+        // Receiving starts after this, so a turn that another flow holds ends first.
+        while (Apply(entry, rethrowUnexpected: true) is { } applying)
+            AwaitStateLane(new ValueTask(applying));
         AwaitStateLane(
             _lane.RunAsync(() =>
             {
@@ -1078,27 +1142,10 @@ internal sealed class ZLinkReceiveFlowController
         );
     }
 
-    internal void Transition(ZLinkApplicationJobQueuePressureState state, ulong sequence)
-    {
-        AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                if (_closed)
-                    return;
-                if (sequence <= _sequence)
-                    throw new InvalidOperationException(
-                        "Receive-flow transition sequences must increase monotonically."
-                    );
-                _state = state;
-                _sequence = sequence;
-                foreach (var entry in _entries.Values)
-                    if (!entry.Removed)
-                        entry.Pending.Enqueue(new FlowUpdate(sequence, state));
-            })
-        );
-    }
+    internal void Transition(ZLinkApplicationJobQueuePressureState state) =>
+        AwaitStateLane(_lane.RunAsync(() => _state = state));
 
-    internal void ApplyPending()
+    internal void ApplyCurrent()
     {
         var entries = AwaitStateLane(
             _lane.RunAsync(() =>
@@ -1121,10 +1168,7 @@ internal sealed class ZLinkReceiveFlowController
                     return;
                 _closed = true;
                 foreach (var entry in _entries.Values)
-                {
                     entry.Removed = true;
-                    entry.Pending.Clear();
-                }
                 _entries.Clear();
             })
         );
@@ -1135,20 +1179,24 @@ internal sealed class ZLinkReceiveFlowController
         AwaitStateLane(_lane.RunAsync(() => _flowStateConfigFailures = 0));
     }
 
-    private void Apply(Entry entry, bool rethrowUnexpected)
+    // One flow at a time applies to a socket and reads the state after it got the
+    // turn. A flow that finds the turn taken leaves: the holder reads the state
+    // again before it leaves, so the last value applied is current. Returns the end
+    // of the call that holds the turn.
+    private Task? Apply(Entry entry, bool rethrowUnexpected)
     {
         while (true)
         {
-            var preparation = AwaitStateLane(_lane.RunAsync(() => PrepareApply(entry)));
-            if (!preparation.ShouldApply)
-                return;
+            var (current, applying) = AwaitStateLane(_lane.RunAsync(() => PrepareApply(entry)));
+            if (current is not { } state)
+                return applying;
 
             Exception? failure = null;
             var previous = CurrentApplyingEntry.Value;
             CurrentApplyingEntry.Value = entry;
             try
             {
-                entry.Apply(ToBindingState(preparation.Update.State));
+                entry.Apply(ToBindingState(state));
             }
             catch (Exception error)
             {
@@ -1160,7 +1208,7 @@ internal sealed class ZLinkReceiveFlowController
             }
 
             var expectedCloseRace = AwaitStateLane(
-                _lane.RunAsync(() => CompleteApply(entry, preparation.Update, failure))
+                _lane.RunAsync(() => CompleteApply(entry, state, failure))
             );
 
             if (failure is null || expectedCloseRace)
@@ -1189,7 +1237,6 @@ internal sealed class ZLinkReceiveFlowController
                     if (entry.ReferenceCount > 0)
                         return entry.ApplyCompleted?.Task;
                     entry.Removed = true;
-                    entry.Pending.Clear();
                     _entries.Remove(entry.Identity);
                 }
                 return entry.ApplyCompleted?.Task;
@@ -1202,20 +1249,26 @@ internal sealed class ZLinkReceiveFlowController
             await applying.ConfigureAwait(false);
     }
 
-    private ApplyPreparation PrepareApply(Entry entry)
+    private (ZLinkApplicationJobQueuePressureState? State, Task? Applying) PrepareApply(Entry entry)
     {
-        if (entry.Removed || entry.Pending.Count == 0 || entry.ApplyCompleted is not null)
+        if (entry.ApplyCompleted is { } applying)
+            return (null, applying.Task);
+        if (entry.Removed || entry.Applied == _state)
             return default;
         entry.ApplyCompleted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        return new ApplyPreparation(true, entry.Pending.Peek());
+        return (_state, null);
     }
 
-    private bool CompleteApply(Entry entry, FlowUpdate update, Exception? failure)
+    private bool CompleteApply(
+        Entry entry,
+        ZLinkApplicationJobQueuePressureState state,
+        Exception? failure
+    )
     {
-        if (entry.Pending.Count > 0 && entry.Pending.Peek() == update)
-            entry.Pending.Dequeue();
+        // A refused state is reported once and not tried again.
+        entry.Applied = state;
         var expectedCloseRace =
             (entry.Removed || _closed)
             && failure
@@ -1239,18 +1292,11 @@ internal sealed class ZLinkReceiveFlowController
     {
         internal object Identity { get; } = identity;
         internal Action<ReceiveFlowState> Apply { get; } = apply;
-        internal Queue<FlowUpdate> Pending { get; } = new();
+        internal ZLinkApplicationJobQueuePressureState? Applied { get; set; }
         internal int ReferenceCount { get; set; } = 1;
         internal bool Removed { get; set; }
         internal TaskCompletionSource? ApplyCompleted { get; set; }
     }
-
-    private readonly record struct FlowUpdate(
-        ulong Sequence,
-        ZLinkApplicationJobQueuePressureState State
-    );
-
-    private readonly record struct ApplyPreparation(bool ShouldApply, FlowUpdate Update);
 
     private sealed class Registration : IAsyncDisposable
     {
@@ -1273,48 +1319,67 @@ internal sealed class ZLinkReceiveFlowController
 
 internal sealed class ZLinkApplicationJobQueueLease : IDisposable
 {
-    private readonly ZLinkApplicationJobQueue _owner;
-    private int _state;
+    internal const ulong FixedMemoryBytes = 4096;
 
-    internal ZLinkApplicationJobOrigin Origin { get; }
+    internal static ulong MemoryBytesForPayload(long payloadBytes) =>
+        FixedMemoryBytes + 2UL * (ulong)Math.Clamp(payloadBytes, 0, uint.MaxValue);
+
+    private readonly ZLinkApplicationJobQueue _owner;
+
+    // Every record allocates a lease, so the size, origin and state share 8 bytes.
+    private readonly uint _payloadBytes;
+    private readonly ZLinkApplicationJobOrigin _origin;
+    private volatile LeaseState _state;
 
     internal ZLinkApplicationJobQueueLease(
         ZLinkApplicationJobQueue owner,
-        ZLinkApplicationJobOrigin origin
+        ZLinkApplicationJobOrigin origin,
+        long payloadBytes
     )
     {
         _owner = owner;
-        Origin = origin;
-    }
-
-    internal void MarkQueued()
-    {
-        // The state is monotonic: a queued/released lease cannot become reserved again.
-        if (Volatile.Read(ref _state) == (int)LeaseState.Reserved)
-            _owner.MarkQueued(this);
+        _origin = origin;
+        // One record past 4 GiB fills the job memory many times over either way.
+        _payloadBytes = (uint)Math.Clamp(payloadBytes, 0, uint.MaxValue);
     }
 
     internal ZLinkApplicationJobQueue Owner => _owner;
 
-    internal bool IsReleased => Volatile.Read(ref _state) == (int)LeaseState.Released;
+    internal ZLinkApplicationJobOrigin Origin => _origin;
 
-    internal void BindLifetime(CancellationToken terminal)
+    internal long PayloadBytes => _payloadBytes;
+
+    /// <summary>The job memory this record takes while it waits for its handler (spec 04 §3).</summary>
+    internal ulong MemoryBytes => MemoryBytesForPayload(_payloadBytes);
+
+    /// <summary>
+    /// Only a turn of the owner's lane writes this. It moves forward only, so a
+    /// reader outside the lane may skip work that the state has passed.
+    /// </summary>
+    internal LeaseState State
     {
-        // The operation cancels and disposes this lifetime at its terminal boundary.
-        terminal.UnsafeRegister(
-            static value => ((ZLinkApplicationJobQueueLease)value!).Dispose(),
-            this
-        );
+        get => _state;
+        set => _state = value;
     }
 
-    internal ValueTask ReleaseForHandlerStartAsync() => _owner.ReleaseForHandlerStartAsync(this);
+    internal bool IsReleased => State == LeaseState.Released;
 
-    internal bool TryMarkQueued() =>
-        Interlocked.CompareExchange(ref _state, (int)LeaseState.Queued, (int)LeaseState.Reserved)
-        == (int)LeaseState.Reserved;
+    internal void MarkQueued()
+    {
+        if (State == LeaseState.Reserved)
+            _owner.MarkQueued(this);
+    }
 
-    internal LeaseState TryRelease() =>
-        (LeaseState)Interlocked.Exchange(ref _state, (int)LeaseState.Released);
+    // The operation cancels and disposes this lifetime at its terminal boundary.
+    internal void BindLifetime(CancellationToken terminal) =>
+        terminal.UnsafeRegister(
+            static value =>
+            {
+                var lease = (ZLinkApplicationJobQueueLease)value!;
+                lease._owner.EndLifetime(lease);
+            },
+            this
+        );
 
     public void Dispose()
     {
@@ -1322,76 +1387,62 @@ internal sealed class ZLinkApplicationJobQueueLease : IDisposable
             _owner.Release(this);
     }
 
-    internal enum LeaseState
+    internal enum LeaseState : byte
     {
-        Reserved = 0,
-        Queued = 1,
-        Released = 2,
+        Reserved,
+        Queued,
+        Released,
     }
 }
 
 /// <summary>
 /// One receive rotation's permits, reserved on the queue before any record is
-/// claimed (spec 08 I1). A lease exists only for a claimed record: the
-/// reserved count stays in <see cref="ZLinkApplicationJobQueue"/>'s reserved
-/// supply counter, and <see cref="Dispose"/> is the one place that returns the
-/// permits no record took. Without a queue, claims carry no lease.
+/// claimed (spec 08 I1). A lease exists only for a claimed record, and
+/// <see cref="Dispose"/> is the one place that returns the permits no record
+/// took. Without a queue, claims carry no lease.
 /// </summary>
 internal struct ZLinkApplicationJobQueueReservation : IDisposable
 {
     private readonly ZLinkApplicationJobQueue? _owner;
     private readonly ZLinkApplicationJobOrigin _origin;
-    private ZLinkApplicationJobQueueLease? _held;
-    private int _unleased;
 
     internal ZLinkApplicationJobQueueReservation(
         ZLinkApplicationJobQueue? owner,
         ZLinkApplicationJobOrigin origin,
-        ZLinkApplicationJobQueueLease? held,
-        int unleased = 0
+        int count
     )
     {
         _owner = owner;
         _origin = origin;
-        _held = held;
-        _unleased = unleased;
+        Count = count;
     }
 
-    internal readonly int Count => (_held is null ? 0 : 1) + _unleased;
+    internal int Count { get; private set; }
 
     /// <summary>Reserves the queue's available permits up to <paramref name="maximum"/> in all.</summary>
     internal void ReserveAvailable(int maximum) =>
-        _unleased += _owner!.TryReserveBatch(Math.Max(0, maximum - Count));
+        Count += _owner!.TryReserveBatch(Math.Max(0, maximum - Count), _origin);
 
-    /// <summary>Takes one reserved permit for a claimed record.</summary>
-    internal ZLinkApplicationJobQueueLease? Claim()
+    /// <summary>Takes one reserved permit for a claimed record of the given size.</summary>
+    internal ZLinkApplicationJobQueueLease? Claim(long payloadBytes)
     {
         if (Count == 0)
             throw new InvalidOperationException("The reservation has no unclaimed permit.");
-        if (_held is { } held)
-        {
-            _held = null;
-            return held;
-        }
-        _unleased--;
-        return _owner is null ? null : new ZLinkApplicationJobQueueLease(_owner, _origin);
+        Count--;
+        return _owner is null
+            ? null
+            : new ZLinkApplicationJobQueueLease(_owner, _origin, payloadBytes);
     }
 
-    public void Dispose()
+    /// <summary>Hands the unclaimed permits to the caller, who reserves or returns them.</summary>
+    internal int Detach()
     {
-        var held = _held;
-        var unleased = _unleased;
-        _held = null;
-        _unleased = 0;
-        try
-        {
-            held?.Dispose();
-        }
-        finally
-        {
-            _owner?.ReleaseReserved(unleased);
-        }
+        var count = Count;
+        Count = 0;
+        return count;
     }
+
+    public void Dispose() => _owner?.ReleaseReserved(Detach(), _origin);
 }
 
 internal sealed class ZLinkApplicationJobQueueRecordOwner : IDisposable
@@ -1433,7 +1484,7 @@ internal static class ZLinkApplicationJobQueueInvocation
     internal static ZLinkApplicationJobOrigin? CurrentOrigin => Current.Value?.Origin;
     internal static Scope? CurrentScope => Current.Value;
 
-    internal static IDisposable Enter(ZLinkApplicationJobQueueLease lease)
+    internal static Scope Enter(ZLinkApplicationJobQueueLease lease)
     {
         ArgumentNullException.ThrowIfNull(lease);
         var scope = new Scope(Current.Value, lease);
@@ -1441,13 +1492,17 @@ internal static class ZLinkApplicationJobQueueInvocation
         return scope;
     }
 
-    internal static ValueTask ReleaseForHandlerStartAsync()
+    /// <summary>
+    /// Continues the invocation on the turn of another owner, whose execution context is
+    /// that of the flow which happens to run it. Call this from the async method that runs
+    /// the turn; the invocation leaves that context when the method returns.
+    /// </summary>
+    internal static void ContinueOnTurn(Scope? invocation) => Current.Value = invocation;
+
+    internal static void ReleaseForHandlerStart()
     {
-        var scope = Current.Value;
-        return scope is null
-            ? ValueTask.CompletedTask
-            : Interlocked.Exchange(ref scope.Lease, null)?.ReleaseForHandlerStartAsync()
-                ?? ValueTask.CompletedTask;
+        if (Current.Value is { } scope)
+            Interlocked.Exchange(ref scope.Lease, null)?.Dispose();
     }
 
     // A mesh mailbox claim may cross exactly one owner-queue admission
@@ -1470,32 +1525,16 @@ internal static class ZLinkApplicationJobQueueInvocation
             && Interlocked.CompareExchange(ref scope.OwnerReservationTransferred, 1, 0) == 0;
     }
 
-    internal static async ValueTask EnsureQueuedPermitAsync(CancellationToken cancellationToken)
+    // One record can start several callbacks. The first uses the record's permit,
+    // and each later one counts its own: the record is already in memory.
+    internal static void EnsureQueuedPermit()
     {
-        var scope = Current.Value;
-        if (scope is null)
+        if (Current.Value is not { } scope)
             return;
-
-        while (true)
-        {
-            var current = Volatile.Read(ref scope.Lease);
-            if (current is not null && !current.IsReleased)
-            {
-                current.MarkQueued();
-                return;
-            }
-
-            var acquired = await scope
-                .Owner.AcquireAsync(cancellationToken, scope.Origin)
-                .ConfigureAwait(false);
-            if (Interlocked.CompareExchange(ref scope.Lease, acquired, current) == current)
-            {
-                acquired.MarkQueued();
-                return;
-            }
-
-            acquired.Dispose();
-        }
+        if (Volatile.Read(ref scope.Lease) is { IsReleased: false } lease)
+            lease.MarkQueued();
+        else
+            scope.CountAgain();
     }
 
     internal sealed class Scope(Scope? previous, ZLinkApplicationJobQueueLease lease) : IDisposable
@@ -1503,32 +1542,30 @@ internal static class ZLinkApplicationJobQueueInvocation
         private readonly Scope? _previous = previous;
         internal readonly ZLinkApplicationJobQueue Owner = lease.Owner;
         internal readonly ZLinkApplicationJobOrigin Origin = lease.Origin;
+        internal readonly long PayloadBytes = lease.PayloadBytes;
         internal ZLinkApplicationJobQueueLease? Lease = lease;
         internal int OwnerReservationTransferred;
         private int _disposed;
 
         internal void ReleaseDurablePermit() => Interlocked.Exchange(ref Lease, null)?.Dispose();
 
-        internal async ValueTask ReacquireAsync(CancellationToken cancellationToken)
+        /// <summary>
+        /// Enters the job that a relay of this packet to an Actor on the same host
+        /// makes. It counts as a job of the source that the packet came from.
+        /// </summary>
+        internal Scope EnterRelay() => Enter(Owner.CountHeld(Origin, PayloadBytes));
+
+        /// <summary>
+        /// Counts the job again after its permit was returned. Fails when the dispatch
+        /// that owns the record has ended, because the record's payload ended with it.
+        /// </summary>
+        internal void CountAgain()
         {
-            var previous = Interlocked.Exchange(ref Lease, null);
-            previous?.Dispose();
-            var acquired = await Owner
-                .AcquireAsync(cancellationToken, Origin)
-                .ConfigureAwait(false);
-            if (Interlocked.CompareExchange(ref Lease, acquired, null) is not null)
-            {
-                acquired.Dispose();
-                throw new InvalidOperationException(
-                    "The durable Actor record already owns a permit."
-                );
-            }
-            if (Volatile.Read(ref _disposed) != 0 || cancellationToken.IsCancellationRequested)
-            {
-                ReleaseDurablePermit();
-                throw new OperationCanceledException(cancellationToken);
-            }
-            acquired.MarkQueued();
+            Interlocked.Exchange(ref Lease, Owner.CountHeld(Origin, PayloadBytes))?.Dispose();
+            if (Volatile.Read(ref _disposed) == 0)
+                return;
+            ReleaseDurablePermit();
+            throw new OperationCanceledException("The record's dispatch ended before its turn.");
         }
 
         public void Dispose()
@@ -1539,5 +1576,45 @@ internal static class ZLinkApplicationJobQueueInvocation
             if (ReferenceEquals(Current.Value, this))
                 Current.Value = _previous;
         }
+    }
+}
+
+/// <summary>
+/// The time during which one receive source could read its socket. The clock stands
+/// still while the source waits for a permit, so a peer's silence is measured only
+/// while its messages could arrive (transport liveness). It runs no timer.
+/// </summary>
+/// <remarks>
+/// Only the receive source stops and resumes the clock. It resumes when the first reads
+/// after the wait have reached every peer of the socket, so what arrived meanwhile counts
+/// before the time runs on.
+/// </remarks>
+internal sealed class ZLinkReceiveClock(TimeProvider time)
+{
+    // Not negative: the time already spent waiting. Negative: the complement of the
+    // reading at which the clock stands still.
+    private long _state;
+
+    internal bool IsStopped => Volatile.Read(ref _state) < 0;
+
+    /// <summary>The reading of this clock at a timestamp of its time provider.</summary>
+    internal long At(long timestamp)
+    {
+        var state = Volatile.Read(ref _state);
+        return state < 0 ? ~state : timestamp - state;
+    }
+
+    internal long GetTimestamp() => At(time.GetTimestamp());
+
+    internal void Stop()
+    {
+        if (!IsStopped)
+            Volatile.Write(ref _state, ~GetTimestamp());
+    }
+
+    internal void Resume()
+    {
+        if (IsStopped)
+            Volatile.Write(ref _state, time.GetTimestamp() - GetTimestamp());
     }
 }

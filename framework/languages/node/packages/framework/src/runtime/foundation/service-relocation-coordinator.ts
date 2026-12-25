@@ -25,7 +25,6 @@ export interface ServiceRelocationRestoreOwner<TStaging extends ServiceRelocatio
 
 export class ServiceRelocationPostCommitError extends Error {
   constructor(
-    readonly authority: ZLinkAuthoritySnapshot,
     readonly staging: ServiceRelocationStaging,
     readonly cause: unknown
   ) {
@@ -55,4 +54,21 @@ export class ServiceRelocationAuthorityError extends Error {
     super(message, options);
     this.name = 'ServiceRelocationAuthorityError';
   }
+}
+
+const actorJoinSourcePreservedErrors = new WeakSet<object>();
+
+/**
+ * Records that an accepted-relay Actor Join already confirmed source ownership
+ * via Preserve and delivered its terminal Failed completion callback before
+ * reopening the barrier, without altering the thrown error identity or message.
+ */
+export function markActorJoinSourcePreserved(error: unknown): void {
+  if (typeof error === 'object' && error !== null) {
+    actorJoinSourcePreservedErrors.add(error);
+  }
+}
+
+export function isActorJoinSourcePreserved(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && actorJoinSourcePreservedErrors.has(error);
 }

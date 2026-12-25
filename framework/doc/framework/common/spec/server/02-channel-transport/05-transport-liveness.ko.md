@@ -101,13 +101,21 @@ Liveness probe와 ACK는 application record이며 별도 completion control로 �
 1. 아직 응답받지 못한 ID가 없으면 connection 안에서 0이 아닌 새 ID를 만든다.
 2. 해당 ID를 `livenessProbe`에 넣어 보낸다.
 3. 응답을 기다리는 동안 다음 주기가 오면 새 ID를 만들지 않고 같은 ID를 다시 보낸다.
-4. Peer는 받은 ID를 `livenessAck`에 그대로 넣어 반환한다.
+4. Peer는 받은 ID를 `livenessAck`에 그대로 넣어 반환한다. Peer가 Location Store를 사용하면 ACK에 자기가 Store에서 직접 받은 응답
+   가운데 가장 큰 Store 시각과 그 Store ID를 함께 넣는다. 받은 응답이 없으면 두 값을 모두 비운다.
 5. 현재 connection이 기다리는 ID와 같은 첫 ACK가 그 ID를 제거한다.
 
 이 절에서 현재 admitted connection은 Core의 현재 선택 route에 admission된
 Application·Completion pair를 뜻한다.
 Probe 대기 ID와 peer deadline은 이 단위마다 하나씩 유지하며, 아직 응답받지 못한 ID는 최대 하나다.
 Probe는 application traffic이 있어도 5초마다 그대로 보낸다.
+
+**Process가 멈췄다 깨어난 host는 대기 ID를 새 ID로 바꾼다.** [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)의 규칙 4가 확인을 요구하면, 기다리던
+ID가 있어도 버리고 새 ID의 probe를 바로 보낸다. 멈추기 전에 보낸 probe의 ACK는 깨어난 뒤의 상태를 알려 주지 않기 때문이다. 다음
+주기의 probe는 이 새 ID로 이어 간다.
+
+**ACK의 Store 시각은 연결 판정에 쓰지 않는다.** 기다리지 않는 ID의 ACK에 실린 값도 Location runtime에 넘기며, 그 값의 쓰임은
+Location runtime §5.1이 정한다. Store 시각을 넣기 위해 Store를 새로 읽지 않는다.
 
 **현재 admitted connection에서 record를 받을 때마다 deadline을 다시 15초로 설정한다.** Record는
 probe·ACK, request·reply·error reply와 일반 application message를 모두 포함하고,
@@ -451,6 +459,9 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 - 현재 connection의 중복·이전 ID ACK는 deadline을 갱신하고 대기 ID는 그대로 둔다. 다른 peer·pair와
   이전 lifetime의 record는 대상 deadline을 갱신하지 않는다.
 - Probe와 ACK는 application handler에 전달되지 않는다.
+- ACK는 보낸 host가 Store에서 직접 받은 가장 큰 Store 시각과 Store ID를 싣는다. 다른 host에게서 들은 시각은 싣지 않는다. Store 응답을
+  받은 적이 없거나 Location Store를 쓰지 않는 host의 ACK에는 두 값이 없다.
+- 직전 갱신 시도의 시작부터 `renew interval + renew timeout`(기본 8초)이 넘도록 멈췄다 깨어난 host는 기다리던 ID 대신 새 ID의 probe를 보낸다.
 - RouteMesh에서 한쪽 node의 Application connection이 `PAUSED`여도, 그 node가 같은 pair의
   Completion connection으로 reply를 받고 상대가 그 node의 request를 받으며 각 수신 간격이 15초
   미만이면 양쪽 모두 연결을 유지한다.

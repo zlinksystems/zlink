@@ -55,6 +55,7 @@ interface MeshClaimDrainState {
   claimPermit: ApplicationJobPermitPort | undefined;
   records: readonly ReceiveRecord[] | undefined;
   index: number;
+  preparation: Promise<boolean> | undefined;
   readonly receive: (permit?: ApplicationJobPermitPort) => Promise<void> | undefined;
   readonly dispatchRecords: () => Promise<void> | undefined;
   readonly finish: () => void;
@@ -169,14 +170,17 @@ export class ZLinkMeshDispatchPump {
   private dispatchRecord(
     owner: ReadyRecord,
     record: ReceiveRecord,
-    permit: ApplicationJobPermitPort | undefined
+    permit: ApplicationJobPermitPort | undefined,
+    state: MeshClaimDrainState
   ): boolean | PromiseLike<void | boolean> {
     if (record.prepareDispatch === undefined) return this.invokeRecord(owner, record, permit);
     try {
       const preparation = record.prepareDispatch(this.capacityStop.signal);
-      return preparation instanceof Promise
-        ? this.continuePreparingRecord(owner, record, permit, preparation)
-        : this.invokeRecord(owner, record, permit, preparation);
+      if (preparation instanceof Promise) {
+        if (state.domain === ReadyDomain.Application) state.preparation = preparation;
+        return this.continuePreparingRecord(owner, record, permit, preparation);
+      }
+      return this.invokeRecord(owner, record, permit, preparation);
     } catch (error) {
       this.failRecord(error, record, permit);
       return false;
@@ -434,6 +438,7 @@ export class ZLinkMeshDispatchPump {
       claimPermit: undefined,
       records: undefined,
       index: 0,
+      preparation: undefined,
       receive: (permit) => this.receiveClaim(state, permit),
       dispatchRecords: () => this.dispatchClaimRecords(state),
       finish: () => this.finishClaim(state)
@@ -502,7 +507,8 @@ export class ZLinkMeshDispatchPump {
         if (permit === state.claimPermit) state.claimPermit = undefined;
       }
       state.index += 1;
-      const dispatched = this.dispatchRecord(owner, record, permit);
+      state.preparation = undefined;
+      const dispatched = this.dispatchRecord(owner, record, permit, state);
       if (dispatched === false) {
         if (state.domain !== ReadyDomain.Infrastructure) this.releaseRecord(record);
         continue;
@@ -522,8 +528,42 @@ export class ZLinkMeshDispatchPump {
       if (state.domain === ReadyDomain.Infrastructure) return terminal.then(state.dispatchRecords);
       // Application terminals retain their record independently of reusable worker state.
       this.observeRecordTerminal(terminal, record);
+      if (this.detachPendingPreparation(state, owner, records)) return undefined;
     }
     return undefined;
+  }
+
+  private detachPendingPreparation(
+    state: MeshClaimDrainState,
+    owner: ReadyRecord,
+    records: readonly ReceiveRecord[]
+  ): boolean {
+    const preparation = state.preparation;
+    if (preparation === undefined) return false;
+    // Keep the owner claim until this record's source preparation settles without holding the worker.
+    state.preparation = undefined;
+    const detached = this.createClaimDrain();
+    detached.domain = state.domain;
+    detached.owner = owner;
+    detached.claim = state.claim;
+    detached.records = records.slice(state.index);
+    state.claim = undefined;
+    state.records = undefined;
+    const work = preparation
+      .then(
+        () => this.dispatchClaimRecords(detached),
+        () => this.dispatchClaimRecords(detached)
+      )
+      .finally(() => this.finishClaim(detached));
+    this.activeDrains.add(work);
+    void work.then(
+      () => this.activeDrains.delete(work),
+      (error: unknown) => {
+        this.activeDrains.delete(work);
+        this.reportDispatchError(error);
+      }
+    );
+    return true;
   }
 
   private observeRecordTerminal(terminal: Promise<void>, record: ReceiveRecord): void {
@@ -574,7 +614,7 @@ export class ZLinkMeshDispatchPump {
       }
     } finally {
       try {
-        state.claim!.release();
+        state.claim?.release();
       } finally {
         try {
           if (state.suppliedReceiveBatch === undefined) state.receiveBatch?.close();
@@ -584,6 +624,7 @@ export class ZLinkMeshDispatchPump {
           state.owner = undefined;
           state.claim = undefined;
           state.claimPermit = undefined;
+          state.preparation = undefined;
           state.suppliedReceiveBatch?.reset();
         }
       }

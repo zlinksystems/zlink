@@ -298,7 +298,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
     const auto location_updated =
       update_actor_location_after_move (_state, committed, target_state, false);
     if (!location_updated) {
-        throw framework_exception_t (location_updated.error_kind (),
+        throw framework_exception_t (detail::failure_kind (location_updated),
                                      location_updated.error ()
                                        ? location_updated.error ()->what ()
                                        : "actor committed location update failed");
@@ -370,9 +370,9 @@ spot_node_runtime_t::commit_accepted_actor_join (
     if (update_actor_registry_ref) {
         const auto updated = update_actor_registry_ref (committed);
         if (!updated) {
-            throw framework_exception_t (updated.error_kind (), updated.error ()
-                                                                  ? updated.error ()->what ()
-                                                                  : "actor ref update failed");
+            throw framework_exception_t (detail::failure_kind (updated),
+                                         updated.error () ? updated.error ()->what ()
+                                                          : "actor ref update failed");
         }
     }
     if (actor_transfer_marker_enabled ()) {

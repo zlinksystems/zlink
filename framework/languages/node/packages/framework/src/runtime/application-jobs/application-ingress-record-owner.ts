@@ -51,6 +51,12 @@ export class ApplicationIngressRecordOwner {
     return job;
   }
 
+  /** Counts a record that waits in memory before its first job enters an owner queue. */
+  countWaiting(): void {
+    this.requireOpen();
+    this.shared.countWaiting();
+  }
+
   /** The first job takes the permit the record was received with; later ones never wait. */
   acquire(domain: ApplicationJobRecordDomain): ApplicationJobRecordLease {
     this.requireOpen();
@@ -136,6 +142,7 @@ export class ApplicationJobRecordLease implements ApplicationJobPermitPort {
 class SharedIngressRecordState {
   private ownerCount = 1;
   private jobCount = 0;
+  private initialCounted = false;
   private initialPermit?: ApplicationJobPermitPort;
   private recordClosed = false;
   readonly origin: ApplicationJobOrigin;
@@ -161,11 +168,17 @@ class SharedIngressRecordState {
     this.tryCloseIngressRecord();
   }
 
+  countWaiting(): void {
+    if (this.initialPermit === undefined || this.initialCounted) return;
+    this.initialCounted = true;
+    this.initialPermit.markApplicationQueued(this.payloadBytes);
+  }
+
   takeInitialPermit(domain: ApplicationJobRecordDomain): ApplicationJobRecordLease | undefined {
     const permit = this.initialPermit;
     if (permit === undefined) return undefined;
     this.initialPermit = undefined;
-    return this.createJob(permit, domain);
+    return this.createJob(permit, domain, this.initialCounted);
   }
 
   takeResidentPermit(): ApplicationJobPermitPort {
@@ -178,11 +191,12 @@ class SharedIngressRecordState {
 
   private createJob(
     permit: ApplicationJobPermitPort,
-    domain: ApplicationJobRecordDomain
+    domain: ApplicationJobRecordDomain,
+    counted = false
   ): ApplicationJobRecordLease {
     this.jobCount += 1;
     try {
-      if (domain === 'application') permit.markApplicationQueued(this.payloadBytes);
+      if (domain === 'application' && !counted) permit.markApplicationQueued(this.payloadBytes);
       return new ApplicationJobRecordLease(this, permit);
     } catch (error) {
       this.jobCount -= 1;

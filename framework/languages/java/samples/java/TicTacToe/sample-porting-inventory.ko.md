@@ -7,10 +7,10 @@
 
 | 기준 | Java 대응 | 분류 | 상태 | 비고 |
 |------|-----------|------|------|------|
-| `framework/doc/framework/common/sample/tictactoe/README.ko.md` | 이 inventory와 Java sample source | scenario | done | API 2개, Play 2개, Redis room route, stream session, actor, room Spot, milestone observer 흐름을 검증한다. |
+| `framework/doc/framework/common/sample/tictactoe/README.ko.md` | 이 inventory와 Java sample source | scenario | done | API 2개, Play 2개, Location Store room 조회, stream session, actor, room Spot, milestone observer 흐름을 검증한다. |
 | `.NET: TicTacToe.sln` | `standalone.settings.gradle.kts` | build | done | Shared, Client, Server project를 포함한다. |
 | `.NET: README.md` | `README.md` | docs | done | Java 역할 구조와 standalone 실행 방법을 설명한다. |
-| `.NET: run_sample.sh` | `run_sample.sh` | runner | done | Redis, API A/B, Play A/B, Client를 실행하고 marker를 확인한다. cleanup은 이 runner가 시작한 PID만 정리한다. |
+| `.NET: run_sample.sh` | `run_sample.sh` | runner | done | Location 서버, API A/B, Play A/B, Client를 실행하고 marker를 확인한다. cleanup은 이 runner가 시작한 PID만 정리한다. |
 | `.NET: run_sample.ps1` | `run_sample.ps1` | runner | done | shell runner와 같은 역할 구성을 제공한다. |
 
 ## Client
@@ -37,10 +37,10 @@
 |------|-----------|------|------|------|
 | `.NET: Server/Program.cs` | `Server/src/main/java/.../server/api/ApiProgram.java`, `server/play/PlayProgram.java` | server-entry | done | API와 Play를 별도 실행 진입점으로 시작하며 각 진입점은 설정 파일 경로만 받는다. |
 | `.NET: Server/Api/*` | `Server/src/main/java/.../server/api/*` | api-role | done | `/games` HTTP endpoint를 제공하고 player authentication request handler를 API channel builder에 직접 등록한다. |
-| `.NET: Server/Configuration/*` | `Server/src/main/java/.../server/configuration/*` | server-config | done | sample endpoint, Redis endpoint, logging, location store 설정을 모은다. RouteMesh routing id는 runtime allocation을 사용한다. |
+| `.NET: Server/Configuration/*` | `Server/src/main/java/.../server/configuration/*` | server-config | done | sample endpoint, logging, Location Store 설정을 모은다. RouteMesh routing id는 runtime allocation을 사용한다. |
 | `.NET: Server/Play/PlayServer.cs` | `Server/src/main/java/.../server/play/PlayServer.java` | play-role | done | API A/B endpoint를 ClientServer client에 직접 연결하고 stream server, actor runtime과 Spot route를 구성한다. |
 | common: Play domain 경계 | `server/play/domain/tictactoe/*` | domain | done | board, turn, win/draw 판정을 framework 타입 없이 표현한다. |
-| common: game creation use case | `server/play/application/gamecreation/TicTacToeGameCreator.java` | application | done | room 생성과 Redis room route 기록을 조율한다. |
+| common: game creation use case | `server/play/application/gamecreation/TicTacToeGameCreator.java` | application | done | room 생성을 조율한다. |
 | common: ZLink adapter 경계 | `server/play/infrastructure/zlink/*` | framework-adapter | done | session, actor, entry Spot, game Spot callback을 application/domain 호출로 변환한다. |
 | common: manual handler registration | `ApiServer`, `PlayServer`, `PlayEntrySpot`, `TicTacToeGame` | framework-configuration | done | channel·session handler는 public builder에, Entry·Room handler는 각 Spot의 public registry에 직접 등록한다. |
 | common: observer milestone handler는 entry Spot 책임 | `PlayEntrySpot`, `PlayerWinMilestoneEventHandler` | runtime-flow | done | 별도 public notification Spot 타입을 만들지 않고 entry Spot 안에서 milestone push를 처리한다. |
@@ -49,9 +49,9 @@
 
 | 기준 | Java 대응 | 분류 | 상태 | 비고 |
 |------|-----------|------|------|------|
-| Redis room route store | `run_sample.sh`, `SampleLocationStore`, `RedisRoomRouteStore` | external-adapter | done | runner가 실행별 전용 Docker Redis를 만들고 그 endpoint만 사용한다. |
+| Location Store | `run_sample.sh`, `SampleLocationStore` | external-adapter | done | runner가 실행별 전용 Location 서버를 만들고 그 endpoint만 사용한다. |
 | manual registration gate | `run_sample.sh` | validation | done | Java TicTacToe server source가 `addHandlersFromPackageOf(...)`에 의존하면 역할을 시작하기 전에 실패한다. |
-| API A/B와 Play A/B scale-out | `run_sample.sh` | validation | done | runner가 API A/B endpoint를 두 Play에 모두 전달하고, 각 Play가 두 endpoint를 ClientServer client에 직접 연결한다. Object route는 Redis Location Store에서 조회한다. |
+| API A/B와 Play A/B scale-out | `run_sample.sh` | validation | done | runner가 API A/B endpoint를 두 Play에 모두 전달하고, 각 Play가 두 endpoint를 ClientServer client에 직접 연결한다. Object route는 Location Store에서 조회한다. |
 | observer milestone | runner grep + client marker | validation | done | observer가 별도 Play stream에 연결하고 `WinMilestoneNotify`의 business payload와 누적 win count를 확인한다. physical owner와 수신 NodeRid는 성공 조건으로 사용하지 않는다. |
 | message flow marker | role stdout grep | validation | done | runner가 role별 stdout의 `message flow` marker를 확인한다. |
 | final marker | `run_sample.sh` | validation | done | client의 `tictactoe completed` 계열 marker와 `PASS TicTacToe.Java`를 확인한다. |

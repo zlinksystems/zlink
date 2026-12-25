@@ -25,7 +25,6 @@ relocation queue는 사용하지 않는다.
 | 역할 | 수 | 하는 일과 분리 이유 |
 |---|---:|---|
 | Location Store | 1 | Automatic provider discovery와 object 위치를 제공한다. |
-| Relocation Store | 1 | Instance Spot cold activation 기록과 relocation 뒤 pending request terminal 기록을 보존한다. State handoff payload는 source에서 target으로 직접 전송된다. |
 | Channel provider | 2~3 | Weighted Channel handler와 runtime status를 제공한다. Version과 endpoint가 다른 replacement를 시작할 수 있다. |
 | Object Server | 2~3 | Actor, Entry·User·Instance Spot factory와 relocation adapter를 제공한다. |
 | Session gateway | 1 | Stream Session과 Actor binding을 제공한다. |

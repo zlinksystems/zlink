@@ -3,6 +3,12 @@ name: Scheduled failure guard
 on:
   workflow_run:
     workflows:
+      - Release Framework
+      - Release .NET Binding
+      - Build libzlink Core Libraries
+      - Bindings PR Check
+      - Framework templates
+      - PR Verify
       - Framework Format
       - Framework Node
       - Framework .NET
@@ -10,6 +16,7 @@ on:
       # rejects the trigger and every run ends in startup_failure.
       - 'Framework C\+\+ Verify'
       - 'Framework C\+\+ main verify'
+      - 'Framework C\+\+ Terminator Inventory'
       - Framework Java
       - Nightly stress
       - Examples smoke
@@ -22,6 +29,44 @@ permissions:
   issues: write
 
 jobs:
+  select-runner:
+    name: Select Linux runner
+    if: >-
+      ${{ (github.event.workflow_run.event == 'schedule' ||
+           (github.event.workflow_run.event == 'push' &&
+            github.event.workflow_run.name == 'Framework C++ main verify')) &&
+          github.event.workflow_run.head_branch == 'main' &&
+          (github.event.workflow_run.conclusion == 'failure' ||
+           github.event.workflow_run.conclusion == 'timed_out') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      reason: ${{ steps.select.outputs.reason }}
+    steps:
+      - name: Checkout runner selector script
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Choose Linux runner
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
+          ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_LINUX_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_LINUX_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SINGLE_WORKER: 'false'
+        run: python3 scripts/ci/select_linux_runner.py
+
   guard:
     # Scheduled runs, and the Framework C++ run after a merge to main (#6699).
     if: >-
@@ -31,7 +76,8 @@ jobs:
           github.event.workflow_run.head_branch == 'main' &&
           (github.event.workflow_run.conclusion == 'failure' ||
            github.event.workflow_run.conclusion == 'timed_out') }}
-    runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    needs: select-runner
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner) }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPOSITORY: ${{ github.repository }}

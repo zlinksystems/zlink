@@ -30,6 +30,7 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Zlink.Framework.Tests.Common;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -3739,6 +3740,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             await state.ExecuteDispatchAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
             Assert.True(state.TryGetBoundSession(out bound));
             Assert.Equal(RoutingId.From("session-current"), bound.SessionRid);
+            AssertBindFailure(replies[^1], Pb.FrameworkErrorCode.Unspecified, null);
         }
         finally
         {
@@ -6873,14 +6875,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             userSpotType: typeof(EmptyUserSpot),
             defaultRequestTimeout: TimeSpan.FromMilliseconds(250),
             joinTimeProvider: new ControllableTimeProvider(),
-            locationStoreWrapper: store =>
-            {
-                authorityStore = new ZLinkProviderLocationRepository(store);
-                return store;
-            },
             retireTarget: target,
             relocationStore: relocationStore
         );
+        authorityStore = RequireLocationStore(runtime);
         try
         {
             await runtime.GetOrCreateAsync<EmptyUserSpot>("scheduler-probe");
@@ -7926,6 +7924,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         }
 
         var seal = await pendingSeal.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(seal);
         Assert.False(activation.IsRelocationReady);
         await activation.CompleteRelocationReadyBeforeAbortAsync(seal, CancellationToken.None);
         Assert.False(activation.IsRelocationReady);
@@ -7935,6 +7934,44 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         );
         Assert.True(await activation.AbortRelocationAsync(seal));
         Assert.True(activation.IsRelocationReady);
+    }
+
+    [Fact]
+    public async Task Application_signaled_wait_ends_when_close_commits()
+    {
+        var services = new ServiceCollection().BuildServiceProvider();
+        var registration = new ZLinkFrameworkRegistration();
+        var runtime = new ZLinkFrameworkRuntime(
+            services,
+            new ThrowingBackendAdapterFactory(),
+            registration,
+            new ZLinkHandlerRegistry([]),
+            new ZLinkHandlerDispatcher(
+                services.GetRequiredService<IServiceScopeFactory>(),
+                registration
+            )
+        );
+        var activation = new ZLinkUserSpotActivation(
+            runtime,
+            services.CreateAsyncScope(),
+            new CapturingSpot(),
+            "app-signaled-close",
+            RoutingId.From("node"),
+            "node",
+            "channel",
+            TimeSpan.FromSeconds(1),
+            ZLinkUserSpotExecutionMode.SpotWide,
+            ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
+        );
+        await using var cleanup = activation.ConfigureAwait(false);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var waiting = activation.WaitForRelocationReadyTurnAsync(deadline.Token);
+        Assert.False(waiting.IsCompleted);
+
+        activation.BeginCommittedClose("test");
+
+        Assert.Null(await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]
@@ -12920,16 +12957,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 payload,
                 capacity
             )
-            {
-                ActivationRecovery =
-                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                        ? new(
-                            $"inline:{key.Value}",
-                            System.Security.Cryptography.SHA256.HashData(intent),
-                            intent.Length
-                        )
-                        : null,
-            }
         );
         if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
         {
@@ -14012,13 +14039,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var locationStore = new ZLinkProviderLocationRepository(
             locationProvider,
             locationTime,
-            locationOptions.OwnerLeaseFencingMargin
+            locationOptions.OwnerLeaseFencingMargin * 3
         );
         locationStoreCapture?.Invoke(locationStore);
+        // One host shares one repository, which holds the owner lease of the host.
         var runtimeLocationStore = new ZLinkProviderLocationRepository(
             runtimeLocationProvider,
-            locationTime,
-            locationOptions.OwnerLeaseFencingMargin
+            locationTime
         );
         await locationStore.ClaimLiveOwnerAsync(locationOwnerId, TimeSpan.FromMinutes(5));
         var leaseTracker = new ZLinkOwnerLeaseTracker(
@@ -14088,8 +14115,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             serviceCollection
                 .AddSingleton(instanceDispatchProbe)
                 .AddTransient<ColdSendInstanceHandler>()
-                .AddTransient<RecoveryRaceEventHandler>()
-                .AddTransient<RecoveryRaceRequestHandler>()
                 .AddTransient<AdmissionInstanceHandler>();
         if (dispatchProbe is not null)
         {
@@ -14113,6 +14138,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ImplicitHandlerAutoRegistrationEnabled = false,
         };
         registration.Locations.StoreInstance = runtimeLocationProvider;
+        registration.Locations._repository = runtimeLocationStore;
         if (relocationStore is not null || actorRelocationEnabled)
             registration.Locations.RelocationStoreInstance =
                 relocationStore ?? new InMemoryRelocationStore();
@@ -14162,7 +14188,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         }
         if (objectClient)
         {
-            registration.Locations._repository = runtimeLocationStore;
             new ZLinkMeshNodeBuilder(registration.SpotNodes["entry"]).Objects().Client();
         }
         if (includeActorFactory)
@@ -14257,15 +14282,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var preparingDescriptor = (
             await locationStore.ListMeshNodesAsync("entry", default)
         ).Items.SingleOrDefault(item => item.Rid == RoutingId.From("entry-node"));
-        if (preparingDescriptor is null)
-        {
-            locationTime.Advance(locationOptions.OwnerLeaseFencingMargin * 3);
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            Assert.True(await runtime.GetMeshNodeRuntime("entry").StartOwnerBoundAsync());
-            preparingDescriptor = (
-                await locationStore.ListMeshNodesAsync("entry", default)
-            ).Items.SingleOrDefault(item => item.Rid == RoutingId.From("entry-node"));
-        }
         Assert.NotNull(preparingDescriptor);
         if (preparingDescriptor is not null)
         {
@@ -14462,8 +14478,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("entry-node"),
                 1,
                 owner.OwnerId,
-                checked((ulong)owner.LeaseGeneration),
-                ActivationRecovery: null
+                checked((ulong)owner.LeaseGeneration)
             )
         );
         await ReserveAndCommitLocalAuthorityAsync(
@@ -17991,8 +18006,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ulong budgetBytes
         ) { }
 
-        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() =>
-            throw new NotSupportedException();
+        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => EmptyCoreHwmBudget.Snapshot;
 
         public void ResetCoreHwmBudgetMetrics() => throw new NotSupportedException();
 
@@ -18003,6 +18017,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         public IDealerSocket CreateDealerSocket() => throw new NotSupportedException();
 
         public IRouterSocket CreateRouterSocket() => throw new NotSupportedException();
+
+        public void Shutdown() { }
 
         public IPubSocket CreatePublisherSocket() => throw new NotSupportedException();
 

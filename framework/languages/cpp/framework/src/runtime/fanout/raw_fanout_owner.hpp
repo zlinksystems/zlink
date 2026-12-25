@@ -10,6 +10,7 @@
 #include <zlink/Contracts/Messaging/topic_message.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -50,6 +51,7 @@ struct fanout_received_t
     // Keep the binding receive envelope alive through the caller's dispatch
     // terminal path so its native payload storage remains valid.
     std::shared_ptr<zlink::topic_message_t> retained;
+    std::size_t wire_bytes = 0;
 };
 
 struct fanout_publisher_intent_t
@@ -135,6 +137,15 @@ class raw_fanout_subscriber_t
     try_receive (std::chrono::steady_clock::time_point now);
     std::vector<std::vector<std::uint8_t>> tick (std::chrono::steady_clock::time_point now);
     bool ready (const std::vector<std::uint8_t> &publisher_routing_id) const;
+    // Without supply no SUB socket is read and the deadline of every publisher
+    // that has not expired pauses. The pause outlives the return of supply: it
+    // ends for one publisher when try_receive reads that publisher's socket.
+    void set_pollin_enabled (bool enabled, std::chrono::steady_clock::time_point now) noexcept;
+    // A publisher still waits for its first read; its empty socket raises no POLLIN.
+    bool first_read_pending () const noexcept
+    {
+        return _first_read_pending.load (std::memory_order_acquire);
+    }
     std::size_t publisher_count () const;
     std::vector<raw_fanout_connection_snapshot_t> connection_snapshots () const;
 
@@ -167,8 +178,16 @@ class raw_fanout_subscriber_t
         bool automatic = false;
         bool ready = false;
         bool reconnecting = false;
+        bool interest_lost = false;
         std::chrono::steady_clock::time_point deadline{};
+        // Set while the deadline is frozen; what remained then remains on resume.
+        std::optional<std::chrono::steady_clock::time_point> paused_at;
     };
+
+    static void received_locked (connection_t &connection,
+                                 std::chrono::steady_clock::time_point now) noexcept;
+    static void resume_locked (connection_t &connection,
+                               std::chrono::steady_clock::time_point now) noexcept;
 
     bool connect_locked (std::vector<std::uint8_t> publisher_routing_id,
                          std::uint64_t lifecycle_generation,
@@ -188,6 +207,8 @@ class raw_fanout_subscriber_t
     std::size_t _receive_cursor = 0;
     // One caller-owned binding envelope is reused across subscriber sockets.
     zlink::topic_message_t _received;
+    bool _pollin_enabled = true;
+    std::atomic_bool _first_read_pending{false};
     bool _closed = false;
 };
 

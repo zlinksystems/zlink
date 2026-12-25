@@ -89,6 +89,12 @@ public sealed class ActivationReadyTests
         var locations = provider.GetRequiredService<ZLinkLocationRuntime>();
         await locations.StartAsync(runtime.PrepareLocationNodeRoutingId(), CancellationToken.None);
         await runtime.StartAsync(CancellationToken.None);
+        await provider
+            .GetRequiredService<ZLinkLocationAutoConnectHost>()
+            .StartAsync(
+                await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                CancellationToken.None
+            );
         await using var scheduler = new ZLinkTimerScheduler();
         var node = runtime.GetSpotNodeRuntime("cancel-ready");
         var admission = new ZLinkActivationConcurrencyAdmission(1);
@@ -305,12 +311,8 @@ public sealed class ActivationReadyTests
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Cold_preparation_opens_only_on_publication_and_holds_lifecycle_until_terminal(
-        bool recordBeforePublication
-    )
+    [Fact]
+    public async Task Cold_preparation_opens_once_and_holds_lifecycle_until_the_first_message_ends()
     {
         using var errors = new ZLinkRuntimeErrorSink();
         await using var executor = new ZLinkSpotSerialExecutor(
@@ -320,15 +322,7 @@ public sealed class ActivationReadyTests
             errors
         );
         await executor.PrepareActivationAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
-        var terminalEntered = Signal();
-        var releaseTerminal = Signal();
-        Task RecordTerminal() =>
-            executor.RecordActivationTerminalAsync(async _ =>
-            {
-                terminalEntered.TrySetResult();
-                await releaseTerminal.Task;
-            });
-        var terminal = recordBeforePublication ? RecordTerminal() : null;
+        var firstMessage = Signal();
         var applicationEntered = Signal();
         var application = executor
             .ExecuteAsync(
@@ -345,21 +339,22 @@ public sealed class ActivationReadyTests
         {
             await executor.RunIngressAsync(() => { });
             Assert.False(applicationEntered.Task.IsCompleted);
-            Assert.False(terminalEntered.Task.IsCompleted);
             Assert.False(close.IsCompleted);
-            await executor.FinishActivationPreparation(waitForFirstTerminal: true);
+            executor.OpenAfterActivation(firstMessage.Task);
             await applicationEntered.Task.WaitAsync(Timeout);
-            Assert.False(close.IsCompleted);
-            terminal ??= RecordTerminal();
-            await terminalEntered.Task.WaitAsync(Timeout);
+            // A lifecycle lane that is free runs its next item between these.
+            for (var turn = 0; turn < 3; turn++)
+                await executor
+                    .ExecuteAsync((_, _) => ValueTask.CompletedTask, CancellationToken.None)
+                    .AsTask()
+                    .WaitAsync(Timeout);
             Assert.False(close.IsCompleted);
         }
         finally
         {
-            releaseTerminal.TrySetResult();
-            await executor.FinishActivationPreparation().WaitAsync(Timeout);
+            // A failed first message also ends the wait of the Close.
+            firstMessage.TrySetException(new InvalidOperationException("handler failure"));
         }
-        await terminal!.WaitAsync(Timeout);
         await application.WaitAsync(Timeout);
         Assert.True(await close.WaitAsync(Timeout));
     }
@@ -375,7 +370,6 @@ public sealed class ActivationReadyTests
             errors
         );
         await executor.PrepareActivationAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
-        await executor.FinishActivationPreparation(waitForFirstTerminal: true);
         var close = executor.PostLifecycleOperation((_, _) => ValueTask.FromResult(true))!;
         Assert.False(close.IsCompleted);
         await executor.FinishActivationPreparation().WaitAsync(Timeout);
@@ -461,11 +455,10 @@ public sealed class ActivationReadyTests
     }
 
     [Fact]
-    public async Task Instance_initialization_close_waits_for_handler_and_durable_replay_cursor()
+    public async Task Instance_initialization_close_waits_for_the_first_handler()
     {
         await using var host = await Runtime.SpotCloseHost.StartAsync();
         const string spotId = "initializing-instance-close";
-        host.Store.HoldReplayCursorFor = spotId;
         var handlerEntered = Signal();
         var releaseHandler = Signal();
         IZLinkInstanceSpotContext? context = null;
@@ -482,15 +475,10 @@ public sealed class ActivationReadyTests
             host.State.ContextCloseTask = context!.CloseAsync().AsTask();
             Assert.False(host.State.ContextCloseTask!.IsCompleted);
             Assert.False(host.State.OnClosingEntered.Task.IsCompleted);
-            releaseHandler.TrySetResult();
-            await host.Store.ReplayCursorHeld.Task.WaitAsync(Timeout);
-            Assert.False(host.State.ContextCloseTask.IsCompleted);
-            Assert.False(host.State.OnClosingEntered.Task.IsCompleted);
         }
         finally
         {
             releaseHandler.TrySetResult();
-            host.Store.ReleaseReplayCursor.TrySetResult();
         }
         await request.WaitAsync(Timeout);
         Assert.True(await host.State.ContextCloseTask!.WaitAsync(Timeout));

@@ -238,7 +238,7 @@ together on the same MeshNode.
 > | spot | One match is one `TicTacToeGame` spot — both players' moves are processed serially inside it |
 > | actor | A player is an actor, and even after a reconnect the same actor picks up the ongoing match |
 > | stream | The client connects directly to the Play STREAM endpoint from the API response to make moves and receive pushes |
-> | location | The Redis location store automatically picks which play node (a node that hosts Spots) will create a new `TicTacToeGame` Spot — the API code has no specific play node address |
+> | location | The Framework reads the records in the Location Store and automatically picks which play node will create a new `TicTacToeGame` Spot — the API code has no specific play node address |
 >
 > You've seen what problem each concept solves above; this sample shows **what it looks like
 > when they're put together.**

@@ -424,9 +424,10 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
       claimed_location);
     if (!location_claim) {
         replay_actor_handoff_until_move_closed (actor_ref);
-        co_return result_t<actor_join_reply_t>::failure (
-          location_claim.error_kind (), location_claim.error () ? location_claim.error ()->what ()
-                                                                : "actor location claim failed");
+        co_return result_t<actor_join_reply_t>::failure (detail::failure_kind (location_claim),
+                                                         location_claim.error ()
+                                                           ? location_claim.error ()->what ()
+                                                           : "actor location claim failed");
     }
     bool authority_committed = false;
     auto fail_local_commit = [&] {
@@ -590,9 +591,10 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_remote_actor_to_spot_erased
     const auto location_claim = claim_pending_actor_location_before_activation (
       _state, actor_ref, spot_id_t{}, committed, *context._state, claimed_location);
     if (!location_claim) {
-        co_return result_t<actor_join_reply_t>::failure (
-          location_claim.error_kind (), location_claim.error () ? location_claim.error ()->what ()
-                                                                : "actor location claim failed");
+        co_return result_t<actor_join_reply_t>::failure (detail::failure_kind (location_claim),
+                                                         location_claim.error ()
+                                                           ? location_claim.error ()->what ()
+                                                           : "actor location claim failed");
     }
     bool authority_committed = false;
     try {

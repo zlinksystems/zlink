@@ -26,6 +26,8 @@ export interface ZLinkSerialWorkOptions {
   readonly onWithdrawable?: (withdraw: () => boolean) => void;
   readonly lane?: ZLinkSerialWorkLane;
   readonly lifecycleOwner?: ZLinkSerialWorkRecord<unknown>;
+  /** The place in the lane of restored work, which runs before the work that waits there. */
+  readonly restoredIndex?: number;
 }
 
 /** Internal per-owner fairness settings; ingress capacity belongs to the host queue. */
@@ -75,6 +77,7 @@ type SerialWorkRecord<T> = Omit<ZLinkSerialWorkRecord<T>, 'acceptedSequence'> & 
   preparationState: 'idle' | 'pending' | 'canceling' | 'ready' | 'failed';
   preparationController?: AbortController;
   preparationError?: unknown;
+  readonly restoredIndex: number | undefined;
 };
 
 interface ZLinkSerialAdmissionLane {
@@ -102,6 +105,7 @@ export class ZLinkSerialExecutionQueue {
   private lifecycleDebt = false;
   private claimStartedAt?: number;
   private closed: boolean | 'pending' | 'destroyed' = false;
+  private pendingClose?: Promise<boolean>;
   private executionPolicy?: ZLinkExecutionPolicy;
   private captureExecutionOwner?: () => object | undefined;
 
@@ -311,15 +315,26 @@ export class ZLinkSerialExecutionQueue {
    */
   async closeAdmissionOnSuccess(accept: () => Promise<void>): Promise<void> {
     if (this.admissionClosed) return await accept();
+    let settle!: (accepted: boolean) => void;
+    this.pendingClose = new Promise((resolve) => (settle = resolve));
     try {
       this.closed = 'pending';
       await accept().then(() => {
         if (this.closed === 'pending') this.closed = 'destroyed';
       });
+      settle(true);
     } catch (error) {
       if (this.closed === 'pending') this.closed = false;
+      settle(false);
       throw error;
+    } finally {
+      this.pendingClose = undefined;
     }
+  }
+
+  /** While a lifecycle close waits to be accepted: settles with whether it was. */
+  get closeAcceptance(): Promise<boolean> | undefined {
+    return this.pendingClose;
   }
 
   get admissionClosed(): boolean {
@@ -392,6 +407,7 @@ export class ZLinkSerialExecutionQueue {
       preparation,
       applicationAdmission,
       preparationState: preparation === undefined ? 'ready' : 'idle',
+      restoredIndex: options?.restoredIndex,
       resolve: resolveResult,
       reject: rejectResult,
       release,
@@ -401,7 +417,20 @@ export class ZLinkSerialExecutionQueue {
       }
     };
     const previousLength = target.records.length;
-    const preceding = target.records.at(-1);
+    const restoredIndex = options?.restoredIndex;
+    let insertAt = previousLength;
+    let preceding = target.records.at(-1);
+    if (restoredIndex !== undefined) {
+      for (let index = 0; index < previousLength; index += 1) {
+        const current = target.records[index]!.restoredIndex;
+        if (current === undefined || current > restoredIndex) {
+          insertAt = index;
+          break;
+        }
+      }
+      // Permit release follows execution order, which is the record right before insertAt.
+      preceding = insertAt === 0 ? undefined : target.records[insertAt - 1];
+    }
     if (applicationAdmission !== undefined)
       record.operation = bindApplicationJobPermit(
         boundOperation,
@@ -409,7 +438,8 @@ export class ZLinkSerialExecutionQueue {
       );
     try {
       record.acceptedSequence = this.nextAcceptedSequence;
-      target.records.push(record as SerialWorkRecord<unknown>);
+      if (restoredIndex === undefined) target.records.push(record as SerialWorkRecord<unknown>);
+      else target.records.splice(insertAt, 0, record as SerialWorkRecord<unknown>);
       this.nextAcceptedSequence += 1n;
     } catch (error) {
       target.records.length = previousLength;
@@ -476,6 +506,7 @@ export class ZLinkSerialExecutionQueue {
       operation,
       operationEnvelope: false,
       preparationState: 'ready',
+      restoredIndex: undefined,
       resolve: unexpectedMailboxSettlement,
       reject: unexpectedMailboxSettlement,
       release: unexpectedMailboxSettlement,

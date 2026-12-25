@@ -194,12 +194,13 @@ task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
       {sender->owner_id, static_cast<std::uint64_t> (sender->lease_generation),
        header.source_node_routing_id, header.source_node_generation},
       capture_flow ());
+    auto accepted_owner = staging->first;
     const auto accepted = co_await _stateful_dispatch->stage_relocated (
-      staging->first, std::move (turn), {}, &staging->second);
+      staging->first, std::move (turn), {}, &staging->second, &accepted_owner);
     if (accepted != stateful::stateful_error_t::none)
         stateful::report_instance_spot_follow_drop (*_transport, header, payload);
-    else if (staging->first.authority_owner_generation > route.authority_owner_generation)
-        (void) co_await notify_stateful_owner (staging->first);
+    else if (accepted_owner.authority_owner_generation > route.authority_owner_generation)
+        (void) co_await notify_stateful_owner (accepted_owner);
     co_return true;
 }
 

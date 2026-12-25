@@ -1,0 +1,378 @@
+'use strict';
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const internal = require('../../packages/framework/dist/internal');
+
+const tick = () => new Promise((r) => setImmediate(r));
+
+async function open(t) {
+  const c = { mono: 1000, fail: false, failProvider: false };
+  const backing = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(1000));
+  const provider = {
+    read: (...a) => (c.failProvider ? Promise.reject(new Error('down')) : backing.read(...a)),
+    write: (...a) => (c.failProvider ? Promise.reject(new Error('down')) : backing.write(...a)),
+    scan: (...a) => (c.failProvider ? Promise.reject(new Error('down')) : backing.scan(...a))
+  };
+  const repo = new internal.ZLinkLocationStoreRepository(
+    provider,
+    () => new Date(1000),
+    undefined,
+    () => c.mono,
+    5000
+  );
+  const s = {
+    locationStore: repo,
+    authorityStore: repo,
+    clientServerStore: repo,
+    fanoutStore: repo,
+    peerStore: repo,
+    spotStore: repo,
+    actorStore: repo,
+    routeStore: repo,
+    ownerLeaseStore: repo
+  };
+  const runtime = new internal.ZLinkLocationRuntime({
+    ownerId: 'o',
+    stores: s,
+    meshNames: ['m'],
+    hostsObjects: true,
+    monotonicNowMs: () => c.mono,
+    setTimer: (cb) => ({ cb }),
+    clearTimer: () => {},
+    options: {
+      ownerLeaseRenewIntervalMs: 5000,
+      ownerLeaseRenewTimeoutMs: 3000,
+      ownerLeaseTtlMs: 30000,
+      ownerLeaseFencingMarginMs: 5000
+    }
+  });
+  await runtime.start('n');
+  t.after(() => runtime.stop());
+  runtime.confirmOwnerPublication(runtime.currentOwnerToken);
+  await tick();
+  await tick();
+  runtime.executionRight.otherObjectHostsListed(true);
+  assert.equal(runtime.ownerAdmissionOpen, true);
+  const renew = repo.renewOwnerLease.bind(repo);
+  repo.renewOwnerLease = async (...a) => {
+    if (c.fail) throw new Error('down');
+    return renew(...a);
+  };
+  const policy = {
+    executionFailure: () => runtime.executionFailure(),
+    executionDecision: (o, w) => runtime.executionDecision(o, w)
+  };
+  return { c, runtime, policy };
+}
+
+function queueFor(policy, owner) {
+  const q = new internal.ZLinkSpotSerialTurnExecutor();
+  q.scheduler.setExecutionPolicy(
+    () => policy,
+    () => owner
+  );
+  return q;
+}
+
+const submit = (q, f) => q.execute(f);
+
+test('paused queue runs after the renewal reopens', async (t) => {
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  runtime.trackExecution(
+    owner,
+    () => true,
+    () => {}
+  );
+  const q = queueFor(policy, owner);
+  c.mono += 9000;
+  assert.equal(runtime.executionDecision(owner), 'paused');
+  c.fail = false;
+  let ran = 0;
+  const work = submit(q, () => {
+    ran++;
+  });
+  assert.equal(ran, 0);
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(runtime.ownerAdmissionOpen, true);
+  await work;
+  assert.equal(ran, 1);
+});
+
+test('paused queue resolves with target unavailable after execution right closes permanently', async (t) => {
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  runtime.trackExecution(
+    owner,
+    () => true,
+    () => {}
+  );
+  const q = queueFor(policy, owner);
+  c.fail = true;
+  for (let i = 0; i < 12; i++) {
+    c.mono += 5000;
+    await runtime.renewOwnerLeaseOnce();
+  }
+  assert.equal(runtime.executionDecision(owner), 'paused');
+  let ran = 0;
+  const work = submit(q, () => {
+    ran++;
+  }).then(
+    () => 'ran',
+    (e) => String(e.kind)
+  );
+  for (let i = 0; i < 3; i++) {
+    c.mono += 5000;
+    await runtime.renewOwnerLeaseOnce();
+  }
+  assert.equal(
+    await Promise.race([work, new Promise((r) => setTimeout(() => r('TIMEOUT'), 500))]),
+    String(internal.ZLinkFrameworkErrorKind.NotFound)
+  );
+  assert.equal(ran, 0);
+});
+
+test('nested execution right transition during listener notification still discards and wakes', async (t) => {
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  let discarded = 0;
+  runtime.trackExecution(
+    owner,
+    () => true,
+    () => {
+      discarded++;
+    }
+  );
+  const q = queueFor(policy, owner);
+  c.fail = true;
+  for (let i = 0; i < 11; i++) {
+    c.mono += 5000;
+    await runtime.renewOwnerLeaseOnce();
+  }
+  let ran = 0;
+  let work;
+  const off = runtime.onOwnerAdmissionChanged((isOpen) => {
+    if (isOpen) return;
+    off();
+    work = submit(q, () => {
+      ran++;
+    }).then(
+      () => 'ran',
+      (e) => String(e.kind)
+    );
+    runtime.executionDecision(owner);
+    c.mono += 15000;
+  });
+  c.mono += 5000;
+  await runtime.renewOwnerLeaseOnce();
+  await tick();
+  assert.equal(runtime.executionDecision(owner), 'lost');
+  const r = await Promise.race([work, new Promise((r) => setTimeout(() => r('TIMEOUT'), 500))]);
+  assert.deepEqual(
+    { r, discarded, ran },
+    { r: String(internal.ZLinkFrameworkErrorKind.NotFound), discarded: 1, ran: 0 }
+  );
+});
+
+test('nested execution right change inside notification triggers discard and wake before any external check', async (t) => {
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  let discarded = 0;
+  runtime.trackExecution(
+    owner,
+    () => true,
+    () => {
+      discarded++;
+    }
+  );
+  const q = queueFor(policy, owner);
+  c.fail = true;
+  for (let i = 0; i < 11; i++) {
+    c.mono += 5000;
+    await runtime.renewOwnerLeaseOnce();
+  }
+  let ran = 0;
+  let work;
+  const off = runtime.onOwnerAdmissionChanged((isOpen) => {
+    if (isOpen) return;
+    off();
+    work = submit(q, () => {
+      ran++;
+    }).then(
+      () => 'ran',
+      (e) => String(e.kind)
+    );
+    c.mono += 15000;
+    // Trigger the nested state change while onExecutionRightChanged is still active.
+    runtime.executionRight.check(runtime.captureExecutionTerm());
+  });
+  c.mono += 5000;
+  await runtime.renewOwnerLeaseOnce();
+  // Do NOT call runtime.executionDecision(owner) here: the nested notification must have
+  // drained synchronously inside onExecutionRightChanged before returning.
+  const r = await Promise.race([work, new Promise((r) => setTimeout(() => r('TIMEOUT'), 500))]);
+  assert.deepEqual(
+    { r, discarded, ran },
+    { r: String(internal.ZLinkFrameworkErrorKind.NotFound), discarded: 1, ran: 0 }
+  );
+});
+
+test('spot timer waits while execution right is paused and runs once reopened', async (t) => {
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  runtime.trackExecution(
+    owner,
+    () => true,
+    () => {}
+  );
+  const barrier = new internal.ZLinkExecutionBarrier();
+  barrier.setExecutionPolicy(
+    () => policy,
+    () => owner
+  );
+  runtime.peerReady('peer-1');
+  runtime.probeAcknowledged('peer-1', 0, runtime.directNews());
+  c.fail = true;
+  c.failProvider = true;
+  c.mono += 9000;
+  assert.equal(barrier.allowsExecution(), false);
+
+  let ticks = 0;
+  const waiting = barrier.waitForExecution().then(() => {
+    ticks += 1;
+  });
+  await tick();
+  await tick();
+  assert.equal(ticks, 0);
+
+  c.fail = false;
+  c.failProvider = false;
+  await runtime.renewOwnerLeaseOnce();
+  const confirmation = runtime.confirmation();
+  if (confirmation !== undefined) {
+    runtime.probeAcknowledged('peer-1', confirmation.number, runtime.directNews());
+  }
+  await waiting;
+  assert.equal(ticks, 1);
+});
+
+test('spot timer wait ends with target unavailable when execution right closes permanently', async (t) => {
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  runtime.trackExecution(
+    owner,
+    () => true,
+    () => {}
+  );
+  const barrier = new internal.ZLinkExecutionBarrier();
+  barrier.setExecutionPolicy(
+    () => policy,
+    () => owner
+  );
+  c.fail = true;
+  for (let i = 0; i < 12; i++) {
+    c.mono += 5000;
+    await runtime.renewOwnerLeaseOnce();
+  }
+  const outcome = barrier.waitForExecution().then(
+    () => 'ran',
+    (e) => String(e.kind)
+  );
+  for (let i = 0; i < 3; i++) {
+    c.mono += 5000;
+    await runtime.renewOwnerLeaseOnce();
+  }
+  assert.equal(
+    await Promise.race([outcome, new Promise((r) => setTimeout(() => r('TIMEOUT'), 500))]),
+    String(internal.ZLinkFrameworkErrorKind.NotFound)
+  );
+});
+
+test('work continuing after yield waits while paused and runs after reopening', async (t) => {
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  runtime.trackExecution(
+    owner,
+    () => true,
+    () => {}
+  );
+  const q = queueFor(policy, owner);
+  let releaseIo;
+  const io = new Promise((resolve) => {
+    releaseIo = resolve;
+  });
+  const steps = [];
+  const turn = q.execute(async () => {
+    steps.push('before');
+    await q.yieldPromise(io);
+    steps.push('after');
+  });
+  await tick();
+  assert.deepEqual(steps, ['before']);
+
+  runtime.peerReady('peer-1');
+  runtime.probeAcknowledged('peer-1', 0, runtime.directNews());
+  c.fail = true;
+  c.failProvider = true;
+  c.mono += 9000;
+  assert.equal(runtime.executionDecision(owner), 'paused');
+  releaseIo();
+  await tick();
+  await tick();
+  assert.deepEqual(steps, ['before']);
+
+  c.fail = false;
+  c.failProvider = false;
+  await runtime.renewOwnerLeaseOnce();
+  const confirmation = runtime.confirmation();
+  if (confirmation !== undefined) {
+    runtime.probeAcknowledged('peer-1', confirmation.number, runtime.directNews());
+  }
+  await turn;
+  assert.deepEqual(steps, ['before', 'after']);
+});
+
+test('work continuing after yield stops with target unavailable when execution right closes permanently', async (t) => {
+  const { c, runtime, policy } = await open(t);
+  const owner = {};
+  runtime.trackExecution(
+    owner,
+    () => true,
+    () => {}
+  );
+  const q = queueFor(policy, owner);
+  let releaseIo;
+  const io = new Promise((resolve) => {
+    releaseIo = resolve;
+  });
+  const steps = [];
+  const turn = q
+    .execute(async () => {
+      steps.push('before');
+      await q.yieldPromise(io);
+      steps.push('after');
+    })
+    .then(
+      () => 'ran',
+      (e) => String(e.kind)
+    );
+  await tick();
+  assert.deepEqual(steps, ['before']);
+
+  c.fail = true;
+  for (let i = 0; i < 12; i++) {
+    c.mono += 5000;
+    await runtime.renewOwnerLeaseOnce();
+  }
+  releaseIo();
+  await tick();
+  for (let i = 0; i < 3; i++) {
+    c.mono += 5000;
+    await runtime.renewOwnerLeaseOnce();
+  }
+  assert.equal(
+    await Promise.race([turn, new Promise((r) => setTimeout(() => r('TIMEOUT'), 500))]),
+    String(internal.ZLinkFrameworkErrorKind.NotFound)
+  );
+  assert.deepEqual(steps, ['before']);
+});

@@ -3,7 +3,9 @@ package systems.zlink.framework.runtime.internal.backend;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.ReplyToken;
 import systems.zlink.contracts.sockets.ReceiveFlowState;
+import systems.zlink.contracts.sockets.RouterRoute;
 
 import java.time.Duration;
 import java.util.List;
@@ -51,9 +53,39 @@ public interface ZLinkBackendRouterSocket
 
     boolean recv(Received target, ZLinkBackendRecvMode mode);
 
+    /**
+     * Whether the last {@link #waitForReadable} reported that a refused submit is worth another
+     * try. The receive owner reads it.
+     */
+    default boolean sendReady() {
+        return false;
+    }
+
+    /** Ends the current or the next {@link #waitForReadable} of the receive owner. */
+    default void wakeReceiveOwner() {}
+
+    /** Sets whether {@link #waitForReadable} waits for records. The receive owner calls it. */
+    default void setReadableEnabled(boolean enabled) {}
+
+    /** Sets whether {@link #waitForReadable} waits for send space. The receive owner calls it. */
+    default void setSendReadyEnabled(boolean enabled) {}
+
+    /** The route that Core selects now for each peer. Only the receive owner may read it. */
+    default List<RouterRoute> routes() {
+        return List.of();
+    }
+
     CompletionStage<Void> send(RoutingId routingId, List<Message> parts);
 
     void reply(RoutingId routingId, long requestSeq, List<Message> parts);
+
+    /**
+     * Submits a reply to the connection that carried the request of {@code token}. The message is
+     * consumed on success only.
+     */
+    default void reply(RoutingId routingId, ReplyToken token, Message reply) {
+        throw new UnsupportedOperationException("router token reply is not available");
+    }
 
     default void disconnectPeer(RoutingId routingId) {
         throw new UnsupportedOperationException("router peer disconnect is not available");

@@ -215,7 +215,7 @@ class stream_write_call_state_t
     try {
         if (_immediate) {
             if (!*_immediate) {
-                throw framework_exception_t (_immediate->error_kind (),
+                throw framework_exception_t (detail::failure_kind (*_immediate),
                                              _immediate->error () ? _immediate->error ()->what ()
                                                                   : "STREAM write failed");
             }
@@ -1566,7 +1566,7 @@ result_t<stream_header_layout_t> measure_header (const stream_header_view_t &hea
                                          "STREAM response and error packet names must be empty");
     }
     if (auto valid = validate_stream_header (header, !header.metadata.empty ()); !valid)
-        return layout_result_t::failure (valid.error_kind (), valid.error ()->what ());
+        return layout_result_t::failure (detail::failure_kind (valid), valid.error ()->what ());
     auto flags = header.flags;
     if (header.request_seq)
         flags = flags | stream_header_flags_t::has_request_seq;
@@ -1686,7 +1686,7 @@ stream_runtime_t::encode_header (const stream_header_t &header, bool byte_stream
           header.unreliable->channel, header.unreliable->binding_generation};
     const auto layout = measure_header (view);
     if (!layout)
-        return result_t<std::vector<std::uint8_t>>::failure (layout.error_kind (),
+        return result_t<std::vector<std::uint8_t>>::failure (detail::failure_kind (layout),
                                                              layout.error ()->what ());
     std::vector<std::uint8_t> bytes (layout.value ().size);
     write_header (view, layout.value (), std::as_writable_bytes (std::span (bytes)));
@@ -1697,7 +1697,8 @@ result_t<zlink::message_t> encode_stream_header_message (const stream_header_vie
 {
     const auto layout = measure_header (header);
     if (!layout)
-        return result_t<zlink::message_t>::failure (layout.error_kind (), layout.error ()->what ());
+        return result_t<zlink::message_t>::failure (detail::failure_kind (layout),
+                                                    layout.error ()->what ());
     zlink::message_t message (layout.value ().size);
     // message_t::from historically returns an invalid message on allocation
     // failure. Preserve that result without accessing its absent storage.
@@ -1734,14 +1735,14 @@ result_t<Frame> encode_stream_frame (const stream_header_t &header,
           header.unreliable->channel, header.unreliable->binding_generation};
     const auto layout = measure_header (view);
     if (!layout)
-        return result_t<Frame>::failure (layout.error_kind (), layout.error ()->what ());
+        return result_t<Frame>::failure (detail::failure_kind (layout), layout.error ()->what ());
 
     const auto header_size = layout.value ().size;
     const auto payload_size = payload.size ();
     const auto representable =
       stream_runtime_t::validate_frame_representation (header_size, payload_size);
     if (!representable)
-        return result_t<Frame>::failure (representable.error_kind (),
+        return result_t<Frame>::failure (detail::failure_kind (representable),
                                          representable.error ()->what ());
 
     constexpr auto prefix_size = stream_runtime_t::frame_prefix_size;
@@ -1822,9 +1823,9 @@ stream_runtime_t::decode_frame_view (std::span<const std::uint8_t> bytes, bool c
                                      "STREAM frame size does not match its prefix");
     auto header = decode_header (bytes.subspan (frame_prefix_size, header_size), capture_flow);
     if (!header)
-        throw framework_exception_t (header.error_kind (), header.error ()
-                                                             ? header.error ()->what ()
-                                                             : "STREAM header decode failed");
+        throw framework_exception_t (detail::failure_kind (header),
+                                     header.error () ? header.error ()->what ()
+                                                     : "STREAM header decode failed");
     return {std::move (header.value ()), bytes.subspan (frame_prefix_size + header_size)};
 }
 

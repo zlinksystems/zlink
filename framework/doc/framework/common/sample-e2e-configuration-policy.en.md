@@ -15,14 +15,14 @@ adoption goal samples and E2E must reach.
 The following values all fall under this policy's application configuration.
 
 - The endpoints the server and client use
-- The Redis endpoint and key prefix
+- The Location Store endpoint and namespace
 - The instance name and routing id
 - Application request timeout and retry limits
 - Log, trace, evidence, and business-state file paths
 - TLS certificate and key file paths
 - Codec, monitoring, and framework feature options
 
-The runner can decide the per-run port, Redis endpoint, and temp directory. However, it must not
+The runner can decide the per-run port, Location Store endpoint, and temp directory. However, it must not
 pass those decided values to the application as environment variables. It passes the framework host
 a per-role configuration file path. A standalone client that isn't a framework host can receive the
 endpoint it directly connects to, the request timeout, and the scenario selector as explicit CLI
@@ -36,7 +36,7 @@ options.
   needs.
 - The default configuration file lives in a `Configuration/`, `config/`, or resource directory
   matching that language's convention.
-- If a dynamic port and a per-run Redis are needed, the runner generates a temporary per-role
+- If a dynamic port and a per-run Location server are needed, the runner generates a temporary per-role
   configuration file.
 - The framework host executable's CLI only accepts `--config <path>` or the equivalent
   configuration-file-path option that language's host provides with the same meaning.
@@ -105,7 +105,7 @@ case, don't build a server-style framework module or a separate configuration sy
 - A standalone client can receive the endpoint it directly connects to, the request timeout, and
   the E2E scenario selector as explicit CLI options. It validates required values, format, and
   range once at start and converts them into a typed client configuration object.
-- If Redis, routing id, server role, the full topology, file paths, credentials, or framework
+- If the Location Store, routing id, server role, the full topology, file paths, credentials, or framework
   options are needed, or a list or nested structure must be passed, use a client configuration
   file. A value that shouldn't be exposed on the CLI, like a secret, is also delivered via the
   configuration file. In that case, file reading and validation happen in only one place — the
@@ -150,12 +150,12 @@ application process doesn't read this value.
 An individual sample/E2E runner follows the order below.
 
 1. Prepare the per-run directory and port.
-2. Create any needed Redis container and confirm the real endpoint.
+2. Create any needed Location server container and confirm the real endpoint.
 3. Generate each role's configuration file.
 4. Pass the configuration file path to the role executable.
 5. Confirm readiness, then pass the needed CLI options to the standalone client to run the
    self-check or E2E scenario.
-6. Clean up the processes, Redis, and temporary configuration files it started.
+6. Clean up the processes, Location server container, and temporary configuration files it started.
 
 The runner's configuration-related responsibility is limited to generating the configuration file
 and passing the path. Configuration file parsing, required-value validation, per-server framework
@@ -189,7 +189,7 @@ implementations, and bypass paths the runner carries.
 - The common runner only holds behavior reused with the same meaning, like starting a process,
   waiting for readiness, and cleanup. If an `if` or `switch` keyed on the sample name is needed,
   split that execution order out into a per-sample runner.
-- Keep procedures a scenario actually needs, like a Redis container and multiple server roles.
+- Keep procedures a scenario actually needs, like a Location server container and multiple server roles.
   Automatic discovery, compatibility handling, and duplicate fallback that execution doesn't need
   are targets for simplification.
 
@@ -201,7 +201,7 @@ confirmation, cleanup. Don't add a separate step the scenario doesn't require.
 
 Each language's sample/E2E regression check confirms the following conditions.
 
-- The runner doesn't pass endpoint, Redis, role, or log path via an environment variable or JVM
+- The runner doesn't pass endpoint, Location Store, role, or log path via an environment variable or JVM
   system property.
 - The application code doesn't directly read an environment variable.
 - The per-language configuration system either doesn't register an environment-variable or JVM
@@ -215,8 +215,8 @@ Each language's sample/E2E regression check confirms the following conditions.
 - The standalone client validates CLI input once at start and converts it into a typed
   configuration object.
 - A missing required configuration or an invalid endpoint fails before the runtime starts.
-- The configuration file the runner generates actually reflects the per-run port and Redis
-  endpoint.
+- The configuration file the runner generates actually reflects the per-run port and Location
+  Store endpoint.
 - The browser client reads `config.json` with no environment variable.
 
 If an existing sample or E2E differs from this policy, the current behavior isn't accepted as an

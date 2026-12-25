@@ -179,6 +179,14 @@ result_t<T> propagate_failure (const result_t<U> &from, std::string fallback_mes
       framework_error_kind_t::internal_failure, std::move (fallback_message)));
 }
 
+/* The kind of a failure for a reply, a record or a decision of the runtime. Unlike
+ * result_t::error_kind (), this accepts every failed result and never throws. */
+template <typename T> framework_error_kind_t failure_kind (const result_t<T> &failed) noexcept
+{
+    const auto *error = failed.error ();
+    return error ? error->kind () : framework_error_kind_t::internal_failure;
+}
+
 } // namespace detail
 
 } // namespace zlink::framework

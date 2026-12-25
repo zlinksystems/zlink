@@ -115,13 +115,25 @@ separate completion control.
 2. Sends that ID in a `livenessProbe`.
 3. If the next cycle arrives while waiting for a response, resends the same ID instead of
    building a new one.
-4. The peer returns the received ID as-is in a `livenessAck`.
+4. The peer returns the received ID as-is in a `livenessAck`. If the peer uses a Location Store, the
+   ACK also carries the greatest Store time among the responses the peer received directly from the
+   Store, and that Store ID. If the peer has received no response, it leaves both values empty.
 5. The first ACK matching the ID the current connection is waiting for removes that ID.
 
 In this section, the current admitted connection means the Application/Completion pair
 admitted on Core's current selected route. Each such unit keeps one awaited probe ID and one peer deadline,
 with at most one ID still awaiting a response. Probes are still sent every 5 seconds while
 application traffic flows.
+
+**A host whose process paused and resumed replaces the awaited ID with a new ID.** When rule 4 of
+[Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin)
+requires confirmation, the host discards the awaited ID, if there is one, and immediately sends a
+probe with a new ID. This is because the ACK of a probe sent before the pause doesn't tell the host
+about the state after it resumed. The probes of the following cycles continue with this new ID.
+
+**The Store time in an ACK isn't used to judge the connection.** The value in an ACK for an ID that
+isn't awaited is also passed to the Location runtime, and Location runtime §5.1 defines how that value
+is used. The framework doesn't make a new Store read to fill in the Store time.
 
 **Every record received on the current admitted connection resets the deadline to 15
 seconds.** A record is a probe or ACK, a request, reply, or error reply, or a regular
@@ -502,6 +514,12 @@ contract test.
   the awaited ID unchanged. A record from another peer or pair, or from a previous lifetime,
   doesn't refresh the target deadline.
 - Probe and ACK aren't delivered to an application handler.
+- An ACK carries the greatest Store time that the sending host received directly from the Store, and
+  the Store ID. It doesn't carry a time heard from another host. An ACK from a host that has never
+  received a Store response, or that doesn't use a Location Store, has neither value.
+- A host that was paused until more than `renew interval + renew timeout` (8 seconds by default) passed
+  since the start of its last renewal attempt sends a probe with a new ID instead of the awaited ID
+  when it resumes.
 - In RouteMesh, even while one node's Application connection is `PAUSED`, both nodes keep
   the connection as long as that node receives replies on the pair's Completion connection,
   the peer receives that node's requests, and each receive interval stays under 15 seconds.

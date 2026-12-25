@@ -14,10 +14,12 @@ export class ZLinkNodeEventLoopPoller {
     routeReady: boolean,
     connectReady: boolean
   ) => void;
+  private writableHandler: (() => void) | undefined;
+  private readonly pollEvents: readonly PollEventFlagValue[];
   private disposed = false;
 
   constructor(
-    socket: Socket,
+    private readonly socket: Socket,
     pollCompletion: boolean,
     readableHandler: (receiveReady: boolean, routeReady: boolean, connectReady: boolean) => void,
     pollRoute = false,
@@ -32,6 +34,7 @@ export class ZLinkNodeEventLoopPoller {
       if (pollRoute)
         pollEvents.push(zlink.PollEventFlag.PollRoute, zlink.PollEventFlag.PollConnect);
       else if (pollConnect) pollEvents.push(zlink.PollEventFlag.PollConnect);
+      this.pollEvents = pollEvents;
       this.poller.add(socket as BaseSocket, pollEvents, 0);
       socket.setReadableHandler(this.onReady);
     } catch (error) {
@@ -45,6 +48,16 @@ export class ZLinkNodeEventLoopPoller {
     handler: (receiveReady: boolean, routeReady: boolean, connectReady: boolean) => void
   ): void {
     this.readableHandler = handler;
+  }
+
+  /** Watches PollOut only while a handler is set. */
+  setWritableHandler(handler: (() => void) | undefined): void {
+    if (this.disposed) return;
+    this.writableHandler = handler;
+    this.poller.modify(
+      this.socket as BaseSocket,
+      handler === undefined ? this.pollEvents : [...this.pollEvents, zlink.PollEventFlag.PollOut]
+    );
   }
 
   pollReadable(): boolean {
@@ -68,7 +81,9 @@ export class ZLinkNodeEventLoopPoller {
     const receiveReady = ready === 0 || this.events.hasEvent(0, zlink.PollEventFlag.PollIn);
     const routeReady = ready > 0 && this.events.hasEvent(0, zlink.PollEventFlag.PollRoute);
     const connectReady = ready > 0 && this.events.hasEvent(0, zlink.PollEventFlag.PollConnect);
+    const writeReady = ready > 0 && this.events.hasEvent(0, zlink.PollEventFlag.PollOut);
     if (receiveReady || routeReady || connectReady)
       this.readableHandler(receiveReady, routeReady, connectReady);
+    if (writeReady) this.writableHandler?.();
   };
 }

@@ -1,19 +1,17 @@
-# .NET Location·Relocation provider 공개 인터페이스
+# .NET Location Store provider 공개 인터페이스
 
 [.NET 언어별 interface 목차](README.ko.md) · [Location runtime](../../../05-location-relocation/01-location-runtime.ko.md) ·
-[Location Store provider](../../../05-location-relocation/02-location-store-redis.ko.md) ·
-[Relocation Store provider](../../../05-location-relocation/03-relocation-store-redis.ko.md)
+[Location Store SPI](../../../05-location-relocation/02-location-store.ko.md)
 
 ## 1. 범위
 
 이 문서는 외부 provider 작성자가 구현하는 최소 Store SPI의 정확한 C# 선언을 고정한다. Provider는 opaque
-key·value의 conditional atomic batch와 Framework가 발급한 reference에 immutable blob을 저장하는 operation만
-구현한다.
+key·value의 read, conditional atomic batch와 bounded snapshot scan만 구현한다.
 
 Authority, owner lease, descriptor, reservation, capacity, aggregate와 relocation phase는 Framework private
 record다. 이 문서에는 해당 domain별 public method·result·DTO를 선언하지 않는다.
 
-Primitive type과 두 Store interface는 별도 `Zlink.Framework.Provider.Abstractions` package가 제공한다.
+Primitive type과 Store interface는 별도 `Zlink.Framework.Provider.Abstractions` package가 제공한다.
 
 ## 2. Location Store
 
@@ -157,103 +155,17 @@ Scan limit은 `1..1000`이고 page encoded 크기는 최대 4 MiB다. 첫 page�
 후속 page가 사용한다. Cursor는 opaque UTF-8 `1..4096` bytes다. Snapshot을 유지할 수 없으면 `Expired`이며
 Framework는 부분 결과를 버리고 처음부터 다시 읽는다.
 
-## 3. Relocation Store
+## 3. 취소와 결과 재조정
 
-```csharp
-namespace Zlink.Framework.LocationProvider;
+호출 전에 `CancellationToken`이 취소되면 provider는 I/O와 commit을 시작하지 않는다. 호출을 시작한 뒤 취소되거나 transport
+오류가 발생하면 commit 여부가 불확실할 수 있으며, Framework가 직접 read와 version으로 결과를 재조정한다
+([Location runtime §10](../../../05-location-relocation/01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)). .NET은 provider 예외를
+`ArgumentException`, `OperationCanceledException` 또는 provider failure로 표현한다.
 
-public readonly record struct ZLinkBlobReference(string Value);
-
-public abstract record ZLinkBlobPutResult
-{
-    private protected ZLinkBlobPutResult() { }
-
-    public sealed record Stored(
-        DateTimeOffset ExpiresAt,
-        DateTimeOffset StoreNow)
-        : ZLinkBlobPutResult;
-
-    public sealed record AlreadyStored(
-        DateTimeOffset ExpiresAt,
-        DateTimeOffset StoreNow)
-        : ZLinkBlobPutResult;
-
-    public sealed record Conflict(DateTimeOffset StoreNow)
-        : ZLinkBlobPutResult;
-}
-
-public abstract record ZLinkBlobReadResult
-{
-    private protected ZLinkBlobReadResult() { }
-
-    public sealed record Missing(DateTimeOffset StoreNow)
-        : ZLinkBlobReadResult;
-
-    public sealed record Found(
-        ReadOnlyMemory<byte> Bytes,
-        DateTimeOffset ExpiresAt,
-        DateTimeOffset StoreNow)
-        : ZLinkBlobReadResult;
-}
-
-public abstract record ZLinkBlobRenewResult
-{
-    private protected ZLinkBlobRenewResult() { }
-
-    public sealed record Missing(DateTimeOffset StoreNow)
-        : ZLinkBlobRenewResult;
-
-    public sealed record Renewed(
-        DateTimeOffset ExpiresAt,
-        DateTimeOffset StoreNow)
-        : ZLinkBlobRenewResult;
-}
-
-/// <summary>
-/// Stores immutable relocation payload under a reference issued by Framework.
-/// It does not interpret relocation phases, manifests, or participants.
-/// </summary>
-public interface IZLinkRelocationStore
-{
-    ValueTask<ZLinkBlobPutResult> PutAsync(
-        ZLinkBlobReference reference,
-        ReadOnlyMemory<byte> payload,
-        TimeSpan retention,
-        CancellationToken cancellationToken = default);
-
-    ValueTask<ZLinkBlobReadResult> ReadAsync(
-        ZLinkBlobReference reference,
-        CancellationToken cancellationToken = default);
-
-    ValueTask<ZLinkBlobRenewResult> RenewAsync(
-        ZLinkBlobReference reference,
-        TimeSpan retention,
-        CancellationToken cancellationToken = default);
-
-    ValueTask DeleteAsync(
-        ZLinkBlobReference reference,
-        CancellationToken cancellationToken = default);
-}
-```
-
-Reference와 put 재시도는 [Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.ko.md)가 정한다. .NET 결과 이름은 `AlreadyStored`와 `Conflict`다.
-
-Store의 payload 범위는 [Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.ko.md)가 정한다.
-
-Chunk와 envelope 한도는 [Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.ko.md)가 정한다.
-
-Read 소유권, renew와 delete는 [Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.ko.md)가 정한다.
-
-## 4. 취소와 결과 재조정
-
-Store 취소와 결과 불확실성은 [Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.ko.md)가 정한다.
-
-결과 재조정은 [Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.ko.md)가 정한다. .NET은 provider 예외를 `ArgumentException`, `OperationCanceledException` 또는 provider failure로 표현한다.
-
-## 5. 수명
+## 4. 수명
 
 등록이 성공하면 Store instance의 수명은 Framework가 소유한다. Store가 `IAsyncDisposable` 또는
 `IDisposable`을 구현하면 Framework는 dependent runtime을 먼저 종료한 뒤 정확히 한 번 dispose한다.
 
-두 Store가 connection을 공유할 때 각 Store의 dispose가 해제할 connection lease는 provider가 관리한다.
+Store가 쓰는 connection을 언제 닫는지는 provider가 관리한다.
 Application은 등록 뒤 Store operation을 직접 호출하거나 instance를 교체·dispose하지 않는다.

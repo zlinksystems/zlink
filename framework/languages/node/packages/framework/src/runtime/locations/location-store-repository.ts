@@ -5,6 +5,7 @@ import {
   fenceAuthorityWrites,
   type IsolationCleanup,
   type IsolationHost,
+  type IsolationLease,
   type IsolationScan
 } from './authority-isolation';
 import {
@@ -27,6 +28,7 @@ import { selectRelocationRepresentativeAuthorityKey } from './authority-key-code
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
 import { validateAuthorityMutation } from './in-memory-authority-store';
+import { throwIfOperationExpired } from './location-store-failure';
 import { macrotaskBoundary } from '../abort';
 import type { ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
 import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
@@ -61,6 +63,7 @@ import {
   type ZLinkStoreKey,
   type ZLinkStoreMutation,
   type ZLinkStoreReadResult,
+  type ZLinkStoreScanResult,
   type ZLinkStoreScanCursor,
   type ZLinkStoreScanItem,
   type ZLinkStoreValue,
@@ -103,7 +106,13 @@ import {
   ZLinkAggregateInventoryStore,
   type StoredAggregateInventoryEntry
 } from './aggregate-inventory-store';
-import { GENERATION_FLOOR_KEY, ZLinkLocationStoreFormat } from './location-store-format';
+import {
+  GENERATION_FLOOR_KEY,
+  ZLinkLocationStoreFormat,
+  ZLinkStoreChangedError,
+  validateStoreFormatMarker,
+  type FormatWrite
+} from './location-store-format';
 import {
   aggregateKey,
   legacyDotnetParticipantKey,
@@ -115,15 +124,28 @@ import {
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
-import { describeCreationRequest, matchesCreationRequest } from './creation-request-record';
+import {
+  clonePendingCreation,
+  describeCreationRequest,
+  matchesCreationRequest
+} from './creation-request-record';
 import {
   ZLinkInternalMeshNodeWriteIntent,
-  type ZLinkMeshNodeWriteIntent
+  type ZLinkMeshNodeWriteIntent,
+  type ZLinkStoreFormatResult,
+  type ZLinkStoreObservationSink
 } from './domain-store-contract';
 import {
   ZLinkOwnerLeaseReleaseDelayPendingError,
-  ownerLeaseReleaseDelayScope
+  type ZLinkStoreTimeObservation
 } from './owner-lease-release-delay';
+import {
+  isCurrentStoreId,
+  readOrCreateStoreId,
+  storeIdCondition,
+  type ZLinkStoreId
+} from './store-id';
+import { ZLinkWriterLease } from './writer-lease';
 import {
   type ZLinkActorLocation,
   type ZLinkActorLocationFilter,
@@ -256,6 +278,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private readonly confirmedCapacities = new Map<string, ReadonlyMap<string, number> | undefined>();
   private generationFloor?: Promise<bigint>;
   private storeFormatConverted = false;
+  private storeId?: ZLinkStoreId;
+  private confirmedOwnerCounter?: bigint;
+  private readonly replacedOwnerIds = new Set<string>();
+  private storeObserver?: ZLinkStoreObservationSink;
+  private storeReachableValue = true;
+  private readonly writerLease: ZLinkWriterLease;
   protected override readonly aggregateInventory: ZLinkAggregateInventoryStore;
   readonly relocationReplies: RelocationReplyStore;
 
@@ -265,23 +293,34 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     private readonly metrics?: ZLinkRuntimeMetrics,
     monotonicNowMs: () => number = () => performance.now(),
     ownerLeaseFencingMarginMs = zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs,
-    lifetime?: StoreProviderLifetime
+    lifetime?: StoreProviderLifetime,
+    ownerLeaseReleaseDelayMs?: number
   ) {
-    super(nowProvider, monotonicNowMs, ownerLeaseFencingMarginMs);
+    super(nowProvider, monotonicNowMs, ownerLeaseFencingMarginMs, ownerLeaseReleaseDelayMs);
+    const repository = this;
     // Classify only failures of the opaque SPI, before interpreting its records.
     this.provider = {
       async read(key, signal) {
+        const capturedStoreId = repository.storeId;
         let result: ZLinkStoreReadResult;
         try {
           result = await (lifetime === undefined
             ? provider.read(key, signal)
             : lifetime.invoke(provider.read, [key], signal));
         } catch (error) {
-          throw locationStoreProviderFailure(error, signal);
+          const classified = locationStoreProviderFailure(error, signal);
+          repository.recordProviderFailure(classified, signal);
+          throw classified;
         }
+        repository.setStoreReachable(true);
+        repository.reportStoreAnswered(
+          capturedStoreId,
+          result.kind === 'found' ? result.value.storeNow : result.storeNow
+        );
         return result;
       },
       async write(request, signal) {
+        const capturedStoreId = repository.storeId;
         let result;
         try {
           const fencedRequest = fenceAuthorityWrites(request);
@@ -289,36 +328,140 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             ? provider.write(fencedRequest, signal)
             : lifetime.invoke(provider.write, [fencedRequest], signal));
         } catch (error) {
-          throw locationStoreProviderFailure(error, signal);
+          const classified = locationStoreProviderFailure(error, signal);
+          repository.recordProviderFailure(classified, signal);
+          throw classified;
         }
+        repository.setStoreReachable(true);
         if (result.kind === 'corrupt') {
           throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.DataLost,
             'Location Store counter is corrupt.'
           );
         }
+        repository.reportStoreAnswered(capturedStoreId, result.storeNow);
         return result;
       },
       async scan(request, signal) {
+        const capturedStoreId = repository.storeId;
+        let result: ZLinkStoreScanResult;
         try {
-          return await (lifetime === undefined
+          result = await (lifetime === undefined
             ? provider.scan(request, signal)
             : lifetime.invoke(provider.scan, [request], signal));
         } catch (error) {
-          throw locationStoreProviderFailure(error, signal);
+          const classified = locationStoreProviderFailure(error, signal);
+          repository.recordProviderFailure(classified, signal);
+          throw classified;
         }
+        repository.setStoreReachable(true);
+        if (result.kind === 'page') {
+          repository.reportStoreAnswered(capturedStoreId, result.value.storeNow);
+        }
+        return result;
       }
     };
-    this.isolation = new AuthorityIsolation(this.provider, this.isolationCleanup.bind(this));
+    this.isolation = new AuthorityIsolation(
+      this.provider,
+      this.ownerLeaseReleaseDelay,
+      this.isolationCleanup.bind(this)
+    );
+    const holdsLease = (owner: ZLinkLocationOwnerToken) =>
+      leaseValueCondition(ownerKey(owner.ownerId), owner);
+    this.writerLease = new ZLinkWriterLease(holdsLease, async (owner, signal) =>
+      sameLiveLease(await this.provider.read(ownerKey(owner.ownerId), signal), owner)
+    );
     this.aggregateInventory = new ZLinkAggregateInventoryStore(
       this.provider,
       undefined,
       undefined,
-      this.clearTerminalAggregateMarkers.bind(this)
+      this.clearTerminalAggregateMarkers.bind(this),
+      this.writerLease
     );
-    this.relocationReplies = new RelocationReplyStore(this.provider, (owner) =>
-      leaseValueCondition(ownerKey(owner.ownerId), owner)
-    );
+    this.relocationReplies = new RelocationReplyStore(this.provider, holdsLease);
+  }
+
+  get storeReachable(): boolean {
+    return this.storeReachableValue;
+  }
+
+  setStoreObserver(observer?: ZLinkStoreObservationSink): void {
+    this.storeObserver = observer;
+    if (this.storeId !== undefined) {
+      observer?.storeIdentified(Buffer.from(this.storeId).toString('hex'));
+    }
+  }
+
+  private setStoreReachable(reachable: boolean): void {
+    if (this.storeReachableValue === reachable) return;
+    this.storeReachableValue = reachable;
+    this.storeObserver?.storeReachabilityChanged?.(reachable);
+  }
+
+  private recordProviderFailure(error: unknown, signal?: AbortSignal): void {
+    if (signal?.aborted === true) {
+      const reason = signal.reason;
+      if (reason instanceof Error && reason.name === 'OwnerLeaseRenewTimeoutError') {
+        this.setStoreReachable(false);
+      }
+      return;
+    }
+    if (
+      error instanceof ZLinkFrameworkException &&
+      error.kind === ZLinkFrameworkErrorKind.Unavailable
+    ) {
+      this.setStoreReachable(false);
+    }
+  }
+
+  private reportStoreAnswered(capturedStoreId: ZLinkStoreId | undefined, storeNow: Date): void {
+    if (capturedStoreId === undefined) return;
+    this.storeObserver?.storeAnswered(Buffer.from(capturedStoreId).toString('hex'), storeNow);
+  }
+
+  private checkOwnerCounter(
+    capturedStoreId: ZLinkStoreId | undefined,
+    baseline: bigint | undefined,
+    counter: ZLinkStoreReadResult
+  ): boolean {
+    if (capturedStoreId === undefined || this.storeId !== capturedStoreId) return true;
+    const observed = counter.kind === 'missing' ? 0n : counterNextValue(counter);
+    if (baseline !== undefined && observed < baseline) {
+      this.storeObserver?.storeReplaced();
+      return false;
+    }
+    if (this.confirmedOwnerCounter === undefined || observed > this.confirmedOwnerCounter) {
+      this.confirmedOwnerCounter = observed;
+    }
+    return true;
+  }
+
+  /** Drops every value read from the previous Store, before this host joins the new one (§5.1). */
+  forgetStore(replacedOwnerId?: string): void {
+    if (replacedOwnerId !== undefined) this.replacedOwnerIds.add(replacedOwnerId);
+    this.storeId = undefined;
+    this.confirmedOwnerCounter = undefined;
+    this.storeFormatConverted = false;
+    this.generationFloor = undefined;
+    this.confirmedCapacities.clear();
+    this.writerLease.forget();
+    this.ownerLeaseReleaseDelay.storeChanged();
+    this.isolation.storeChanged();
+  }
+
+  /** The first value read stays. A process that remembers one never creates another (§5.1). */
+  private async identifyStore(signal?: AbortSignal): Promise<ZLinkStoreId> {
+    if (this.storeId !== undefined) return this.storeId;
+    const id = await readOrCreateStoreId(this.provider, signal);
+    return this.assignStoreIdIfMissing(id);
+  }
+
+  private assignStoreIdIfMissing(id: ZLinkStoreId): ZLinkStoreId {
+    if (this.storeId === undefined) {
+      this.storeId = id;
+      this.storeObserver?.storeIdentified(Buffer.from(id).toString('hex'));
+    }
+    return this.storeId;
   }
 
   [inspectRuntime]() {
@@ -357,11 +500,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return record === undefined ? undefined : projectCapacityCounters(limits, record);
   }
 
-  async ensureStoreFormat(signal?: AbortSignal): Promise<void> {
-    // The conversion runs once per repository; later lease renewals skip it (§8.1).
-    if (this.storeFormatConverted) return;
-    const floor = await new ZLinkLocationStoreFormat(
+  async ensureStoreFormat(signal?: AbortSignal): Promise<ZLinkStoreFormatResult> {
+    // The conversion runs once per repository; later lease renewals skip it (§8.2).
+    if (this.storeFormatConverted) return 'ready';
+    // Judge format marker before creating/reading store-id so refused stores receive zero writes (§8.2).
+    await validateStoreFormatMarker(this.provider, signal);
+    const format = new ZLinkLocationStoreFormat(
       this.provider,
+      await this.identifyStore(signal),
       {
         prefix: meshPrefix,
         routingIdHex: (bytes) =>
@@ -372,16 +518,24 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           ),
         ownerLeaseIsLive: async ({ ownerId, leaseGeneration }) => {
           const lease = await this.provider.read(ownerKey(ownerId), signal);
-          return lease.kind === 'found' && matchesLiveOwnerLease(lease, ownerId, leaseGeneration);
+          return sameLiveLease(lease, { ownerId, leaseGeneration });
         },
         authorityKey,
-        settleParticipants: (root, aggregate) =>
-          this.settleLegacyParticipants(root, aggregate, signal)
+        settleParticipants: (root, aggregate, write) =>
+          this.settleLegacyParticipants(root, aggregate, write, signal)
       },
       signal
-    ).convert();
+    );
+    let floor: bigint;
+    try {
+      floor = await format.convert();
+    } catch (error) {
+      if (error instanceof ZLinkStoreChangedError) return 'storeChanged';
+      throw error;
+    }
     this.generationFloor = Promise.resolve(floor);
     this.storeFormatConverted = true;
+    return 'ready';
   }
 
   private readGenerationFloor(): Promise<bigint> {
@@ -420,12 +574,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   }
 
   // The lease deadline covers the complete acknowledgment scan, never the holder scan (§3.5).
-  private scheduleIsolationRelease(
-    scan: IsolationScan & { closed: Set<string> },
-    host: IsolationHost
-  ) {
+  private scheduleIsolationRelease(scan: IsolationScan & { closed: Set<string> }) {
     if (this.isolationRelease !== undefined || scan.markers.length === 0) return;
-    this.isolationRelease = this.releaseIsolations(scan, host.releaseAfterMs)
+    this.isolationRelease = this.releaseIsolations(scan)
       .catch((error: unknown) => {
         logDiagnostic(undefined, 'error', 'location', 'authority_isolation_release_failed', {
           message: 'Authority isolation cleanup failed. The next heartbeat will check it again.',
@@ -440,47 +591,41 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
 
   private async releaseIsolations(
     scan: IsolationScan & { closed: Set<string> },
-    releaseAfterMs: number,
     signal?: AbortSignal
   ) {
-    const markers = await this.isolation.eligible(scan, releaseAfterMs);
-    if (markers.length === 0) return;
+    const due = await this.isolation.due(scan);
+    if (due.length === 0) return;
     // Claims advance OWNER_COUNTER_KEY. A concurrent claim invalidates the holder snapshot.
+    const capturedStoreId = this.storeId;
+    const baseline = this.confirmedOwnerCounter;
     const counter = await this.provider.read(OWNER_COUNTER_KEY, signal);
+    if (!this.checkOwnerCounter(capturedStoreId, baseline, counter)) return;
     if (counter.kind === 'missing') return;
     const nextGeneration = counterNextValue(counter);
-    const holders: ZLinkLocationOwnerToken[] = [];
+    const leases: IsolationLease[] = [];
+    let scanned: ZLinkStoreTimeObservation | undefined;
     for (const { key, value } of await this.isolation.rows(
       opaqueRecordPreimage('owner-lease', ''),
-      signal
+      signal,
+      (storeNow) => (scanned = this.ownerLeaseReleaseDelay.observe(storeNow))
     )) {
       const lease = decodeOwnerRecord(value.bytes);
       const leaseGeneration = generation(lease.leaseGeneration);
+      const expiresAtMs = requireOwnerLeaseExpiry(value).getTime();
       if (
         ownerKey(lease.ownerId).value !== key.value ||
         leaseGeneration >= nextGeneration ||
-        requireOwnerLeaseExpiry(value).getTime() <= value.storeNow.getTime()
+        expiresAtMs <= value.storeNow.getTime()
       )
         return;
-      holders.push({ ownerId: lease.ownerId, leaseGeneration });
+      leases.push({ ownerId: lease.ownerId, leaseGeneration, expiresAtMs });
     }
-    if (holders.length === 0) return;
+    if (scanned === undefined || leases.length === 0) return;
+    const markers = await this.isolation.waited(due, leases, scanned, signal);
+    if (markers.length === 0) return;
     const released = await this.isolation.release(
       { before: scan.before, markers },
-      holders,
       conditionFor(OWNER_COUNTER_KEY, counter),
-      async (owner) => {
-        const key = ownerKey(owner.ownerId);
-        const read = await this.provider.read(key, signal);
-        if (
-          read.kind === 'found' &&
-          matchesLiveOwnerLease(read, owner.ownerId, owner.leaseGeneration)
-        )
-          return undefined;
-        return this.ownerLeaseReleaseDelay.allowsAuthority(owner)
-          ? conditionFor(key, read)
-          : undefined;
-      },
       signal
     );
     // A later scan installs its own set. A delayed release must never reopen that set.
@@ -1137,6 +1282,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       );
       if (reconciled !== undefined) return reconciled;
     } else {
+      const writer = this.writerLease.condition();
+      if (writer === undefined) return { kind: 'conflict' };
       try {
         await inventory?.write(signal);
       } catch (error) {
@@ -1147,7 +1294,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (isolation === undefined) return { kind: 'conflict' };
       const claimed = await this.provider.write(
         {
-          conditions: [{ kind: 'missing', key: rowKey }, isolation],
+          conditions: [{ kind: 'missing', key: rowKey }, isolation, writer],
           mutations: [{ kind: 'put', key: rowKey, bytes: preparingBytes }]
         },
         signal
@@ -2013,7 +2160,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         const ownerReleaseAllowed =
           releaseCandidate &&
           !ownerLive &&
-          (actorClosing || this.ownerLeaseReleaseDelay.allowsAuthority(owner));
+          // This process recorded the discard itself, so no other owner can still run the object.
+          (discarded !== undefined ||
+            actorClosing ||
+            this.ownerLeaseReleaseDelay.allows(owner, readStoreNow(read)));
         return { read, ownerLive, ownerReleaseAllowed };
       });
       const memberObservations = leaseRead.then(async (leaseObservation) => {
@@ -2052,14 +2202,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         await Promise.all(
           [...targetsByOwner].map(async ([ownerId, targets]) => {
             const observation = await this.provider.read(ownerKey(ownerId), signal).then((read) => {
-              const observedAtMs = this.ownerLeaseReleaseDelay.nowMs();
               for (const member of targets) {
                 const owner = { ownerId: member.ownerId, leaseGeneration: member.leaseGeneration };
-                const ownerLive =
-                  read.kind === 'found' &&
-                  matchesLiveOwnerLease(read, owner.ownerId, owner.leaseGeneration);
                 const allowed =
-                  !ownerLive && this.ownerLeaseReleaseDelay.allowsAuthority(owner, observedAtMs);
+                  !sameLiveLease(read, owner) &&
+                  this.ownerLeaseReleaseDelay.allows(owner, readStoreNow(read));
                 allOwnersReleased &&= allowed;
               }
               return read;
@@ -2094,7 +2241,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             ZLinkFrameworkErrorKind.Unavailable,
             'Object owner lease is unavailable.'
           );
-        if (discarded !== undefined && !ownerReleaseAllowed) return 'notReclaimable';
         if (!ownerReleaseAllowed)
           throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.Unavailable,
@@ -2254,13 +2400,22 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     );
   }
 
+  /** Empty when the batch already holds the lease of this host as its target (§6.1). */
+  private requesterConditions(target: ZLinkLocationOwnerToken): ZLinkStoreCondition[] | undefined {
+    const writer = this.writerLease.owner;
+    if (writer === undefined) return undefined;
+    if (writer.ownerId !== target.ownerId)
+      return [leaseValueCondition(ownerKey(writer.ownerId), writer)];
+    return writer.leaseGeneration === target.leaseGeneration ? [] : undefined;
+  }
+
   private async reserveRequest(
     request: ZLinkObjectReserveRequest,
     signal?: AbortSignal,
     deadlineUnixMs?: bigint
   ): Promise<ZLinkObjectReserveResult> {
     const encodedAuthorityKey = encodeAuthorityKey(request.key.kind, request.key.globalId);
-    const reservationId = randomUUID();
+    const reservationId = request.reservationId ?? randomUUID();
     const { content, bytes } = describeCreationRequest(request);
     let reclaimVersion: string | undefined;
     let capacityConflict = false;
@@ -2306,7 +2461,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         this.provider.read(leaseKey, signal)
       ]);
       const descriptor = liveTargetDescriptor(descriptorRead, leaseRead, request.target);
-      if (descriptor === undefined || descriptor.state !== ZLinkFrameworkRuntimeState.Serving) {
+      const requester = this.requesterConditions(request.target.owner);
+      if (
+        descriptor === undefined ||
+        descriptor.state !== ZLinkFrameworkRuntimeState.Serving ||
+        requester === undefined
+      ) {
         return { kind: 'conflict', current: { kind: 'missing', storeNow: current.storeNow } };
       }
       const limits = capacityReservationConditions(descriptor, request.capacity);
@@ -2349,6 +2509,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         { kind: 'missing', key: rowKey },
         versionCondition(descriptorKey, descriptorRead),
         leaseValueCondition(leaseKey, request.target.owner),
+        ...requester,
         ...limits,
         ...generations.conditions
       ];
@@ -2362,11 +2523,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         conditions.push({ kind: 'missing', key: requestKey });
         mutations.push({ kind: 'put', key: requestKey, bytes });
       }
+      // §7.1: the reads above can outlast the deadline, and nothing is submitted after it.
+      throwIfOperationExpired(signal, deadlineUnixMs);
       request.onReserving?.();
       const result = await this.provider.write({ conditions, mutations }, signal);
       if (result.kind === 'conflict') {
         // The normal write checks marker absence in its own batch.
         await this.requireVisibleAuthority(rowKey, signal);
+        if (!(await this.writerLease.isHeld(signal)))
+          return { kind: 'conflict', current: { kind: 'missing', storeNow: result.storeNow } };
         capacityConflict = true;
         continue;
       }
@@ -2717,18 +2882,31 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         };
   }
 
-  confirmIsolation(token: ZLinkLocationOwnerToken, host: IsolationHost, signal?: AbortSignal) {
-    return this.isolation.confirm(token, host, signal);
+  async confirmIsolation(
+    token: ZLinkLocationOwnerToken,
+    host: IsolationHost,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const capturedStoreId = this.storeId;
+    await this.isolation.confirm(token, host, signal);
+    if (
+      !this.replacedOwnerIds.has(token.ownerId) &&
+      (capturedStoreId === undefined || this.storeId === capturedStoreId)
+    ) {
+      this.writerLease.hold(token);
+    }
   }
 
   override async claimOwnerLease(
     ownerId: string,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseClaimResult> {
     return this.observeStore('compare_exchange', () =>
-      this.claimOwnerLeaseRequest(ownerId, leaseTtlMs, signal, host)
+      this.claimOwnerLeaseRequest(ownerId, leaseTtlMs, signal, host, attempt, deadlineMs)
     );
   }
 
@@ -2736,14 +2914,22 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     ownerId: string,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseClaimResult> {
     requireOwnerInput(ownerId, leaseTtlMs);
+    if (host !== undefined) this.ownerLeaseReleaseDelay.configure(host.releaseWaitMs);
+    const storeId = await this.identifyStore(signal);
     for (;;) {
+      const baseline = this.confirmedOwnerCounter;
       const [owner, counter] = await Promise.all([
         this.provider.read(ownerKey(ownerId), signal),
         this.provider.read(OWNER_COUNTER_KEY, signal)
       ]);
+      if (!this.checkOwnerCounter(storeId, baseline, counter)) {
+        return { kind: 'storeChanged' };
+      }
       if (owner.kind === 'found') return { kind: 'conflict' };
       const generation = counterNextValue(counter);
       // Counters retain the next value to issue. Issuing MAX_GENERATION would
@@ -2754,9 +2940,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         { kind: 'missing', key: ownerKey(ownerId) },
         counter.kind === 'missing'
           ? { kind: 'missing', key: OWNER_COUNTER_KEY }
-          : { kind: 'version', key: OWNER_COUNTER_KEY, expected: counter.value.version }
+          : { kind: 'version', key: OWNER_COUNTER_KEY, expected: counter.value.version },
+        storeIdCondition(storeId)
       ];
-      const { result } = await this.isolation.writeLease(
+      const { result, staleScan } = await this.isolation.writeLease(
         token,
         {
           conditions,
@@ -2775,9 +2962,18 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           ]
         },
         host,
-        signal
+        signal,
+        attempt,
+        deadlineMs
       );
-      if (result.kind === 'conflict') continue;
+      if (staleScan) return { kind: 'conflict' };
+      if (result.kind === 'conflict') {
+        // The refused batch held the Store ID. An emptied Store must not be claimed again.
+        if (!(await isCurrentStoreId(this.provider, storeId, signal)))
+          return { kind: 'storeChanged' };
+        continue;
+      }
+      this.writerLease.hold(token);
       return {
         kind: 'claimed',
         token,
@@ -2817,10 +3013,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     token: ZLinkLocationOwnerToken,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseRenewResult> {
     return this.observeStore('lease_renew', () =>
-      this.renewOwnerLeaseRequest(token, leaseTtlMs, signal, host)
+      this.renewOwnerLeaseRequest(token, leaseTtlMs, signal, host, attempt, deadlineMs)
     );
   }
 
@@ -2828,14 +3026,26 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     token: ZLinkLocationOwnerToken,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseRenewResult> {
     requireOwnerInput(token.ownerId, leaseTtlMs);
+    const capturedStoreId = this.storeId;
     const key = ownerKey(token.ownerId);
     const current = await this.provider.read(key, signal);
-    if (current.kind === 'missing') return { kind: 'stale' };
-    const record = decodeOwnerRecord(current.value.bytes);
-    if (BigInt(record.leaseGeneration) !== token.leaseGeneration) return { kind: 'stale' };
+    if (
+      current.kind === 'missing' ||
+      BigInt(decodeOwnerRecord(current.value.bytes).leaseGeneration) !== token.leaseGeneration
+    ) {
+      if (
+        capturedStoreId !== undefined &&
+        !(await isCurrentStoreId(this.provider, capturedStoreId, signal))
+      ) {
+        return { kind: 'storeChanged' };
+      }
+      return { kind: 'stale' };
+    }
     const scan = await this.isolation.writeLease(
       token,
       {
@@ -2850,11 +3060,30 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         ]
       },
       host,
-      signal
+      signal,
+      attempt,
+      deadlineMs
     );
+    if (scan.staleScan) return { kind: 'unresolved' };
     const { result } = scan;
-    if (result.kind === 'conflict') return { kind: 'stale' };
-    if (host !== undefined) this.scheduleIsolationRelease(scan, host);
+    if (result.kind === 'conflict') {
+      // Exact read distinguishes a real lease loss from a self-conflict of this same token (§5.1).
+      const after = await this.provider.read(key, signal);
+      if (
+        after.kind === 'missing' ||
+        BigInt(decodeOwnerRecord(after.value.bytes).leaseGeneration) !== token.leaseGeneration
+      ) {
+        if (
+          capturedStoreId !== undefined &&
+          !(await isCurrentStoreId(this.provider, capturedStoreId, signal))
+        ) {
+          return { kind: 'storeChanged' };
+        }
+        return { kind: 'stale' };
+      }
+      return { kind: 'unresolved' };
+    }
+    if (host !== undefined) this.scheduleIsolationRelease(scan);
     return {
       kind: 'renewed',
       leaseExpiresAt: new Date(result.storeNow.getTime() + leaseTtlMs),
@@ -2917,8 +3146,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       reviveMeshDescriptor,
       sameMeshDescriptor,
       canRenewMesh,
-      signal,
-      ownerLeaseReleaseDelayScope.meshNode(descriptor.meshName, String(descriptor.rid))
+      signal
     );
   }
 
@@ -2966,15 +3194,32 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return this.observeStore('read', () => this.listMeshNodesRequest(meshName, page, signal));
   }
 
-  private async listMeshNodesRequest(
+  async listAllMeshNodes(
+    page: ZLinkPageRequest = {},
+    signal?: AbortSignal
+  ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> {
+    return this.observeStore('read', () =>
+      this.scanMeshNodesByPrefix(opaqueRecordPreimage('mesh-node', ''), page, signal)
+    );
+  }
+
+  private listMeshNodesRequest(
     meshName: string,
+    page: ZLinkPageRequest = {},
+    signal?: AbortSignal
+  ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> {
+    return this.scanMeshNodesByPrefix(meshPrefix(meshName), page, signal);
+  }
+
+  private async scanMeshNodesByPrefix(
+    prefix: string,
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> {
     signal?.throwIfAborted();
     const result = await this.provider.scan(
       {
-        prefix: meshPrefix(meshName),
+        prefix,
         cursor:
           page.continuationToken === undefined
             ? undefined
@@ -3357,9 +3602,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       return rejected(new Date());
     }
     const stored = { ...normalized, generation };
+    const conditions: ZLinkStoreCondition[] = [condition];
+    if (current.kind === 'missing') {
+      const writer = this.writerLease.condition();
+      if (writer === undefined) return rejected(current.storeNow);
+      conditions.push(writer);
+    }
     const result = await this.provider.write(
       {
-        conditions: [condition],
+        conditions,
         mutations: [
           {
             kind: 'put',
@@ -3582,13 +3833,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     revive: (descriptor: T) => T,
     same: (left: T, right: T) => boolean,
     canRenew: (current: T, next: T) => boolean,
-    signal?: AbortSignal,
-    releaseDelayScope?: string
+    signal?: AbortSignal
   ): Promise<ZLinkLocationWriteResult> {
-    let releaseDelayObservation =
-      releaseDelayScope === undefined
-        ? undefined
-        : this.ownerLeaseReleaseDelay.observation(releaseDelayScope);
     const leaseKey = ownerKey(descriptor.ownerId);
     const [lease, current] = await Promise.all([
       this.provider.read(leaseKey, signal),
@@ -3604,38 +3850,32 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const record = decodeCanonicalDescriptorRecord<T>(current.value.bytes);
       const stored = revive(record.descriptor);
       if (record.generation !== undefined) generation = BigInt(record.generation);
-      if (same(stored, descriptor)) {
-        if (releaseDelayScope !== undefined)
-          this.ownerLeaseReleaseDelay.clearIfUnchanged(releaseDelayScope, releaseDelayObservation);
+      if (same(stored, descriptor))
         return { status: WriteStatus.Stored, generation, updatedAt: current.value.storeNow };
-      }
       const currentLease = await this.provider.read(ownerKey(stored.ownerId), signal);
       const currentLeaseGeneration = liveOwnerLeaseGeneration(currentLease);
-      const currentOwnerLive = currentLeaseGeneration === stored.leaseGeneration;
+      const sameExecution =
+        stored.lifecycleGeneration === descriptor.lifecycleGeneration &&
+        this.replacedOwnerIds.has(stored.ownerId);
       if (
         intent === ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim &&
-        releaseDelayScope !== undefined &&
-        stored.ownerId !== descriptor.ownerId
-      ) {
-        const currentOwner = {
-          ownerId: stored.ownerId,
-          leaseGeneration: stored.leaseGeneration
-        };
-        const claimAllowed = this.ownerLeaseReleaseDelay.allows(
-          releaseDelayScope,
-          currentOwner,
-          currentOwnerLive
-        );
-        releaseDelayObservation = this.ownerLeaseReleaseDelay.observation(releaseDelayScope);
-        if (!currentOwnerLive && !claimAllowed) throw new ZLinkOwnerLeaseReleaseDelayPendingError();
-      }
+        stored.ownerId !== descriptor.ownerId &&
+        !sameExecution &&
+        currentLeaseGeneration !== stored.leaseGeneration &&
+        !this.ownerLeaseReleaseDelay.allows(
+          { ownerId: stored.ownerId, leaseGeneration: stored.leaseGeneration },
+          readStoreNow(currentLease)
+        )
+      )
+        throw new ZLinkOwnerLeaseReleaseDelayPendingError();
       const takeover = canTakeOverStoredLocation(
         intent,
         stored.ownerId,
         stored.leaseGeneration,
         descriptor.ownerId,
         descriptor.leaseGeneration,
-        currentLeaseGeneration
+        currentLeaseGeneration,
+        sameExecution
       );
       const renew =
         (intent === ZLinkLocationWriteIntent.Renew ||
@@ -3660,18 +3900,9 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       intent === ZLinkInternalMeshNodeWriteIntent.FixedRidRenew
     ) {
       return rejected(lease.value.storeNow);
-    } else {
-      if (
-        intent === ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim &&
-        releaseDelayScope !== undefined
-      ) {
-        const claimAllowed = this.ownerLeaseReleaseDelay.allows(releaseDelayScope, undefined);
-        releaseDelayObservation = this.ownerLeaseReleaseDelay.observation(releaseDelayScope);
-        if (!claimAllowed) throw new ZLinkOwnerLeaseReleaseDelayPendingError(false);
-      }
     }
 
-    const result = await this.writeDescriptorWithReconciliation(
+    return this.writeDescriptorWithReconciliation(
       leaseKey,
       descriptor.ownerId,
       descriptor.leaseGeneration,
@@ -3681,9 +3912,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       generation,
       signal
     );
-    if (result.status === WriteStatus.Stored && releaseDelayScope !== undefined)
-      this.ownerLeaseReleaseDelay.clearIfUnchanged(releaseDelayScope, releaseDelayObservation);
-    return result;
   }
 
   private async writeDescriptorWithReconciliation(
@@ -4122,6 +4350,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private async settleLegacyParticipants(
     root: ZLinkStoreScanItem,
     aggregate: LegacyAggregate,
+    write: FormatWrite,
     signal?: AbortSignal
   ): Promise<boolean> {
     if (aggregate.layout === 'cpp') return true;
@@ -4197,35 +4426,32 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             snapshot = committedParticipantSnapshot(record, marker, target, payload);
           }
 
-          const result = await this.provider.write(
-            {
-              conditions: [
-                { kind: 'version', key: root.key, expected: root.value.version },
-                { kind: 'version', key: authority.key, expected: authority.value.version }
-              ],
-              mutations: [
-                {
-                  kind: 'put',
-                  key: authority.key,
-                  bytes: encodeAuthorityRecord({
-                    ...record,
-                    snapshot,
-                    aggregate: undefined,
-                    visibleStoreVersion: undefined
-                  })
-                }
-              ]
-            },
-            signal
-          );
-          if (result.kind === 'applied') continue;
-          if (result.kind === 'corrupt')
-            throw new TypeError('The Store rejected participant cleanup.');
+          const result = await write({
+            conditions: [
+              { kind: 'version', key: root.key, expected: root.value.version },
+              { kind: 'version', key: authority.key, expected: authority.value.version }
+            ],
+            mutations: [
+              {
+                kind: 'put',
+                key: authority.key,
+                bytes: encodeAuthorityRecord({
+                  ...record,
+                  snapshot,
+                  aggregate: undefined,
+                  visibleStoreVersion: undefined
+                })
+              }
+            ]
+          });
+          if (result === 'applied') continue;
+          if (result !== 'conflict') throw result;
           throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.Unavailable,
             'The aggregate participant changed during conversion.'
           );
         } catch (error) {
+          if (error instanceof ZLinkStoreChangedError) throw error;
           // A peer can publish the participant and remove its payload after our scan.
           const current = await this.provider.read(authority.key, signal);
           if (
@@ -5246,20 +5472,28 @@ function parseAuthorityEnvelope(
   );
   let pendingCreation: StoredAuthoritySnapshot['pendingCreation'];
   if (pending !== null) {
-    // §7 deletes Actor and User Spot request records by reservationId even if their
-    // reference is unreadable. This metadata is never returned to a request reader.
-    const requestContentReference =
-      intent === 'cleanup' && objectKind !== 'instance_spot'
-        ? ''
-        : authorityRecordText(pending.requestContentReference, 'requestContentReference');
-    pendingCreation = {
-      reservationId: authorityRecordText(pending.reservationId, 'reservationId'),
-      requestContentReference,
-      requestSha256: authorityRecordSha256(pending.requestSha256),
-      requestEncodedSize: BigInt(
-        authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
-      )
-    };
+    const reservationId = authorityRecordText(pending.reservationId, 'reservationId');
+    if (objectKind === 'instance_spot') {
+      // §3.4: an Instance Spot reservation names no request.
+      if (intent === 'read' && Object.keys(pending).length !== 1) {
+        throw new TypeError('Location Store Instance Spot reservation must not name a request.');
+      }
+      pendingCreation = { reservationId };
+    } else {
+      pendingCreation = {
+        reservationId,
+        // §7 deletes Actor and User Spot request records by reservationId even if their
+        // reference is unreadable. This metadata is never returned to a request reader.
+        requestContentReference:
+          intent === 'cleanup'
+            ? ''
+            : authorityRecordText(pending.requestContentReference, 'requestContentReference'),
+        requestSha256: authorityRecordSha256(pending.requestSha256),
+        requestEncodedSize: BigInt(
+          authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
+        )
+      };
+    }
   }
   const routingIdHex = authorityRecordText(descriptor.routingIdHex, 'routingIdHex');
   const payloadBase64 = authorityRecordText(value.payload, 'payload');
@@ -5465,10 +5699,7 @@ function authoritySnapshot(
     pendingCreation:
       snapshot.pendingCreation === undefined
         ? undefined
-        : {
-            ...snapshot.pendingCreation,
-            requestSha256: Buffer.from(snapshot.pendingCreation.requestSha256)
-          },
+        : clonePendingCreation(snapshot.pendingCreation),
     storeVersion: { value: storeVersion.value } as ZLinkAuthorityStoreVersion,
     storeNow
   };
@@ -5552,6 +5783,16 @@ function sameLiveOwner(lease: ZLinkStoreReadResult, snapshot: StoredAuthoritySna
   return matchesLiveOwnerLease(lease, snapshot.ownerId, snapshot.ownerLeaseGeneration);
 }
 
+function sameLiveLease(lease: ZLinkStoreReadResult, owner: ZLinkLocationOwnerToken): boolean {
+  return (
+    lease.kind === 'found' && matchesLiveOwnerLease(lease, owner.ownerId, owner.leaseGeneration)
+  );
+}
+
+function readStoreNow(read: ZLinkStoreReadResult): Date {
+  return read.kind === 'found' ? read.value.storeNow : read.storeNow;
+}
+
 function matchesLiveOwnerLease(
   lease: Extract<ZLinkStoreReadResult, { kind: 'found' }>,
   ownerId: string,
@@ -5588,7 +5829,8 @@ function canTakeOverStoredLocation(
   currentLeaseGeneration: bigint,
   nextOwnerId: string,
   nextLeaseGeneration: bigint,
-  liveLeaseGeneration: bigint | undefined
+  liveLeaseGeneration: bigint | undefined,
+  sameExecution = false
 ): boolean {
   if (intent === ZLinkLocationWriteIntent.Takeover) {
     // Takeover is an explicit handoff operation. The provider CAS still
@@ -5603,6 +5845,8 @@ function canTakeOverStoredLocation(
   ) {
     return false;
   }
+  // Same node execution republishing under a new OwnerId after Store replacement (§5.1).
+  if (sameExecution) return true;
   // Recovery replaces only this owner's row from an earlier lease generation.
   if (liveLeaseGeneration === undefined) return !recovery;
   return (
@@ -5918,16 +6162,6 @@ function requireOwnerInput(ownerId: string, leaseTtlMs: number): void {
   }
   if (!Number.isSafeInteger(leaseTtlMs) || leaseTtlMs < 1) {
     throw new RangeError('Owner lease TTL must be a positive safe integer.');
-  }
-}
-
-function throwIfOperationExpired(signal?: AbortSignal, deadlineUnixMs?: bigint): void {
-  signal?.throwIfAborted();
-  if (deadlineUnixMs !== undefined && Date.now() >= Number(deadlineUnixMs)) {
-    throw new ZLinkFrameworkException(
-      ZLinkFrameworkErrorKind.DeadlineExceeded,
-      'Operation deadline exceeded.'
-    );
   }
 }
 

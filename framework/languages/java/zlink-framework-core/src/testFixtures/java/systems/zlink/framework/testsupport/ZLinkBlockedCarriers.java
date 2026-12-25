@@ -161,7 +161,7 @@ public final class ZLinkBlockedCarriers {
 
     /** Reports whether the host already handed off its Store calls. */
     public static BooleanSupplier storeExpiry(ZLinkFrameworkRegistration registration) {
-        ZLinkStoreLifetime lifetime = registration.locations().lifetime(new Object());
+        ZLinkStoreLifetime lifetime = registration.locations().storeLifetime();
         return () ->
                 lifetime.submit(null, ignored -> CompletableFuture.completedFuture(null))
                         .toCompletableFuture()

@@ -162,8 +162,8 @@ class ZLinkClientServerDrainOrderTest {
                     router.lingerEventsBeforeClose.get(router.lingerEventsBeforeClose.size() - 1);
             assertEquals(Duration.ZERO, applied);
             assertDoesNotThrow(
-                    () -> runtime.channels().disableClientServerReplyWait(),
-                    "a closed server socket has no reply wait to change");
+                    () -> runtime.channels().releaseClientServerWaits(),
+                    "a closed server socket has no waiting reply to drop");
         }
     }
 
@@ -526,7 +526,6 @@ class ZLinkClientServerDrainOrderTest {
                 Collections.synchronizedList(new ArrayList<>());
         final AtomicInteger receivedCount = new AtomicInteger();
         volatile boolean suppressZeroWeightOnWire;
-        volatile Duration replyWait = Duration.ofSeconds(1);
         private volatile boolean closed;
 
         SpyRouterSocket(ZLinkBackendRouterSocket inner) {
@@ -551,7 +550,6 @@ class ZLinkClientServerDrainOrderTest {
         @Override
         public void setSendTimeout(Duration timeout) {
             inner.setSendTimeout(timeout);
-            replyWait = timeout;
         }
 
         @Override

@@ -264,7 +264,20 @@ final class ZLinkSpotLifecycle {
         return (activation.context.execution == null
                         ? CompletableFuture.<Void>completedFuture(null)
                         : activation.context.execution.ready(committed))
-                .thenCompose(ignored -> activation.context.finishActivationPreparation());
+                .handle(
+                        (ignored, lost) ->
+                                lost == null
+                                        ? activation.context.finishActivationPreparation()
+                                        // The discard that ready started waits for this item.
+                                        : SpotActivationBase.finishCleanup(
+                                                lost,
+                                                activation.context.discardActivationPreparation()))
+                .thenCompose(stage -> stage);
+    }
+
+    /** Ties one User Spot creation to the owner lease that admits it now. */
+    ZLinkLocationRuntime.Creation startCreation() {
+        return locations.startCreation();
     }
 
     CompletionStage<Void> discardReserved(PreparedUserSpot prepared) {
@@ -471,6 +484,7 @@ final class ZLinkSpotLifecycle {
             return CompletableFuture.completedFuture(null);
         recordSpotCount(activation.meshName(), ZLinkRuntimeMetrics.SpotKind.USER, -1);
         countChanged.run();
+        activation.discardCloseCoordinator();
         return context.closeResourcesAsync();
     }
 

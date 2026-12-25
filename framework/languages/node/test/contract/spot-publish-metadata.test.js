@@ -8,7 +8,6 @@ const { NestFactory } = require('@nestjs/core');
 const nest = require('../../packages/nestjs/dist');
 const { ZLinkPeerState } = require('../../packages/framework/dist');
 const { ZLinkInMemoryProviderLocationStore } = require('../../packages/framework/dist/internal');
-const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 
 const mesh = 'spot-publish-metadata';
 
@@ -34,7 +33,6 @@ test('Spot subscribers on the publishing node and on another node read the same 
     }
   }
   Injectable({ scope: Scope.TRANSIENT })(Subscription);
-  const hostClock = fixedRidHostClock(t);
 
   async function start(rid, remote) {
     class Room {
@@ -53,7 +51,7 @@ test('Spot subscribers on the publishing node and on another node read the same 
       .pollingIntervalMs(20)
       .ownerLeaseRenewIntervalMs(100)
       .ownerLeaseTtlMs(5000)
-      .ownerLeaseFencingMarginMs(500)
+      .ownerLeaseFencingMarginMs(1_100)
       .ownerLeaseRenewTimeoutMs(500);
     const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
     route.channel('events').server();
@@ -72,7 +70,6 @@ test('Spot subscribers on the publishing node and on another node read the same 
       abortOnError: false
     });
     t.after(() => app.close());
-    hostClock.passRidRelease(500);
     const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {

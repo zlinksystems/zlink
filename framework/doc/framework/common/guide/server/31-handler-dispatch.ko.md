@@ -286,6 +286,7 @@ MessagePack과 사용자 serializer는 host의 구성에서 등록한다.
 === "Node/TypeScript"
 
     Protobuf codec은 protobufjs가 생성한 message class에 적용한다.
+    proto2의 `required` 필드가 빠진 값은 오류 없이 기본값(숫자는 0, 문자열은 빈 값)으로 채워져 나가므로, 앱이 보내기 전에 확인해야 한다.
 
 선택된 serializer가 인코딩하고 디코딩할 수 있는 DTO를 사용한다.
 

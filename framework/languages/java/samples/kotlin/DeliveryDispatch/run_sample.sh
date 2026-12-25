@@ -56,7 +56,7 @@ source "../../runner-common.sh"
 zlink_sample_configure_port_pool kotlin
 
 pids=()
-redis_container_id=""
+location_container_id=""
 log_dir="build/sample-logs"
 # Graceful-shutdown verification in runner-common.sh needs the role log list; without it the
 # cleanup hook fails with "Framework role logs are not configured for this sample".
@@ -116,7 +116,7 @@ build_framework_jars() {
     --no-daemon --no-parallel --max-workers=1 \
     :zlink-framework-core:jar \
     :zlink-framework-spring-boot-starter:jar \
-    :zlink-framework-locations-redis:jar \
+    :zlink-framework-locations-etcd:jar \
     :zlink-stream-connector:jar \
     --quiet
 }
@@ -127,11 +127,7 @@ read -r tracking tracking_spot customer_stream courier_stream dispatch_http disp
 endpoint_host() { echo "${1%:*}"; }
 endpoint_port() { echo "${1##*:}"; }
 
-deliverydispatch_redis_key_prefix="${DELIVERYDISPATCH_REDIS_KEY_PREFIX:-deliverydispatch:kotlin:${RANDOM}:$$:}"
-zlink_redis_start_scoped_assign redis_container_id redis_port \
-  "zlink-redis-kotlin-sample-deliverydispatch" "${ZLINK_REDIS_IMAGE:-redis:7.2-alpine}"
-DELIVERYDISPATCH_REDIS_ENDPOINT="127.0.0.1:${redis_port}"
-wait_port "${DELIVERYDISPATCH_REDIS_ENDPOINT%:*}" "${DELIVERYDISPATCH_REDIS_ENDPOINT##*:}"
+zlink_sample_start_location "zlink-location-kotlin-sample-deliverydispatch"
 write_config() {
   local path="$1" courier_node="$2"
   cat >"$path" <<EOF
@@ -147,8 +143,8 @@ customerSpotRouterEndpoint=tcp://$(endpoint_host "${customer_router}"):$(endpoin
 courierActorNode1SpotEndpoint=tcp://$(endpoint_host "${courier_node1_spot}"):$(endpoint_port "${courier_node1_spot}")
 courierActorNode2SpotEndpoint=tcp://$(endpoint_host "${courier_node2_spot}"):$(endpoint_port "${courier_node2_spot}")
 courierSessionSpotEndpoint=tcp://$(endpoint_host "${courier_session_spot}"):$(endpoint_port "${courier_session_spot}")
-redisEndpoint=${DELIVERYDISPATCH_REDIS_ENDPOINT}
-redisKeyPrefix=${deliverydispatch_redis_key_prefix}
+locationEndpoint=${location_endpoint}
+locationNamespace=${location_namespace}
 courierNode=${courier_node}
 logDirectory=${flow_log_dir}
 stateDirectory=${state_dir}

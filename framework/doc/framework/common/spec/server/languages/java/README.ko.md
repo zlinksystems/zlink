@@ -12,8 +12,7 @@ Kotlin이 Java 계약을 그대로 사용하는 경우 이 문서를 따르며, 
 Channel 호출은 process-local ChannelName만 사용한다. Object relocation은 mode와 target application
 version을 명시하는 `Relocate`, host 종료의 단일 기준은 `Shutdown`이다. Planned maintenance는 source와 같은
 version으로, rolling update는 호출자가 지정한 더 높은 version으로만 이동한다.
-Location provider는 opaque record의 atomic 저장 primitive를 제공하고 Relocation provider는
-Framework-issued reference에 immutable blob을 저장한다.
+Location provider는 opaque record의 atomic 저장 primitive를 제공한다.
 
 | 문서 | 범위 |
 |---|---|

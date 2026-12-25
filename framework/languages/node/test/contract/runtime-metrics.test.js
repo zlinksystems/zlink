@@ -625,33 +625,6 @@ for (const [method, args, operation] of [
   });
 }
 
-for (const [method, args, operation] of [
-  ['put', [{ value: 'reference' }, Buffer.from([1]), 15000], 'relocation_put'],
-  ['read', [{ value: 'reference' }], 'relocation_get'],
-  ['renew', [{ value: 'reference' }, 15000], 'relocation_put'],
-  ['delete', [{ value: 'reference' }], 'relocation_delete'],
-  ['putNew', [Buffer.from([1]), 15000], 'relocation_put']
-]) {
-  test(`Relocation backend failure ${method} records ${operation} once`, async () => {
-    const sink = collector();
-    const { ZLinkProviderRelocationRepository } = require('../../packages/framework/dist/runtime/locations/relocation-blob');
-    const fail = async () => { throw new Error('backend unavailable'); };
-    const repository = new ZLinkProviderRelocationRepository({ put: fail, read: fail, renew: fail, delete: fail }, new framework.ZLinkRuntimeMetrics(sink.provider));
-    await assert.rejects(() => repository[method](...args));
-    assertStoreOperations(sink, [operation]);
-  });
-  for (const Failure of [TypeError, RangeError]) {
-    test(`Relocation ${method} ${Failure.name} does not count`, async () => {
-      const sink = collector();
-      const { ZLinkProviderRelocationRepository } = require('../../packages/framework/dist/runtime/locations/relocation-blob');
-      const fail = async () => { throw new Failure('input'); };
-      const repository = new ZLinkProviderRelocationRepository({ put: fail, read: fail, renew: fail, delete: fail }, new framework.ZLinkRuntimeMetrics(sink.provider));
-      await assert.rejects(() => repository[method](...args), Failure);
-      assertStoreOperations(sink, []);
-    });
-  }
-}
-
 test('Location input, codec, normal conflicts, expiry and recovery health do not count as backend errors', async () => {
   const sink = collector();
   const metrics = new framework.ZLinkRuntimeMetrics(sink.provider);

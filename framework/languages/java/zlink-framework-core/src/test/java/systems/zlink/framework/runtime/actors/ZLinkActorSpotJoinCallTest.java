@@ -163,7 +163,7 @@ final class ZLinkActorSpotJoinCallTest {
         return new ZLinkActorSpotJoinCall(
                 context,
                 target,
-                Message.from(new byte[0]),
+                ZLinkActorSpotJoinCall.Request.empty(),
                 Duration.ofSeconds(10),
                 context.spotJoinServices(),
                 false);

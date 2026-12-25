@@ -16,9 +16,7 @@ test_tasks() {
 :zlink-framework-kotlin:test
 :zlink-framework-spring-boot-starter:test
 :zlink-framework-spring-boot-starter:integrationTest
-:zlink-framework-locations-redis:test
 :zlink-framework-locations-etcd:test
-:zlink-framework-locations-postgresql:test
 :zlink-framework-locations-etcd:contractTest
 :zlink-framework-testkit:test
 :zlink-framework-testkit:contractTest
@@ -101,13 +99,13 @@ select_group() {
   if [[ "${rest}" == true ]]; then
     steps+="save-cache "
   fi
-  # Services only some test tasks use. Every group runs core tests, which use Redis and the UDP
-  # issuer, so the workflow prepares those on every Linux machine.
+  # What only some test tasks use. Every group runs core tests, which use the UDP issuer, so the
+  # workflow prepares that on every Linux machine.
   if [[ "${platform}" == linux-* ]]; then
     for task in "${tasks[@]}"; do
       case "${task}" in
         :zlink-stream-connector:test) steps+="node " ;;
-        :zlink-framework-locations-postgresql:test | :zlink-framework-kotlin:contractTest) steps+="postgres " ;;
+        :zlink-framework-locations-etcd:integrationTest) steps+="etcd " ;;
       esac
     done
   fi
@@ -135,7 +133,7 @@ case "${mode}" in
   run) ;;
   plan)
     echo "shard=${shard}"
-    for step in checks contracts samples node postgres save-cache; do
+    for step in checks contracts samples node etcd save-cache; do
       if [[ "${steps}" == *" ${step} "* ]]; then echo "${step}=true"; else echo "${step}=false"; fi
     done
     exit 0
@@ -153,9 +151,6 @@ fi
 gradle_args=(--no-daemon --max-workers="${worker_count}" -Pzlink.includeSamples=false)
 if [[ -n "${shard}" ]]; then
   gradle_args+=("-Pzlink.testShard=${shard}")
-fi
-if [[ "${platform}" == linux-* ]]; then
-  export ZLINK_REQUIRE_PG=1
 fi
 # --continue: a failing task must not hide the results of the others. The longest test takes about a minute, so
 # ten minutes without a test event are a hang.

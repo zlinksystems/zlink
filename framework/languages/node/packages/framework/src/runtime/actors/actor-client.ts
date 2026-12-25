@@ -4,13 +4,10 @@ import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import { isUtf8 } from 'node:buffer';
 import {
-  ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
-  ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason,
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
-import { runWithOutboundFlow } from '../diagnostics/flow-context';
 import { channelErrorKindFromCode } from '../channels/channel-envelope';
 import {
   createZLinkRequest,
@@ -401,25 +398,17 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
     try {
       encoded = encodeFrameworkPayload(message, this.options.messageSerializers, packetName);
     } catch (error) {
-      const reporter = this.options.dispatchErrors?.();
-      if (reporter?.captureEnabled() === true) {
-        runWithOutboundFlow(reporter.flow.flowCreationEnabled(), () =>
-          reporter.report({
-            surface: ZLinkDispatchErrorSurface.SpotActor,
-            messageKind:
-              kind === ZLinkStreamMessageKind.Request
-                ? ZLinkDispatchMessageKind.ActorRequest
-                : ZLinkDispatchMessageKind.ActorSend,
-            reason: ZLinkDispatchErrorReason.PayloadEncodeFailed,
-            action: ZLinkDispatchErrorAction.FailCaller,
-            actorId: route.actorRef.actorId,
-            meshName: route.meshName,
-            packetName,
-            correlationId,
-            error
-          })
-        );
-      }
+      this.options.dispatchErrors?.().reportEncodeFailure(error, message, packetName, {
+        surface: ZLinkDispatchErrorSurface.SpotActor,
+        messageKind:
+          kind === ZLinkStreamMessageKind.Request
+            ? ZLinkDispatchMessageKind.ActorRequest
+            : ZLinkDispatchMessageKind.ActorSend,
+        actorId: route.actorRef.actorId,
+        meshName: route.meshName,
+        targetRid: String(route.actorRef.nodeRid),
+        correlationId
+      });
       throw error;
     }
     try {

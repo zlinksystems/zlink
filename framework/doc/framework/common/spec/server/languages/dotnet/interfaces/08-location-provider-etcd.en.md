@@ -5,9 +5,7 @@
 
 ## 1. Scope
 
-The official etcd package provides one Location Store implementation class. It doesn't provide a
-Relocation Store; if one is needed, register another provider alongside it (for example the
-[official Redis Store](08-location-provider-redis.en.md)). The public surface is limited to the options
+The official etcd package provides one Location Store implementation class. The public surface is limited to the options
 needed to create the Store instance. The meaning and conditions of each option, the common behavior,
 and the storage format are owned by the
 [official etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.en.md). No etcd-specific Framework registration
@@ -82,14 +80,6 @@ services.AddZLinkFramework(options =>
             o.Namespace = "zlink-game";
         }));
         // Stores Location records in etcd, replicated by consensus.
-
-    options.AddRelocationStore(
-        new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions
-        {
-            ConnectionString = "redis-host:6379",
-            KeyPrefix = "zlink:game:relocation"
-        }));
-        // The Relocation Store is registered with another provider.
 });
 ```
 

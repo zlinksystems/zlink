@@ -84,8 +84,8 @@ namespace
 
 
 template <typename T>
-void add_int_serializer (zlink::framework::serializer_registry_t &serializers,
-                         std::string content_type)
+void add_route_int_serializer (zlink::framework::serializer_registry_t &serializers,
+                               std::string content_type)
 {
     serializers.add<T> (
       [] (const T &value) {
@@ -119,7 +119,7 @@ struct transport_copy_counter_t
     unsigned *copies;
 };
 
-template <typename Predicate> bool wait_until (Predicate predicate)
+template <typename Predicate> bool wait_for_route (Predicate predicate)
 {
     const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
     while (!predicate ()) {
@@ -137,9 +137,9 @@ TEST (CppFrameworkRouteClientChannelRouting, NodeOperationsRetainTransportWithou
     using namespace zlink::framework;
     using runtime::messaging::message_parts_t;
     serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
     auto builder = test::runtime_failure_builder ();
     auto runtime = detail::channel_runtime_t::from (builder.message_bus ());
     runtime.bind_serializers (serializers);
@@ -181,8 +181,8 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingNodeRequestRetainsReplacedTr
     using namespace zlink::framework;
     using runtime::messaging::message_parts_t;
     serializer_registry_t serializers;
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
     auto builder = test::runtime_failure_builder ();
     auto runtime = detail::channel_runtime_t::from (builder.message_bus ());
     runtime.bind_serializers (serializers);
@@ -216,7 +216,7 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingNodeRequestRetainsReplacedTr
     }
     // Submit and completion spec §11 permits independent completion before the
     // producer stack returns. Observing the result does not join transport cleanup.
-    EXPECT_TRUE (wait_until ([&] { return retained.expired (); }));
+    EXPECT_TRUE (wait_for_route ([&] { return retained.expired (); }));
 }
 
 TEST (CppFrameworkRouteClientChannelRouting, OneWaySendDoesNotCreateCorrelation)
@@ -225,7 +225,7 @@ TEST (CppFrameworkRouteClientChannelRouting, OneWaySendDoesNotCreateCorrelation)
     using zlink::framework::runtime::messaging::message_parts_t;
 
     zlink::framework::serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
     zlink::framework::zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
     auto runtime = zlink::framework::detail::channel_runtime_t::from (builder.message_bus ());
     runtime.bind_serializers (serializers);
@@ -256,7 +256,7 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingClientServerSendOwnsCallArgu
 {
     using namespace zlink::framework;
     serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
     auto observations = std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
     dispatch_options_t options;
     options.message_flow (message_flow_log_mode_t::normal);
@@ -308,8 +308,8 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingClientServerRequestOwnsCallA
     using namespace zlink::framework;
     using namespace std::chrono_literals;
     serializer_registry_t serializers;
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
     auto observations = std::make_shared<test::telemetry_observations_t<message_flow_event_t>> ();
     dispatch_options_t options;
     options.message_flow (message_flow_log_mode_t::normal);
@@ -366,9 +366,9 @@ TEST (CppFrameworkRouteClientChannelRouting, UnawaitedRequestDoesNotBlockFollowi
     using namespace std::chrono_literals;
     using namespace zlink::framework;
     serializer_registry_t serializers;
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
     auto builder = test::runtime_failure_builder ();
     auto runtime = detail::channel_runtime_t::from (builder.message_bus ());
     runtime.bind_serializers (serializers);
@@ -437,7 +437,7 @@ TEST (CppFrameworkRouteClientChannelRouting, OneWayPublishDoesNotCreateCorrelati
     subscriber.set_subscription (topic);
 
     zlink::framework::serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
     zlink::framework::zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
     builder.channel ("one-way-publisher").enable_publisher (false).bind (endpoint);
     auto runtime = zlink::framework::detail::channel_runtime_t::from (builder.message_bus ());
@@ -484,9 +484,9 @@ TEST (CppFrameworkRouteClientChannelRouting, ResolvesRouteMeshAndClientServerCha
     using zlink::framework::runtime::messaging::message_parts_t;
 
     zlink::framework::serializer_registry_t serializers;
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
 
     zlink::framework::zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
     auto runtime = zlink::framework::detail::channel_runtime_t::from (builder.message_bus ());
@@ -691,8 +691,8 @@ void verify_mesh_request_admission (bool to_spot)
     using runtime::messaging::message_kind_t;
     using runtime::messaging::message_parts_t;
     serializer_registry_t serializers;
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
     auto builder = test::runtime_failure_builder ();
     auto runtime = detail::channel_runtime_t::from (builder.message_bus ());
     runtime.bind_serializers (serializers);
@@ -817,7 +817,7 @@ TEST (CppFrameworkRouteClientChannelRouting, SpotSenderLookupDoesNotEnterStateLa
     using namespace zlink::framework;
     using runtime::messaging::message_parts_t;
     serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
     auto builder = test::runtime_failure_builder ();
     auto channel = detail::channel_runtime_t::from (builder.message_bus ());
     channel.bind_serializers (serializers);
@@ -859,9 +859,9 @@ TEST (CppFrameworkRouteClientChannelRouting, ChannelTransportLookupDoesNotEnterS
     using namespace zlink::framework;
     using namespace std::chrono_literals;
     serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
     auto builder = test::runtime_failure_builder ();
     auto channel = detail::channel_runtime_t::from (builder.message_bus ());
     channel.bind_serializers (serializers);
@@ -905,7 +905,7 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingSpotSendRetainsTransportThro
     using namespace zlink::framework;
     using runtime::messaging::message_parts_t;
     serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
     auto builder = test::runtime_failure_builder ();
     auto channel = detail::channel_runtime_t::from (builder.message_bus ());
     channel.bind_serializers (serializers);
@@ -950,14 +950,14 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingSpotSendRetainsTransportThro
         EXPECT_EQ (pending.result ().error_kind (), framework_error_kind_t::shutting_down);
     }
     // Same Submit and completion §11 rule as PendingNodeRequestRetainsReplacedTransport.
-    EXPECT_TRUE (wait_until ([&] { return retained.expired (); }));
+    EXPECT_TRUE (wait_for_route ([&] { return retained.expired (); }));
 }
 
 TEST (CppFrameworkRouteClientChannelRouting, MissingSpotTransportRemainsUnavailable)
 {
     using namespace zlink::framework;
     serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
     auto builder = test::runtime_failure_builder ();
     auto channel = detail::channel_runtime_t::from (builder.message_bus ());
     channel.bind_serializers (serializers);
@@ -1151,9 +1151,9 @@ TEST (CppFrameworkRouteClientChannelRouting, RoutePresenceKeepsPriorityOverRebou
     using namespace zlink::framework;
     using runtime::messaging::message_parts_t;
     serializer_registry_t serializers;
-    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
     auto builder = test::runtime_failure_builder ();
     auto channel = detail::channel_runtime_t::from (builder.message_bus ());
     channel.bind_serializers (serializers);
@@ -1240,8 +1240,8 @@ void run_late_spot_terminal (
     using namespace zlink::framework;
     using runtime::messaging::message_parts_t;
     serializer_registry_t serializers;
-    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    add_route_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
     auto builder = test::runtime_failure_builder ();
     auto channel = detail::channel_runtime_t::from (builder.message_bus ());
     channel.bind_serializers (serializers);
@@ -1338,9 +1338,10 @@ TEST (CppFrameworkRouteClientChannelRouting, SpotTerminalInvalidatesOnlyStaleRou
                 SCOPED_TRACE (request);
                 SCOPED_TRACE (static_cast<int> (origin));
                 serializer_registry_t serializers;
-                add_int_serializer<route_event_t> (serializers, "application/x-route-event");
-                add_int_serializer<route_request_t> (serializers, "application/x-route-request");
-                add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+                add_route_int_serializer<route_event_t> (serializers, "application/x-route-event");
+                add_route_int_serializer<route_request_t> (serializers,
+                                                           "application/x-route-request");
+                add_route_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
                 auto builder = test::runtime_failure_builder ();
                 auto channel = detail::channel_runtime_t::from (builder.message_bus ());
                 channel.bind_serializers (serializers);

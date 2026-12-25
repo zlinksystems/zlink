@@ -46,7 +46,7 @@ internal static class NativeLibraryLoader
             }
 
             throw new DllNotFoundException(
-                "The packaged Core 1.34.1 runtime was not found. Set ZLINK_LIBRARY_PATH only when testing an approved Core 1.34.1 runtime directly.");
+                "The packaged Core 1.34.3 runtime was not found. Set ZLINK_LIBRARY_PATH only when testing an approved Core 1.34.3 runtime directly.");
         }
     }
 

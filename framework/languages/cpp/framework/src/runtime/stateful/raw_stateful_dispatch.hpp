@@ -196,7 +196,8 @@ class raw_stateful_dispatch_t
       const object_ref_t &owner,
       turn_record_t turn,
       std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
-      const relocation_restore_identity_t *temporary = nullptr);
+      const relocation_restore_identity_t *temporary = nullptr,
+      object_ref_t *accepted_owner_out = nullptr);
     task_t<bool>
     complete_relocated_source_async (const object_ref_t &owner,
                                      std::uint64_t sequence,
@@ -271,8 +272,7 @@ class raw_stateful_dispatch_t
     // that places the turn and reports whether its owner's seal cut preceded the take; it
     // returns false when the original is gone.
     template <class Take>
-    auto admit_accepted_ingress (const object_ref_t &owner,
-                                 turn_record_t &turn,
+    auto admit_accepted_ingress (turn_record_t &turn,
                                  pending_delivery_t &pending,
                                  Take &take,
                                  stateful_error_t collision_error,
@@ -285,7 +285,8 @@ class raw_stateful_dispatch_t
                              Take take,
                              stateful_error_t collision_error,
                              ingress_admission_t &admission,
-                             const committed_target_ingress_t *committed_target);
+                             const committed_target_ingress_t *committed_target,
+                             object_ref_t *accepted_owner_out = nullptr);
     stateful_error_t register_accepted_ingress (const object_ref_t &owner,
                                                 turn_record_t &turn,
                                                 pending_delivery_t &pending,

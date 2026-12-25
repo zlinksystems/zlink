@@ -43,6 +43,7 @@ import { ZLinkExecutionBarrier } from '../execution';
 import { ZLinkWorkerRuntime } from '../workers';
 import { disposeLifecycleHandlers } from '../handlers/handler-instance-scope';
 import {
+  sessionDisconnectReply,
   ZLinkSpotActorPacketDispatch,
   type ZLinkActorPacketDelivery
 } from './spot-actor-packet-dispatch';
@@ -149,7 +150,10 @@ export class ZLinkEntrySpotActivation {
     const executionAllowed = {
       executionFailure: () => options.admission!.executionFailure(),
       executionDecision: (owner: object | undefined, wake?: () => void) =>
-        options.admission?.executionDecision(owner, wake)
+        // Entry Spot has no authority of its own: check only host open state (§5.1 / answers #1).
+        owner === undefined || owner === this.entrySpot
+          ? options.admission?.executionDecision(undefined, wake)
+          : options.admission?.executionDecision(owner, wake)
     };
     this.spotSerialExecutor.setActorExecutionPolicy(
       () => executionAllowed,
@@ -483,7 +487,8 @@ export class ZLinkEntrySpotActivation {
       dispatchErrors: this.options.dispatchErrors,
       detachedTaskRunner: this.options.detachedTaskRunner
     });
-    dispatch.configureSubscriptions(this.handlers.snapshot());
+    dispatch.configureHandlers(this.handlers.snapshot());
+    dispatch.openSubscriptions();
     dispatch.attach();
     this.actorDispatch = dispatch;
   }
@@ -508,6 +513,15 @@ export class ZLinkEntrySpotActivation {
     preparation?: import('../execution/serial-execution-queue').ZLinkSerialWorkPreparation,
     workOptions?: import('../execution/serial-execution-queue').ZLinkSerialWorkOptions
   ): Promise<unknown> {
+    const closing = this.spotSerialExecutor.actorCloseAcceptance(delivery.actorId);
+    if (closing !== undefined) {
+      // Actor model §6.8: hold a disconnect notification until the `Closing` write ends.
+      const notification = sessionDisconnectReply(delivery.parts);
+      if (notification !== undefined) {
+        if (await closing) return notification.response;
+        return this.dispatchActorPacket(delivery, preparation, workOptions);
+      }
+    }
     return dispatchActorPacketInMailbox(
       (operation) =>
         this.spotSerialExecutor.executeActor(

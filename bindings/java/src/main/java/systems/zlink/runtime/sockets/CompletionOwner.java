@@ -1029,6 +1029,7 @@ final class CompletionOwner implements AutoCloseable {
     private enum Phase { CALL, PUBLISHING, WRITABLE, READY, REPLY, DONE }
     private static final int CANCEL_ADMISSION = 1;
     private static final int CANCEL_REPLY = 2;
+    private static final int CANCEL_ALL = CANCEL_ADMISSION | CANCEL_REPLY;
     private static final int CLOSING = 4;
 
     // Identity distinguishes successive attempts even when a token repeats.
@@ -1038,7 +1039,14 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         boolean cancelled() {
-            return (claims & (CANCEL_ADMISSION | CANCEL_REPLY)) != 0;
+            return (claims & CANCEL_ALL) != 0;
+        }
+
+        // The only judge of a late cancellation: the state fixes an outcome
+        // before the stage ends. PUBLISHING means that Core accepted the request.
+        boolean fixed(int stage) {
+            return phase == Phase.DONE || closing()
+                || phase == Phase.PUBLISHING && stage == CANCEL_ADMISSION;
         }
 
         AttemptState claim(int bit) {
@@ -1048,7 +1056,7 @@ final class CompletionOwner implements AutoCloseable {
 
     private static final AttemptState FIRST = new AttemptState(Phase.CALL, 0, 0);
     private static final AttemptState DONE = new AttemptState(Phase.DONE, 0, 0);
-    private static final AttemptState FAILED = new AttemptState(Phase.DONE, 0, CLOSING);
+    private static final AttemptState CANCELLED = new AttemptState(Phase.DONE, 0, CANCEL_ALL);
     private static final VarHandle STATE;
     private static final VarHandle VIEW;
     private static final VarHandle JOINERS;
@@ -1109,10 +1117,8 @@ final class CompletionOwner implements AutoCloseable {
                 return super.cancel(interrupt);
             while (true) {
                 AttemptState current = pending.state;
-                if (current.closing())
-                    return isCancelled();
-                if (current == DONE)
-                    return super.cancel(interrupt);
+                if (current.fixed(bit))
+                    return current == CANCELLED ? super.cancel(interrupt) : isCancelled();
                 if (current.phase == Phase.WRITABLE || current.phase == Phase.READY) {
                     if (pending.withdraw(current, false))
                         return isCancelled();
@@ -1172,23 +1178,22 @@ final class CompletionOwner implements AutoCloseable {
             closeParts(parts);
         }
 
-        // The publisher owns staging through the call. Freeze cancellation
-        // claims, then order admission ahead of any reply or close outcome.
+        // The publisher owns staging through the call. PUBLISHING orders an
+        // accepted admission ahead of any reply, cancellation or close outcome.
         void publish(Phase phase, long id, boolean retry) {
             AttemptState current;
-            if (retry) {
+            if (retry && phase == Phase.REPLY) {
                 AttemptState publishing;
                 do {
                     current = state;
                     publishing = new AttemptState(Phase.PUBLISHING, id, current.claims);
                 } while (!STATE.compareAndSet(this, current, publishing));
-                if (phase == Phase.REPLY) {
-                    releaseRetained();
-                    admitted.settle(null, null, 0);
-                    // The application may also have ended admission without cancelling it.
-                    if (admitted.isCancelled() || publishing.cancelled())
-                        future.settle(null, null, CANCEL_REPLY);
-                }
+                releaseRetained();
+                observer.beforeHandoff();
+                admitted.settle(null, null, 0);
+                // The application may also have ended admission without cancelling it.
+                if (admitted.isCancelled() || publishing.cancelled())
+                    future.settle(null, null, CANCEL_REPLY);
             }
             do {
                 current = state;
@@ -1351,7 +1356,7 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         private boolean withdraw(AttemptState current, boolean drain) {
-            return finishFrom(current, null, null, drain, CANCEL_ADMISSION | CANCEL_REPLY);
+            return finishFrom(current, null, null, drain, CANCEL_ALL);
         }
 
         private boolean finishFrom(AttemptState current, Object value, Throwable failure,
@@ -1362,7 +1367,8 @@ final class CompletionOwner implements AutoCloseable {
 
         private boolean finishFrom(AttemptState current, Object value, Throwable failure,
                                    boolean drain, int cancellations) {
-            if (!STATE.compareAndSet(this, current, failure == null ? DONE : FAILED))
+            if (!STATE.compareAndSet(this, current,
+                    (cancellations & CANCEL_ALL) == 0 ? DONE : CANCELLED))
                 return false;
             signalPublication();
             pending.remove(this);

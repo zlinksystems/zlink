@@ -11,8 +11,10 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegi
 
 import zlink.framework.service.v1.ServiceWireV1;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 
 public final class ZLinkJavaRawMeshNodeTesting {
@@ -58,6 +60,23 @@ public final class ZLinkJavaRawMeshNodeTesting {
                 null,
                 Map.of(),
                 topologyFactory);
+    }
+
+    /**
+     * Gives this node's HELLO for the peer's selected route to Core. A raw peer calls this before
+     * it sends ADMIT, because an ADMIT answers a HELLO of the same route (MeshNode §7.1).
+     */
+    static void submitHello(ZLinkJavaRawMeshNode node, RoutingId peer) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        node.observeTransportState(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+        while (!node.isPeerTransportConnected(peer)) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new AssertionError("Core did not select a route to " + peer);
+            node.port.waitForReady(node.router, Duration.ofNanos(remaining));
+            node.observeTransportState(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+        }
+        node.tickLiveness(System.nanoTime());
+        node.helloExchanges.get(peer).submission().get(5, TimeUnit.SECONDS);
     }
 
     static systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord

@@ -19,12 +19,12 @@
 namespace
 {
 
-struct request_t
+struct registry_request_t
 {
     int value{};
 };
 
-struct reply_t
+struct registry_reply_t
 {
     int value{};
 };
@@ -35,7 +35,7 @@ struct command_t
     int value{};
 };
 
-struct event_t
+struct registry_event_t
 {
     int value{};
 };
@@ -72,15 +72,15 @@ class handler_t
   public:
     explicit handler_t (handler_state_t &state) : state (state) {}
 
-    reply_t get_reply (const request_t &request)
+    registry_reply_t get_reply (const registry_request_t &request)
     {
         state.last_thread = std::this_thread::get_id ();
         state.last_request = request.value;
         return {request.value + 1};
     }
 
-    reply_t get_context_reply (const request_t &request,
-                               const zlink::framework::message_context_t &context)
+    registry_reply_t get_context_reply (const registry_request_t &request,
+                                        const zlink::framework::message_context_t &context)
     {
         state.last_thread = std::this_thread::get_id ();
         state.last_request = request.value;
@@ -102,7 +102,7 @@ class handler_t
         capture_context (context);
     }
 
-    zlink::framework::task_t<void> on_event (const event_t &event)
+    zlink::framework::task_t<void> on_event (const registry_event_t &event)
     {
         state.last_thread = std::this_thread::get_id ();
         state.last_event = event.value;
@@ -110,7 +110,7 @@ class handler_t
     }
 
     zlink::framework::task_t<void>
-    on_context_event (const event_t &event,
+    on_context_event (const registry_event_t &event,
                       const zlink::framework::publish_message_context_t &context)
     {
         state.last_thread = std::this_thread::get_id ();
@@ -121,14 +121,14 @@ class handler_t
         co_return;
     }
 
-    zlink::framework::task_t<reply_t> get_async_reply (const async_request_t &request)
+    zlink::framework::task_t<registry_reply_t> get_async_reply (const async_request_t &request)
     {
         state.last_thread = std::this_thread::get_id ();
         state.last_request = request.value;
-        co_return reply_t{request.value + 10};
+        co_return registry_reply_t{request.value + 10};
     }
 
-    zlink::framework::task_t<reply_t> get_delayed_reply (const delayed_request_t &request)
+    zlink::framework::task_t<registry_reply_t> get_delayed_reply (const delayed_request_t &request)
     {
         state.last_thread = std::this_thread::get_id ();
         state.last_request = request.value;
@@ -143,12 +143,12 @@ class handler_t
                     continuation.resume ();
                 }).detach ();
             }
-            reply_t await_resume () const noexcept { return {value + 20}; }
+            registry_reply_t await_resume () const noexcept { return {value + 20}; }
         };
         co_return co_await delay_awaiter_t{request.value};
     }
 
-    reply_t throw_reply (const request_t &)
+    registry_reply_t throw_reply (const registry_request_t &)
     {
         state.last_thread = std::this_thread::get_id ();
         throw std::runtime_error ("boom");
@@ -198,7 +198,8 @@ struct dispatch_spot_t : public zlink::framework::spot_t<spot_actor_t>
 
     zlink::framework::task_t<void> on_leave_actor (spot_actor_t &) override { co_return; }
 
-    void on_packet (const zlink::framework::message_context_t &context, const request_t &request)
+    void on_packet (const zlink::framework::message_context_t &context,
+                    const registry_request_t &request)
     {
         last_payload = request.value;
         capture (context);
@@ -206,7 +207,7 @@ struct dispatch_spot_t : public zlink::framework::spot_t<spot_actor_t>
 
     void on_actor_packet (spot_actor_t &actor,
                           const zlink::framework::message_context_t &context,
-                          const request_t &request)
+                          const registry_request_t &request)
     {
         last_actor = actor.id;
         last_payload = request.value;
@@ -214,7 +215,7 @@ struct dispatch_spot_t : public zlink::framework::spot_t<spot_actor_t>
     }
 
     void on_topic_event (const zlink::framework::publish_message_context_t &context,
-                         const event_t &event)
+                         const registry_event_t &event)
     {
         last_payload = event.value;
         capture (context);
@@ -336,14 +337,16 @@ class duplicate_next_filter_t
 
 }
 
-template <> struct zlink::json::dto_traits<request_t>
+template <> struct zlink::json::dto_traits<registry_request_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &request_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &registry_request_t::value)};
 };
 
-template <> struct zlink::json::dto_traits<reply_t>
+template <> struct zlink::json::dto_traits<registry_reply_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &reply_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &registry_reply_t::value)};
 };
 
 template <> struct zlink::json::dto_traits<command_t>
@@ -351,9 +354,10 @@ template <> struct zlink::json::dto_traits<command_t>
     static constexpr auto fields = std::tuple{zlink::json::field ("value", &command_t::value)};
 };
 
-template <> struct zlink::json::dto_traits<event_t>
+template <> struct zlink::json::dto_traits<registry_event_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("value", &event_t::value)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("value", &registry_event_t::value)};
 };
 
 template <> struct zlink::json::dto_traits<async_request_t>
@@ -371,7 +375,7 @@ template <> struct zlink::json::dto_traits<delayed_request_t>
 namespace
 {
 
-zlink::framework::task_t<reply_t> delayed_reply_task (int value)
+zlink::framework::task_t<registry_reply_t> delayed_reply_task (int value)
 {
     struct delay_awaiter_t
     {
@@ -384,12 +388,12 @@ zlink::framework::task_t<reply_t> delayed_reply_task (int value)
                 continuation.resume ();
             }).detach ();
         }
-        reply_t await_resume () const noexcept { return {value}; }
+        registry_reply_t await_resume () const noexcept { return {value}; }
     };
     co_return co_await delay_awaiter_t{value};
 }
 
-zlink::framework::task_t<int> await_shared_reply (zlink::framework::task_t<reply_t> &task,
+zlink::framework::task_t<int> await_shared_reply (zlink::framework::task_t<registry_reply_t> &task,
                                                   int offset)
 {
     auto reply = co_await task;
@@ -429,8 +433,8 @@ bool verify_filter_snapshot_reuse (zlink::framework::service_provider_t &provide
 {
     using namespace zlink::framework;
     handler_registry_t registry;
-    registry.on_request<handler_t, request_t, reply_t> ("game", "snapshot", &handler_t::get_reply,
-                                                        {.packet_name = "request"});
+    registry.on_request<handler_t, registry_request_t, registry_reply_t> (
+      "game", "snapshot", &handler_t::get_reply, {.packet_name = "request"});
     int copies = 0;
     registry.add_filter (filter_copy_probe_t (copies));
     const auto registered_copies = copies;
@@ -443,8 +447,8 @@ bool verify_filter_snapshot_reuse (zlink::framework::service_provider_t &provide
     if (copies != registered_copies)
         return false;
     handler_registry_t no_filters;
-    no_filters.on_request<handler_t, request_t, reply_t> ("game", "snapshot", &handler_t::get_reply,
-                                                          {.packet_name = "request"});
+    no_filters.on_request<handler_t, registry_request_t, registry_reply_t> (
+      "game", "snapshot", &handler_t::get_reply, {.packet_name = "request"});
     detail::inbound_message_context_t inbound;
     inbound.before_application_handler = [] { throw std::runtime_error ("terminal failure"); };
     const auto failure =
@@ -498,14 +502,14 @@ class lifetime_handler_t
     }
     ~lifetime_handler_t () { ++_probe.handlers_destroyed; }
 
-    reply_t get_reply (const request_t &request)
+    registry_reply_t get_reply (const registry_request_t &request)
     {
         if (request.value == -1)
             throw std::runtime_error ("handler failure");
         if (request.value == -2)
             throw zlink::framework::detail::make_boundary_exception (
               zlink::framework::detail::boundary_error_t::shutdown, "dispatch cancelled");
-        return reply_t{request.value + 1};
+        return registry_reply_t{request.value + 1};
     }
 
   private:
@@ -546,7 +550,7 @@ int verify_dispatch_instance_lifetime ()
     zlink::framework::serializer_registry_t serializers;
     zlink::framework::handler_registry_t handlers;
     for (const char *packet : {"ok", "failed", "cancelled", "stopped"}) {
-        handlers.on_request<lifetime_handler_t, request_t, reply_t> (
+        handlers.on_request<lifetime_handler_t, registry_request_t, registry_reply_t> (
           "lifetime", packet, &lifetime_handler_t::get_reply, {.packet_name = packet});
     }
     handlers.use_filter<lifetime_filter_t> ();
@@ -679,34 +683,34 @@ int main (int, char **)
         ++failure_events;
         last_failure_kind = event.error_kind;
     });
-    handlers.on_request<handler_t, request_t, reply_t> ("game", "move", &handler_t::get_reply,
-                                                        {.packet_name = "request"});
-    handlers.on_request<handler_t, request_t, reply_t> (
+    handlers.on_request<handler_t, registry_request_t, registry_reply_t> (
+      "game", "move", &handler_t::get_reply, {.packet_name = "request"});
+    handlers.on_request<handler_t, registry_request_t, registry_reply_t> (
       "game", "context-move", &handler_t::get_context_reply, {.packet_name = "context-request"});
     handlers.on_send<handler_t, command_t> ("game", "command", &handler_t::on_command,
                                             {.packet_name = "command"});
     handlers.on_send<handler_t, command_t> ("game", "context-command",
                                             &handler_t::on_context_command,
                                             {.packet_name = "context-command"});
-    handlers.on_event<handler_t, event_t> (
+    handlers.on_event<handler_t, registry_event_t> (
       "game", &handler_t::on_event,
       {.packet_name = "event", .execution = zlink::framework::handler_execution_t::offload});
-    handlers.on_event<handler_t, event_t> ("game", &handler_t::on_context_event,
-                                           {.packet_name = "context-event"});
-    handlers.on_request<handler_t, async_request_t, reply_t> (
+    handlers.on_event<handler_t, registry_event_t> ("game", &handler_t::on_context_event,
+                                                    {.packet_name = "context-event"});
+    handlers.on_request<handler_t, async_request_t, registry_reply_t> (
       "game", "async", &handler_t::get_async_reply, {.packet_name = "async"});
-    handlers.on_request<handler_t, delayed_request_t, reply_t> (
+    handlers.on_request<handler_t, delayed_request_t, registry_reply_t> (
       "game", "delayed", &handler_t::get_delayed_reply, {.packet_name = "delayed"});
-    handlers.on_request<handler_t, request_t, reply_t> ("game", "throw", &handler_t::throw_reply,
-                                                        {.packet_name = "throw"});
-    handlers.on_request<handler_t, request_t, reply_t> ("game", "blocked", &handler_t::get_reply,
-                                                        {.packet_name = "blocked"});
-    handlers.on_request<handler_t, request_t, reply_t> ("game", "duplicate", &handler_t::get_reply,
-                                                        {.packet_name = "duplicate"});
+    handlers.on_request<handler_t, registry_request_t, registry_reply_t> (
+      "game", "throw", &handler_t::throw_reply, {.packet_name = "throw"});
+    handlers.on_request<handler_t, registry_request_t, registry_reply_t> (
+      "game", "blocked", &handler_t::get_reply, {.packet_name = "blocked"});
+    handlers.on_request<handler_t, registry_request_t, registry_reply_t> (
+      "game", "duplicate", &handler_t::get_reply, {.packet_name = "duplicate"});
     handlers.on_send<handler_t, command_t> ("game", "blocked-send", &handler_t::on_command,
                                             {.packet_name = "blocked-send"});
-    handlers.on_event<handler_t, event_t> ("game", &handler_t::on_event,
-                                           {.packet_name = "blocked-event"});
+    handlers.on_event<handler_t, registry_event_t> ("game", &handler_t::on_event,
+                                                    {.packet_name = "blocked-event"});
     handlers.use_filter<auditing_filter_t> ()
       .use_filter<short_circuit_filter_t> ()
       .use_filter<duplicate_next_filter_t> ();
@@ -722,7 +726,7 @@ int main (int, char **)
     auto request_result = handlers.invoke ("game", "move", "request", provider, serializers,
                                            zlink::message_t::from (std::string (R"({"value":7})")));
     if (!request_result
-        || serializers.get<reply_t> ()
+        || serializers.get<registry_reply_t> ()
                .deserialize (
                  zlink::framework::detail::encoded_payload_from_raw (request_result.value ()))
                .value
@@ -802,7 +806,7 @@ int main (int, char **)
                        zlink::message_t::from (std::string (R"({"value":8})")), inbound);
     auto &handler = provider.get_required<handler_state_t> ();
     if (!context_request_result
-        || serializers.get<reply_t> ()
+        || serializers.get<registry_reply_t> ()
                .deserialize (zlink::framework::detail::encoded_payload_from_raw (
                  context_request_result.value ()))
                .value
@@ -860,8 +864,8 @@ int main (int, char **)
 
     constexpr const char *packet_event_name = "packet-event";
     zlink::framework::handler_registry_t packet_event_handlers;
-    packet_event_handlers.on_event<handler_t, event_t> ("game", &handler_t::on_event,
-                                                        {.packet_name = packet_event_name});
+    packet_event_handlers.on_event<handler_t, registry_event_t> (
+      "game", &handler_t::on_event, {.packet_name = packet_event_name});
     auto packet_event_inbound = inbound;
     packet_event_inbound.topic = "received-topic";
     auto packet_event_result = packet_event_handlers.invoke (
@@ -873,8 +877,8 @@ int main (int, char **)
 
     bool duplicate_event_failed = false;
     try {
-        packet_event_handlers.on_event<handler_t, event_t> ("game", &handler_t::on_event,
-                                                            {.packet_name = packet_event_name});
+        packet_event_handlers.on_event<handler_t, registry_event_t> (
+          "game", &handler_t::on_event, {.packet_name = packet_event_name});
     }
     catch (const zlink::framework::framework_exception_t &error) {
         duplicate_event_failed =
@@ -902,7 +906,7 @@ int main (int, char **)
     auto async_result = handlers.invoke ("game", "async", "async", provider, serializers,
                                          zlink::message_t::from (std::string (R"({"value":5})")));
     if (!async_result
-        || serializers.get<reply_t> ()
+        || serializers.get<registry_reply_t> ()
                .deserialize (
                  zlink::framework::detail::encoded_payload_from_raw (async_result.value ()))
                .value
@@ -913,7 +917,7 @@ int main (int, char **)
     auto delayed_result = handlers.invoke ("game", "delayed", "delayed", provider, serializers,
                                            zlink::message_t::from (std::string (R"({"value":6})")));
     if (!delayed_result
-        || serializers.get<reply_t> ()
+        || serializers.get<registry_reply_t> ()
                .deserialize (
                  zlink::framework::detail::encoded_payload_from_raw (delayed_result.value ()))
                .value

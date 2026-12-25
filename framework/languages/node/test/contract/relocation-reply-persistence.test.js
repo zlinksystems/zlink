@@ -168,7 +168,7 @@ test('source boundary snapshots replay request identities and excludes sends', a
     cutoverReceived: true,
     offer: { prepare: { target: {} } },
     boundaryRelay: [2, 0].map((index) => ({
-      object: { actorId: 'actor' },
+      object: { kind: 'actor', actorId: 'actor' },
       frozenRecord: encodeServiceWireFrozenActorApplicationRecord({
         source: { ownerId: 'owner-A', leaseGeneration: 9n, nodeRid: 'A', nodeGeneration: 7n },
         target: {

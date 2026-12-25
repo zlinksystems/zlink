@@ -13,6 +13,12 @@ public sealed class LocationStoreFormatMigrationTests
     private const string LegacyPrefix = "zlink:v11:capacity:";
     private static readonly ZLinkStoreKey Format = new("zlink:v12:format");
     private static readonly ZLinkStoreKey Floor = new("zlink:v12:generation-floor");
+
+    // The marker a completed conversion writes.
+    private static readonly string CurrentFormat = LocationContentionFixture
+        .ReadScenario("storeFormatCases")
+        .GetProperty("value")
+        .GetString()!;
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(30);
 
     [Theory]
@@ -54,7 +60,7 @@ public sealed class LocationStoreFormatMigrationTests
         }
 
         await runtime.StartAsync(RoutingId.From("v12-host"));
-        await AssertValueAsync(store, Format, "converted");
+        await AssertValueAsync(store, Format, CurrentFormat);
         foreach (var key in rows.Keys)
             await AssertValueAsync(store, new(key), null);
         foreach (var counter in expected.GetProperty("counters").EnumerateObject())
@@ -138,7 +144,7 @@ public sealed class LocationStoreFormatMigrationTests
                 )
             );
 
-            await AssertValueAsync(store, Format, expected.GetProperty("format").GetString());
+            await AssertValueAsync(store, Format, CurrentFormat);
             await AssertValueAsync(
                 store,
                 Floor,
@@ -217,7 +223,7 @@ public sealed class LocationStoreFormatMigrationTests
         await using var resumed = Runtime(store);
         await resumed.StartAsync(RoutingId.From("resumed"));
 
-        await AssertValueAsync(store, Format, "converted");
+        await AssertValueAsync(store, Format, CurrentFormat);
         await AssertValueAsync(store, Counter(RoutingId.From("a"), "actors", "active"), "1");
         await AssertValueAsync(store, Counter(RoutingId.From("b"), "actors", "active"), "3");
         await AssertValueAsync(store, LegacyCapacity("a"), null);
@@ -236,7 +242,7 @@ public sealed class LocationStoreFormatMigrationTests
 
         await runtime.StartAsync(RoutingId.From("replacement"));
 
-        await AssertValueAsync(store, Format, "converted");
+        await AssertValueAsync(store, Format, CurrentFormat);
         await AssertValueAsync(store, legacyKey, null);
         await AssertValueAsync(store, Counter(RoutingId.From("node"), "actors", "active"), "1");
         Assert.Equal(1, store.ConvertedRecords);
@@ -519,9 +525,14 @@ public sealed class LocationStoreFormatMigrationTests
                 .Any(mutation =>
                     mutation.Key.Value.StartsWith(LegacyPrefix, StringComparison.Ordinal)
                 );
+            // Location runtime §5.1: the Store ID precedes the storage format.
             var writesFormatMetadata =
                 request.Mutations is [ZLinkStoreMutation.Put put]
-                && (put.Key == Floor || put.Key == Format);
+                && (
+                    put.Key == Floor
+                    || put.Key == Format
+                    || put.Key == ZLinkProviderLocationRepository.StoreIdKey
+                );
             if (
                 !convertsRecord
                 && !writesFormatMetadata

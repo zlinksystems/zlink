@@ -63,6 +63,12 @@ public final class ZLinkSpotCloseCallAccess {
                 WireRecord record,
                 Supplier<CompletionStage<Void>> operation);
 
+        boolean tryEnqueueRelocatableLazyRecord(
+                ZLinkSerialExecutionQueue queue,
+                Supplier<WireRecord> record,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease);
+
         CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation(
                 ZLinkSerialExecutionQueue queue,
                 ZLinkSerialExecutionQueue.RelocationBoundary boundary);
@@ -281,6 +287,16 @@ public final class ZLinkSpotCloseCallAccess {
             WireRecord record,
             Supplier<CompletionStage<Void>> operation) {
         return selectedAccess().tryEnqueueRelocatable(queue, record, operation);
+    }
+
+    /** Reports a refusal instead of failing, and freezes the record only when a seal takes it. */
+    public static boolean tryEnqueueRelocatableLazyRecord(
+            ZLinkSerialExecutionQueue queue,
+            Supplier<WireRecord> record,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease) {
+        return selectedAccess()
+                .tryEnqueueRelocatableLazyRecord(queue, record, operation, relocationRelease);
     }
 
     public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation(

@@ -26,8 +26,10 @@ bash 블록은 Linux·WSL에서, PowerShell 블록은 Windows PowerShell 7에서
   탐색 순서는 `gradle/zlink-jvm-runtime.sh`·`redis-common.ps1`의
   `Set-ZlinkSampleJavaRuntime` 참고). 없으면 [Temurin 25](https://adoptium.net/)를 설치하고
   `JAVA_HOME`을 그 경로로 둔다.
-- **Docker Desktop.** 각 sample 실행 script가 자기 몫의 Redis 컨테이너를 직접 띄우고
-  제거한다(`redis-common.ps1` / `runner-common.sh`) — Docker가 실행 중이어야 한다.
+- **Docker Desktop.** 각 sample 실행 script가 자기 몫의 Location 서버 컨테이너를 직접 띄우고
+  제거한다(`location-common.ps1` / `location-common.sh`) — Docker가 실행 중이어야 한다. Image
+  이름과 버전은 `../location-server-image.txt`에 있고, 첫 실행에서 한 번 내려받는다. 자기 data를
+  Redis에 두는 sample은 Redis 컨테이너도 하나 띄운다.
 
 Python은 필요 없다. Linux 포트 예약 도우미(`runner-common.sh`의
 `zlink_sample_reserve_ports_in_range`)는 JDK single-file source
@@ -70,7 +72,7 @@ CI에서 실행 없이 빌드만 확인하려면, clone한 examples repository�
 ## 실행
 
 각 sample에는 `run_sample.sh`와 `run_sample.ps1`이 있으며, 실행하면 sample 하나를
-끝까지 처리한다. Redis는 script가 전용 container를 직접 실행하고 종료 시 제거하므로 따로
+끝까지 처리한다. Location 서버와 Redis는 script가 전용 container를 직접 실행하고 종료 시 제거하므로 따로
 실행할 필요가 없다(위 "전제 조건"의 Docker만 필요하다). 아래 명령도 모두
 clone한 examples repository의 `samples/` 안에서 실행한다.
 
@@ -131,10 +133,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\kotlin\ZoneWorld\run_sample.ps1
 ## 검증
 
 각 runner는 역할별 process를 실행하고 준비를 기다린 뒤 probe·client 시나리오를 실행한다. 종료 시 자신이
-시작한 process와 Redis container를 제거한다. `ZLINK_FRAMEWORK_READY`에 도달한 Framework
+시작한 process와 container를 제거한다. `ZLINK_FRAMEWORK_READY`에 도달한 Framework
 process는 `ZLINK_FRAMEWORK_TERMINATION outcome=STOPPED reason=NONE`도 반드시 남겨야
 한다 — 이 마커가 없거나, `STOPPED`/`NONE`이 아니거나, 강제 종료됐거나, 정리가 실패하면 그
-sample은 실패다. 종료 코드 `0`과 "Redis 컨테이너/역할 process 정리 완료" 외에 별다른
+sample은 실패다. 종료 코드 `0`과 "컨테이너/역할 process 정리 완료" 외에 별다른
 출력이 없는 것이 정상 종료다.
 
 ## 문제 해결
@@ -142,9 +144,11 @@ sample은 실패다. 종료 코드 `0`과 "Redis 컨테이너/역할 process 정
 - **`No matching toolchain found`.** JDK 25가 없다. "전제 조건"의 Temurin 25 설치 절차를
   따른다.
 - **`Connection refused` (Docker).** Docker Desktop이 떠 있지 않다. 띄운 뒤 다시 실행한다.
-- **`No bindable ... Redis host port remained` 또는 sample 포트 충돌.** 같은 언어의 sample을
+- **`The Location server image ... is not available`.** Image를 내려받지 못했다. 네트워크와
+  `../location-server-image.txt`의 이름을 확인한 뒤 다시 실행한다.
+- **`No bindable ... host port remained` 또는 sample 포트 충돌.** 같은 언어의 sample을
   동시에 실행했거나, 이전 실행이 정리되지 않아 남아 있다. 각 언어는 전용 포트
-  범위(`gradle/zlink-jvm-runtime.sh`의 `zlink_sample_configure_port_pool` 참고)를 사용하므로
+  범위(`runner-common.sh`의 `zlink_sample_configure_port_pool` 참고)를 사용하므로
   같은 언어의 sample을 동시에 실행하지 않는다.
 - **`UnsupportedClassVersionError`.** 실행 시점의 `JAVA_HOME`이 JDK 25보다 낮다. runner가
   스스로 JDK 25를 찾아 `JAVA_HOME`을 맞추지만(위 "전제 조건"), 그 탐색이 실패하면 JDK 25를
@@ -157,13 +161,13 @@ sample은 실패다. 종료 코드 `0`과 "Redis 컨테이너/역할 process 정
 
 | Sample | Main framework behavior | Peer topology |
 |---|---|---|
-| `Bingo` | Session gateway, Entry and room Spots, Actor binding, timers, and bound-session push | Redis location store |
-| `TicTacToe` | Two API roles, two Play roles, room lookup, Actor turns, and real-time messages | Manual MeshNode peers; Redis room route store |
-| `SupportChat` | Conversation ownership, agent assignment, reconnect, idle timeout, and close notifications | Redis location store |
-| `DeliveryDispatch` | Courier selection, timeout reassignment, tracking, and customer push | Redis location store |
-| `GameQuest` | Player quest owner Spots, event streams, and projections | Redis location store |
-| `ShoppingMall` | Channel service selection, order workflow, event streams, projections, and fanout events | Redis location store |
-| `ZoneWorld` | Gateway, two ZoneNodes, and Ops roles: Actor transfer across zones, zone Logical Multicast, Node direct operations, and runtime events | Redis location store |
+| `Bingo` | Session gateway, Entry and room Spots, Actor binding, timers, and bound-session push | Location Store |
+| `TicTacToe` | Two API roles, two Play roles, room lookup, Actor turns, and real-time messages | Manual MeshNode peers; Location Store for room lookup |
+| `SupportChat` | Conversation ownership, agent assignment, reconnect, idle timeout, and close notifications | Location Store |
+| `DeliveryDispatch` | Courier selection, timeout reassignment, tracking, and customer push | Location Store |
+| `GameQuest` | Player quest owner Spots, event streams, and projections | Location Store |
+| `ShoppingMall` | Channel service selection, order workflow, event streams, projections, and fanout events | Location Store |
+| `ZoneWorld` | Gateway, two ZoneNodes, and Ops roles: Actor transfer across zones, zone Logical Multicast, Node direct operations, and runtime events | Location Store |
 
 각 language directory는 같은 sample root를 담는다. 내부 파일 배치는 달라질 수 있다.
 
@@ -196,11 +200,11 @@ samples/kotlin/
 추가 설정·실행·배치 안내가 필요할 때만 있다 — 없다고 해서 지원하는 sample 목록이 바뀌지
 않는다.
 
-TicTacToe만 MeshNode peer를 수동으로 구성한다. 나머지 sample은 모두 Redis Location Store로
+TicTacToe만 MeshNode peer를 수동으로 구성한다. 나머지 sample은 모두 Location Store로
 Spot·Actor 위치를 찾고 MeshNode peer를 구성한다.
 
 TicTacToe에서 수동 endpoint는 연결 intent일 뿐이다. runtime이 그 endpoint를 object peer의
-Redis Location Store descriptor와 맞추면, admission handshake 동안 descriptor의 RID·
+Location Store descriptor와 맞추면, admission handshake 동안 descriptor의 RID·
 lifecycle generation·보안 identity를 그대로 나른다. sample은 그 값을 직접 설정하거나 raw
 transport API를 부르지 않는다.
 

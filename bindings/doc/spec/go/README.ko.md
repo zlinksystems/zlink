@@ -149,8 +149,10 @@ Send와 request의 `Submit(context.Context)`는 Core `DONTWAIT`로 한 번 제�
 
 - 호출 전에 취소됐거나 deadline이 지난 Context는 native operation을 시작하지 않고
   `context.Canceled` 또는 `context.DeadlineExceeded`로 실패한다.
-- Successful submit 뒤 Context cancellation은 caller wait만 끝낸다. Native completion은 runtime이
-  계속 drain하며 request result를 다시 전달하지 않는다.
+- **`Admitted(ctx)`와 `Reply(ctx)`의 `ctx`는 그 기다림만 끝낸다.** `BACKPRESSURED`로 재제출을 기다리는 message도 거두지 않으며, 재제출은
+  이어진다. 새 `ctx`로 같은 메서드를 다시 부르면 결과를 받는다. reply의 part는 처음 성공한 `Reply(ctx)`만 돌려준다.
+- **Go에는 기다리는 message를 거두는 동작이 없다.** 수락 대기는 Core가 받아들이거나, 대상이 없어지는 것처럼 재제출이 최종 오류로
+  끝나거나, socket이나 ZLink context를 닫을 때 끝난다. 그래서 [비동기 실행 모델 §6](../async-execution-model.ko.md#6-caller-wait-cancellation)의 "취소하면 전송도 거둔다"는 Go에 해당하지 않는다.
 - 같은 socket에 동시에 제출한 multipart record의 part는 서로 섞이지 않는다. Public API가
   caller message를 보존하는 경우 binding staging으로 복구하며 재전송 queue는 만들지 않는다.
 - Non-blocking receive의 no-data만 `false, nil`로 표현하고 다른 receive 실패는 error다.
@@ -330,7 +332,7 @@ Go package 정보는 [배포 metadata](../../../go/go.mod)를, Core ABI 버전�
 Go는 `Submit(context.Context)` terminal 하나를 제공한다. `Submit`은 native 제출 한 번을 하고 즉시
 결과 객체(`SendSubmission`/`RequestSubmission`)를 돌려주며, 완료 대기는 결과 객체의
 `Result()`·`Admitted(ctx)`·`Reply(ctx)` 메서드가 한다. 각 대기 메서드의 취소 입력은 `context.Context`이고
-request의 취소 결과는 `(nil, ctx.Err())`다.
+취소된 `Reply(ctx)`는 `(nil, ctx.Err())`를 돌려준다.
 
 Native completion ID·`user_context`·raw drain은 public API에 노출하지 않는다.
 제출 결과는 [공통 결과 투영](../README.ko.md#submit-result-projection)을, 완료 합류·수명과

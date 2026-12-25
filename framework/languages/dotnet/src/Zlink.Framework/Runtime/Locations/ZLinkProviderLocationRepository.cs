@@ -14,19 +14,27 @@ namespace Zlink.Framework.Runtime.Locations;
 internal sealed partial class ZLinkProviderLocationRepository(
     IZLinkLocationStore provider,
     TimeProvider? timeProvider = null,
-    TimeSpan? ownerLeaseFencingMargin = null,
+    TimeSpan? ownerLeaseReleaseWait = null,
     ZLinkStoreLifetime? lifetime = null
 ) : IZLinkLocationRepository
 {
     private readonly ProviderBoundary _provider = new(provider, lifetime);
 
+    public void BindStoreObserver(
+        Action<ZLinkStoreId, DateTimeOffset> storeAnswered,
+        Action storeChanged
+    ) => _provider.BindStoreObserver(() => _joinedStore?.Id, storeAnswered, storeChanged);
+
+    public bool IsStoreReachable => _provider.IsStoreReachable;
+
+    public void RecordStoreUnreachable() => _provider.RecordUnreachable();
+
     // Successful authority observations are delivered before returning to the caller.
     public Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
-    private readonly TimeSpan _ownerLeaseFencingMargin =
-        ownerLeaseFencingMargin ?? TimeSpan.FromSeconds(5);
     private readonly ZLinkOwnerLeaseReleaseWait _ownerLeaseReleaseWait = new(
-        timeProvider ?? TimeProvider.System
+        timeProvider ?? TimeProvider.System,
+        ownerLeaseReleaseWait ?? ZLinkLocationTimeRules.DefaultReleaseWait
     );
     internal ZLinkOwnerLeaseReleaseWait OwnerLeaseReleaseWaitTestAccess => _ownerLeaseReleaseWait;
     private const string Prefix = "zlink:v11:";
@@ -44,6 +52,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
         if (leaseTtl <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(leaseTtl));
 
+        var store = await JoinStoreAsync(cancellationToken).ConfigureAwait(false);
         var ownerKey = OwnerKey(ownerId);
         while (true)
         {
@@ -53,6 +62,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
             if (owner is ZLinkStoreReadResult.Found)
                 return new ZLinkOwnerLeaseClaimResult.Conflict();
 
+            var priorOwnerCounter = store.MaxOwnerCounter;
             var counter = await _provider
                 .ReadAsync(OwnerCounterKey, cancellationToken)
                 .ConfigureAwait(false);
@@ -62,6 +72,14 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 ZLinkStoreReadResult.Found found => DecodeOwnerGenerationCounter(found.Value.Bytes),
                 _ => throw new InvalidOperationException(),
             };
+            // Store §1: only a value read after an earlier observation of the same counter proves regression.
+            if (priorOwnerCounter > 0 && generation < priorOwnerCounter)
+            {
+                _provider.NotifyStoreChanged();
+                return new ZLinkOwnerLeaseClaimResult.StoreChanged();
+            }
+            if (counter is ZLinkStoreReadResult.Found)
+                store.RecordOwnerCounter(generation);
             if (generation == MaximumGeneration)
                 return new ZLinkOwnerLeaseClaimResult.GenerationExhausted();
 
@@ -86,6 +104,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
                                         ),
                                     _ => throw new InvalidOperationException(),
                                 },
+                                store.Condition,
                             ],
                             [
                                 new ZLinkStoreMutation.Put(
@@ -138,6 +157,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
                                 .ConfigureAwait(false)
                         )
                         {
+                            HoldWriterLease(token);
                             return new ZLinkOwnerLeaseClaimResult.Claimed(
                                 token,
                                 expiresAt,
@@ -155,8 +175,17 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 throw;
             }
             if (result is ZLinkStoreWriteResult.Conflict)
+            {
+                if (!await IsStillJoinedAsync(store, cancellationToken).ConfigureAwait(false))
+                {
+                    _provider.NotifyStoreChanged();
+                    return new ZLinkOwnerLeaseClaimResult.StoreChanged();
+                }
                 continue;
+            }
             var applied = (ZLinkStoreWriteResult.Applied)result;
+            store.RecordOwnerCounter(checked(generation + 1));
+            HoldWriterLease(token);
             return new ZLinkOwnerLeaseClaimResult.Claimed(
                 token,
                 applied.StoreNow + leaseTtl,
@@ -240,6 +269,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
         if (result is ZLinkStoreWriteResult.Conflict)
             return new ZLinkOwnerLeaseRenewResult.Stale();
         var applied = (ZLinkStoreWriteResult.Applied)result;
+        HoldWriterLease(token);
         return new ZLinkOwnerLeaseRenewResult.Renewed(
             applied.StoreNow + leaseTtl,
             applied.StoreNow
@@ -252,23 +282,29 @@ internal sealed partial class ZLinkProviderLocationRepository(
     )
     {
         var key = OwnerKey(token.OwnerId);
-        var current = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
-        if (current is not ZLinkStoreReadResult.Found found)
-            return ZLinkOwnerLeaseReleaseResult.Stale;
-        if (DecodeOwner(found.Value.Bytes).LeaseGeneration != token.LeaseGeneration)
-            return ZLinkOwnerLeaseReleaseResult.Stale;
-        var result = await _provider
-            .WriteAsync(
-                new ZLinkStoreWriteRequest(
-                    [new ZLinkStoreCondition.Version(key, found.Value.Version)],
-                    [new ZLinkStoreMutation.Delete(key)]
-                ),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        return result is ZLinkStoreWriteResult.Applied
-            ? ZLinkOwnerLeaseReleaseResult.Released
-            : ZLinkOwnerLeaseReleaseResult.Stale;
+        while (true)
+        {
+            var current = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
+            if (current is not ZLinkStoreReadResult.Found found)
+                return ZLinkOwnerLeaseReleaseResult.Stale;
+            if (DecodeOwner(found.Value.Bytes).LeaseGeneration != token.LeaseGeneration)
+                return ZLinkOwnerLeaseReleaseResult.Stale;
+            var result = await _provider
+                .WriteAsync(
+                    new ZLinkStoreWriteRequest(
+                        [new ZLinkStoreCondition.Version(key, found.Value.Version)],
+                        [new ZLinkStoreMutation.Delete(key)]
+                    ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (result is ZLinkStoreWriteResult.Applied)
+                return ZLinkOwnerLeaseReleaseResult.Released;
+            // A concurrent renewal of our own lease advances its version; retry so shutdown
+            // does not leave the lease live in the Store until TTL.
+            if (result is not ZLinkStoreWriteResult.Conflict)
+                return ZLinkOwnerLeaseReleaseResult.Stale;
+        }
     }
 
     public async ValueTask<ZLinkLocationWriteResult> UpdateMeshNodeAsync(
@@ -321,10 +357,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
             )
             .ConfigureAwait(false);
         if (result is ZLinkStoreWriteResult.Applied)
-        {
             _provider.ForgetCapacity(CapacityScope(key));
-            _ownerLeaseReleaseWait.ForgetIfTokenMatches(rowKey.Value, owner);
-        }
         return result is ZLinkStoreWriteResult.Applied
             ? ZLinkLocationWriteStatus.Stored
             : ZLinkLocationWriteStatus.IgnoredStale;
@@ -359,6 +392,47 @@ internal sealed partial class ZLinkProviderLocationRepository(
             };
         }
         return result with { Items = items };
+    }
+
+    public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListAllMeshNodeDescriptorsAsync(
+        CancellationToken cancellationToken = default
+    )
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var items = new List<ZLinkMeshNodeDescriptor>();
+            ZLinkStoreScanCursor? cursor = null;
+            var expired = false;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = await _provider
+                    .ScanAsync(
+                        new ZLinkStoreScanRequest(
+                            OpaqueRecordPrefix("mesh-node"),
+                            cursor,
+                            ZLinkPageRequestPolicy.MaximumPageSize
+                        ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (result is ZLinkStoreScanResult.Expired)
+                {
+                    expired = true;
+                    break;
+                }
+                var page = ((ZLinkStoreScanResult.Page)result).Value;
+                foreach (var (_, value) in page.Items)
+                    items.Add(DecodeDescriptor<ZLinkMeshNodeDescriptor>(value.Bytes).Descriptor);
+                cursor = page.NextCursor;
+                if (cursor is null)
+                    return items;
+            }
+            if (!expired)
+                break;
+        }
+
+        throw new ZLinkLocationSnapshotExpiredException();
     }
 
     public ValueTask<ZLinkLocationWriteResult> UpdateClientServerAsync(
@@ -615,15 +689,12 @@ internal sealed partial class ZLinkProviderLocationRepository(
         var current = await _provider.ReadAsync(rowKey, cancellationToken).ConfigureAwait(false);
         ZLinkStoreCondition? predecessorOwnerCondition = null;
         ZLinkLocationOwnerToken? predecessorOwnerToken = null;
-        ZLinkLocationOwnerToken? releaseWaitToken = null;
         if (current is ZLinkStoreReadResult.Found found)
         {
             var record = DecodeDescriptor<T>(found.Value.Bytes);
             var storedOwner = record.OwnerId;
             var storedLeaseGeneration = record.LeaseGeneration;
             var storedOwnerToken = new ZLinkLocationOwnerToken(storedOwner, storedLeaseGeneration);
-            releaseWaitToken = storedOwnerToken;
-            _ownerLeaseReleaseWait.ForgetIfTokenChanged(rowKey.Value, storedOwnerToken);
             var storedOwnerLease = await _provider
                 .ReadAsync(OwnerKey(storedOwner), cancellationToken)
                 .ConfigureAwait(false);
@@ -635,8 +706,6 @@ internal sealed partial class ZLinkProviderLocationRepository(
             var storedOwnerLive = isMeshNodeClaim
                 ? IsOwnerLeaseLive(storedOwnerLease, storedOwnerToken)
                 : storedOwnerLease is ZLinkStoreReadResult.Found;
-            if (isMeshNodeClaim && storedOwnerLive)
-                _ownerLeaseReleaseWait.ForgetIfTokenMatches(rowKey.Value, storedOwnerToken);
             var isMeshNodeRetry =
                 descriptor is ZLinkMeshNodeDescriptor
                 && intent
@@ -664,11 +733,17 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 return ZLinkLocationWriteResult.RejectedConflict;
             if (isMeshNodeClaim)
             {
+                // Location runtime §5.1: the same node lifecycle generation belongs to this
+                // process, so re-publishing under a new OwnerId skips the release wait.
+                var sameLifecycle =
+                    descriptor is ZLinkMeshNodeDescriptor nextMesh
+                    && record.Descriptor is ZLinkMeshNodeDescriptor storedMesh
+                    && storedMesh.LifecycleGeneration == nextMesh.LifecycleGeneration;
                 if (
-                    !_ownerLeaseReleaseWait.HasElapsed(
-                        rowKey.Value,
+                    !sameLifecycle
+                    && !_ownerLeaseReleaseWait.HasElapsed(
                         storedOwnerToken,
-                        _ownerLeaseFencingMargin
+                        StoreNowOf(storedOwnerLease)
                     )
                 )
                     return ZLinkLocationWriteResult.ReleaseWaitPending;
@@ -702,31 +777,14 @@ internal sealed partial class ZLinkProviderLocationRepository(
             )
                 return ZLinkLocationWriteResult.IgnoredStale;
         }
-        else
-        {
-            var missingMeshNodeClaim =
-                descriptor is ZLinkMeshNodeDescriptor
-                && intent == ZLinkLocationWriteIntent.FixedRidNewClaim;
-            if (missingMeshNodeClaim)
-            {
-                releaseWaitToken = null;
-                _ownerLeaseReleaseWait.ForgetIfTokenChanged(rowKey.Value, null);
-                if (
-                    !_ownerLeaseReleaseWait.HasElapsed(rowKey.Value, null, _ownerLeaseFencingMargin)
-                )
-                    return ZLinkLocationWriteResult.ReleaseWaitPending;
-            }
-            else
-                _ownerLeaseReleaseWait.ForgetIfTokenMatches(rowKey.Value, null);
-            if (intent == ZLinkLocationWriteIntent.Renew)
-                return ZLinkLocationWriteResult.IgnoredStale;
-        }
+        else if (intent == ZLinkLocationWriteIntent.Renew)
+            return ZLinkLocationWriteResult.IgnoredStale;
 
         var encodedDescriptor = JsonSerializer.SerializeToUtf8Bytes(
             new DescriptorRecord<T>(ownerId, leaseGeneration, descriptorRevision, descriptor),
             ZLinkJsonSerializerOptions.Default
         );
-        var result = await WriteDescriptorWithReconciliationAsync(
+        return await WriteDescriptorWithReconciliationAsync(
                 leaseKey,
                 ownerId,
                 leaseGeneration,
@@ -738,12 +796,6 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 cancellationToken
             )
             .ConfigureAwait(false);
-        if (
-            result.Status == ZLinkLocationWriteStatus.Stored
-            && descriptor is ZLinkMeshNodeDescriptor
-        )
-            _ownerLeaseReleaseWait.ForgetIfTokenMatches(rowKey.Value, releaseWaitToken);
-        return result;
     }
 
     // The framework no longer keeps its own generation counter inside the
@@ -1142,6 +1194,37 @@ internal sealed partial class ZLinkProviderLocationRepository(
             CapacityObservation
         > _capacities = new(StringComparer.Ordinal);
 
+        private Func<ZLinkStoreId?>? _joinedStoreId;
+        private Action<ZLinkStoreId, DateTimeOffset>? _storeAnswered;
+        private Action? _storeChanged;
+        private int _storeReachable = 1;
+
+        internal bool IsStoreReachable => Volatile.Read(ref _storeReachable) != 0;
+
+        internal void RecordUnreachable() => RecordReachable(false);
+
+        internal void BindStoreObserver(
+            Func<ZLinkStoreId?> joinedStoreId,
+            Action<ZLinkStoreId, DateTimeOffset> storeAnswered,
+            Action storeChanged
+        )
+        {
+            _joinedStoreId = joinedStoreId;
+            _storeAnswered = storeAnswered;
+            _storeChanged = storeChanged;
+        }
+
+        internal void NotifyStoreChanged() => _storeChanged?.Invoke();
+
+        private void RecordReachable(bool reachable) =>
+            Volatile.Write(ref _storeReachable, reachable ? 1 : 0);
+
+        private void NotifyStoreAnswered(ZLinkStoreId? storeId, DateTimeOffset storeNow)
+        {
+            if (storeId is { } id)
+                _storeAnswered?.Invoke(id, storeNow);
+        }
+
         internal void TrackCapacity(string scope) => _capacities.GetOrAdd(scope, static _ => new());
 
         internal void ForgetCapacity(string scope) => _capacities.TryRemove(scope, out _);
@@ -1197,6 +1280,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
             CancellationToken cancellationToken = default
         )
         {
+            // Capture the Store ID before sending so a late reply cannot stamp a newer Store.
+            var storeId = _joinedStoreId?.Invoke();
             ZLinkStoreReadResult result;
             try
             {
@@ -1216,6 +1301,16 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 Rethrow(error, cancellationToken);
                 throw;
             }
+            RecordReachable(true);
+            NotifyStoreAnswered(
+                storeId,
+                result switch
+                {
+                    ZLinkStoreReadResult.Found found => found.Value.StoreNow,
+                    ZLinkStoreReadResult.Missing missing => missing.StoreNow,
+                    _ => default,
+                }
+            );
             return result;
         }
 
@@ -1224,6 +1319,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
             CancellationToken cancellationToken = default
         )
         {
+            var storeId = _joinedStoreId?.Invoke();
             ZLinkStoreWriteResult result;
             try
             {
@@ -1248,6 +1344,17 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 Rethrow(error, cancellationToken);
                 throw;
             }
+            RecordReachable(true);
+            NotifyStoreAnswered(
+                storeId,
+                result switch
+                {
+                    ZLinkStoreWriteResult.Applied applied => applied.StoreNow,
+                    ZLinkStoreWriteResult.Conflict conflict => conflict.StoreNow,
+                    ZLinkStoreWriteResult.Corrupt corrupt => corrupt.StoreNow,
+                    _ => default,
+                }
+            );
             if (result is ZLinkStoreWriteResult.Corrupt)
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.DataLost,
@@ -1261,10 +1368,12 @@ internal sealed partial class ZLinkProviderLocationRepository(
             CancellationToken cancellationToken = default
         )
         {
+            var storeId = _joinedStoreId?.Invoke();
+            ZLinkStoreScanResult result;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return await (
+                result = await (
                     lifetime is null
                         ? provider.ScanAsync(request, cancellationToken)
                         : lifetime.Submit<
@@ -1283,15 +1392,27 @@ internal sealed partial class ZLinkProviderLocationRepository(
                 Rethrow(error, cancellationToken);
                 throw;
             }
+            RecordReachable(true);
+            if (result is ZLinkStoreScanResult.Page page && page.Value.Items.Count != 0)
+                NotifyStoreAnswered(storeId, page.Value.Items[^1].Value.StoreNow);
+            return result;
         }
 
         private void Rethrow(Exception error, CancellationToken cancellationToken)
         {
-            if (
-                error is ZLinkFrameworkException or ArgumentException
-                || ZLinkStoreLifetime.IsCallCancellation(error, cancellationToken)
-            )
+            if (ZLinkStoreLifetime.IsCallCancellation(error, cancellationToken))
                 ExceptionDispatchInfo.Capture(error).Throw();
+            if (error is ZLinkFrameworkException frameworkError)
+            {
+                RecordReachable(frameworkError.Kind != ZLinkFrameworkErrorKind.Unavailable);
+                ExceptionDispatchInfo.Capture(error).Throw();
+            }
+            if (error is ArgumentException)
+            {
+                RecordReachable(true);
+                ExceptionDispatchInfo.Capture(error).Throw();
+            }
+            RecordReachable(false);
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 "Location Store provider is unavailable.",

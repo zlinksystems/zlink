@@ -291,6 +291,7 @@ internal sealed class ZLinkSpotSubscriptionRegistry
                 continue;
 
             var body = ZLinkEnvelopeCodec.DecodeBody(message.Parts, descriptor.MessageType, codecs);
+            ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit();
             await dispatchAsync(descriptor, body, context, cancellationToken).ConfigureAwait(false);
         }
     }

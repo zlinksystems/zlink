@@ -121,6 +121,8 @@ internal sealed class ZLinkUserSpotOperationTarget(
 
         PreparedReservedSpot? prepared = null;
         var abortedWhilePreparing = false;
+        var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
+        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -166,7 +168,15 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 prepared = await preparation.ConfigureAwait(false);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            locationLifecycle?.EnsureOwnerAdmissionOpen();
+            if (
+                catalog.Runtime.CheckLocationExecutionTerm(creationTerm)
+                != ZLinkObjectExecutionStatus.Allowed
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Spot '{operation.SpotId}' execution right changed before Ready write."
+                );
+            prepared.Activation.SetExecutionIncarnation(creationTerm, createdAttempt);
         }
         catch (Exception exception)
             when (ZLinkCreationApplicationException.IsPrimary(exception)
@@ -451,7 +461,9 @@ internal sealed class ZLinkUserSpotOperationTarget(
     {
         if (reply is null)
             return null;
-        var parts = ZLinkEnvelopeCodec.EncodeParts(
+        // The create callback already encoded the reply: only its header is written here.
+        var encoded = reply.Encode(codecs);
+        using var header = ZLinkEnvelopeCodec.EncodeHeader(
             new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Response,
                 string.Empty,
@@ -463,20 +475,9 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 null,
                 null
             ),
-            reply,
-            typeof(ZLinkMessage),
-            codecs
+            encoded.ContentType
         );
-        try
-        {
-            return parts
-                .Select(static part => (ReadOnlyMemory<byte>)part.AsReadOnlyMemory().ToArray())
-                .ToArray();
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(parts);
-        }
+        return [header.AsReadOnlySpan().ToArray(), encoded.Payload.Bytes];
     }
 
     private static void ValidateCreateFence(

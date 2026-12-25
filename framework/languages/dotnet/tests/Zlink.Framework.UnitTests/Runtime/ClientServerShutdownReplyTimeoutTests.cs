@@ -81,7 +81,7 @@ public sealed class ClientServerShutdownReplyTimeoutTests
     }
 
     [Fact]
-    public async Task Reply_submitted_just_before_the_deadline_waits_only_for_the_time_left()
+    public async Task Reply_submitted_just_before_the_deadline_does_not_wait_for_room()
     {
         var clock = new ControllableTimeProvider();
         await using var held = await HeldRequests.StartAsync(1, clock);
@@ -93,8 +93,9 @@ public sealed class ClientServerShutdownReplyTimeoutTests
         held.Probe.Release.TrySetResult();
         await held.WaitForAcceptedWorkAsync();
 
-        // Core reads SNDTIMEO once, when the submit starts.
-        Assert.Equal(TimeSpan.FromMilliseconds(10), held.Router.Options.SendTimeout);
+        // A reply without room goes to the queue of its connection instead.
+        Assert.Equal(TimeSpan.Zero, held.Router.Options.SendTimeout);
+        Assert.Equal(0, held.FailedSubmits);
     }
 
     [Fact]

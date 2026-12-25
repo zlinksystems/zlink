@@ -236,7 +236,7 @@ function relocationHosts(t, executionMode = PerActor) {
         .pollingIntervalMs(20)
         .ownerLeaseRenewIntervalMs(200)
         .ownerLeaseTtlMs(15_000)
-        .ownerLeaseFencingMarginMs(500)
+        .ownerLeaseFencingMarginMs(1_100)
         .ownerLeaseRenewTimeoutMs(500);
       const route = builder
         .addRouteMesh(mesh)
@@ -594,31 +594,6 @@ test('an Entry Spot Actor relocates after its current turn', { timeout }, async 
   assert.deepEqual(await queued, { host: 'B', turns: turns + 2 });
   assert.equal(await relocation, 'Relocated/None');
 });
-
-test(
-  'a member Actor that joins another Spot after its PerActor Spot moved ends the source Spot',
-  { timeout },
-  async (t) => {
-    const hosts = await sourceWithActors(t, ['leaver'], { spots: ['room', 'busy-room'] });
-    const [otherSpot] = hosts.probes;
-    const spotHold = await hosts.hold('busy-room', hosts.askSpot);
-    const relocation = hosts.relocate('A');
-    await until(
-      async () => (await hosts.askSpot('room')).host === 'B',
-      'the Spot was not relocated to B'
-    );
-    assert.equal(await hosts.requestJoin('leaver', otherSpot), 'accepted');
-    assert.deepEqual(await hosts.askActor('leaver'), { host: 'B', spot: otherSpot, turns: 1 });
-    await until(() => hosts.closingsOf('room').length > 0, 'the source Spot did not close');
-    assert.deepEqual(hosts.leaves, ['A leaver']);
-
-    spotHold.release();
-    assert.equal(await relocation, 'Relocated/None');
-    assert.deepEqual(await hosts.askActor('leaver'), { host: 'B', spot: otherSpot, turns: 2 });
-    assert.equal(await hosts.shutdown('A'), 'Stopped');
-    assert.deepEqual(hosts.closingsOf('room'), ['A RelocationOut']);
-  }
-);
 
 test('a PerActor Spot picks a target that also supports its members', { timeout }, async (t) => {
   const hosts = await sourceWithActors(t, ['member'], { targets: [] });

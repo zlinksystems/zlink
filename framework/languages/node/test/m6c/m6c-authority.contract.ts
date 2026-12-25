@@ -43,7 +43,6 @@ import {
   storeKey
 } from '../../packages/framework/src/runtime/locations/in-memory-provider-location-store';
 import { ZLinkLocationStoreRepository } from '../../packages/framework/src/runtime/locations/location-store-repository';
-import { ZLinkOwnerLeaseReleaseDelay } from '../../packages/framework/src/runtime/locations/owner-lease-release-delay';
 import { opaqueRecordPreimage } from '../../packages/framework/src/runtime/locations/opaque-record-key';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
 import { ZLinkSpotLocationClaims } from '../../packages/framework/src/runtime/locations/spot-location-claims';
@@ -90,15 +89,6 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new AbortController().signal
 );
 
-function instanceReservationIntent(spotId: string) {
-  return {
-    stableType: 'room',
-    requestContentReference: `request:${spotId}`,
-    requestSha256: Buffer.alloc(32, 1),
-    requestEncodedSize: 10n
-  };
-}
-
 for (const backend of ['provider', 'memory'] as const) {
   for (const kind of ['user_spot', 'instance_spot'] as const) {
     for (const scenario of [
@@ -113,9 +103,7 @@ for (const backend of ['provider', 'memory'] as const) {
       'relocation',
       'typeMismatch',
       'kindMismatch',
-      ...(kind === 'user_spot'
-        ? (['member', 'lateJoin', 'factory'] as const)
-        : (['recovery'] as const)),
+      ...(kind === 'user_spot' ? (['member', 'lateJoin', 'factory'] as const) : []),
       ...(backend === 'provider' && kind === 'user_spot'
         ? (['laterPageMember', 'scanExpired', 'scanExpiredClearsMember', 'storeFailure'] as const)
         : [])
@@ -184,7 +172,7 @@ for (const backend of ['provider', 'memory'] as const) {
         const request = {
           ...base,
           key: { kind, globalId: spotId },
-          intent: kind === 'instance_spot' ? instanceReservationIntent(spotId) : base.intent,
+          intent: kind === 'instance_spot' ? { stableType: 'room' } : base.intent,
           creatingPayload:
             kind === 'instance_spot'
               ? encodeServiceInstanceAuthorityPayload({
@@ -219,18 +207,7 @@ for (const backend of ['provider', 'memory'] as const) {
           ownerLeaseGeneration: old.leaseGeneration,
           ownerMeshName: 'mesh',
           ownerNodeRid: 'node-a',
-          ownerNodeGeneration: 1n,
-          ...(scenario === 'recovery'
-            ? {
-                activationRecovery: {
-                  reference: 'old-recovery',
-                  sha256: Buffer.alloc(32, 1),
-                  encodedSize: 1,
-                  inboxSequence: 1n,
-                  replayCursor: 0n
-                }
-              }
-            : {})
+          ownerNodeGeneration: 1n
         });
         const committed = await store.commit({
           key: request.key,
@@ -350,7 +327,7 @@ for (const backend of ['provider', 'memory'] as const) {
                     ...next.key,
                     kind: kind === 'user_spot' ? ('instance_spot' as const) : ('user_spot' as const)
                   },
-                  intent: kind === 'user_spot' ? instanceReservationIntent(spotId) : base.intent
+                  intent: kind === 'user_spot' ? { stableType: 'room' } : base.intent
                 };
           assert.equal((await store.reserve(mismatched)).kind, 'typeMismatch');
           assert.deepEqual(
@@ -397,7 +374,6 @@ for (const backend of ['provider', 'memory'] as const) {
             'closing',
             'race',
             'snapshot',
-            'recovery',
             'member',
             'lateJoin',
             'factory',
@@ -417,13 +393,13 @@ for (const backend of ['provider', 'memory'] as const) {
             await store.readAuthority(encodeAuthorityKey(kind, request.key.globalId)),
             beforeAttempt
           );
-          monotonicMs = 14_999;
+          monotonicMs = 34_999;
+          now = new Date(61_000 + 34_999);
           if (
             [
               'recreate',
               'unregistered',
               'snapshot',
-              'recovery',
               'member',
               'laterPageMember',
               'scanExpired'
@@ -436,7 +412,8 @@ for (const backend of ['provider', 'memory'] as const) {
                 error.kind === ZLinkFrameworkErrorKind.Unavailable
             );
           }
-          monotonicMs = 15_000;
+          monotonicMs = 35_000;
+          now = new Date(61_000 + 35_000);
         }
         if (scenario === 'storeFailure') {
           provider.scan = async () => {
@@ -471,6 +448,7 @@ for (const backend of ['provider', 'memory'] as const) {
                 meshName: 'mesh',
                 nodeRid: 'node-b',
                 nodeGeneration: 1n,
+                descriptorRevision: 1n,
                 owner: next.target.owner,
                 isLocal: true
               };
@@ -845,6 +823,7 @@ for (const backend of ['provider', 'memory'] as const) {
             : 'found';
       const before = await versions();
       now = new Date(61_000);
+      assert.equal((await store.claimOwnerLease('requester', 600_000)).kind, 'claimed');
       const next = {
         ...request,
         target: placement(live)
@@ -887,7 +866,8 @@ for (const backend of ['provider', 'memory'] as const) {
           error instanceof ZLinkFrameworkException &&
           error.kind === ZLinkFrameworkErrorKind.Unavailable
       );
-      monotonicMs = 14_999;
+      monotonicMs = 34_999;
+      now = new Date(61_000 + 34_999);
       if (
         [
           'dead',
@@ -905,7 +885,8 @@ for (const backend of ['provider', 'memory'] as const) {
             error.kind === ZLinkFrameworkErrorKind.Unavailable
         );
       }
-      monotonicMs = 15_000;
+      monotonicMs = 35_000;
+      now = new Date(61_000 + 35_000);
       if (scenario === 'memberMissingExpiry') {
         const memberOwnerKey = storeKey(
           opaqueRecordPreimage('owner-lease', memberDescriptor.ownerId)
@@ -1054,7 +1035,6 @@ for (const backend of ['provider', 'memory'] as const) {
         assert.equal(recreated.kind, 'reserved');
         if (recreated.kind !== 'reserved') return;
         assert.ok(recreated.creating.objectGeneration > committed.ready.objectGeneration);
-        if (scenario === 'dead') assert.equal(releaseDelayObservationCount(store), 1);
         assert.ok((await versions()).slice(1).every((version) => version === 'missing'));
         assert.equal(await memberRow(), 'found');
         if (backend === 'provider') {
@@ -1246,7 +1226,8 @@ for (const backend of ['provider', 'memory'] as const) {
             error instanceof ZLinkFrameworkException &&
             error.kind === ZLinkFrameworkErrorKind.Unavailable
         );
-        monotonicMs = 15_000;
+        monotonicMs = 35_000;
+        now = new Date(61_000 + 35_000);
       }
       if (scenario === 'relocation' || scenario === 'relocationRecreate') {
         // Location runtime §6.1: an invalid lease with excluded relocation authority is Unavailable.
@@ -1337,7 +1318,7 @@ for (const backend of ['provider', 'memory'] as const) {
 }
 
 for (const backend of ['provider', 'memory'] as const) {
-  test(`steady Ready release waits three margins after an invalid owner read: ${backend}`, async () => {
+  test(`steady Ready release waits for the isolation timeout after an invalid owner read: ${backend}`, async () => {
     let now = new Date(100);
     let monotonicMs = 0;
     const marginMs = 10_000;
@@ -1391,12 +1372,14 @@ for (const backend of ['provider', 'memory'] as const) {
     };
 
     await expectUnavailable(store);
-    monotonicMs = 29_999;
+    monotonicMs = 39_999;
+    now = new Date(201 + 39_999);
     await expectUnavailable(store);
 
     let observer = store;
     if (backend === 'provider') {
       monotonicMs = 0;
+      now = new Date(201);
       observer = new ZLinkLocationStoreRepository(
         provider,
         () => now,
@@ -1404,9 +1387,11 @@ for (const backend of ['provider', 'memory'] as const) {
         () => monotonicMs,
         marginMs
       ) as typeof store;
+      assert.equal((await observer.claimOwnerLease('restarted', 60_000)).kind, 'claimed');
       await expectUnavailable(observer);
     }
-    monotonicMs = 30_000;
+    monotonicMs = 40_000;
+    now = new Date(201 + 40_000);
     assert.equal((await observer.reserve(request)).kind, 'reserved');
   });
 }
@@ -1423,7 +1408,13 @@ test('a Missing authority row retains the previous owner token release delay', a
   t.mock.method(performance, 'now', () => monotonicMs);
   const provider = new ZLinkInMemoryProviderLocationStore(() => now);
   const store = new ZLinkLocationStoreRepository(provider, () => now);
-  const oldDescriptor = await writeTargetDescriptor(store, 'missing-old', 'missing-old-node', 100);
+  const oldDescriptor = await writeTargetDescriptor(
+    store,
+    'missing-old',
+    'missing-old-node',
+    100,
+    2
+  );
   const oldTarget = {
     meshName: oldDescriptor.meshName,
     nodeRid: oldDescriptor.rid,
@@ -1431,12 +1422,14 @@ test('a Missing authority row retains the previous owner token release delay', a
     owner: owner(oldDescriptor.ownerId, oldDescriptor.leaseGeneration)
   };
   await createActive(store, 'missing-release', oldTarget);
+  await createActive(store, 'missing-release-other', oldTarget);
   now = new Date(201);
   const newDescriptor = await writeTargetDescriptor(
     store,
     'missing-new',
     'missing-new-node',
-    60_000
+    60_000,
+    2
   );
   const request = {
     ...reserveRequest('missing-release', {
@@ -1451,7 +1444,6 @@ test('a Missing authority row retains the previous owner token release delay', a
     (error: unknown) =>
       error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.Unavailable
   );
-  assert.equal(releaseDelayObservationCount(store), 1);
 
   const rowKey = storeKey(opaqueRecordPreimage('authority', 'spot', 'missing-release'));
   const row = await provider.read(rowKey);
@@ -1470,14 +1462,21 @@ test('a Missing authority row retains the previous owner token release delay', a
     (await store.readAuthority(encodeAuthorityKey('user_spot', 'missing-release'))).kind,
     'missing'
   );
-  assert.equal(releaseDelayObservationCount(store), 1);
 
   const replacement = await store.reserve(request);
   assert.equal(replacement.kind, 'reserved');
+
+  // The other object of the same token waits from the first observation, not from its own.
+  monotonicMs = 35_000;
+  now = new Date(201 + 35_000);
+  assert.equal(
+    (await store.reserve(reserveRequest('missing-release-other', request.target))).kind,
+    'reserved'
+  );
 });
 
 for (const backend of ['provider', 'memory'] as const) {
-  test(`Fixed RID claim waits three margins after an invalid owner read: ${backend}`, async (t) => {
+  test(`Fixed RID claim waits for the isolation timeout after an invalid owner read: ${backend}`, async (t) => {
     let now = new Date(100);
     let monotonicMs = 0;
     t.mock.method(performance, 'now', () => monotonicMs);
@@ -1515,18 +1514,18 @@ for (const backend of ['provider', 'memory'] as const) {
     };
 
     await expectUnavailable();
-    assert.equal(releaseDelayObservationCount(store), 1);
     await assertPreviousDescriptorRetained();
-    monotonicMs = 14_999;
+    monotonicMs = 34_999;
+    now = new Date(201 + 34_999);
     await expectUnavailable();
     await assertPreviousDescriptorRetained();
-    monotonicMs = 15_000;
+    monotonicMs = 35_000;
+    now = new Date(201 + 35_000);
     assert.equal(
       (await store.updateMeshNode(replacement, ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim))
         .status,
       ZLinkLocationWriteStatus.Stored
     );
-    assert.equal(releaseDelayObservationCount(store), 0);
 
     const liveOwner = await store.claimOwnerLease('fixed-live', 60_000);
     assert.equal(liveOwner.kind, 'claimed');
@@ -1577,7 +1576,6 @@ for (const backend of ['provider', 'memory'] as const) {
         .status,
       ZLinkLocationWriteStatus.Stored
     );
-    assert.equal(releaseDelayObservationCount(store), 0);
     assert.equal(
       (await store.listMeshNodes('mesh')).items[0]?.leaseGeneration,
       recoveredOwner.token.leaseGeneration
@@ -1612,7 +1610,6 @@ for (const backend of ['provider', 'memory'] as const) {
       (await store.updateMeshNode(replacement, ZLinkLocationWriteIntent.NewClaim)).status,
       ZLinkLocationWriteStatus.Stored
     );
-    assert.equal(releaseDelayObservationCount(store), 0);
   });
 }
 
@@ -1693,7 +1690,9 @@ test('an earlier live lease callback cannot clear a later invalid observation', 
   releaseDescriptor();
   assert.equal((await liveAttempt).kind, 'alreadyExists');
 
-  monotonicMs = 40_000;
+  // The wait counts from the first invalid observation at 10_000.
+  monotonicMs = 50_000;
+  now = new Date(201 + 40_000);
   assert.equal((await store.reserve(request)).kind, 'reserved');
 });
 
@@ -1726,7 +1725,8 @@ test('deferred Spot scan and release write preserve a different owner token t0',
     store,
     'generation-new',
     'generation-new-node',
-    60_000
+    600_000,
+    2
   );
   const request = {
     ...reserveRequest('same-spot-generation', {
@@ -1736,8 +1736,7 @@ test('deferred Spot scan and release write preserve a different owner token t0',
       owner: owner(newDescriptor.ownerId, newDescriptor.leaseGeneration)
     })
   };
-  const delay = store.ownerLeaseReleaseDelayForTesting;
-  const g2Owner = owner('future-member-owner', 1n);
+  const other = await endedSpotRequest(store, 'other-owner', request.target);
   const scanStarted = createDeferred<void>();
   const finishScan = createDeferred<void>();
   const originalScan = provider.scan.bind(provider);
@@ -1754,16 +1753,18 @@ test('deferred Spot scan and release write preserve a different owner token t0',
   now = new Date(201);
   const firstAttempt = store.reserve(request);
   await scanStarted.promise;
-  assert.equal(delay.allowsAuthority(g2Owner, 0), false);
+  await assertReleaseWaits(store, other);
   monotonicMs = 5_000;
+  now = new Date(201 + 5_000);
   finishScan.resolve();
   await assert.rejects(
     firstAttempt,
     (error: unknown) =>
       error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.Unavailable
   );
-  assert.equal(delay.allowsAuthority(g2Owner, 29_999), false);
-  assert.equal(delay.allowsAuthority(g2Owner, 30_000), true);
+  monotonicMs = 39_999;
+  now = new Date(201 + 39_999);
+  await assertReleaseWaits(store, other);
 
   const spotRowKey = storeKey(opaqueRecordPreimage('authority', 'spot', 'same-spot-generation'));
   const writeStarted = createDeferred<void>();
@@ -1783,13 +1784,13 @@ test('deferred Spot scan and release write preserve a different owner token t0',
     }
     return originalWrite(write, signal);
   };
-  monotonicMs = 30_000;
+  monotonicMs = 40_000;
+  now = new Date(201 + 40_000);
   const releaseAttempt = store.reserve(request);
   await writeStarted.promise;
-  assert.equal(delay.allowsAuthority(g2Owner, 30_000), true);
+  assert.equal((await store.reserve(other)).kind, 'reserved');
   finishWrite.resolve();
   assert.equal((await releaseAttempt).kind, 'reserved');
-  assert.equal(delay.allowsAuthority(g2Owner, 30_000), true);
 });
 
 test('a completed member release preserves a newer token observation made after the batch applies', async () => {
@@ -1829,7 +1830,8 @@ test('a completed member release preserves a newer token observation made after 
     store,
     'member-new-owner',
     'member-new-node',
-    60_000
+    600_000,
+    2
   );
   const request = {
     ...reserveRequest(spotId, {
@@ -1839,6 +1841,7 @@ test('a completed member release preserves a newer token observation made after 
       owner: owner(newDescriptor.ownerId, newDescriptor.leaseGeneration)
     })
   };
+  const other = await endedSpotRequest(store, 'other-owner', request.target);
   const spotRowKey = storeKey(opaqueRecordPreimage('authority', 'spot', spotId));
   const memberRowKey = storeKey(opaqueRecordPreimage('authority', 'actor', 'member-after-release'));
   const writeApplied = createDeferred<void>();
@@ -1870,20 +1873,22 @@ test('a completed member release preserves a newer token observation made after 
     (error: unknown) =>
       error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.Unavailable
   );
-  monotonicMs = 30_000;
+  monotonicMs = 40_000;
+  now = new Date(201 + 40_000);
   const releaseAttempt = store.reserve(request);
   await writeApplied.promise;
-  const delay = store.ownerLeaseReleaseDelayForTesting;
-  const newOwner = owner('member-new-token-owner', 2n);
-  monotonicMs = 31_000;
-  assert.equal(delay.allowsAuthority(newOwner), false);
+  monotonicMs = 41_000;
+  now = new Date(201 + 41_000);
+  await assertReleaseWaits(store, other);
   finishWrite.resolve();
   assert.equal((await releaseAttempt).kind, 'reserved');
 
-  monotonicMs = 60_999;
-  assert.equal(delay.allowsAuthority(newOwner), false);
-  monotonicMs = 61_000;
-  assert.equal(delay.allowsAuthority(newOwner), true);
+  monotonicMs = 80_999;
+  now = new Date(201 + 80_999);
+  await assertReleaseWaits(store, other);
+  monotonicMs = 81_000;
+  now = new Date(201 + 81_000);
+  assert.equal((await store.reserve(other)).kind, 'reserved');
 });
 
 test('a delayed Missing authority read preserves a newer token observation', async () => {
@@ -1899,8 +1904,19 @@ test('a delayed Missing authority read preserves a newer token observation', asy
     marginMs
   );
   const key = encodeAuthorityKey('actor', 'delayed-missing-authority');
-  const delay = store.ownerLeaseReleaseDelayForTesting;
-  assert.equal(delay.allowsAuthority(owner('missing-old-owner', 1n)), false);
+  const newDescriptor = await writeTargetDescriptor(
+    store,
+    'missing-read-owner',
+    'missing-read-node',
+    600_000
+  );
+  const other = await endedSpotRequest(store, 'other-owner', {
+    meshName: 'mesh',
+    nodeRid: newDescriptor.rid,
+    nodeLifecycleGeneration: newDescriptor.lifecycleGeneration,
+    owner: owner(newDescriptor.ownerId, newDescriptor.leaseGeneration)
+  });
+  now = new Date(201);
 
   const missingReadStarted = createDeferred<void>();
   const finishMissingRead = createDeferred<void>();
@@ -1919,16 +1935,18 @@ test('a delayed Missing authority read preserves a newer token observation', asy
 
   const missingAttempt = store.readAuthority(key);
   await missingReadStarted.promise;
-  const replacementOwner = owner('missing-new-owner', 2n);
   monotonicMs = 1_000;
-  assert.equal(delay.allowsAuthority(replacementOwner), false);
+  now = new Date(201 + 1_000);
+  await assertReleaseWaits(store, other);
   finishMissingRead.resolve();
   assert.equal((await missingAttempt).kind, 'missing');
 
-  monotonicMs = 30_999;
-  assert.equal(delay.allowsAuthority(replacementOwner), false);
-  monotonicMs = 31_000;
-  assert.equal(delay.allowsAuthority(replacementOwner), true);
+  monotonicMs = 40_999;
+  now = new Date(201 + 40_999);
+  await assertReleaseWaits(store, other);
+  monotonicMs = 41_000;
+  now = new Date(201 + 41_000);
+  assert.equal((await store.reserve(other)).kind, 'reserved');
 });
 
 for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as const) {
@@ -2077,7 +2095,7 @@ async function seedStaleInstanceActivation() {
   const request = {
     ...reserveRequest('startup-root', target('node-a', 'owner-a')),
     key: { kind: 'instance_spot' as const, globalId: 'startup-root' },
-    intent: instanceReservationIntent('startup-root'),
+    intent: { stableType: 'room' },
     capacity: {
       actors: 0,
       spots: 1,
@@ -2105,50 +2123,13 @@ async function seedStaleInstanceActivation() {
     rememberSpotRoute() {},
     forgetSpotRoute() {},
     registerInstanceIntent() {},
-    forgetInstanceIntent() {},
-    async recoverInstanceActivation() {
-      throw new Error('old root was replayed');
-    },
-    async recoverPendingInstanceActivation() {
-      throw new Error('old creation was resumed');
-    },
-    async completeRecoveredInstanceActivation() {
-      throw new Error('old creation was completed');
-    }
+    forgetInstanceIntent() {}
   };
   return { provider, store, sink };
 }
 
-test('startup releases previous lifecycle Creating and capacity before deleting its root', async () => {
+test('startup releases previous lifecycle Creating and its capacity without a Relocation Store', async () => {
   const { provider, store, sink } = await seedStaleInstanceActivation();
-  let rootExists = true;
-  const runtime = new ZLinkStatefulAuthorityRouteRuntime({
-    store,
-    creationStore: store,
-    relocationStore: {
-      async delete() {
-        assert.equal(
-          (await store.readAuthority(encodeAuthorityKey('instance_spot', 'startup-root'))).kind,
-          'missing'
-        );
-        const capacity = await provider.read(capacityCounterKey('node-a', 'spots', 'pending'));
-        if (capacity.kind !== 'found') throw new Error('capacity missing');
-        assert.equal(Buffer.from(capacity.value.bytes).toString(), '0');
-        rootExists = false;
-      }
-    } as never,
-    meshNodes: new Map([['mesh', sink as never]]),
-    pageSize: 100,
-    reportError(error) {
-      throw error;
-    }
-  });
-  await runtime.start();
-  assert.equal(rootExists, false);
-});
-
-test('startup without a Relocation Store skips Instance activation recovery', async () => {
-  const { store, sink } = await seedStaleInstanceActivation();
   const runtime = new ZLinkStatefulAuthorityRouteRuntime({
     store,
     creationStore: store,
@@ -2161,8 +2142,11 @@ test('startup without a Relocation Store skips Instance activation recovery', as
   await runtime.start();
   assert.equal(
     (await store.readAuthority(encodeAuthorityKey('instance_spot', 'startup-root'))).kind,
-    'snapshot'
+    'missing'
   );
+  const capacity = await provider.read(capacityCounterKey('node-a', 'spots', 'pending'));
+  if (capacity.kind !== 'found') throw new Error('capacity missing');
+  assert.equal(Buffer.from(capacity.value.bytes).toString(), '0');
 });
 
 test('provider reclaims Reserved after descriptor lifecycle replacement with a live lease', async () => {
@@ -3154,6 +3138,7 @@ test('public User Spot coordinator hides Pending, runs one factory, then publish
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3237,6 +3222,7 @@ test('User Spot rejection is terminal and aborts the Location reservation withou
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3269,6 +3255,7 @@ test('User Spot creation applies one deadline signal through factory and abort c
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3307,6 +3294,7 @@ test('User Spot reconciliation and abort cleanup stop at their bounded cleanup d
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3345,6 +3333,7 @@ test('User Spot reservation maps capacity exhaustion and Pending expiry to exact
     meshName: 'mesh',
     nodeRid: 'node-a',
     nodeGeneration: 1n,
+    descriptorRevision: 1n,
     owner: owner('owner-a', 1n),
     isLocal: true
   } as const;
@@ -3421,6 +3410,7 @@ test('User Spot placement refreshes capacity after a race and reserves the next 
         meshName: 'mesh',
         nodeRid: node,
         nodeGeneration: 1n,
+        descriptorRevision: 1n,
         owner: owner(node === 'node-a' ? 'owner-a' : 'owner-b', 1n),
         isLocal: true
       };
@@ -3504,6 +3494,7 @@ test('User Spot production placement maps no target to retriable capacity exhaus
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3541,6 +3532,7 @@ test('User Spot creation reserves at the source and materializes exact Pending c
       meshName: 'mesh',
       nodeRid: 'node-b',
       nodeGeneration: 2n,
+      descriptorRevision: 1n,
       owner: owner('owner-b', 2n),
       isLocal: false
     }),
@@ -3625,6 +3617,7 @@ test('remote User Spot target records Failed and releases the exact reservation 
       meshName: 'mesh',
       nodeRid: 'node-b',
       nodeGeneration: 2n,
+      descriptorRevision: 1n,
       owner: owner('owner-b', 2n),
       isLocal: false
     }),
@@ -3692,6 +3685,7 @@ test('User Spot Ready commit Store rejection is exposed as RequestFailed with th
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3730,6 +3724,7 @@ test('User Spot get-or-create returns an existing Ready remote incarnation witho
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3766,6 +3761,7 @@ test('User Spot close fences the exact generation and deletes authority only aft
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3894,6 +3890,7 @@ test('exact User Spot manager call is single-use and returns the committed SpotR
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -4022,6 +4019,7 @@ test('User Spot create reports its first generated SpotId collision without anot
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -4074,6 +4072,7 @@ test('User Spot create rejects its first remote SpotId collision while getOrCrea
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -4637,6 +4636,7 @@ async function createThroughLiveDescriptor(
             meshName: descriptor.meshName,
             nodeRid: descriptor.rid,
             nodeGeneration: descriptor.lifecycleGeneration,
+            descriptorRevision: descriptor.descriptorRevision,
             owner: owner(descriptor.ownerId, descriptor.leaseGeneration),
             isLocal: true
           };
@@ -4748,10 +4748,34 @@ function owner(ownerId: string, generation: bigint): ZLinkLocationOwnerToken {
   return { ownerId, leaseGeneration: generation };
 }
 
-function releaseDelayObservationCount(store: {
-  readonly ownerLeaseReleaseDelayForTesting: ZLinkOwnerLeaseReleaseDelay;
-}): number {
-  return store.ownerLeaseReleaseDelayForTesting.observationCountForTesting;
+/** A Ready User Spot whose owner lease ends at 200, and the request that creates it again. */
+async function endedSpotRequest(
+  store: ZLinkLocationStoreRepository,
+  ownerId: string,
+  target: ZLinkObjectCreationTarget
+) {
+  const descriptor = await writeTargetDescriptor(store, ownerId, `${ownerId}-node`, 100);
+  const spotId = `${ownerId}-spot`;
+  await createActive(store, spotId, {
+    meshName: descriptor.meshName,
+    nodeRid: descriptor.rid,
+    nodeLifecycleGeneration: descriptor.lifecycleGeneration,
+    owner: owner(descriptor.ownerId, descriptor.leaseGeneration)
+  });
+  // The host that creates it again is the last one that claimed a lease.
+  assert.equal((await store.claimOwnerLease(`${ownerId}-requester`, 600_000)).kind, 'claimed');
+  return reserveRequest(spotId, target);
+}
+
+async function assertReleaseWaits(
+  store: ZLinkLocationStoreRepository,
+  request: ReturnType<typeof reserveRequest>
+) {
+  await assert.rejects(
+    store.reserve(request),
+    (error: unknown) =>
+      error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.Unavailable
+  );
 }
 
 function createDeferred<T>() {
@@ -4781,6 +4805,7 @@ test('capacity Store observations follow reserve commit external polling and fai
   const store = new ZLinkLocationStoreRepository(watched);
   const other = new ZLinkLocationStoreRepository(provider);
   const descriptor = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
+  assert.equal((await other.claimOwnerLease('owner-b', 60_000)).kind, 'claimed');
   const limits = {
     ...descriptor.populationCapacity,
     spots: { active: 0, reserved: 0, limit: 8 },

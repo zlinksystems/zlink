@@ -137,7 +137,17 @@ final class InstanceSpotHostRelocationIntegrationTest extends InstanceSpotHostRe
                     await(Room.restoreEntered);
                     assertEquals(SOURCE, authority().allocation().descriptor().rid());
                     close = await(Room.sourceContext).close();
-                    assertFalse(close.toCompletableFuture().isDone());
+                    var failure =
+                            assertThrows(
+                                    java.util.concurrent.ExecutionException.class,
+                                    () -> await(close));
+                    assertEquals(
+                            systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            assertInstanceOf(
+                                            systems.zlink.framework.errors.ZLinkFrameworkException
+                                                    .class,
+                                            failure.getCause())
+                                    .kind());
                 } finally {
                     Room.releaseRestore.complete(null);
                 }
@@ -146,7 +156,6 @@ final class InstanceSpotHostRelocationIntegrationTest extends InstanceSpotHostRe
                         ZLinkFrameworkRelocationOutcome.RELOCATED,
                         result.outcome(),
                         result::toString);
-                assertFalse(await(close));
                 assertFalse(Room.closingEntered.isDone());
                 var moved = awaitReadyAuthority();
                 assertEquals(TARGET, moved.allocation().descriptor().rid());

@@ -12,10 +12,6 @@ function fixedRidHostClock(t) {
   return {
     advance(milliseconds) {
       offsetMs += milliseconds;
-    },
-    // A fixed RID is free three fencing margins after its last owner; the next renewal claims it.
-    passRidRelease(fencingMarginMs) {
-      offsetMs += 3 * fencingMarginMs;
     }
   };
 }

@@ -121,7 +121,6 @@ edge이고, Framework object message의 RouteMesh topology와 분리한다.
 | Resource | 소유 책임 | topology에서의 표현 |
 |---|---|---|
 | `Location Store` | Mesh capability, Instance authority, owner와 generation | 공유 Framework resource. Workflow owner를 caller가 고르지 않게 한다. |
-| `Relocation Store` | 최초 Instance activation envelope와 planned relocation operation record | Location Store와 분리한 provider·key prefix를 사용한다. 같은 Redis deployment를 사용할 수 있지만 keyspace는 공유하지 않는다. |
 | `OrderEventStore` | `OrderId`별 event stream, version과 replay | Workflow가 사용하는 durable Application resource |
 | `OrderReadModelStore` | 현재 주문 조회 모델 | event replay로 재생성할 수 있는 파생 resource |
 | `CommerceStateStore` | cart snapshot, idempotency mapping, 재고·결제 결과 | API와 Workflow가 공유하는 Application resource |
@@ -499,7 +498,7 @@ projection 반영 전에 process가 중단된 경우, 재개 명령은 terminal 
 | 현재 authority 상태 | Instance message의 의미 | Sample 결과 |
 |---|---|---|
 | `Missing` | `InstanceSpot` intent가 있는 첫 command | eligible node에서 cold activation을 시작한다. |
-| `Creating` | 최초 activation이 진행 중인 상태 | 같은 activation record와 최초 command를 사용한다. |
+| `Creating` | 최초 activation이 진행 중인 상태 | 새 activation을 시작하지 않고 진행 중인 activation의 결과를 기다린다. |
 | `Ready` | 현재 owner로 direct Spot request | current Ready owner가 처리한다. |
 | `Ready` owner process 장애 | 기존 object에 대한 request | 다른 node에서 새 object를 만들지 않고 `Unavailable`로 끝난다. |
 | explicit `Close` 완료 뒤 `Missing` | 새 Instance intent command | 새 generation을 만들 수 있다. |
@@ -602,7 +601,7 @@ seed는 서로 다른 test data를 사용하고, 같은 `ReservationId`·`Paymen
 소유하며, 업무 결과와 실행 순서는 이 공통 sample이 소유한다.
 
 1. `CommerceApi`와 `OrderWorkflow` package를 build한다.
-2. `Location Store`, `Relocation Store`, `OrderEventStore`, `OrderReadModelStore`와 `CommerceStateStore`의 test instance를
+2. Location 서버 container와 `OrderEventStore`, `OrderReadModelStore`와 `CommerceStateStore`의 test instance를
    시작하고 seed data를 준비한다.
 3. `CommerceApi` 두 process와 `OrderWorkflow` 두 process를 시작한다.
 4. public readiness가 HTTP edge와 RouteMesh object capability를 확인할 때까지 bounded wait를 수행한다.

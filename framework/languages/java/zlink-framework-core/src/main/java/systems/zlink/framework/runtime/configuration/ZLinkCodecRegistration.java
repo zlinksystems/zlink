@@ -142,14 +142,18 @@ public final class ZLinkCodecRegistration
         if (contentType == null) {
             return Optional.empty();
         }
+        return Optional.ofNullable(streamCodecForWireContentType(contentType));
+    }
+
+    private ZLinkStreamCodec streamCodecForWireContentType(String contentType) {
         if (!isCanonicalWireContentType(contentType)) {
-            return Optional.empty();
+            return null;
         }
         if (DEFAULT_JSON_CONTENT_TYPE.equals(contentType)
                 || LEGACY_JSON_CONTENT_TYPE.equals(contentType)) {
-            return Optional.of(ZLinkStreamCodec.JSON);
+            return ZLinkStreamCodec.JSON;
         }
-        return Optional.ofNullable(streamCodecsByContentType.get(contentType));
+        return streamCodecsByContentType.get(contentType);
     }
 
     public Optional<String> streamContentType(ZLinkStreamCodec codec) {
@@ -404,20 +408,29 @@ public final class ZLinkCodecRegistration
         return registered.serializer();
     }
 
-    private ZLinkStreamCodec streamCodecForSending(Class<?> declaredType) {
-        SendSelection selected = sendSelectionFor(declaredType);
-        if (DEFAULT_JSON_CONTENT_TYPE.equals(selected.contentType())
-                || LEGACY_JSON_CONTENT_TYPE.equals(selected.contentType())) {
+    static ZLinkStreamCodec streamCodecForContentType(
+            ZLinkMessageSerializer serializer, String contentType) {
+        if (serializer instanceof CompositeSerializer composite) {
+            return composite.registration.streamCodecForSending(contentType);
+        }
+        if (DEFAULT_JSON_CONTENT_TYPE.equals(contentType)
+                || LEGACY_JSON_CONTENT_TYPE.equals(contentType)) {
             return ZLinkStreamCodec.JSON;
         }
-        ZLinkStreamCodec streamCodec = streamCodecsByContentType.get(selected.contentType());
-        if (streamCodec == null) {
-            throw new ZLinkConfigurationException(
-                    "selected payload content type '"
-                            + selected.contentType()
-                            + "' does not have a STREAM codec mapping");
-        }
-        return streamCodec;
+        throw missingStreamCodec(contentType);
+    }
+
+    private ZLinkStreamCodec streamCodecForSending(String contentType) {
+        var codec = streamCodecForWireContentType(contentType);
+        if (codec == null) throw missingStreamCodec(contentType);
+        return codec;
+    }
+
+    private static ZLinkConfigurationException missingStreamCodec(String contentType) {
+        return new ZLinkConfigurationException(
+                "selected payload content type '"
+                        + contentType
+                        + "' does not have a STREAM codec mapping");
     }
 
     private void clearSendTypeCache() {
@@ -583,7 +596,7 @@ public final class ZLinkCodecRegistration
         }
 
         private ZLinkStreamCodec streamCodecForDeclaredType(Class<?> declaredType) {
-            return registration.streamCodecForSending(declaredType);
+            return registration.streamCodecForSending(registration.contentTypeFor(declaredType));
         }
 
         private ZLinkMessageSerializer serializerForReceivedContentType(String contentType) {

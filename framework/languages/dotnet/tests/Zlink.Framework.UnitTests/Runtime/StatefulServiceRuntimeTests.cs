@@ -16,9 +16,11 @@ using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Timers;
+using Zlink.Framework.UnitTests.Runtime;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -680,7 +682,8 @@ public sealed partial class StatefulServiceRuntimeTests
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         using var jobs = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var node = new ZLinkManagedMeshNode(
             context,
@@ -3018,6 +3021,12 @@ public sealed partial class StatefulServiceRuntimeTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             node = runtime.GetSpotNodeRuntime("objects");
             prepared = await node.Catalog.PrepareReservedAsync(
                 typeof(ProductionUserSpot),
@@ -3124,6 +3133,12 @@ public sealed partial class StatefulServiceRuntimeTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             var node = runtime.GetSpotNodeRuntime("objects");
             prepared = await node.Catalog.PrepareInstanceReservedAsync(
                 "Tests.MonitoringInstanceSpot",
@@ -3181,6 +3196,12 @@ public sealed partial class StatefulServiceRuntimeTests
         try
         {
             await runtime.StartAsync(CancellationToken.None);
+            await provider
+                .GetRequiredService<ZLinkLocationAutoConnectHost>()
+                .StartAsync(
+                    await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                    CancellationToken.None
+                );
             var nodeRuntime = runtime.GetSpotNodeRuntime("objects");
             timerScheduler = new ZLinkTimerScheduler();
             catalog = new ZLinkSpotNodeCatalog(
@@ -3271,9 +3292,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(
             await catalog.PublishReservedAsync(prepared, prepared.InstanceStableType!, null!)
         );
-        await prepared.Activation._serial.RecordActivationTerminalAsync(static _ =>
-            ValueTask.CompletedTask
-        );
+        await catalog.OpenInstanceAsync(prepared, Task.CompletedTask);
     }
 
     [Fact]
@@ -3312,12 +3331,12 @@ public sealed partial class StatefulServiceRuntimeTests
         targetRid = runtime.PrepareLocationNodeRoutingId();
         await locations.StartAsync(targetRid, CancellationToken.None);
         await runtime.StartAsync(CancellationToken.None);
-        var targetEndpoint = Assert.IsType<string>(
-            runtime.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
-        );
         await autoConnect.StartAsync(
             await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
             CancellationToken.None
+        );
+        var targetEndpoint = Assert.IsType<string>(
+            runtime.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
         );
         try
         {
@@ -3726,14 +3745,6 @@ public sealed partial class StatefulServiceRuntimeTests
         await sourceLocations.StartAsync(sourceRid, CancellationToken.None);
         await target.StartAsync(CancellationToken.None);
         await source.StartAsync(CancellationToken.None);
-        var sourceEndpoint = Assert.IsType<string>(
-            source.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
-        );
-        var targetEndpoint = Assert.IsType<string>(
-            target.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
-        );
-        targetRid = target.GetSpotNodeRuntime("objects").Node.RoutingId;
-        sourceRid = source.GetSpotNodeRuntime("objects").Node.RoutingId;
         await targetAutoConnect.StartAsync(
             await target.GetStartedStateForRoutingAsync(CancellationToken.None),
             CancellationToken.None
@@ -3742,6 +3753,14 @@ public sealed partial class StatefulServiceRuntimeTests
             await source.GetStartedStateForRoutingAsync(CancellationToken.None),
             CancellationToken.None
         );
+        var sourceEndpoint = Assert.IsType<string>(
+            source.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
+        );
+        var targetEndpoint = Assert.IsType<string>(
+            target.GetSpotNodeRuntime("objects").Node.MeshStatus().LocalEndpoint
+        );
+        targetRid = target.GetSpotNodeRuntime("objects").Node.RoutingId;
+        sourceRid = source.GetSpotNodeRuntime("objects").Node.RoutingId;
         try
         {
             target.GetSpotNodeRuntime("objects").Node.ConnectPeer(sourceRid, sourceEndpoint);
@@ -3769,7 +3788,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 await AssertInvalidUserSpotCreationAsync(
                     damage,
                     locationProvider,
-                    locationStore,
+                    (ZLinkProviderLocationRepository)
+                        target.Services.GetRequiredService<ZLinkLocationRuntime>().Store,
                     target,
                     descriptor,
                     sourceRid
@@ -5099,10 +5119,9 @@ public sealed partial class StatefulServiceRuntimeTests
                 IsRequest = true,
                 ReplyRouteId = operation.OperationId.Low,
             };
-            application = ZLinkInstanceActivationRecoveryCodec.Encode(
-                operation,
-                null,
-                new ReadOnlyMemory<byte>[] { new byte[] { 1, 2, 3 } }
+            application = ZLinkServiceDurableEnvelope.Encode(
+                ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
+                new Pb.InstanceActivationRecoveryV2 { TargetSpotId = operation.Target.TargetSpotId }
             );
             using var head = Message.From(
                 ZLinkServiceWireCodec.EncodeInstanceSpotActivation(
@@ -5159,6 +5178,9 @@ public sealed partial class StatefulServiceRuntimeTests
         await WaitUntilAsync(() => recorder.Count == 1);
         Assert.Equal(operation, recorder.LastOperation);
         Assert.Equal(new byte[] { 1, 2, 3 }, recorder.LastPayload.Single().ToArray());
+        // The place that the message took on arrival, not one that it takes when it runs.
+        Assert.NotNull(recorder.LastPlace);
+        Assert.Same(recorder.EnteredPlace, recorder.LastPlace);
     }
 
     [Fact]
@@ -6132,7 +6154,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 1,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var context = Systems.Zlink.Zlink.CreateContext();
         context.Options.AutoHwmEnabled = false;
@@ -6213,7 +6236,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 ConfiguredManualMax: 1,
                 EffectiveProcessorCount: 1,
                 EffectiveMaxQueuedApplicationJobs: 1
-            )
+            ),
+            jobMemoryLimitBytes: ApplicationJobQueueTestAccess.MemoryFor(1)
         );
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = new ZLinkManagedMeshNode(
@@ -6300,11 +6324,12 @@ public sealed partial class StatefulServiceRuntimeTests
         TaskCompletionSource release
     ) : IInstanceSpotActivationTarget
     {
-        public async ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public async ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         )
         {
             entered.SetResult();
@@ -6333,15 +6358,16 @@ public sealed partial class StatefulServiceRuntimeTests
                 )
             );
 
-        public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         )
         {
             Arrivals.Enqueue(payload[0].Span[0]);
-            return new ValueTask<InstanceSpotActivationTerminal>(_ready.Task);
+            return new ValueTask<InstanceSpotActivationTerminal?>(_ready.Task!);
         }
     }
 
@@ -6354,20 +6380,26 @@ public sealed partial class StatefulServiceRuntimeTests
         internal Pb.MetadataFrame? LastMetadata { get; private set; }
         internal IReadOnlyList<ReadOnlyMemory<byte>> LastPayload { get; private set; } =
             Array.Empty<ReadOnlyMemory<byte>>();
+        internal IInstanceSpotTurn? EnteredPlace { get; private set; }
+        internal IInstanceSpotTurn? LastPlace { get; private set; }
 
-        public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public IInstanceSpotTurn? Enter(string spotId) => EnteredPlace = new Place();
+
+        public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
             LastOperation = operation;
             LastMetadata = metadata;
             LastPayload = payload;
+            LastPlace = turn;
             Interlocked.Increment(ref _count);
-            return ValueTask.FromResult(
+            return ValueTask.FromResult<InstanceSpotActivationTerminal?>(
                 new InstanceSpotActivationTerminal(
                     RequestResult.Ok,
                     Pb.FrameworkErrorCode.Unspecified,
@@ -6377,13 +6409,19 @@ public sealed partial class StatefulServiceRuntimeTests
         }
     }
 
+    private sealed class Place : IInstanceSpotTurn
+    {
+        public void Dispose() { }
+    }
+
     private sealed class RefusingInstanceSpotActivationTarget : IInstanceSpotActivationTarget
     {
-        public ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         ) =>
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
@@ -6409,11 +6447,12 @@ public sealed partial class StatefulServiceRuntimeTests
                 )
             );
 
-        public async ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
+        public async ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         )
         {
             Interlocked.Increment(ref _count);

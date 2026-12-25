@@ -68,7 +68,6 @@ final class ZLinkSpotLeaveToEntryTest {
         roomLeft = new CountDownLatch(PLAYERS.size());
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.ERRORS);
         var node = options.addRouteMesh("game");

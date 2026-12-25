@@ -292,8 +292,8 @@ UI**, so you can watch boundary crossings and maintenance-mode changes in the br
 ## 10. Running It
 
 One runner per sample directory brings up several servers together with a client scenario,
-and runs verification too. For a sample that needs a location store, the runner brings up
-its own Redis container and cleans it up when done, so all you need is `docker`.
+and runs verification too. The runner brings up the Location server container the sample needs
+and cleans it up when done, so all you need is `docker`.
 
 ```bash
 framework/languages/java/samples/kotlin/TicTacToe/run_sample.sh

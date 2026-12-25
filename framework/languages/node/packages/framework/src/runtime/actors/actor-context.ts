@@ -31,7 +31,10 @@ import { ZLinkConfigurationException } from '../configuration';
 import { dispatchErrorDetails } from '../diagnostics/dispatch-error-details';
 import { captureZLinkSpotSerialTurn, type ZLinkSpotSerialTurn } from '../execution';
 import { createRandomOperationIdentity } from '../foundation/operation-identity';
-import { ServiceRelocationAuthorityUnsettledAtStopError } from '../foundation/service-relocation-coordinator';
+import {
+  isActorJoinSourcePreserved,
+  ServiceRelocationAuthorityUnsettledAtStopError
+} from '../foundation/service-relocation-coordinator';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -160,7 +163,12 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
     request: unknown,
     signal?: AbortSignal
   ): Promise<boolean> {
-    const requestMessage = encodeJoinRequest(request, this.messageSerializers);
+    const requestMessage = encodeJoinRequest(
+      this.state,
+      this.joinCoordinator,
+      request,
+      this.messageSerializers
+    );
     try {
       const result = await this.requireJoinCoordinator().joinEntrySpot(
         this.requireActor(),
@@ -229,7 +237,13 @@ class DefaultZLinkActorJoinSpotCall implements ZLinkActorJoinSpotCall {
     this.deferred = true;
     const deadline = createDeferredJoinDeadline(this.timeoutMs);
     const sourceNodeRid = this.state.nativeActorRef?.nodeRid;
-    const requestMessage = encodeJoinRequest(this.request, this.messageSerializers);
+    const requestMessage = encodeJoinRequest(
+      this.state,
+      this.coordinator,
+      this.request,
+      this.messageSerializers,
+      this.spotId
+    );
     try {
       claimDeferredJoin(this.state);
     } catch (error) {
@@ -389,7 +403,12 @@ class DefaultZLinkActorJoinEntrySpotCall implements ZLinkActorJoinEntrySpotCall 
     this.deferred = true;
     const deadline = createDeferredJoinDeadline(this.timeoutMs);
     const sourceNodeRid = this.state.nativeActorRef?.nodeRid;
-    const requestMessage = encodeJoinRequest(this.request, this.messageSerializers);
+    const requestMessage = encodeJoinRequest(
+      this.state,
+      this.coordinator,
+      this.request,
+      this.messageSerializers
+    );
     try {
       claimDeferredJoin(this.state);
     } catch (error) {
@@ -554,12 +573,25 @@ function unboundSessionFailure(): Error {
 }
 
 function encodeJoinRequest(
+  state: ZLinkActorRuntimeState,
+  coordinator: ZLinkActorJoinCoordinator | undefined,
   request: unknown,
-  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined
+  serializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  spotId?: SpotId
 ): Message {
-  return request === undefined
-    ? RuntimeMessage.from(Buffer.alloc(0))
-    : encodeFrameworkPayloadMessage(request, serializers);
+  if (request === undefined) return RuntimeMessage.from(Buffer.alloc(0));
+  try {
+    return encodeFrameworkPayloadMessage(request, serializers);
+  } catch (error) {
+    coordinator?.dispatchErrors?.()?.reportEncodeFailure(error, request, undefined, {
+      surface: ZLinkDispatchErrorSurface.SpotActor,
+      messageKind: ZLinkDispatchMessageKind.ActorRequest,
+      actorId: state.actorId,
+      meshName: state.meshName,
+      spotId: spotId === undefined ? undefined : String(spotId)
+    });
+    throw error;
+  }
 }
 
 function validateJoinTimeout(timeoutMs: number): number {
@@ -687,6 +719,9 @@ async function completeRelayedJoin(
     const cleanup = sourceCleanup();
     await (turn === undefined ? cleanup : turn.yieldFrameworkPromise(cleanup));
   } catch (error) {
+    if (isActorJoinSourcePreserved(error)) {
+      return;
+    }
     if (error instanceof ServiceRelocationAuthorityUnsettledAtStopError) {
       await notifyJoinFailure(actor, operationId, error, coordinator);
       return;

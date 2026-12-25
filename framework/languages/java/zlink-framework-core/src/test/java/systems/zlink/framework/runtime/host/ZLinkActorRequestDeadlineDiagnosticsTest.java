@@ -15,7 +15,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
@@ -168,8 +167,7 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
         }
         boolean join = args[0].equals("join");
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
-        try (var source = start(SOURCE, null, "player", false, locations, relocations)) {
+        try (var source = start(SOURCE, null, "player", false, locations)) {
             if (join) {
                 createActor(source, "warmup-player", "player", SOURCE);
                 createActor(source, "local-player", "player", SOURCE);
@@ -181,8 +179,7 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
                             source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint(),
                             targetType,
                             join,
-                            locations,
-                            relocations)) {
+                            locations)) {
                 if (join) {
                     var room = await(target.spotManager().getOrCreate(ROOM, "room").submit());
                     assertEquals(RoutingId.from(TARGET), room.spot().nodeRid());
@@ -364,13 +361,10 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
             String peer,
             String actorType,
             boolean room,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations)
+            ZLinkInMemoryLocationStore locations)
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh(MESH);
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(rid));

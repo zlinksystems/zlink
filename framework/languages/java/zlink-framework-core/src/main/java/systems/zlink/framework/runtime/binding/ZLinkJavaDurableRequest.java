@@ -331,6 +331,8 @@ public final class ZLinkJavaDurableRequest<P, T> {
         }
         // Only a new request with an already admitted selected route bypasses past failures.
         if (!currentRoute.ready()) {
+            // Waiting starts with the observer: a removal before it would otherwise be missed.
+            if (observation == null) return;
             if (baselineExpectation == null) baselineExpectation = expectation;
             if (currentRoute.selectedGeneration() == 0
                     && current.stream()

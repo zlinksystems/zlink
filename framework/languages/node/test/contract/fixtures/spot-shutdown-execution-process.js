@@ -113,7 +113,7 @@ nestjs.zlinkSpotPacketHandler({ packetName: 'Hold', spot: () => TargetSpot })(Ho
 async function main() {
   const hostClock = fixedRidHostClock();
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder.configureDispatch().messageFlow('normal');
   builder

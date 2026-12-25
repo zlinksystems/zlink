@@ -55,10 +55,7 @@ internal static class ZLinkHandlerInvocationEngine
             }
         }
 
-        var release = ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
-        if (!release.IsCompletedSuccessfully)
-            return InvokeAfterReleaseAsync(release, handler, invoker, arg0, arg1, arg2, arg3, arg4);
-
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         return invoker(handler, arg0, arg1, arg2, arg3, arg4);
     }
 
@@ -72,25 +69,7 @@ internal static class ZLinkHandlerInvocationEngine
         object? arg4 = null
     )
     {
-        var release = ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
-        if (!release.IsCompletedSuccessfully)
-            return InvokeAfterReleaseAsync(release, handler, invoker, arg0, arg1, arg2, arg3, arg4);
-
+        ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
         return invoker(handler, arg0, arg1, arg2, arg3, arg4);
-    }
-
-    private static async ValueTask<object?> InvokeAfterReleaseAsync(
-        ValueTask release,
-        object handler,
-        ZLinkHandlerMethodInvoker invoker,
-        object? arg0,
-        object? arg1,
-        object? arg2,
-        object? arg3,
-        object? arg4
-    )
-    {
-        await release.ConfigureAwait(false);
-        return await invoker(handler, arg0, arg1, arg2, arg3, arg4).ConfigureAwait(false);
     }
 }

@@ -202,7 +202,9 @@ internal sealed partial class ZLinkActorSessionManager(
         ZLinkMessage createRequest,
         ulong objectGeneration,
         ulong authorityOwnerGeneration,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        long? creationTerm = null,
+        long? createdAttempt = null
     )
     {
         var id = ZLinkActorId.FromBoundary(actorId, nameof(actorId));
@@ -226,7 +228,9 @@ internal sealed partial class ZLinkActorSessionManager(
                 createRequest,
                 objectGeneration,
                 authorityOwnerGeneration,
-                cancellationToken
+                cancellationToken,
+                creationTerm,
+                createdAttempt
             )
             .ConfigureAwait(false);
     }

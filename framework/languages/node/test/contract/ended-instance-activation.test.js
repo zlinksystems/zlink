@@ -28,10 +28,10 @@ const {
 const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
-const {
-  encodeApplicationPayload,
-  decodeApplicationPayload
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+
+const FENCING_MARGIN_MS = 1_100;
+/** Isolation timeout (TTL + 30 s) + fencing margin - TTL. */
+const RELEASE_WAIT_MS = 30_000 + FENCING_MARGIN_MS;
 
 async function fixture(
   provider,
@@ -75,17 +75,21 @@ async function fixture(
         () => now,
         undefined,
         monotonicNowMs,
-        1
+        FENCING_MARGIN_MS
       )
-    : new internal.ZLinkInMemoryLocationStore(() => now, monotonicNowMs, 1);
-  async function descriptor(ownerId, rid, policy = 'disabled') {
-    const lease = await store.claimOwnerLease(ownerId, rid === 'node-b' ? 60000 : 30000);
+    : new internal.ZLinkInMemoryLocationStore(() => now, monotonicNowMs, FENCING_MARGIN_MS);
+  const passReleaseWait = () => {
+    now = new Date(now.getTime() + RELEASE_WAIT_MS);
+    clock.monotonicMs += RELEASE_WAIT_MS;
+  };
+  async function descriptor(ownerId, rid, leaseTtlMs, policy = 'disabled') {
+    const lease = await store.claimOwnerLease(ownerId, leaseTtlMs);
     assert.equal(lease.kind, 'claimed');
     const owner = lease.token;
     const meshNode = {
         meshName: 'mesh',
         rid,
-        lifecycleGeneration: 1n,
+        lifecycleGeneration: ownerId === 'new-owner-a' ? 2n : 1n,
         descriptorRevision: 1n,
         endpoint: 'tcp://node',
         objectRole: framework.ZLinkObjectRole.Server,
@@ -125,32 +129,19 @@ async function fixture(
       };
     const claim = () =>
       store.updateMeshNode(meshNode, internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim);
-    if (now.getTime() === 1000 && rid === 'node-a') {
+    // The descriptor of the ended owner is still there.
+    if (ownerId === 'new-owner-a') {
       await assert.rejects(
         claim(),
         (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
       );
-      clock.monotonicMs += 3;
-    }
-    if (now.getTime() > 31_000 && rid === 'node-a') {
-      await assert.rejects(
-        claim(),
-        (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-      );
-      clock.monotonicMs += 3;
-    }
-    if (now.getTime() > 31_000 && rid === 'node-b') {
-      await assert.rejects(
-        claim(),
-        (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-      );
-      clock.monotonicMs += 3;
+      passReleaseWait();
     }
     const result = await claim();
     assert.equal(result.status, internal.ZLinkLocationWriteStatus.Stored);
     return owner;
   }
-  const oldOwner = await descriptor('old-owner', 'node-a');
+  const oldOwner = await descriptor('old-owner', 'node-a', 30_000);
   const oldTarget = {
     meshName: 'mesh',
     nodeRid: 'node-a',
@@ -169,12 +160,7 @@ async function fixture(
   };
   const request = {
     key: { kind: 'instance_spot', globalId: 'ended-room' },
-    intent: {
-      stableType: 'room',
-      requestContentReference: 'old-request',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
-    },
+    intent: { stableType: 'room' },
     target: oldTarget,
     creatingPayload: internal.encodeServiceInstanceAuthorityPayload({
       ...identity,
@@ -200,51 +186,32 @@ async function fixture(
   });
   assert.equal(committed.kind, 'committed');
   now = new Date(32000);
-  const owners = {
-    'node-a': await descriptor('new-owner-a', 'node-a', targetPolicy),
-    'node-b': await descriptor('new-owner-b', 'node-b')
-  };
+  const owners = { 'node-b': await descriptor('new-owner-b', 'node-b', 300_000) };
   await assert.rejects(
     store.reserve({ ...request, target: { ...oldTarget, nodeRid: 'node-b', owner: owners['node-b'] } }),
     (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
   );
-  clock.monotonicMs = 30_000;
-  const roots = new Map();
-  const relocationStore = {
-    async put(reference, bytes) {
-      roots.set(reference.value, Buffer.from(bytes));
-      return { kind: 'stored', storeNow: now, expiresAt: new Date(now.getTime() + 60000) };
-    },
-    async read(reference) {
-      const bytes = roots.get(reference.value);
-      return bytes === undefined
-        ? { kind: 'missing', storeNow: now }
-        : { kind: 'found', bytes, storeNow: now, expiresAt: new Date(now.getTime() + 60000) };
-    },
-    async delete(reference) {
-      roots.delete(reference.value);
-    }
-  };
+  // The record names the same ended token as the descriptor, so both waits end here.
+  owners['node-a'] = await descriptor('new-owner-a', 'node-a', 120_000);
   let factories = 0;
   const runtimes = [];
   function activation(rid) {
     const runtime = new ServiceStatefulRuntime(
       { setServiceIngress() {}, topology: { localDescriptor: () => undefined } },
       rid,
-      1n
+      rid === 'node-a' ? 2n : 1n
     );
     runtimes.push(runtime);
     const target = {
       targetSpotId: 'ended-room',
       stableType: 'room',
       targetNodeRid: rid,
-      targetNodeGeneration: 1n,
+      targetNodeGeneration: rid === 'node-a' ? 2n : 1n,
       targetMeshName: 'mesh',
       descriptorVersion: '1'
     };
     const authority = new ZLinkInstanceActivationAuthority({
       store,
-      relocationStore,
       meshName: 'mesh',
       owner: () => owners[rid],
     });
@@ -271,17 +238,13 @@ async function fixture(
       operation: { high: 1n, low: rid === 'node-a' ? 1n : 2n },
       deadlineUnixMs
     };
-    const payload = encodeApplicationPayload({
-      packetName: 'Notice',
-      contentType: 'application/json',
-      payload: Buffer.from('{}')
-    });
-    return Object.assign(() => runtime.runMissingInstanceActivation(record, payload), {
-      runtime,
-      authority,
-      record,
-      payload
-    });
+    return async () => {
+      let activated;
+      await runtime.runMissingInstanceActivation(record, (activation) => {
+        activated = activation;
+      });
+      return activated;
+    };
   }
   const resolver = new internal.ZLinkAuthoritySpotRouteResolver(store, (name) => name, undefined, {
     ownerTokenLeaseDeadlineMs: async () => -Infinity
@@ -340,10 +303,12 @@ async function fixture(
     store,
     key,
     before: committed.ready,
-    clock,
+    passReleaseWait,
     owners,
-    expireActorOwner() {
-      now = new Date(62001);
+    /** Ends the lease of node-a. The creating client is another host with its own lease. */
+    async expireActorOwner() {
+      now = new Date(152_001);
+      assert.equal((await store.claimOwnerLease('client', 300_000)).kind, 'claimed');
     },
     removeFactoryTargetDuringRelease() {
       changeDuringRelease = () =>
@@ -357,7 +322,6 @@ async function fixture(
     resolver,
     transport,
     selected,
-    roots,
     get factories() {
       return factories;
     },
@@ -406,7 +370,7 @@ for (const provider of [false, true]) {
       const target = (nodeRid, sourceNodeRid) => ({
         meshName: 'mesh',
         nodeRid,
-        nodeGeneration: 1n,
+        nodeGeneration: nodeRid === 'node-a' ? 2n : 1n,
         entrySpotId: nodeRid + '-entry',
         owner: f.owners[nodeRid],
         isLocal: nodeRid === sourceNodeRid,
@@ -444,7 +408,7 @@ for (const provider of [false, true]) {
       const before = await old.create('player-1', 'player', false, 'mesh', Buffer.alloc(0), 1000);
       const actorKey = encodeAuthorityKey('actor', 'player-1');
       const ready = await f.store.readAuthority(actorKey);
-      f.expireActorOwner();
+      await f.expireActorOwner();
       if (!hasTarget) {
         const client = new ZLinkActorPlacementCoordinator({
           store: f.store,
@@ -456,7 +420,7 @@ for (const provider of [false, true]) {
         await assert.rejects(create('player'), {
           kind: framework.ZLinkFrameworkErrorKind.Unavailable
         });
-        f.clock.monotonicMs += 3;
+        f.passReleaseWait();
         await assert.rejects(create('other-player'), {
           kind: framework.ZLinkFrameworkErrorKind.TypeMismatch
         });
@@ -488,7 +452,7 @@ for (const provider of [false, true]) {
       }, new ZLinkRuntimeTaskRunner(new ZLinkRuntimeTaskErrorSink(), new AbortController().signal));
       const getOrCreate = () => manager.getOrCreate('player-1', 'player').inMesh('mesh').submit();
       await assert.rejects(getOrCreate, { kind: framework.ZLinkFrameworkErrorKind.Unavailable });
-      f.clock.monotonicMs += 3;
+      f.passReleaseWait();
       const after = await getOrCreate();
       assert.equal(after.status, 'created');
       assert.equal(after.actor.nodeRid, 'node-b');
@@ -535,89 +499,6 @@ for (const provider of [false, true]) {
       f.close();
     }
   });
-  for (const pending of [false, true])
-    test(`${label}: Ready local admission survives recovery deletion after authority snapshot (pending=${pending})`, async () => {
-      const f = await fixture(provider);
-      const { runtime, record } = f.activate;
-      const request = { ...record, operationKind: 'request', replyRouteId: 1n };
-      const frame = (value) =>
-        encodeApplicationPayload({
-          packetName: 'Echo',
-          contentType: 'application/json',
-          payload: Buffer.from(JSON.stringify({ value }))
-        });
-      const firstPayload = frame('first');
-      const secondPayload = frame('second');
-      const echo = (payload) => JSON.parse(decodeApplicationPayload(payload).payload.toString());
-      let releaseHandler;
-      const heldHandler = new Promise((resolve) => {
-        releaseHandler = resolve;
-      });
-      let returnRead;
-      const heldRead = new Promise((resolve) => {
-        returnRead = resolve;
-      });
-      let snapshotRead;
-      const captured = new Promise((resolve) => {
-        snapshotRead = resolve;
-      });
-      let firstResponse;
-      try {
-        await runtime.activateMissingInstanceAsync(
-          request,
-          firstPayload,
-          undefined,
-          ({ route }) => {
-            firstResponse = heldHandler.then(async () => {
-              await runtime.completeRecoveredInstanceActivation(record.target, route);
-              return echo(firstPayload);
-            });
-          }
-        );
-        if (!pending) await new Promise((resolve) => setImmediate(resolve));
-        const originalRead = f.store.readAuthority.bind(f.store);
-        let hold = true;
-        f.store.readAuthority = async (key) => {
-          const snapshot = await originalRead(key);
-          if (hold && key.value === f.key.value) {
-            hold = false;
-            snapshotRead(snapshot);
-            await heldRead;
-          }
-          return snapshot;
-        };
-        let secondResponse;
-        const second = runtime.activateMissingInstanceAsync(
-          { ...request, operation: { high: 1575n, low: 2n }, replyRouteId: 2n },
-          secondPayload,
-          undefined,
-          () => {
-            secondResponse = echo(secondPayload);
-          }
-        );
-        // Attach failure observation before releasing the first handler.
-        const result = second.then(
-          () => ({ value: secondResponse }),
-          (error) => ({ error })
-        );
-        const snapshot = await captured;
-        const authority = internal.decodeServiceInstanceAuthorityPayload(snapshot.payload);
-        const reference = authority.activationRecovery.reference;
-        assert.equal(f.roots.has(reference), true);
-        releaseHandler();
-        assert.deepEqual(await firstResponse, { value: 'first' });
-        assert.equal(f.roots.has(reference), false);
-        returnRead();
-        const outcome = await result;
-        if (outcome.error !== undefined) throw outcome.error;
-        assert.deepEqual(outcome.value, { value: 'second' });
-        assert.equal(f.factories, 1);
-      } finally {
-        releaseHandler();
-        returnRead();
-        f.close();
-      }
-    });
   test(`${label}: a declined release uses a fresh authority read`, async () => {
     const f = await fixture(provider);
     try {
@@ -715,10 +596,9 @@ for (const provider of [false, true]) {
         f.resolver.resolve('ended-room'),
         (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
       );
-      assert.deepEqual(await f.store.readAuthority(f.key), {
-        ...f.before,
-        storeNow: new Date(32000)
-      });
+      const { storeNow: _, ...retained } = await f.store.readAuthority(f.key);
+      const { storeNow: __, ...original } = f.before;
+      assert.deepEqual(retained, original);
       assert.equal(f.factories, 0);
       assert.equal(f.selected.length, 0);
     } finally {

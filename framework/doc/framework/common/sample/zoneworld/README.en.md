@@ -28,7 +28,7 @@ At start, the following conditions are assumed.
 
 - The coordinate range and the IDs of the four zones are fixed.
 - Gateway, two ZoneNodes, and Ops have completed readiness.
-- A Location Store, Relocation Store, and maintenance store are prepared per run.
+- A Location Store and maintenance store are prepared per run.
 - Four X-patrol bots and four Y-patrol bots are generated with a deterministic seed.
 
 The scope covers joining, movement, border sync, relocation, bots, node observation,
@@ -93,7 +93,7 @@ all-node announcements, and maintenance changes. The following are excluded.
 ## 3. System Configuration And Topology
 
 The base topology only expresses the placement of Client and server components and their
-connections. Redis and the maintenance store are described in the resource table, and the time
+connections. The Location Store and the maintenance store are described in the resource table, and the time
 order of movement/publish is described in the §7 sequence diagrams.
 
 <iframe class="zlink-diagram" src="/common/diagrams/sample-zoneworld-topology-en.html" title="System configuration and topology" style="width:100%;border:0"></iframe>
@@ -147,9 +147,8 @@ order of movement/publish is described in the §7 sequence diagrams.
 
 | Resource | Responsibility | Preparation |
 |---|---|---|
-| Location Store | Peer descriptor, ZoneId Spot authority, and Actor location | Shared Redis, per run |
-| Relocation Store | Operation recovery records for Player Actor relocation (post-relocation pending-request terminal records) | A per-run Redis keyspace with a provider and key prefix separate from the Location Store |
-| Maintenance store | Desired state per NodeId | Shared Redis keyspace, per run |
+| Location Store | Peer descriptor, ZoneId Spot authority, and Actor location | Location server container, per run |
+| Maintenance store | Desired state per NodeId | Redis container used by the Application, per run |
 | Zone state | Actor coordinate copy, border snapshot, and tick | Zone Spot |
 | Player actor state | Coordinates, zone, and bot direction | Player Actor relocation adapter |
 | Runtime evidence | Node status, alerts, and relocation probes | Ops runner |
@@ -632,8 +631,7 @@ registration method and doesn't change the message or processing responsibility.
 
 ## 10. Smoke Run
 
-1. Prepare a per-run Location Store, Relocation Store, and maintenance store. The two Framework
-   stores may use the same Redis deployment, but their providers and key prefixes stay separate.
+1. Prepare a per-run Location server container and a Redis container for the maintenance store.
 2. Start Ops and confirm control STREAM readiness.
 3. Start ZoneNode A/B and confirm zone capability, mesh peer, and fanout readiness.
 4. Start Gateway and confirm game STREAM readiness.

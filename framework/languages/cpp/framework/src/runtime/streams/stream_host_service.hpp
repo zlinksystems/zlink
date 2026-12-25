@@ -130,10 +130,7 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
 
     int shutdown_stop_priority () const noexcept override { return 90; }
     bool drain_sessions_until (std::chrono::steady_clock::time_point deadline) noexcept override;
-    void force_close_sessions () noexcept override
-    {
-        force_close_sessions (stream_close_reason_t::server_drain, "drain force stop");
-    }
+    void force_close_sessions () noexcept override;
 
   private:
     friend struct detail::app_test_access_t;
@@ -163,7 +160,8 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     void set_admission_locked (admission_t next) noexcept;
     listeners_t listener_snapshot ();
     listeners_t request_listener_stop (admission_t next);
-    void stop_listeners (admission_t next) noexcept;
+    void stop_listeners (admission_t next,
+                         std::optional<std::chrono::steady_clock::time_point> deadline) noexcept;
 
     std::shared_ptr<std::atomic_bool> _drain_flag;
     std::stop_token _shutdown_cancellation;
@@ -189,7 +187,8 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     boost::asio::io_context _liveness_io;
     std::mutex _listeners_mutex;
     listeners_t _listeners;
-    // Guarded by _listeners_mutex. Unset until a shutdown fixes the deadline.
+    // Guarded by _listeners_mutex. Unset until a shutdown fixes the deadline, and again once the
+    // stop is forced.
     std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::vector<std::thread> _threads;
     std::thread _liveness_thread;
@@ -222,6 +221,8 @@ struct stream_host_service_test_access_t
 {
     static std::string fallback_endpoint (stream_host_service_t &service);
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    // The listener is the one a stream_startup_event_t reports.
+    static std::chrono::milliseconds core_linger (const std::weak_ptr<void> &listener);
     static std::size_t active_session_count (stream_host_service_t &service);
     static std::function<bool ()> probe_core_session_gate (stream_host_service_t &service,
                                                            const zlink::routing_id_t &rid);

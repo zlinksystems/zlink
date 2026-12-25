@@ -379,6 +379,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             );
         Assert.NotNull(activation);
         Assert.NotNull(context);
+        await LifecycleLaneIsFreeAsync(activation);
         var ownerYielded = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -683,6 +684,9 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         {
             Assert.IsType<ZLinkAuthorityReadResult.Found>(await repository.ReadAuthorityAsync(key));
             time.Advance(TimeSpan.FromSeconds(15));
+            await host
+                .Runtime.Services.GetRequiredService<ZLinkLocationRuntime>()
+                .RenewOwnerLeaseOnceAsync();
             var afterWait = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await host
                     .Manager.GetOrCreate("expired-ready-room", SpotCloseHost.SpotType)
@@ -1802,12 +1806,126 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         }
     }
 
+    // The first message of an Instance Spot is in memory while the Spot is created. Its job
+    // does not wait for memory, but it counts until its handler starts (spec 04 §3).
+    [Fact]
+    public async Task First_instance_message_counts_as_a_job_and_never_waits_for_memory()
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var jobs = host.Runtime.ApplicationJobQueue!;
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        var full = jobs.CountHeld(
+            ZLinkApplicationJobOrigin.Local,
+            checked((long)jobs.JobMemoryLimitBytes)
+        );
+        var held = jobs.JobMemoryBytes;
+        var waiting = jobs.AcquireLocalAsync(0, CancellationToken.None).AsTask();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.State.OnInstanceHandler = cancellationToken =>
+        {
+            entered.TrySetResult();
+            return release.Task.WaitAsync(cancellationToken);
+        };
+        var spotId = $"first-message-{Guid.NewGuid():N}";
+        try
+        {
+            var created = host.RequestInstanceAsync(spotId);
+            await entered.Task.WaitAsync(Wait);
+            Assert.Equal(held, jobs.JobMemoryBytes);
+            Assert.False(waiting.IsCompleted);
+
+            // The running handler keeps the next activation message in the Spot's queue.
+            var (activation, authority) = await GetInstanceActivationAsync(host, spotId);
+            var second = await AdmitRetainedIntentAsync(
+                    host,
+                    activation,
+                    authority,
+                    spotId,
+                    "second"
+                )
+                .WaitAsync(Wait);
+            Assert.False(waiting.IsCompleted);
+            Assert.Equal(2UL, jobs.GetStatus().QueuedApplicationJobs);
+            // One record costs 4096 bytes and twice its payload.
+            Assert.True(jobs.JobMemoryBytes > held + 4096);
+
+            release.TrySetResult();
+            Assert.Equal("initial", (await created.WaitAsync(Wait)).Marker);
+            Assert.Equal(RequestResult.Ok, (await second.WaitAsync(Wait)).Result);
+            Assert.Equal(held, jobs.JobMemoryBytes);
+            Assert.False(waiting.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+            full.Dispose();
+            (await waiting.WaitAsync(Wait)).Dispose();
+        }
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+    }
+
+    // The job counts before its record exists. A message that cannot become a record gives it back.
+    [Fact]
+    public async Task Activation_message_that_cannot_become_a_record_returns_its_job()
+    {
+        await using var host = await SpotCloseHost.StartAsync();
+        var jobs = host.Runtime.ApplicationJobQueue!;
+        var spotId = $"unreadable-message-{Guid.NewGuid():N}";
+        await host.RequestInstanceAsync(spotId);
+        var (activation, authority) = await GetInstanceActivationAsync(host, spotId);
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        var repeated = new Pb.MetadataFrame();
+        repeated.Items.Add(new Pb.MetadataEntry { Key = "key", Value = "first" });
+        repeated.Items.Add(new Pb.MetadataEntry { Key = "key", Value = "second" });
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            AdmitRetainedIntentAsync(host, activation, authority, spotId, "refused", repeated)
+        );
+        Assert.Equal(0UL, jobs.JobMemoryBytes);
+        Assert.Equal(0UL, jobs.GetStatus().QueuedApplicationJobs);
+    }
+
+    private static async Task<(
+        ZLinkSpotActivation Activation,
+        ZLinkAuthoritySnapshot Authority
+    )> GetInstanceActivationAsync(SpotCloseHost host, string spotId)
+    {
+        var authority = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(
+                await host
+                    .Runtime.Registration.Locations.ResolveStore()!
+                    .ReadAuthorityAsync(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId))
+            )
+            .Snapshot;
+        var activation = await host
+            .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+            .Catalog.TryGetInstanceActivationAsync(
+                spotId,
+                SpotCloseHost.InstanceType,
+                authority.ObjectGeneration
+            );
+        Assert.NotNull(activation);
+        return (activation, authority);
+    }
+
+    // The reply to the message that activated a Spot can precede the end of the activation's
+    // lifecycle item. A Close requested between them starts behind that item, and the messages
+    // before it still run on this incarnation (Spot messaging §7 step 1).
+    private static async Task LifecycleLaneIsFreeAsync(ZLinkSpotActivation activation) =>
+        Assert.True(
+            await activation
+                ._serial.PostLifecycleOperation((_, _) => ValueTask.FromResult(true))!
+                .WaitAsync(Wait)
+        );
+
     private static async Task<Task<InstanceSpotActivationTerminal>> AdmitRetainedIntentAsync(
         SpotCloseHost host,
         ZLinkSpotActivation activation,
         ZLinkAuthoritySnapshot authority,
         string spotId,
-        string marker
+        string marker,
+        Pb.MetadataFrame? metadata = null
     )
     {
         var node = host.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node;
@@ -1857,7 +1975,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     authority.AuthorityOwnerGeneration,
                     checked((ulong)authority.OwnerLeaseGeneration),
                     parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray(),
-                    null,
+                    metadata,
                     true,
                     CancellationToken.None,
                     operation
@@ -2374,7 +2492,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                     source.Runtime,
                     target,
                     new("stale"),
-                    instanceIntent
+                    instanceIntent ? string.Empty : null
                 )
                     .Async<SpotCloseInstanceReply>()
                     .AsTask()
@@ -2388,7 +2506,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
                 source.Runtime,
                 target,
                 new("stale"),
-                instanceIntent
+                instanceIntent ? string.Empty : null
             ).Async();
             sendDiagnostic = await ObserveSendDiagnosticAsync(flow);
         }
@@ -2514,34 +2632,16 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         Assert.Equal("Ready", await host.AuthorityAsync(spotId));
     }
 
-    // Spot messaging §4 step 12 and §7 step 1: a Close the first handler
-    // requests is the next lifecycle item, so it starts only after the first
-    // terminal is durably recorded. Holding that record proves the order: the
-    // Close must not commit Closing while the record is held.
+    // Spot messaging §7 step 1: a Close the first handler requests is the next lifecycle item.
     [Fact]
-    public async Task Cold_activation_records_its_first_terminal_before_a_handler_requested_close()
+    public async Task The_first_message_of_a_cold_activation_can_close_the_spot()
     {
         await using var host = await SpotCloseHost.StartAsync();
         var spotId = $"activation-close-{Guid.NewGuid():N}";
-        host.Store.HoldReplayCursorFor = spotId;
         host.State.HandlerMode = "closeAndReturn";
 
-        var request = host.RequestInstanceAsync(spotId);
-        try
-        {
-            await host.Store.ReplayCursorHeld.Task.WaitAsync(Wait);
-            var closedWhileHeld = await Task.WhenAny(
-                host.State.OnClosingEntered.Task,
-                Task.Delay(TimeSpan.FromMilliseconds(500))
-            );
-            Assert.NotSame(host.State.OnClosingEntered.Task, closedWhileHeld);
-        }
-        finally
-        {
-            host.Store.ReleaseReplayCursor.TrySetResult();
-        }
+        var reply = await host.RequestInstanceAsync(spotId).WaitAsync(Wait);
 
-        var reply = await request.WaitAsync(Wait);
         Assert.Equal("initial", reply.Marker);
         var close = Assert.IsAssignableFrom<Task<bool>>(host.State.ContextCloseTask);
         Assert.True(await close.WaitAsync(Wait));
@@ -3067,7 +3167,8 @@ internal sealed class SpotCloseHost : IAsyncDisposable
         bool actorRelocationEnabled = false,
         IZLinkRelocationStore? relocationStore = null,
         bool relocateInstances = false,
-        Action<IZLinkCodecRegistryBuilder>? configureCodecs = null
+        Action<IZLinkCodecRegistryBuilder>? configureCodecs = null,
+        Action<ZLinkLocationOptions>? configureLocations = null
     )
     {
         var store =
@@ -3091,6 +3192,7 @@ internal sealed class SpotCloseHost : IAsyncDisposable
             configureCodecs?.Invoke(options.Codecs);
             options.AddRelocationStore(relocationStore ?? new InMemoryRelocationStore());
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            configureLocations?.Invoke(options.ConfigureLocations());
             if (clientOnly)
             {
                 options
@@ -3726,20 +3828,12 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal string? ObserveAuthorityReleaseFor { get; set; }
     internal Action? OnAuthorityReleased { get; set; }
 
-    // Holds the cold-activation replay cursor write (spot messaging §4 step 12)
-    // for one Spot until the test releases it.
-    internal string? HoldReplayCursorFor { get; set; }
-
     // Holds the authority Delete of one Spot until the test releases it.
     internal string? HoldAuthorityDeleteFor { get; set; }
     internal bool HoldAfterAuthorityDelete { get; set; }
     internal TaskCompletionSource AuthorityDeleteHeld { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource ReleaseAuthorityDelete { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal TaskCompletionSource ReplayCursorHeld { get; } =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal TaskCompletionSource ReleaseReplayCursor { get; } =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _missingPlacementCalls;
     internal int MissingPlacementCalls => Volatile.Read(ref _missingPlacementCalls);
@@ -3796,19 +3890,6 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
             HoldNextPutFor = null;
             PutHeld.TrySetResult();
             await ReleasePut.Task.WaitAsync(cancellationToken);
-        }
-        if (
-            HoldReplayCursorFor is { } heldSpot
-            && request.Mutations.Any(mutation =>
-                mutation is ZLinkStoreMutation.Put put
-                && put.Key.Value.StartsWith("authority\0", StringComparison.Ordinal)
-                && put.Key.Value.EndsWith("\0" + heldSpot, StringComparison.Ordinal)
-                && WritesCompletedReplayCursor(put.Bytes.Span)
-            )
-        )
-        {
-            ReplayCursorHeld.TrySetResult();
-            await ReleaseReplayCursor.Task.WaitAsync(cancellationToken);
         }
         var holdDelete =
             HoldAuthorityDeleteFor is { } deletedSpot
@@ -3930,33 +4011,6 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
         return read is ZLinkAuthorityReadResult.Found found
             && found.Snapshot.Allocation.Descriptor.Rid == owner
             && found.Snapshot.Relocation is not null;
-    }
-
-    private static bool WritesCompletedReplayCursor(ReadOnlySpan<byte> record)
-    {
-        JsonDocument document;
-        try
-        {
-            document = JsonDocument.Parse(record.ToArray());
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-        using (document)
-            return document
-                .RootElement.EnumerateObject()
-                .Any(static property =>
-                    property.Value.ValueKind == JsonValueKind.String
-                    && property.Value.TryGetBytesFromBase64(out var bytes)
-                    && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(bytes, out var payload)
-                    && payload
-                        is {
-                            State: ZLinkInstanceSpotAuthorityState.Ready,
-                            ActivationRecovery: { InboxSequence: > 0 } recovery,
-                        }
-                    && recovery.ReplayCursor == recovery.InboxSequence
-                );
     }
 
     public async ValueTask<ZLinkStoreScanResult> ScanAsync(
