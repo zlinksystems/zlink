@@ -711,6 +711,8 @@ final class ZLinkCreationSpec12ContractTest {
         var wire = new ZLinkServiceM6BWireCodec();
         var observedOp = new AtomicReference<ZLinkCreationOperationIdentity>();
         var authorityDeleted = new CompletableFuture<Void>();
+        String actorId = "replayed-after-delete";
+        String authorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
         try (var source = new FixtureHost("replay-src", 0, null, backing, null);
                 var target1 = new FixtureHost("replay-t1", 100, source.endpoint(), backing, null);
                 var target2 = new FixtureHost("replay-t2", 0, source.endpoint(), backing, null)) {
@@ -725,18 +727,25 @@ final class ZLinkCreationSpec12ContractTest {
                                 || method.equals("deleteActive")
                                 || method.equals("abort")) {
                             return call.get()
-                                    .thenApply(
-                                            result -> {
-                                                authorityDeleted.complete(null);
-                                                return result;
-                                            });
+                                    .thenCompose(
+                                            result ->
+                                                    source.provider
+                                                            .read(authorityKey, () -> false)
+                                                            .thenApply(
+                                                                    row -> {
+                                                                        if (row
+                                                                                instanceof
+                                                                                ZLinkAuthorityMissing)
+                                                                            authorityDeleted
+                                                                                    .complete(null);
+                                                                        return result;
+                                                                    }));
                         }
                         return call.get();
                     };
             awaitPeer(source.runtime, target1.rid());
             awaitPeer(source.runtime, target2.rid());
 
-            String actorId = "replayed-after-delete";
             var created =
                     assertInstanceOf(
                             ZLinkActorCreateResult.Created.class,
@@ -755,12 +764,6 @@ final class ZLinkCreationSpec12ContractTest {
                             .toCompletableFuture()
                             .get(WAIT.toSeconds(), TimeUnit.SECONDS));
             authorityDeleted.get(WAIT.toSeconds(), TimeUnit.SECONDS);
-            assertInstanceOf(
-                    ZLinkAuthorityMissing.class,
-                    source.provider
-                            .read(ZLinkAuthorityKeyCodec.actor(actorId), () -> false)
-                            .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS));
 
             var op = observedOp.get();
             assertNotNull(op);
