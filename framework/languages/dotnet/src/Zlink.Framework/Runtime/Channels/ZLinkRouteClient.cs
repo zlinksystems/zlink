@@ -16,7 +16,7 @@ internal sealed class ZLinkChannelRequestTerminalTrace(
     string? channelName = null,
     string? meshName = null,
     string? targetRid = null
-) : IDisposable
+) : IZLinkRequestTerminalTrace, IDisposable
 {
     private readonly long _started = Stopwatch.GetTimestamp();
     private string? _correlationId;
@@ -26,6 +26,8 @@ internal sealed class ZLinkChannelRequestTerminalTrace(
     public void SetCorrelation(string? correlationId) => _correlationId = correlationId;
 
     public void Succeeded() => _result = ZLinkMessageFlowResult.Succeeded;
+
+    public void EncodeFailed() => _emitted = 1;
 
     public void Failed(Exception failure)
     {
@@ -281,7 +283,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
             TReply decoded;
             if (clientServer)
             {
-                var record = runtime.EncodeClientServerChannelCall(header, request);
+                var record = runtime.EncodeClientServerChannelCall(header, request, terminal);
                 var remaining = timeout - timeProvider.GetElapsedTime(startedTimestamp);
                 if (remaining <= TimeSpan.Zero)
                 {
@@ -312,7 +314,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
             }
             else
             {
-                var parts = runtime.EncodeChannelCall(header, request);
+                var parts = runtime.EncodeChannelCall(header, request, terminal);
                 var reply = await runtime
                     .RequestToChannelAsync(
                         channelName,
@@ -426,7 +428,15 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
             _messageName,
             encoding: prefix
         );
-        return ZLinkClientCallCodec.EncodeEnvelopeParts(
+        return ZLinkClientCallCodec.EncodeOutboundParts(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.Node,
+                ZLinkDispatchMessageKind.Send,
+                _messageName,
+                MeshName: meshName,
+                TargetRid: targetNodeRid
+            ),
             header,
             message,
             runtime.Registration.Codecs
@@ -522,7 +532,17 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
             );
             terminal?.SetCorrelation(header.CorrelationId);
             var metadata = ZLinkCallMetadata.Encode(_metadata);
-            var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+            var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+                runtime.Flow,
+                new ZLinkOutboundMessage(
+                    ZLinkDispatchErrorSurface.Node,
+                    ZLinkDispatchMessageKind.Request,
+                    packetName,
+                    MeshName: meshName,
+                    TargetRid: targetNodeRid,
+                    CorrelationId: header.CorrelationId,
+                    Terminal: terminal
+                ),
                 header,
                 request,
                 runtime.Registration.Codecs
@@ -618,7 +638,18 @@ internal sealed class ZLinkRouteSpotSendCall<TMessage>(
             snapshot.RouterChannelId,
             ZLinkMessageNameResolver.ResolveFromMessage(message)
         );
-        var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+        var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                instanceIntent
+                    ? ZLinkDispatchErrorSurface.InstanceSpot
+                    : ZLinkDispatchErrorSurface.SpotRoute,
+                ZLinkDispatchMessageKind.Send,
+                header.MessageName,
+                MeshName: snapshot.RouterChannelId,
+                SpotId: snapshot.SpotId,
+                TargetRid: snapshot.NodeRid
+            ),
             header,
             message,
             runtime.Registration.Codecs
@@ -767,7 +798,19 @@ internal sealed class ZLinkRouteSpotRequestCall<TRequest>(
                     packetName,
                     timeout
                 );
-                var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
+                var parts = ZLinkClientCallCodec.EncodeOutboundParts(
+                    runtime.Flow,
+                    new ZLinkOutboundMessage(
+                        instanceIntent
+                            ? ZLinkDispatchErrorSurface.InstanceSpot
+                            : ZLinkDispatchErrorSurface.SpotRoute,
+                        ZLinkDispatchMessageKind.Request,
+                        packetName,
+                        MeshName: snapshot.RouterChannelId,
+                        SpotId: snapshot.SpotId,
+                        TargetRid: snapshot.NodeRid,
+                        CorrelationId: header.CorrelationId
+                    ),
                     header,
                     request,
                     runtime.Registration.Codecs

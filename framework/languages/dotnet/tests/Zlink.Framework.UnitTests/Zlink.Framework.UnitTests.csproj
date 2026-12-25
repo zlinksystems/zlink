@@ -359,6 +359,7 @@
         <Compile Include="Runtime/MessageFlowDeliveryTests.cs"/>
         <Compile Include="Runtime/FrameworkDiagnosticLogTests.cs"/>
         <Compile Include="Runtime/MessageFlowFailureTests.cs"/>
+        <Compile Include="Runtime/MessageFlowFailureTests.Encode.cs"/>
         <Compile Include="Runtime/MessageFlowFailureTests.NodeSend.cs"/>
         <Compile Include="Runtime/MessageFollowSuppressionRegistryTests.cs"/>
         <Compile Include="Runtime/MessagePayloadOwnershipConvergenceTests.cs"/>
