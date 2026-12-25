@@ -172,9 +172,9 @@ reservation까지이며, 차면 새 제출은 기다리지 않고 바로 실패�
 맞춥니다. 계약: [Submit 결과 투영](../../spec/README.ko.md#submit-결과-투영).
 
 `Submit(ctx)`를 부르기 전에 `ctx`가 취소됐으면 제출하지 않습니다. `Admitted(ctx)`와 `Reply(ctx)`의
-`ctx`를 취소하면 그 기다림만 끝나고, 자리를 기다리던 메시지는 자리가 나면 전송됩니다. 결과는 같은
-메서드를 다시 불러 받습니다. 기다리는 메시지를 거두는 방법은 없으므로, 취소됐다고 같은 메시지를 다시
-제출하면 상대가 두 번 받을 수 있습니다. STREAM은 bind/connect 전에
+`ctx`를 취소하면 그 기다림만 끝나고, 바인딩은 자리를 기다리는 메시지의 재제출을 계속 시도합니다. 결과는
+같은 제출 객체에서 새 `ctx`로 같은 메서드를 다시 불러 받습니다. 기다리는 메시지를 거두는 방법은 없으므로,
+같은 메시지를 새로 제출하면 상대가 두 번 받을 수 있습니다. STREAM은 bind/connect 전에
 `SetReceiveMode(StreamReceiveRaw)` 또는 `SetReceiveMode(StreamReceivePacket)`을 호출한 뒤
 각각 `Recv` 또는 `RecvPacket`을 사용합니다.
 

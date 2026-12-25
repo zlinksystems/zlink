@@ -179,10 +179,10 @@ submission's admission (`Admitted(ctx)`). Contract: [Submit result
 projection](../../spec/README.en.md#submit-result-projection).
 
 `Submit(ctx)` submits nothing when `ctx` was canceled before the call. Canceling
-the `ctx` of `Admitted(ctx)` or `Reply(ctx)` ends only that wait; a message that
-waits for room is still sent when there is room. Call the same method again to
-get the result. A waiting message cannot be withdrawn, so submitting it again
-after a cancellation can deliver it twice. STREAM must call
+the `ctx` of `Admitted(ctx)` or `Reply(ctx)` ends only that wait; the binding keeps
+retrying a message that waits for room. Call the same method again on the same
+submission with a new `ctx` to get the result. A waiting message cannot be
+withdrawn, so submitting it again as a new operation can deliver it twice. STREAM must call
 `SetReceiveMode(StreamReceiveRaw)` or `SetReceiveMode(StreamReceivePacket)`
 before bind/connect, then use `Recv` or `RecvPacket` respectively.
 

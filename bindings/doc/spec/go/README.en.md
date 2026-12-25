@@ -162,10 +162,10 @@ publish provides `Flags(SendFlags)`, on a separate `PublishOp`. The
 - A Context canceled or past its deadline before the call fails with `context.Canceled` or
   `context.DeadlineExceeded` without starting a native operation.
 - **The `ctx` of `Admitted(ctx)` and `Reply(ctx)` ends only that wait.** It does not withdraw a message that waits
-  for resubmission as `BACKPRESSURED` either; the message is sent when there is room. Calling the same method again
-  returns the result.
-- **Go has no action that withdraws a waiting message.** A waiting message ends when Core admits it, when its target
-  is gone, or when the socket or context closes. The withdrawal on cancellation in
+  for resubmission as `BACKPRESSURED` either; resubmission continues. Calling the same method again with a new `ctx`
+  returns the result. Only the first `Reply(ctx)` that succeeds returns the reply parts.
+- **Go has no action that withdraws a waiting message.** The wait for admission ends when Core admits the message,
+  when a resubmission fails with a final error, such as when the target is gone, or when the socket or the ZLink context closes. The withdrawal on cancellation in
   [async execution model §6](../async-execution-model.en.md#6-caller-wait-cancellation) therefore does not apply to Go.
 - Parts of multipart records submitted concurrently on the same socket do not interleave. When the public
   API preserves a caller message, binding staging restores it; the binding creates no retransmission queue.
@@ -359,7 +359,7 @@ Go package information follows its [distribution metadata](../../../go/go.mod); 
 Go provides one `Submit(context.Context)` terminal. `Submit` does one native submission and returns a
 result object (`SendSubmission`/`RequestSubmission`) immediately; waiting is done by the object's
 `Result()`/`Admitted(ctx)`/`Reply(ctx)` methods. Each waiting method takes a `context.Context` for
-cancellation, and a canceled request returns `(nil, ctx.Err())`.
+cancellation, and a canceled `Reply(ctx)` returns `(nil, ctx.Err())`.
 
 Native completion IDs, `user_context`, and raw drain are not public APIs.
 Submission results follow the [common result projection](../README.en.md#submit-result-projection);

@@ -213,7 +213,8 @@ if err := received.Reply().Message(reply).Submit(ctx); err != nil {
 **Completion result.** send와 request의 `Result()`는 최초 submit 결과를 반환한다.
 caller는 `Reply(ctx)`가 반환한 각 part를 닫는다. native submit을 시도한 builder는 다시
 제출하면 오류를 반환한다. `Admitted(ctx)`나 `Reply(ctx)`의 context를 취소하면 그 기다림만
-끝나고, 기다리던 message는 자리가 나면 전송된다. 다시 부르면 결과를 받는다.
+끝나고, binding은 자리를 기다리는 message의 재제출을 계속 시도한다. 새 context로 다시 부르면 결과를
+받는다. reply의 part는 처음 성공한 `Reply(ctx)`만 돌려준다.
 
 **선택 기준.** `Submit(ctx)`의 반환값과 오류를 먼저 처리한다. public poller에
 `PollCompletion`을 등록했다면 수락이나 reply를 기다리는 동안 별도 goroutine에서 그

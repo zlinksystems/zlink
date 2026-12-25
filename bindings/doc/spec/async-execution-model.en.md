@@ -244,8 +244,8 @@ Raw C completion observations follow the
 - When the cancellation comes while a resubmission is in progress, an admitted message is sent, `admitted` succeeds, and only `reply` of a
   REQUEST ends as cancelled. An operation that was blocked again is not sent at the next WRITABLE either, and one whose submit failed ends
   with that error. A public result object that already ended as cancelled does not change.
-- The two items above do not apply to Go, which has no action that withdraws a transmission. In Go, the peer still receives the message
-  when there is room after `ctx` ended the wait, and `Admitted(ctx)` and `Reply(ctx)` return its result when they are called again.
+- The two items above do not apply to Go, which has no action that withdraws a transmission. In Go, resubmission continues
+  after `ctx` ended the wait, and `Admitted(ctx)` and `Reply(ctx)` return the result when they are called again with a new `ctx`.
 - If caller wait cancellation wins after successful submit, a later reply neither changes the caller's
   cancellation result to success nor completes the terminal again.
 - Socket close finishes live waiters with the corresponding lifecycle error and cleans up Core tokens.

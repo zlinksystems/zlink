@@ -236,8 +236,8 @@ C의 raw completion 관측은
   취소해도 같다.
 - 재제출이 진행 중일 때 취소하면, 받아들여진 message는 전송되어 `admitted`가 성공하고 REQUEST의 `reply`만 취소로 끝난다. 다시 막힌 것은
   다음 WRITABLE에도 전송되지 않으며, 제출에 실패한 것은 그 오류로 끝난다. 이미 취소로 끝난 공개 결과 객체는 바뀌지 않는다.
-- 위의 두 항목은 전송을 거두는 동작이 없는 Go에는 해당하지 않는다. Go에서는 `ctx`로 기다림을 끝낸 뒤에도 자리가 나면 peer가 그
-  message를 받고, 다시 부른 `Admitted(ctx)`와 `Reply(ctx)`가 그 결과를 돌려준다.
+- 위의 두 항목은 전송을 거두는 동작이 없는 Go에는 해당하지 않는다. Go에서는 `ctx`로 기다림을 끝낸 뒤에도 재제출이
+  이어지고, 새 `ctx`로 다시 부른 `Admitted(ctx)`와 `Reply(ctx)`가 그 결과를 돌려준다.
 - Successful submit 뒤 caller wait 취소가 먼저 확정되면 뒤의 reply가 caller의 취소 결과를
   성공 결과로 바꾸거나 terminal을 다시 완료하지 않는다.
 - Socket close는 live waiter를 해당 lifecycle error로 끝내고 Core token을 정리한다.
