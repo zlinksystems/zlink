@@ -116,6 +116,35 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         }
     }
 
+    /** The route that replaced an ended one receives its own HELLO, not the ended route's. */
+    @Test
+    void helloAcceptedAfterItsExchangeEndedIsNotAskedForAgain() throws Exception {
+        try (var fixture = new Fixture()) {
+            fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            var ended = fixture.refuseHello();
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.node.helloExchanges.remove(fixture.peerRid);
+
+            fixture.node
+                    .helloAccepted(ended, fixture.hello())
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            // The peer's next record is this ADMIT, so no HELLO came before it.
+            fixture.port
+                    .send(
+                            fixture.router,
+                            fixture.peerRid,
+                            List.of(
+                                    fixture.wire.encodeAdmission(
+                                            ServiceRecord.ADMIT_FIELD_NUMBER,
+                                            fixture.descriptor(fixture.localRid))))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            fixture.assertPeerReceives(ServiceRecord.ADMIT_FIELD_NUMBER);
+        }
+    }
+
     /** MeshNode §7.1: an ADMIT answers any HELLO of its route, also while the next one is due. */
     @Test
     void admitForTheFirstHelloReadiesTheRouteWhileItsRetryIsQueued() throws Exception {

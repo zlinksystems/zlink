@@ -9257,7 +9257,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     .thenCompose(repeated -> repeated);
         }
         exchange.helloSubmitted = true;
-        if (!exchange.admitIgnored) return CompletableFuture.completedStage(null);
+        // Core sends to the route selected now, so an ended exchange has nothing left to ask.
+        if (!exchange.admitIgnored || helloExchanges.get(exchange.target) != exchange)
+            return CompletableFuture.completedStage(null);
         // The ADMIT ignored meanwhile may have answered this HELLO. The peer answers another one.
         exchange.admitIgnored = false;
         return trySendAdmissionControl(exchange.target, List.of(hello));
