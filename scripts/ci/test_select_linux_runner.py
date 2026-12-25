@@ -1022,6 +1022,24 @@ class WorkflowStaticTest(unittest.TestCase):
                             self.assertIn("ZLINK_RUNNER_STATUS_TOKEN", body)
         self.assertGreater(checked, 0)
 
+    def test_framework_cpp_linux_uses_dedicated_overflow_runner_var(self):
+        cpp_text = (WORKFLOWS / "framework-cpp.yml").read_text(encoding="utf-8")
+        sel = self.job_bodies(cpp_text)["select-runner"]
+        self.assertIn(
+            "ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_CPP_LINUX_OVERFLOW_RUNNER }}",
+            sel,
+        )
+        self.assertNotIn("vars.ZLINK_LINUX_OVERFLOW_RUNNER", cpp_text)
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            if path.name == "framework-cpp.yml":
+                continue
+            with self.subTest(workflow=path.name):
+                self.assertNotIn(
+                    "ZLINK_CPP_LINUX_OVERFLOW_RUNNER",
+                    path.read_text(encoding="utf-8"),
+                    f"{path.name} must not read ZLINK_CPP_LINUX_OVERFLOW_RUNNER",
+                )
+
     def test_no_workflow_or_template_readme_references_legacy_linux_runner_var(self):
         checked_paths = sorted(WORKFLOWS.glob("*.yml")) + [
             REPO / "scripts/templates/README.md",
