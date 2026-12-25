@@ -965,11 +965,10 @@ GetOrCreate returns a Ready incarnation of the same stable type as `Existing`. I
 [attempt](02-glossary.en.md#creation-attempt) exists, it waits for the authority change up
 to the deadline. A different object kind or stable type is a type-mismatch error.
 
-A caller
-that loses the reservation CAS doesn't start a separate factory or pick a different owner.
+When another
+creation of the same ID reserved first, no separate factory starts and no different owner is picked.
 
-The creation request is stored as an immutable content reference and hash before
-reservation.
+The creation request is sent to the target and isn't stored in the Location Store.
 
 The factory must converge to the same result even when it runs at-least-once,
 based on the logical key, the number distinguishing different logical incarnations of the same
@@ -990,7 +989,7 @@ Missing via rejection/failure cleanup. It doesn't share an earlier attempt's app
 reply.
 
 Only a resend with the same source Node RID/lifecycle generation/`OperationId` reads
-the retained terminal. The terminal record stores a `creation-operation-terminal-v1`
+the retained terminal. The terminal record stores a `creation-operation-terminal-v2`
 semantic envelope with no request correlation or reply route, and a resent reply is newly
 encoded with the current correlation and reply route.
 

@@ -456,8 +456,7 @@ Owner가 끝난(강제 종료 등) Actor record는 [Location runtime §6.1](../0
 진행 중이면 그 상태가 끝날 때까지 bounded backoff로 authority를 다시 확인한다. Destroy가 끝나
 authority가 없어지면 남은 deadline 안에서 새 incarnation의 생성을 경쟁한다. 동일한 ActorId에
 여러 process가 동시에 `GetOrCreate`를 호출해도 Location Store의
-[reservation](../00-foundation/02-glossary.ko.md#reservation-id) CAS에 성공한 caller만 생성 실행을
-소유한다.
+[reservation](../00-foundation/02-glossary.ko.md#reservation-id)에 성공한 target만 생성을 실행한다.
 
 **Destroy를 호출한 turn에서는 같은 ActorId를 다시 만들 수 없다.** [§6.8](#68-종료와-destroy)의 두 turn에서 호출한
 destroy가 수락됐고 아직 끝나지 않았으면, 그 turn에서 같은 ActorId로 호출한 `GetOrCreate`는 destroy가 끝나기를
