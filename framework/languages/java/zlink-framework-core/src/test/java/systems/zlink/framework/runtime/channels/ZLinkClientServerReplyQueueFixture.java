@@ -252,14 +252,59 @@ final class ZLinkClientServerReplyQueueFixture implements AutoCloseable {
                         Map.of(),
                         null,
                         null);
+        return submitWithHeaders(client, request, request, payloadBytes, arrival);
+    }
+
+    /** Submits a valid wire reply whose stored request header cannot encode an error reply. */
+    boolean submitWithUnreplaceableHeader(
+            Client client, String label, String deadline, int payloadBytes) {
+        ZLinkChannelEnvelope.Header wireHeader =
+                new ZLinkChannelEnvelope.Header(
+                        ZLinkChannelEnvelope.KIND_REQUEST,
+                        "orders",
+                        label,
+                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                        "correlation-" + label,
+                        deadline,
+                        null,
+                        null,
+                        null,
+                        null,
+                        Map.of(),
+                        null,
+                        null);
+        ZLinkChannelEnvelope.Header badRequest =
+                new ZLinkChannelEnvelope.Header(
+                        ZLinkChannelEnvelope.KIND_REQUEST,
+                        "orders",
+                        label,
+                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                        "correlation-" + label,
+                        deadline,
+                        null,
+                        null,
+                        null,
+                        null,
+                        Map.of(),
+                        "flow-without-origin",
+                        null);
+        return submitWithHeaders(client, wireHeader, badRequest, payloadBytes, receivedNow());
+    }
+
+    private boolean submitWithHeaders(
+            Client client,
+            ZLinkChannelEnvelope.Header wireHeader,
+            ZLinkChannelEnvelope.Header storedRequest,
+            int payloadBytes,
+            ZLinkClientServerReplyQueue.Arrival arrival) {
         Message reply =
                 ZLinkRecordCodec.channelRecordMessage(
                         ZLinkChannelEnvelope.encode(
-                                ZLinkChannelEnvelope.reply(request),
+                                ZLinkChannelEnvelope.reply(wireHeader),
                                 Message.from(new byte[payloadBytes])));
         messages.add(reply);
         try (Received received = request(client)) {
-            return client.connection.submit(arrival, received, reply, request, null);
+            return client.connection.submit(arrival, received, reply, storedRequest, null);
         }
     }
 

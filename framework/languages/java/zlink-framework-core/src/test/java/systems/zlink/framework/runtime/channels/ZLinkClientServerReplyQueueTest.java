@@ -1007,6 +1007,187 @@ final class ZLinkClientServerReplyQueueTest {
         }
     }
 
+    @Test
+    void forcedStopDuringTooLargeSubmitEndsOnceWithoutReplacement() throws Exception {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.maxMessageSize = 1024;
+            var stopFinished = new CountDownLatch(1);
+            fixture.router.duringSubmit =
+                    () -> {
+                        onAnotherThread(
+                                () -> {
+                                    fixture.queue.abandon();
+                                    stopFinished.countDown();
+                                });
+                        await(stopFinished);
+                    };
+
+            assertFalse(fixture.submit(client, "large", null, LARGE));
+
+            assertEquals(1, fixture.router.submits.get());
+            assertEquals(List.of(), client.delivered);
+            assertEquals(List.of("large:shutdown:drop"), fixture.outcomes());
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    @Test
+    void stopDeadlineDuringOutOfMemoryRetryEndsOnceAndReturnsMemory() throws Exception {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.blocked = true;
+            assertFalse(fixture.submit(client, "large", null, LARGE));
+            assertTrue(fixture.jobs.jobMemoryBytes() > 0L);
+            client.blocked = false;
+            client.refusals.add(SubmitResult.OUT_OF_MEMORY);
+            var stopFinished = new CountDownLatch(1);
+            fixture.router.duringSubmit =
+                    () -> {
+                        onAnotherThread(
+                                () -> {
+                                    fixture.queue.stopBy(System.nanoTime());
+                                    stopFinished.countDown();
+                                });
+                        await(stopFinished);
+                    };
+
+            fixture.pass();
+
+            assertEquals(2, fixture.router.submits.get());
+            assertEquals(List.of(), client.delivered);
+            assertEquals(List.of("large:shutdown:drop"), fixture.outcomes());
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    @Test
+    void stopDuringAcceptedReplacementSubmitKeepsSentResult() throws Exception {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.maxMessageSize = 1024;
+            var stopFinished = new CountDownLatch(1);
+            fixture.router.duringSubmit =
+                    () ->
+                            fixture.router.duringSubmit =
+                                    () -> {
+                                        onAnotherThread(
+                                                () -> {
+                                                    fixture.queue.stopBy(System.nanoTime());
+                                                    stopFinished.countDown();
+                                                });
+                                        await(stopFinished);
+                                    };
+
+            assertFalse(fixture.submit(client, "large", null, LARGE));
+
+            assertEquals(2, fixture.router.submits.get());
+            assertEquals(List.of("rejected:large"), client.delivered);
+            assertEquals(
+                    List.of("large:reply_path_missing:reply_error", "large:replacement-sent"),
+                    fixture.outcomes());
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    @Test
+    void stopDuringRefusedReplacementSubmitDoesNotSubmitAgain() throws Exception {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.maxMessageSize = 1024;
+            var stopFinished = new CountDownLatch(1);
+            fixture.router.duringSubmit =
+                    () ->
+                            fixture.router.duringSubmit =
+                                    () -> {
+                                        client.refusals.add(SubmitResult.OUT_OF_MEMORY);
+                                        onAnotherThread(
+                                                () -> {
+                                                    fixture.queue.abandon();
+                                                    stopFinished.countDown();
+                                                });
+                                        await(stopFinished);
+                                    };
+
+            assertFalse(fixture.submit(client, "large", null, LARGE));
+
+            assertEquals(2, fixture.router.submits.get());
+            assertEquals(List.of(), client.delivered);
+            assertEquals(
+                    List.of("large:reply_path_missing:reply_error", "large:shutdown:drop"),
+                    fixture.outcomes());
+            assertFalse(fixture.queue.hasWaiting());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    @Test
+    void replaceFailureMidPassKeepsTheReplyAtTheFrontUntilTheNextInterval() throws Exception {
+        try (var fixture = new ZLinkClientServerReplyQueueFixture()) {
+            var client = fixture.client("client");
+            client.blocked = true;
+            fixture.submit(client, "first", null, LARGE);
+            fixture.submitWithUnreplaceableHeader(
+                    client, "second", fixture.deadlineIn(Duration.ofSeconds(1)), LARGE);
+            fixture.elapse(Duration.ofMillis(2990));
+            client.blocked = false;
+            var expiredMidPass = new CountDownLatch(1);
+            fixture.router.duringSubmit =
+                    () -> {
+                        fixture.elapse(Duration.ofMillis(20));
+                        expiredMidPass.countDown();
+                    };
+
+            fixture.pass();
+            assertTrue(expiredMidPass.await(5, TimeUnit.SECONDS));
+
+            assertEquals(List.of("first"), client.delivered);
+            assertEquals(List.of("first:sent"), fixture.outcomes());
+            assertTrue(fixture.queue.hasWaiting());
+            assertEquals(1, fixture.openMessages());
+            assertTrue(fixture.jobs.jobMemoryBytes() > 0L);
+            int submitsAfterPass = fixture.router.submits.get();
+            assertEquals(2, submitsAfterPass);
+
+            // A send-space signal before the next interval does not spin.
+            assertFalse(fixture.router.sendReadyEnabled);
+            assertEquals(INTERVAL, fixture.queue.pollTimeout(IDLE));
+            fixture.queue.retry(true);
+            assertEquals(submitsAfterPass, fixture.router.submits.get());
+
+            // A later reply cannot overtake the preserved head, and the next pass stays consistent.
+            fixture.submit(client, "third");
+            fixture.pass();
+            assertEquals(submitsAfterPass, fixture.router.submits.get());
+            assertEquals(List.of("first"), client.delivered);
+            assertTrue(fixture.queue.hasWaiting());
+            assertEquals(2, fixture.openMessages());
+
+            fixture.queue.abandon();
+            assertEquals(
+                    List.of("first:sent", "second:shutdown:drop", "third:shutdown:drop"),
+                    fixture.outcomes());
+            assertEquals(0L, fixture.jobs.jobMemoryBytes());
+            assertEquals(0, fixture.openMessages());
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(5, TimeUnit.SECONDS));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(interrupted);
+        }
+    }
+
     /** Runs the action to its end while the calling thread is inside a submit. */
     static void onAnotherThread(Runnable action) {
         var run = CompletableFuture.runAsync(action, Thread.ofPlatform().daemon()::start);

@@ -372,14 +372,15 @@ final class ZLinkClientServerReplyQueue {
         }
 
         private void beginToWait(WaitingReply reply) {
-            replaceIfExpired(reply);
+            tryReplaceIfExpired(reply);
             includeExpiry(reply);
         }
 
         /**
          * Called with the turn of this connection. Applies the result of the reply that Core
          * refused, if there is one, then submits up to {@code limit} listed replies and gives the
-         * turn up. Returns whether Core took one of those that this method submitted.
+         * turn up. Returns whether more send space can let further replies out: Core took one of those
+         * that this method submitted, and the turn did not end at a reply that cannot be submitted.
          */
         private boolean finishTurn(
                 boolean firstSent, WaitingReply refusedReply, Throwable refusal, int limit) {
@@ -387,9 +388,10 @@ final class ZLinkClientServerReplyQueue {
             boolean progress = firstSent;
             WaitingReply current = refusedReply;
             Throwable result = refusal;
+            boolean keep = false;
             int left = limit;
             while (true) {
-                if (current != null) {
+                if (current != null && !keep) {
                     End end = result == null ? End.SENT : settle(current, result);
                     if (end != null) {
                         finish(current, end);
@@ -408,8 +410,10 @@ final class ZLinkClientServerReplyQueue {
                         if (!current.charged) charge(current);
                         list();
                         replies.addFirst(current);
+                        if (keep) includeExpiry(current);
                         current = null;
                     }
+                    keep = false;
                     boolean ending = isStopped();
                     if (!ending && !refused && left > 0 && hasReplies()) {
                         current = replies.removeFirst();
@@ -425,11 +429,11 @@ final class ZLinkClientServerReplyQueue {
                     return sent;
                 }
                 left--;
-                try {
-                    replaceIfExpired(current);
-                } catch (RuntimeException | Error failure) {
-                    // The error reply could not be made. The reply still holds its token.
-                    LOGGER.log(Level.WARNING, "a ClientServer reply stays queued", failure);
+                if (!tryReplaceIfExpired(current)) {
+                    keep = true;
+                    // Send space does not help this reply, so it waits for the next interval.
+                    sent = false;
+                    continue;
                 }
                 result = submitAgain(current);
             }
@@ -497,13 +501,14 @@ final class ZLinkClientServerReplyQueue {
                 ZlinkSubmitException refused =
                         refusal instanceof ZlinkSubmitException submit ? submit : null;
                 SubmitResult result = refused == null ? null : refused.getResult();
-                if (result == SubmitResult.BACKPRESSURED) return replaceIfExpired(reply);
                 if (result == SubmitResult.NOT_FOUND || result == SubmitResult.NOT_CONNECTED) {
                     return new End(ZLinkDispatchErrorReason.STALE_TARGET, refusal);
                 }
                 if (result == SubmitResult.TERMINATED) {
                     return new End(ZLinkDispatchErrorReason.SHUTDOWN, refusal);
                 }
+                if (isStopped()) return End.STOPPED;
+                if (result == SubmitResult.BACKPRESSURED) return replaceIfExpired(reply);
                 // A live connection holds the reply token until Core takes an answer.
                 if (reply.replaced) return null;
                 boolean tooLarge = refused != null && refused.isMessageTooLarge();
@@ -528,6 +533,18 @@ final class ZLinkClientServerReplyQueue {
                 return null;
             } catch (RuntimeException | Error refused) {
                 return refused;
+            }
+        }
+
+        /** Returns whether the reply is ready to be submitted. */
+        private boolean tryReplaceIfExpired(WaitingReply reply) {
+            try {
+                replaceIfExpired(reply);
+                return true;
+            } catch (RuntimeException | Error failure) {
+                // The error reply could not be made. The reply still holds its token.
+                LOGGER.log(Level.WARNING, "a ClientServer reply stays queued", failure);
+                return false;
             }
         }
 
@@ -568,24 +585,30 @@ final class ZLinkClientServerReplyQueue {
 
         /** Receive owner only. Returns whether Core took a reply. */
         private boolean pass() {
+            boolean sent = false;
+            boolean submit;
             synchronized (this) {
                 // Another turn, or a stop, already takes care of the replies.
                 if (passReplies == 0 || submitting || !hasReplies()) return false;
-                if (!isStopped()) replaceExpired();
-                submitting = true;
+                submit = isStopped() || replaceExpired();
+                if (submit) submitting = true;
             }
-            boolean sent = finishTurn(false, null, null, passReplies);
+            if (submit) sent = finishTurn(false, null, null, passReplies);
             if (stalled()) endStalled();
             return sent;
         }
 
-        private void replaceExpired() {
-            if (nextExpiry == null || nanoTime.getAsLong() - nextExpiry < 0L) return;
+        private boolean replaceExpired() {
+            if (nextExpiry == null || nanoTime.getAsLong() - nextExpiry < 0L) return true;
             nextExpiry = null;
+            boolean headReady = true;
+            WaitingReply head = replies.peekFirst();
             for (WaitingReply reply : replies) {
-                replaceIfExpired(reply);
+                boolean ok = tryReplaceIfExpired(reply);
                 includeExpiry(reply);
+                if (!ok && reply == head) headReady = false;
             }
+            return headReady;
         }
 
         private synchronized boolean stalled() {
