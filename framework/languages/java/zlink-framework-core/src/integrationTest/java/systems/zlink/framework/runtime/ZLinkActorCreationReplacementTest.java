@@ -24,15 +24,44 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkActorCreationReplacementTest {
     private static final String ACTOR_ID = "player-1";
     private static final RoutingId TARGET_RID = RoutingId.from("replacement-target");
+
+    @Test
+    void replacementSingleUnavailableWriteCompletesCreated() {
+        var store = new ReplacementStore();
+        try (var original = startTarget(store)) {
+            assertInstanceOf(ZLinkActorCreateResult.Created.class, getOrCreate(original));
+        }
+
+        try (var replacement = startTarget(store)) {
+            store.failActorWrites.add(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "replacement owner is unavailable"));
+            var created =
+                    assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class, getOrCreate(replacement));
+            assertTrue(store.failActorWrites.isEmpty());
+            String endpoint =
+                    replacement.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint();
+            try (var requester = startRequester(store, endpoint)) {
+                awaitPeerReady(requester);
+                var existing =
+                        assertInstanceOf(
+                                ZLinkActorCreateResult.Existing.class, getOrCreate(requester));
+                assertEquals(created.actor(), existing.actor());
+            }
+        }
+    }
 
     @Test
     void replacementOwnerUnavailableRemainsRetryable() {
@@ -42,7 +71,11 @@ final class ZLinkActorCreationReplacementTest {
         }
 
         try (var replacement = startTarget(store)) {
-            store.failNextActorWrite.set(
+            store.failActorWrites.add(
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            "replacement owner is unavailable"));
+            store.failActorWrites.add(
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
                             "replacement owner is unavailable"));
@@ -50,6 +83,7 @@ final class ZLinkActorCreationReplacementTest {
             assertEquals(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     assertInstanceOf(ZLinkFrameworkException.class, failed.getCause()).kind());
+            assertTrue(store.failActorWrites.isEmpty());
             String endpoint =
                     replacement.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint();
             try (var requester = startRequester(store, endpoint)) {
@@ -119,8 +153,8 @@ final class ZLinkActorCreationReplacementTest {
 
     private static final class ReplacementStore implements ZLinkLocationStore {
         private final ZLinkLocationStore inner = new ZLinkInMemoryLocationStore();
-        private final AtomicReference<ZLinkFrameworkException> failNextActorWrite =
-                new AtomicReference<>();
+        private final Queue<ZLinkFrameworkException> failActorWrites =
+                new ConcurrentLinkedQueue<>();
 
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
@@ -138,7 +172,7 @@ final class ZLinkActorCreationReplacementTest {
                                             && put.key()
                                                     .value()
                                                     .startsWith("creation-terminal\0"))) {
-                var failure = failNextActorWrite.getAndSet(null);
+                var failure = failActorWrites.poll();
                 if (failure != null) return CompletableFuture.failedFuture(failure);
             }
             return inner.write(request, cancellation);

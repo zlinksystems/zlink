@@ -56,7 +56,6 @@ final class ZLinkActorJoinStoreAdmissionTest {
     void localJoinAcceptedOnSpotLifecycleLaneCompletesAfterHostBeginsDraining() throws Exception {
         var options =
                 new systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(
                 new systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore());
         var node = options.addRouteMesh("drain-join");

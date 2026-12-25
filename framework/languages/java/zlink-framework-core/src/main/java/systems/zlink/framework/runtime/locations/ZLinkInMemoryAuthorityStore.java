@@ -149,8 +149,6 @@ final class ZLinkInMemoryAuthorityStore {
         if (current.allocation.state() != ZLinkPlacementAllocationState.ACTIVE
                 || (!(mutation instanceof ZLinkAuthorityRestore)
                         && !(mutation instanceof ZLinkAuthorityNewOwner)
-                        && !(mutation instanceof ZLinkAuthorityPut preserve
-                                && preserve.preserved() != null)
                         && !ownerLeaseIsLive.test(current.owner))) {
             return new ZLinkAuthorityConflict(currentSnapshot, ZLinkFrameworkErrorKind.UNAVAILABLE);
         }
@@ -164,7 +162,6 @@ final class ZLinkInMemoryAuthorityStore {
                 var representative = request.participants().get(representativeIndex);
                 var relocation = preparedRelocation(representative, current);
                 if (!put.replaceRelocation()
-                        || put.preserved() != null
                         || !representative.authorityKey().equals(key)
                         || relocation == null
                         || !relocation.relocationId().equals(request.aggregateId())
@@ -208,39 +205,6 @@ final class ZLinkInMemoryAuthorityStore {
                     && !current.relocation.permitsAttemptReplacement(put.relocation())) {
                 return new ZLinkAuthorityConflict(currentSnapshot);
             }
-        }
-        if (mutation instanceof ZLinkAuthorityPut preserve && preserve.preserved() != null) {
-            var descriptor =
-                    descriptorLookup.find(
-                            current.allocation.descriptor(),
-                            current.allocation.descriptorLifecycleGeneration(),
-                            preserve.replacementOwner());
-            if (current.relocation != null
-                    || participantIsPrepared(key)
-                    || !preserve.matchesPreserved(currentSnapshot)
-                    || !currentSnapshot.steadyReady()
-                    || !preserve.replacementOwner().ownerId().equals(current.owner.ownerId())
-                    || preserve.replacementOwner().leaseGeneration()
-                            == current.owner.leaseGeneration()
-                    || descriptor == null
-                    || descriptor.lifecycleGeneration()
-                            != current.allocation.descriptorLifecycleGeneration()
-                    || !descriptor.ownerId().equals(current.owner.ownerId())
-                    || !ownerLeaseIsLive.test(preserve.replacementOwner()))
-                return new ZLinkAuthorityConflict(currentSnapshot);
-            if (revision == Long.MAX_VALUE) return new ZLinkAuthorityGenerationExhausted();
-            Row stored =
-                    new Row(
-                            Long.toString(revision + 1),
-                            preserve.payload(),
-                            current.objectGeneration,
-                            current.authorityOwnerGeneration,
-                            preserve.replacementOwner(),
-                            current.allocation);
-            stored.validate(null);
-            revision++;
-            rows.put(key, stored);
-            return stored(stored, now);
         }
         if (mutation instanceof ZLinkAuthorityNewOwner move) {
             return moveStandaloneActor(key, current, currentSnapshot, move, now);
@@ -408,8 +372,6 @@ final class ZLinkInMemoryAuthorityStore {
             ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(discarded, "discarded");
         Objects.requireNonNull(currentOwner, "currentOwner");
-        if (!currentOwner.ownerId().equals(discarded.ownerId()))
-            throw new IllegalArgumentException("Discard cleanup requires the same owner identity");
         return stateLane.runNowOrQueue(
                 () -> {
                     if (cancellation.isCancellationRequested())
@@ -483,10 +445,11 @@ final class ZLinkInMemoryAuthorityStore {
             return false;
         boolean ownerLive = ownerLeaseIsLive.test(current.owner);
         boolean authorityOwnerWaiting = false;
-        if (active && !ownerLive) {
+        // §6.1: a discard that this process recorded waits for no lease of its own.
+        if (active && !ownerLive && !discarded) {
             boolean steadyReady = !participantIsPrepared(key) && authority.steadyReady();
             authorityOwnerWaiting =
-                    (discarded || steadyReady) && ownerLeaseWait.shouldWait(current.owner);
+                    steadyReady && ownerLeaseWait.shouldWait(current.owner, clock.instant());
         }
         var descriptor =
                 descriptorLookup.find(
@@ -604,7 +567,8 @@ final class ZLinkInMemoryAuthorityStore {
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "User Spot still has a relocating or unactivated member");
             ownerLeaseReleaseBlocked |=
-                    ownerLeaseIsLive.test(row.owner) || ownerLeaseWait.shouldWait(row.owner);
+                    ownerLeaseIsLive.test(row.owner)
+                            || ownerLeaseWait.shouldWait(row.owner, clock.instant());
             members.add(entry.getKey());
             batchKeys.add("authority:" + entry.getKey());
             batchKeys.add("owner:" + row.owner.ownerId());

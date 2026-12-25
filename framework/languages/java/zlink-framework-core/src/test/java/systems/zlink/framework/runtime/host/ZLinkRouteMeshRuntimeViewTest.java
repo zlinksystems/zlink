@@ -893,7 +893,6 @@ final class ZLinkRouteMeshRuntimeViewTest {
     }
 
     private static ZLinkFrameworkRuntime start(DefaultZLinkFrameworkOptions options) {
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var runtime =
                 ZLinkFrameworkRuntimeTestAccess.start(
                         options, new ZLinkJavaBackendAdapterFactory());

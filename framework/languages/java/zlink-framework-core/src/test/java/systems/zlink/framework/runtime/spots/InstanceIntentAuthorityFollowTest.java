@@ -65,7 +65,6 @@ final class InstanceIntentAuthorityFollowTest {
         var backend = new Backend(scenario);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh("mesh")
                 .listen("inproc://" + spotId)

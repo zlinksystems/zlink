@@ -40,15 +40,13 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -58,13 +56,68 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 final class ZLinkDescriptorRecoveryTest {
-    private static final Duration MARGIN = Duration.ofNanos(10);
-    private static final long RELEASE_WAIT = MARGIN.multipliedBy(3).toNanos();
+    private static final Duration RELEASE_WAIT = Duration.ofSeconds(35);
+
+    @org.junit.jupiter.api.Test
+    void aStuckDescriptorRemovalTimesOutAndTheNextRenewalRecovers() throws Exception {
+        var backend = new Backend(false);
+        var failUpdate = new AtomicBoolean(true);
+        var holdRemove = new AtomicBoolean();
+        var removeStarted = new CompletableFuture<Void>();
+        var heldRemove = new CompletableFuture<ZLinkLocationWriteStatus>();
+        ZLinkLocationRepository proxy =
+                (ZLinkLocationRepository)
+                        Proxy.newProxyInstance(
+                                ZLinkLocationRepository.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationRepository.class},
+                                (ignored, method, arguments) -> {
+                                    if (method.getName().equals("updateMeshNode")
+                                            && failUpdate.compareAndSet(true, false)) {
+                                        return CompletableFuture.failedFuture(
+                                                new ZLinkFrameworkException(
+                                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                        "Store unavailable"));
+                                    }
+                                    if (method.getName().equals("removeMeshNode")
+                                            && holdRemove.compareAndSet(true, false)) {
+                                        removeStarted.complete(null);
+                                        return heldRemove;
+                                    }
+                                    try {
+                                        return method.invoke(backend.repository, arguments);
+                                    } catch (InvocationTargetException failure) {
+                                        throw failure.getCause();
+                                    }
+                                });
+        try (var host = backend.start(proxy, false, Duration.ofMillis(150))) {
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.PREPARING,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+            var firstToken =
+                    ZLinkFrameworkRuntimeTestAccess.locationRuntime(host)
+                            .descriptorPublicationOwnerToken();
+            await(backend.repository.releaseOwnerLease(firstToken));
+            holdRemove.set(true);
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host)));
+            assertTrue(removeStarted.isDone());
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.PREPARING,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+            assertFalse(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+
+            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(host)));
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.SERVING,
+                    ZLinkFrameworkRuntimeTestAccess.state(host));
+            assertTrue(ZLinkFrameworkRuntimeTestAccess.ownerAdmissionOpen(host));
+        } finally {
+            heldRemove.complete(ZLinkLocationWriteStatus.STORED);
+        }
+    }
 
     @ParameterizedTest(name = "{displayName}, provider={0}, repetition={1}")
     @MethodSource("backends")
@@ -74,15 +127,18 @@ final class ZLinkDescriptorRecoveryTest {
         try (var first = backend.start(backend.publisherRepository)) {
             backend.serve(first);
             var original = backend.descriptor();
-            backend.clock.advance(Duration.ofHours(1));
+            backend.elapse(Duration.ofHours(1));
             try (var second = backend.start(backend.repository)) {
-                backend.serve(second);
+                backend.serveAfterReleaseWait(second);
                 var competing = backend.descriptor();
                 assertFalse(original.ownerId().equals(competing.ownerId()));
-                backend.clock.advance(Duration.ofHours(1));
+                backend.elapse(Duration.ofHours(1));
                 backend.intents.clear();
 
                 assertFalse(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(first)));
+                // The rejection ended this host, and its end removes each row that names it. The
+                // row that this test writes for it below has to come after that.
+                await(first.shutdown());
                 assertEquals(competing, backend.descriptor());
                 assertEquals(List.of(ZLinkLocationWriteIntent.RENEW), backend.intents);
                 var newOwner =
@@ -98,7 +154,7 @@ final class ZLinkDescriptorRecoveryTest {
 
                 assertReleaseWait(backend.repository, replacement);
                 assertEquals(competing, backend.descriptor());
-                backend.monotonicNanos.set(observedAt + RELEASE_WAIT - 1);
+                backend.monotonicNanos.set(observedAt + RELEASE_WAIT.toNanos() - 1);
                 assertReleaseWait(backend.repository, replacement);
                 assertEquals(competing, backend.descriptor());
                 backend.monotonicNanos.incrementAndGet();
@@ -133,7 +189,7 @@ final class ZLinkDescriptorRecoveryTest {
                     await(backend.repository.listMeshNodes("game", ZLinkPageRequest.firstPage()))
                             .items()
                             .isEmpty());
-            backend.clock.advance(Duration.ofHours(1));
+            backend.elapse(Duration.ofHours(1));
             backend.intents.clear();
             backend.pause.set(true);
             var recovery = ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(first);
@@ -170,9 +226,9 @@ final class ZLinkDescriptorRecoveryTest {
         var backend = new Backend(provider);
         try (var first = backend.start(backend.publisherRepository)) {
             backend.serve(first);
-            backend.clock.advance(Duration.ofHours(1));
+            backend.elapse(Duration.ofHours(1));
             try (var second = backend.start(backend.repository)) {
-                backend.serve(second);
+                backend.serveAfterReleaseWait(second);
                 var competing = backend.descriptor();
                 backend.intents.clear();
                 assertFalse(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(first)));
@@ -261,7 +317,6 @@ final class ZLinkDescriptorRecoveryTest {
                             : null;
                 };
         try (var runtime = backend.start(backend.publisherRepository, true)) {
-            backend.monotonicNanos.addAndGet(RELEASE_WAIT);
             assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
             assertEquals(
                     ZLinkFrameworkRuntimeState.PREPARING,
@@ -271,18 +326,20 @@ final class ZLinkDescriptorRecoveryTest {
                     await(backend.repository.listMeshNodes("other", ZLinkPageRequest.firstPage()))
                             .items()
                             .isEmpty());
-            backend.clock.advance(Duration.ofHours(1));
+            backend.elapse(Duration.ofHours(1));
             gameIntents.clear();
             otherIntents.clear();
             unavailable.set(false);
             assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
-            assertEquals(List.of(ZLinkLocationWriteIntent.RENEW), gameIntents);
-            assertEquals(List.of(FIXED_RID_NEW_CLAIM), otherIntents);
+            // Without a release wait one renewal publishes Preparing and then Serving.
+            assertEquals(
+                    List.of(ZLinkLocationWriteIntent.RENEW, ZLinkLocationWriteIntent.RENEW),
+                    gameIntents);
+            assertEquals(
+                    List.of(FIXED_RID_NEW_CLAIM, ZLinkLocationWriteIntent.RENEW), otherIntents);
             var recovered = backend.descriptor();
             assertEquals(original.ownerId(), recovered.ownerId());
             assertTrue(recovered.leaseGeneration() > original.leaseGeneration());
-            backend.monotonicNanos.addAndGet(RELEASE_WAIT);
-            assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
             assertEquals(
                     ZLinkFrameworkRuntimeState.SERVING,
                     ZLinkFrameworkRuntimeTestAccess.state(runtime));
@@ -349,8 +406,9 @@ final class ZLinkDescriptorRecoveryTest {
     }
 
     private static final class Backend {
-        final MutableClock clock = new MutableClock();
         final AtomicLong monotonicNanos = new AtomicLong();
+        final ZLinkMonotonicClock clock =
+                new ZLinkMonotonicClock(Instant.parse("2026-11-06T00:00:00Z"), monotonicNanos::get);
         final AtomicBoolean pause = new AtomicBoolean();
         final CompletableFuture<Void> paused = new CompletableFuture<>();
         final CompletableFuture<Void> resume = new CompletableFuture<>();
@@ -410,9 +468,11 @@ final class ZLinkDescriptorRecoveryTest {
                             }
                         };
                 repository =
-                        new ZLinkProviderLocationRepository(store, monotonicNanos::get, MARGIN);
+                        new ZLinkProviderLocationRepository(
+                                store, monotonicNanos::get, RELEASE_WAIT);
             } else {
-                var memory = new ZLinkInMemoryLocationStore(clock, monotonicNanos::get, MARGIN);
+                var memory =
+                        new ZLinkInMemoryLocationStore(clock, monotonicNanos::get, RELEASE_WAIT);
                 store = memory;
                 repository = memory;
             }
@@ -469,12 +529,18 @@ final class ZLinkDescriptorRecoveryTest {
 
         ZLinkFrameworkRuntime start(ZLinkLocationRepository target, boolean otherMesh)
                 throws Exception {
+            return start(target, otherMesh, Duration.ofSeconds(2));
+        }
+
+        ZLinkFrameworkRuntime start(
+                ZLinkLocationRepository target, boolean otherMesh, Duration renewTimeout)
+                throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
             options.addLocationStore(store);
             options.configureLocations().setOwnerLeaseTtl(Duration.ofHours(1));
             options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(10));
-            options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofSeconds(2));
-            options.configureLocations().setOwnerLeaseFencingMargin(MARGIN);
+            options.configureLocations().setOwnerLeaseRenewTimeout(renewTimeout);
+            options.configureLocations().setOwnerIsolationTimeout(Duration.ofHours(2));
             options.configureLocations().setPollingInterval(Duration.ofHours(1));
             options.addRouteMesh("game")
                     .listen("inproc://recovery-" + UUID.randomUUID())
@@ -493,14 +559,23 @@ final class ZLinkDescriptorRecoveryTest {
                                     .locationStores(
                                             ZLinkRegisteredLocationStores.fromUnified(target)));
             await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime));
-            assertEquals(
-                    ZLinkFrameworkRuntimeState.PREPARING,
-                    ZLinkFrameworkRuntimeTestAccess.state(runtime));
             return runtime;
         }
 
+        void elapse(Duration duration) {
+            monotonicNanos.addAndGet(duration.toNanos());
+        }
+
+        /** Serves a host whose RID still has the descriptor of an owner with an ended lease. */
+        void serveAfterReleaseWait(ZLinkFrameworkRuntime runtime) throws Exception {
+            assertEquals(
+                    ZLinkFrameworkRuntimeState.PREPARING,
+                    ZLinkFrameworkRuntimeTestAccess.state(runtime));
+            elapse(RELEASE_WAIT);
+            serve(runtime);
+        }
+
         void serve(ZLinkFrameworkRuntime runtime) throws Exception {
-            monotonicNanos.addAndGet(RELEASE_WAIT);
             assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
             assertEquals(
                     ZLinkFrameworkRuntimeState.SERVING,
@@ -512,30 +587,6 @@ final class ZLinkDescriptorRecoveryTest {
                     await(repository.listMeshNodes("game", ZLinkPageRequest.firstPage())).items();
             assertEquals(1, rows.size());
             return rows.getFirst();
-        }
-    }
-
-    private static final class MutableClock extends Clock {
-        private final AtomicReference<Instant> now =
-                new AtomicReference<>(Instant.parse("2026-11-06T00:00:00Z"));
-
-        void advance(Duration duration) {
-            now.updateAndGet(value -> value.plus(duration));
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return this;
-        }
-
-        @Override
-        public Instant instant() {
-            return now.get();
         }
     }
 }

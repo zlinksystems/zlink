@@ -49,14 +49,12 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
     public ZLinkLocationRuntime.Execution execution(
             String actorId,
             java.util.function.BooleanSupplier steady,
-            java.util.function.Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> apply,
             java.util.function.Supplier<String> parent,
             Runnable cleanup) {
         return executionAsync(
                 actorId,
                 steady,
                 () -> false,
-                apply,
                 parent,
                 () ->
                         systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromRunnable(
@@ -67,16 +65,24 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
             String actorId,
             java.util.function.BooleanSupplier steady,
             java.util.function.BooleanSupplier relocating,
-            java.util.function.Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> apply,
             java.util.function.Supplier<String> parent,
             java.util.function.Supplier<CompletionStage<Void>> cleanup) {
         return runtime.executionAsync(
                 () -> actors.containsKey(actorId) ? ZLinkAuthorityKeyCodec.actor(actorId) : null,
                 steady,
                 relocating,
-                apply,
                 parent,
                 cleanup);
+    }
+
+    /** Ties one object creation to the owner lease that admits it now. */
+    public ZLinkLocationRuntime.Creation startCreation() {
+        return runtime.startCreation();
+    }
+
+    /** See {@link ZLinkLocationRuntime#settleEndedCreation}. */
+    public CompletionStage<Void> settleEndedCreation(String authorityKey) {
+        return runtime.settleEndedCreation(authorityKey);
     }
 
     public boolean isOwnerAdmissionOpen() {

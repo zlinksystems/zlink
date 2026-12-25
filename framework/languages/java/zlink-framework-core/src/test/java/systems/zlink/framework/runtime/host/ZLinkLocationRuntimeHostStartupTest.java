@@ -35,8 +35,13 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkTimerAdmissionTestRuntime;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTesting;
@@ -60,6 +65,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -67,7 +73,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BooleanSupplier;
 
 final class ZLinkLocationRuntimeHostStartupTest {
     @Test
@@ -142,47 +147,66 @@ final class ZLinkLocationRuntimeHostStartupTest {
         RecoveringLocationStore store = new RecoveringLocationStore();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseTtl(Duration.ofSeconds(1));
-        options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMillis(20));
-        options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofMillis(10));
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofMillis(100));
+        var locationStores =
+                ZLinkRegisteredLocationStores.fromUnified(
+                        new ZLinkProviderLocationRepository(store));
+        var locationRuntime =
+                ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
+                        locationStores,
+                        Duration.ofSeconds(30),
+                        ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                        ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
+                        new AtomicLong());
         options.addRouteMesh("game")
                 .listen("inproc://degraded-host-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from("degraded-host"));
 
         try (ZLinkFrameworkRuntime runtime =
-                ZLinkFrameworkRuntimeTestAccess.start(
-                        options, new ZLinkJavaBackendAdapterFactory())) {
-            assertTrue(store.unavailableObserved.await(1, TimeUnit.SECONDS));
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
+                                .reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .locationStores(locationStores)
+                                .locationRuntime(locationRuntime))) {
+            assertTrue(store.unavailableObserved.await(5, TimeUnit.SECONDS));
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
-                    .get(1, TimeUnit.SECONDS);
-            await(() -> store.failedRequests.get() >= 3, Duration.ofSeconds(1));
+                    .get(5, TimeUnit.SECONDS);
+            int failedDuringStartup = store.failedRequests.get();
+            assertFalse(renew(locationRuntime));
+            assertTrue(store.failedRequests.get() > failedDuringStartup);
 
             assertFalse(runtime.isReady());
             assertTrue(store.descriptors().isEmpty());
 
             store.available.set(true);
 
-            await(() -> runtime.isReady() && !store.descriptors().isEmpty(), Duration.ofSeconds(2));
+            assertTrue(renew(locationRuntime));
+            assertTrue(runtime.isReady());
+            assertFalse(store.descriptors().isEmpty());
         }
     }
 
+    /**
+     * Location runtime §5 and §5.1: a closed host refuses new lookups and creations and keeps what
+     * it has; the loss of the lease discards every object, also one that is still created.
+     */
     @Test
-    void ownerAdmissionDeadlineDiscardsOldIncarnationsAndAdmitsNewWork() throws Exception {
+    void stalledHostRefusesNewWorkAndALostLeaseDiscardsOldIncarnations() throws Exception {
         ProbeSpot.reset();
         ProbeActorFactory.reset();
         var store = new RecoveringLocationStore(Clock.fixed(Instant.now(), ZoneOffset.UTC), true);
-        Duration leaseTtl = Duration.ofSeconds(1);
+        Duration leaseTtl = Duration.ofSeconds(30);
         Duration renewInterval = Duration.ofMillis(20);
         Duration renewTimeout = Duration.ofMillis(10);
-        Duration fencingMargin = Duration.ofMillis(700);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.configureLocations().setOwnerLeaseTtl(leaseTtl);
         options.configureLocations().setOwnerLeaseRenewInterval(renewInterval);
         options.configureLocations().setOwnerLeaseRenewTimeout(renewTimeout);
-        options.configureLocations().setOwnerLeaseFencingMargin(fencingMargin);
         var mesh =
                 options.addRouteMesh("game")
                         .listen("inproc://owner-admission-" + UUID.randomUUID())
@@ -202,16 +226,10 @@ final class ZLinkLocationRuntimeHostStartupTest {
         var monotonicNanos = new AtomicLong();
         var locationStores =
                 ZLinkRegisteredLocationStores.fromUnified(
-                        new ZLinkProviderLocationRepository(
-                                store, monotonicNanos::get, fencingMargin));
+                        new ZLinkProviderLocationRepository(store));
         var locationRuntime =
                 ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
-                        locationStores,
-                        leaseTtl,
-                        renewInterval,
-                        renewTimeout,
-                        fencingMargin,
-                        monotonicNanos);
+                        locationStores, leaseTtl, renewInterval, renewTimeout, monotonicNanos);
         try (ZLinkFrameworkRuntime runtime =
                 ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
@@ -222,10 +240,6 @@ final class ZLinkLocationRuntimeHostStartupTest {
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
                                 .locationStores(locationStores)
                                 .locationRuntime(locationRuntime))) {
-            // The first fixed RID claim observes the missing descriptor and starts its release
-            // wait.
-            long startupRenewalNanos = fencingMargin.multipliedBy(3).toNanos();
-            monotonicNanos.set(startupRenewalNanos);
             assertTrue(
                     locationRuntime
                             .renewOwnerLeaseOnce()
@@ -243,12 +257,18 @@ final class ZLinkLocationRuntimeHostStartupTest {
             assertEquals("pong:open", request("open"));
             assertTrue(originalSpot.firstTick.await(1, TimeUnit.SECONDS));
             ProbeActorFactory.block();
-            CompletableFuture<?> factoryAcrossDeadline =
+            CompletableFuture<?> factoryAcrossLoss =
                     runtime.actorManager()
                             .create("crossing-actor", "probe-actor")
                             .submit()
                             .toCompletableFuture();
             assertTrue(ProbeActorFactory.started.await(1, TimeUnit.SECONDS));
+            CompletableFuture<?> spotAcrossLoss =
+                    runtime.spotManager()
+                            .getOrCreate(ProbeSpot.CROSSING, "probe")
+                            .submit()
+                            .toCompletableFuture();
+            assertTrue(ProbeSpot.crossingStarted.await(1, TimeUnit.SECONDS));
 
             store.available.set(false);
             assertFalse(
@@ -257,12 +277,12 @@ final class ZLinkLocationRuntimeHostStartupTest {
                             .toCompletableFuture()
                             .get(1, TimeUnit.SECONDS));
             assertTrue(locationRuntime.isOwnerAdmissionOpen());
-            monotonicNanos.set(startupRenewalNanos + leaseTtl.minus(fencingMargin).toNanos());
+            monotonicNanos.addAndGet(
+                    ZLinkTimerAdmissionTestRuntime.stallOf(renewInterval, renewTimeout).toNanos());
             assertFalse(locationRuntime.isOwnerAdmissionOpen());
             assertRemoteMessageIsRefused(runtime);
             ZLinkTimerAdmissionTestRuntime.latch(locationRuntime);
             assertFalse(locationRuntime.isOwnerAdmissionOpen());
-            assertTrue(locationRuntime.ownerLeaseSnapshot().outageDiscarded());
 
             assertDoesNotThrow(
                     () ->
@@ -272,22 +292,44 @@ final class ZLinkLocationRuntimeHostStartupTest {
             int messagesWhileClosed = ProbeSpot.messages.get();
             assertThrows(Exception.class, () -> request("closed"));
             assertEquals(messagesWhileClosed, ProbeSpot.messages.get());
-            ProbeActorFactory.release.complete(null);
-            assertThrows(Exception.class, () -> factoryAcrossDeadline.get(1, TimeUnit.SECONDS));
+            assertShuttingDown(
+                    runtime.spotManager().getOrCreate("new-while-closed", "probe").submit());
+            assertShuttingDown(runtime.spotManager().create("probe").submit());
+            assertShuttingDown(runtime.spotManager().find("probe"));
+            assertShuttingDown(
+                    runtime.actorManager().create("new-while-closed", "probe-actor").submit());
+            assertShuttingDown(
+                    runtime.actorManager().getOrCreate("new-while-closed", "probe-actor").submit());
+            assertShuttingDown(runtime.actorManager().find("crossing-actor"));
             assertEquals(1, ProbeActorFactory.invocations.get());
+            assertFalse(factoryAcrossLoss.isDone(), "a closed host keeps a running creation");
+            assertFalse(spotAcrossLoss.isDone(), "a closed host keeps a running creation");
             assertEquals(
                     ZLinkFrameworkRelocationReason.RUNTIME_NOT_READY, relocate(runtime).reason());
 
+            store.releaseLease(ownerToken);
             var descriptorWrite = store.reopenAndObserveDescriptorWrite();
-            // Discarded executions can finish recovery while descriptor publication is pending.
             assertTrue(
                     locationRuntime
                             .renewOwnerLeaseOnce()
                             .toCompletableFuture()
                             .get(1, TimeUnit.SECONDS));
+            // The factory still runs here. Nothing waits for it.
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    failureKind(factoryAcrossLoss.copy().orTimeout(1, TimeUnit.SECONDS)));
+            assertFalse(ProbeActorFactory.release.isDone());
+            assertFalse(store.hasActor("crossing-actor"), "the reservation must be released");
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    failureKind(spotAcrossLoss.copy().orTimeout(1, TimeUnit.SECONDS)));
+            assertFalse(ProbeSpot.crossingRelease.isDone());
+            assertFalse(store.hasSpot(ProbeSpot.CROSSING), "the reservation must be released");
             descriptorWrite.get(1, TimeUnit.SECONDS);
             assertDoesNotThrow(locationRuntime::ensureOwnerAdmissionOpen);
-            assertEquals(ownerToken, locationRuntime.currentOwnerToken());
+            var newToken = locationRuntime.currentOwnerToken();
+            assertEquals(ownerToken.ownerId(), newToken.ownerId());
+            assertNotEquals(ownerToken, newToken);
             assertTrue(store.descriptors().getFirst().descriptorRevision() > descriptorRevision);
             assertTrue(originalSpot.timer.isDisposed());
             int discardedTicks = originalSpot.timerTicks.get();
@@ -302,6 +344,8 @@ final class ZLinkLocationRuntimeHostStartupTest {
             assertEquals("pong:recovered", request("recovered-probe", "recovered"));
             assertTrue(ProbeSpot.last.firstTick.await(1, TimeUnit.SECONDS));
             assertEquals(discardedTicks, originalSpot.timerTicks.get());
+            ProbeSpot.crossingRelease.complete(null);
+            ProbeActorFactory.release.complete(null);
             ProbeActorFactory.unblock();
             runtime.actorManager()
                     .create("recovered-actor", "probe-actor")
@@ -309,9 +353,26 @@ final class ZLinkLocationRuntimeHostStartupTest {
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
             assertEquals(2, ProbeActorFactory.invocations.get());
+            assertFalse(store.hasActor("crossing-actor"), "a late factory must not write Ready");
+            assertFalse(store.hasSpot(ProbeSpot.CROSSING), "a late callback must not write Ready");
             assertNotEquals(
                     ZLinkFrameworkRelocationReason.RUNTIME_NOT_READY, relocate(runtime).reason());
         }
+    }
+
+    private static boolean renew(ZLinkLocationRuntime runtime) throws Exception {
+        return runtime.renewOwnerLeaseOnce().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
+    private static void assertShuttingDown(CompletionStage<?> operation) {
+        assertEquals(
+                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                failureKind(operation.toCompletableFuture().orTimeout(1, TimeUnit.SECONDS)));
+    }
+
+    private static ZLinkFrameworkErrorKind failureKind(CompletableFuture<?> operation) {
+        var failure = assertThrows(CompletionException.class, operation::join);
+        return assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind();
     }
 
     /** A received message holds its job permit already and must not enter the closed Spot queue. */
@@ -370,15 +431,6 @@ final class ZLinkLocationRuntimeHostStartupTest {
                                 Duration.ofMillis(100)))
                 .toCompletableFuture()
                 .get(1, TimeUnit.SECONDS);
-    }
-
-    private static void await(BooleanSupplier condition, Duration timeout)
-            throws InterruptedException {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
-            Thread.sleep(1);
-        }
-        assertTrue(condition.getAsBoolean());
     }
 
     private static final class PendingStartupStore implements ZLinkLocationStore {
@@ -459,6 +511,26 @@ final class ZLinkLocationRuntimeHostStartupTest {
             this.available.set(available);
         }
 
+        /** Another process ends the lease in the Store, also while this host cannot reach it. */
+        void releaseLease(ZLinkLocationOwnerToken owner) {
+            assertEquals(
+                    ZLinkOwnerLeaseReleaseResult.RELEASED,
+                    repository.releaseOwnerLease(owner).toCompletableFuture().join());
+        }
+
+        boolean hasActor(String actorId) {
+            return has(ZLinkAuthorityKeyCodec.actor(actorId));
+        }
+
+        boolean hasSpot(String spotId) {
+            return has(ZLinkAuthorityKeyCodec.spot(spotId));
+        }
+
+        private boolean has(String authorityKey) {
+            return repository.read(authorityKey, () -> false).toCompletableFuture().join()
+                    instanceof ZLinkAuthoritySnapshot;
+        }
+
         CompletableFuture<Void> reopenAndObserveDescriptorWrite() {
             var completion = new CompletableFuture<Void>();
             descriptorWrite = completion;
@@ -527,6 +599,10 @@ final class ZLinkLocationRuntimeHostStartupTest {
 
     public static final class ProbeSpot implements ZLinkSpot<ZLinkActor> {
         private static final AtomicInteger messages = new AtomicInteger();
+        // This Spot stays in its initialize callback until the test lets it go on.
+        private static final String CROSSING = "crossing-spot";
+        private static CountDownLatch crossingStarted;
+        private static CompletableFuture<Void> crossingRelease;
         private static ProbeSpot last;
         private final ZLinkSpotContext context;
         private final CountDownLatch firstTick = new CountDownLatch(1);
@@ -535,12 +611,14 @@ final class ZLinkLocationRuntimeHostStartupTest {
 
         public ProbeSpot(ZLinkSpotContext context) {
             this.context = context;
-            last = this;
+            if (!context.spotId().equals(CROSSING)) last = this;
         }
 
         static void reset() {
             messages.set(0);
             last = null;
+            crossingStarted = new CountDownLatch(1);
+            crossingRelease = new CompletableFuture<>();
         }
 
         @Override
@@ -555,6 +633,10 @@ final class ZLinkLocationRuntimeHostStartupTest {
 
         @Override
         public CompletionStage<Void> onInitialize() {
+            if (context.spotId().equals(CROSSING)) {
+                crossingStarted.countDown();
+                return crossingRelease;
+            }
             return context.addTimer(
                             "lease-probe",
                             Duration.ofMillis(10),

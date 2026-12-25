@@ -30,7 +30,6 @@ final class ZLinkFrameworkRuntimeManualPeerTest {
 
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.addLocationStore(store);
-        targetOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var targetMesh =
                 targetOptions
                         .addRouteMesh(meshName)
@@ -47,7 +46,6 @@ final class ZLinkFrameworkRuntimeManualPeerTest {
 
             var sourceOptions = new DefaultZLinkFrameworkOptions();
             sourceOptions.addLocationStore(store);
-            sourceOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             var sourceMesh =
                     sourceOptions
                             .addRouteMesh(meshName)

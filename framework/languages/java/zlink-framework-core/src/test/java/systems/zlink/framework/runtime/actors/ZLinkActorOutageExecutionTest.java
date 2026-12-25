@@ -7,6 +7,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.*;
 import systems.zlink.framework.runtime.internal.backend.*;
@@ -28,7 +29,7 @@ final class ZLinkActorOutageExecutionTest {
     void memberDisposalIsDirectionalInBothGateModes() {
         for (boolean provider : new boolean[] {false, true}) {
             for (var mode : ZLinkUserSpotExecutionMode.values()) {
-                try (var f = new ZLinkLocationStoreOutageTest.Fixture(provider, true)) {
+                try (var f = new ZLinkLocationStoreOutageTest.Fixture(provider)) {
                     var nativeDisposal = new CompletableFuture<Void>();
                     var detached =
                             Map.of(
@@ -100,7 +101,8 @@ final class ZLinkActorOutageExecutionTest {
                                                             : second)));
                     var spotDisposals = new AtomicInteger();
                     var spotExecution =
-                            f.runtime.execution(
+                            ZLinkLocationStoreOutageTest.objectExecution(
+                                    f.runtime,
                                     () -> true,
                                     () -> {
                                         spotDisposals.incrementAndGet();
@@ -186,9 +188,7 @@ final class ZLinkActorOutageExecutionTest {
                             .toCompletableFuture()
                             .join();
                     assertEquals(0, spotDisposals.get());
-                    f.now.incrementAndGet();
                     f.failRenewal();
-                    f.now.set(f.runtime.ownerLeaseSnapshot().outageCutoffNanos() - 1);
                     actors.dispatches
                             .enqueue(
                                     secondTurn,
@@ -198,9 +198,19 @@ final class ZLinkActorOutageExecutionTest {
                                     })
                             .toCompletableFuture()
                             .join();
-                    assertThrows(
-                            ZLinkFrameworkException.class,
-                            () -> actors.create("new", "type").submit());
+                    f.stall();
+                    var refused =
+                            assertThrows(
+                                    CompletionException.class,
+                                    () ->
+                                            actors.create("new", "type")
+                                                    .submit()
+                                                    .toCompletableFuture()
+                                                    .join());
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            assertInstanceOf(ZLinkFrameworkException.class, refused.getCause())
+                                    .kind());
                     assertThrows(
                             ZLinkFrameworkException.class,
                             () -> actors.locations.findStoredActorRefExact("second"));
@@ -244,9 +254,9 @@ final class ZLinkActorOutageExecutionTest {
     }
 
     @RepeatedTest(100)
-    void relocationCompletedBeforeOutageIsSteadyReady() {
+    void relocationCompletedBeforeTheLeaseEndsIsSteadyReady() {
         for (boolean provider : new boolean[] {false, true}) {
-            try (var f = new ZLinkLocationStoreOutageTest.Fixture(provider, true)) {
+            try (var f = new ZLinkLocationStoreOutageTest.Fixture(provider)) {
                 var actors = ZLinkActorRelocationStagingTest.runtime(new AtomicInteger());
                 actors.setLocationLifecycle(new ZLinkLocationLifecycle(f.runtime));
                 var prepared =
@@ -262,21 +272,13 @@ final class ZLinkActorOutageExecutionTest {
                                 .join();
                 actors.publishPreparedTransferredActor(prepared);
                 var context = (ZLinkActorRuntime.DefaultActorContext) prepared.actor().context();
-                var firstFailure =
-                        context.moveCompletion()
-                                .thenRun(
-                                        () -> {
-                                            f.now.incrementAndGet();
-                                            f.failRenewal();
-                                        });
+                var firstFailure = context.moveCompletion().thenRun(f::failRenewal);
                 actors.completePreparedTransferredActor(prepared);
                 firstFailure.toCompletableFuture().join();
                 var removed = new CompletableFuture<Void>();
                 actors.setCountChanged(() -> removed.complete(null));
                 var turn = actors.dispatches.prepareAsync("settled").toCompletableFuture().join();
                 var calls = new AtomicInteger();
-                long cutoff = f.runtime.ownerLeaseSnapshot().outageCutoffNanos();
-                f.now.set(cutoff - 1);
                 actors.dispatches
                         .enqueue(
                                 turn,
@@ -286,8 +288,7 @@ final class ZLinkActorOutageExecutionTest {
                                 })
                         .toCompletableFuture()
                         .join();
-                f.now.set(cutoff);
-                f.fireCutoff();
+                f.replaceLease();
                 assertThrows(
                         RuntimeException.class,
                         () ->

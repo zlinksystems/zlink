@@ -92,14 +92,12 @@ final class ZLinkSpotTimerRegistryTest {
                 };
         ZLinkTelemetryTestFence.awaitIdle();
         logger.addHandler(observer);
-        var leaseExecutor = new ScheduledThreadPoolExecutor(1);
         var now = new AtomicLong();
-        var runtime = ZLinkTimerAdmissionTestRuntime.create(now, leaseExecutor);
+        var runtime = ZLinkTimerAdmissionTestRuntime.create(now);
         runtime.start(RoutingId.from("timer-node")).toCompletableFuture().join();
         var execution = runtime.execution(() -> true, () -> {});
         execution.ready().toCompletableFuture().join();
-        now.set(Duration.ofSeconds(25).toNanos());
-        ZLinkTimerAdmissionTestRuntime.latch(runtime);
+        ZLinkTimerAdmissionTestRuntime.stall(runtime, now);
         var handlers = new ZLinkHandlerInstanceOwner(ignored -> new PreservedTickHandler(calls));
         var registry =
                 new ZLinkSpotTimerRegistry(
@@ -177,7 +175,6 @@ final class ZLinkSpotTimerRegistryTest {
             registry.close();
             handlers.close();
             runtime.close();
-            leaseExecutor.shutdownNow();
             executor.shutdownNow();
             logger.removeHandler(observer);
         }

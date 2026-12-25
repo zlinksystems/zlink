@@ -46,7 +46,6 @@ import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
-import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -242,7 +241,6 @@ final class ZLinkActorDisconnectDuringDestroyTest {
             var locations = new ZLinkInMemoryLocationStore();
             var repository = holdClosing(new ZLinkProviderLocationRepository(locations));
             var options = new DefaultZLinkFrameworkOptions();
-            options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             options.addLocationStore(locations);
             var objects =
                     options.addRouteMesh("mesh")

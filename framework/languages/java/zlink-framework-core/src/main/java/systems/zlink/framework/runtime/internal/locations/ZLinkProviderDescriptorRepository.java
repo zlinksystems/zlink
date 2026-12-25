@@ -7,8 +7,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
@@ -17,7 +15,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreMissingCondition;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
-import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanCursor;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanExpired;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
@@ -126,6 +123,8 @@ public final class ZLinkProviderDescriptorRepository {
     private static final String CONTINUATION_VERSION = "v1";
     private static final int CONTINUATION_COMPONENT_COUNT = 3;
 
+    private static final String MESH_NODE_RECORD = "mesh-node";
+    private static final String MESH_NODE_PREFIX = MESH_NODE_RECORD + "\0";
     private static final ObjectMapper CANONICAL_JSON = new ObjectMapper();
     private static final int DEFAULT_MESH_PAGE = 100;
     private static final int DEFAULT_CHANNEL_PAGE = 256;
@@ -195,6 +194,27 @@ public final class ZLinkProviderDescriptorRepository {
                 DEFAULT_MESH_PAGE,
                 bytes -> decodeMesh(bytes).descriptor(),
                 cancellation);
+    }
+
+    /** Reads to the end, so the result is complete or the read fails. */
+    CompletionStage<List<ZLinkMeshNodeDescriptor>> listAllMeshNodes() {
+        return listAllMeshNodes(null, new ArrayList<>());
+    }
+
+    private CompletionStage<List<ZLinkMeshNodeDescriptor>> listAllMeshNodes(
+            String continuation, List<ZLinkMeshNodeDescriptor> found) {
+        return list(
+                        MESH_NODE_PREFIX,
+                        new ZLinkPageRequest(MAXIMUM_PAGE_SIZE, continuation),
+                        DEFAULT_MESH_PAGE,
+                        bytes -> decodeMesh(bytes).descriptor())
+                .thenCompose(
+                        page -> {
+                            found.addAll(page.items());
+                            return page.continuationToken() == null
+                                    ? completed(List.copyOf(found))
+                                    : listAllMeshNodes(page.continuationToken(), found);
+                        });
     }
 
     CompletionStage<Optional<ZLinkMeshNodeDescriptor>> readMeshNode(
@@ -303,7 +323,6 @@ public final class ZLinkProviderDescriptorRepository {
             Function<byte[], StoredDescriptor<T>> decode,
             BiPredicate<T, T> immutableFieldsEqual) {
         Objects.requireNonNull(intent, "intent");
-        String waitKey = ZLinkOwnerLeaseWaitTracker.descriptorRecordKey(rowKey.value());
         boolean fixedRidClaim =
                 descriptor instanceof ZLinkMeshNodeDescriptor && intent.isFixedRidNewClaim();
         ZLinkStoreKey leaseKey = ownerKey(ownerId);
@@ -315,23 +334,9 @@ public final class ZLinkProviderDescriptorRepository {
                                             != leaseGeneration) {
                                 return completed(ZLinkLocationWriteResult.ignoredStale());
                             }
-                            var observedWait = ownerLeaseWait.snapshot(waitKey);
                             return provider.read(rowKey, active())
                                     .thenCompose(
                                             current -> {
-                                                if (current instanceof ZLinkStoreReadMissing
-                                                        && !fixedRidClaim)
-                                                    ownerLeaseWait.clearIfUnchanged(
-                                                            waitKey, observedWait);
-                                                if (fixedRidClaim
-                                                        && current instanceof ZLinkStoreReadMissing
-                                                        && ownerLeaseWait.shouldWait(
-                                                                waitKey,
-                                                                new ZLinkLocationOwnerToken(
-                                                                        ownerId, leaseGeneration),
-                                                                true)) {
-                                                    throw new ZLinkReleaseWaitPendingException();
-                                                }
                                                 long generation = 1;
                                                 ZLinkStoreCondition rowCondition;
                                                 if (current instanceof ZLinkStoreReadFound found) {
@@ -356,7 +361,13 @@ public final class ZLinkProviderDescriptorRepository {
                                                                             > 0
                                                                     && immutableFieldsEqual.test(
                                                                             stored, descriptor);
-                                                    if (!renew) {
+                                                    // §5.1: the row names this process under an
+                                                    // OwnerId it gave up, so nobody is waited for.
+                                                    boolean ownPrevious =
+                                                            intent.isNewClaim()
+                                                                    && isSameNode(
+                                                                            stored, descriptor);
+                                                    if (!renew && !ownPrevious) {
                                                         if ((intent.isNewClaim()
                                                                         || (stored
                                                                                         instanceof
@@ -371,12 +382,6 @@ public final class ZLinkProviderDescriptorRepository {
                                                                                         record
                                                                                                 .generation(),
                                                                                         descriptor)))) {
-                                                            ownerLeaseWait.clear(
-                                                                    waitKey,
-                                                                    new ZLinkLocationOwnerToken(
-                                                                            identity.ownerId(),
-                                                                            identity
-                                                                                    .leaseGeneration()));
                                                             return completed(
                                                                     ZLinkLocationWriteResult.stored(
                                                                             record.generation(),
@@ -404,13 +409,9 @@ public final class ZLinkProviderDescriptorRepository {
                                                                                                                     .ownerId(),
                                                                                                             identity
                                                                                                                     .leaseGeneration());
-                                                                            if (previousOwnerLive) {
-                                                                                if (fixedRidClaim)
-                                                                                    ownerLeaseWait
-                                                                                            .shouldWait(
-                                                                                                    waitKey,
-                                                                                                    previousOwnerToken,
-                                                                                                    false);
+                                                                            if (previousOwnerLive
+                                                                                    || !intent
+                                                                                            .replacesEndedOwner()) {
                                                                                 if (!intent
                                                                                         .isNewClaim()) {
                                                                                     return completed(
@@ -430,47 +431,31 @@ public final class ZLinkProviderDescriptorRepository {
                                                                             if (fixedRidClaim
                                                                                     && ownerLeaseWait
                                                                                             .shouldWait(
-                                                                                                    waitKey,
                                                                                                     previousOwnerToken,
-                                                                                                    true))
-                                                                                throw new ZLinkFrameworkException(
-                                                                                        ZLinkFrameworkErrorKind
-                                                                                                .UNAVAILABLE,
-                                                                                        "Fixed RID claim is waiting for the previous owner lease release delay.");
+                                                                                                    ZLinkProviderStoreRead
+                                                                                                            .storeNow(
+                                                                                                                    previousOwner)))
+                                                                                throw new ZLinkReleaseWaitPendingException();
                                                                             return writeDescriptor(
+                                                                                    rowKey,
+                                                                                    ownerId,
+                                                                                    leaseGeneration,
+                                                                                    new ZLinkStoreVersionCondition(
                                                                                             rowKey,
-                                                                                            ownerId,
-                                                                                            leaseGeneration,
-                                                                                            new ZLinkStoreVersionCondition(
-                                                                                                    rowKey,
-                                                                                                    found.value()
-                                                                                                            .version()),
-                                                                                            encode
-                                                                                                    .apply(
-                                                                                                            new StoredDescriptor<>(
-                                                                                                                    Math
-                                                                                                                            .addExact(
-                                                                                                                                    record
-                                                                                                                                            .generation(),
-                                                                                                                                    1),
-                                                                                                                    descriptor)),
-                                                                                            Math
-                                                                                                    .addExact(
-                                                                                                            record
-                                                                                                                    .generation(),
-                                                                                                            1))
-                                                                                    .thenApply(
-                                                                                            result -> {
-                                                                                                if (result
-                                                                                                                .status()
-                                                                                                        == ZLinkLocationWriteStatus
-                                                                                                                .STORED)
-                                                                                                    ownerLeaseWait
-                                                                                                            .clear(
-                                                                                                                    waitKey,
-                                                                                                                    previousOwnerToken);
-                                                                                                return result;
-                                                                                            });
+                                                                                            found.value()
+                                                                                                    .version()),
+                                                                                    encode.apply(
+                                                                                            new StoredDescriptor<>(
+                                                                                                    Math
+                                                                                                            .addExact(
+                                                                                                                    record
+                                                                                                                            .generation(),
+                                                                                                                    1),
+                                                                                                    descriptor)),
+                                                                                    Math.addExact(
+                                                                                            record
+                                                                                                    .generation(),
+                                                                                            1));
                                                                         });
                                                     }
                                                     rowCondition =
@@ -494,24 +479,12 @@ public final class ZLinkProviderDescriptorRepository {
                                                                 new StoredDescriptor<>(
                                                                         generation, descriptor));
                                                 return writeDescriptor(
-                                                                rowKey,
-                                                                ownerId,
-                                                                leaseGeneration,
-                                                                rowCondition,
-                                                                encoded,
-                                                                generation)
-                                                        .thenApply(
-                                                                result -> {
-                                                                    if (result.status()
-                                                                            == ZLinkLocationWriteStatus
-                                                                                    .STORED)
-                                                                        ownerLeaseWait.clear(
-                                                                                waitKey,
-                                                                                new ZLinkLocationOwnerToken(
-                                                                                        ownerId,
-                                                                                        leaseGeneration));
-                                                                    return result;
-                                                                });
+                                                        rowKey,
+                                                        ownerId,
+                                                        leaseGeneration,
+                                                        rowCondition,
+                                                        encoded,
+                                                        generation);
                                             });
                         });
     }
@@ -575,7 +548,6 @@ public final class ZLinkProviderDescriptorRepository {
             Function<byte[], Long> leaseGeneration,
             ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(owner, "owner");
-        String waitKey = ZLinkOwnerLeaseWaitTracker.descriptorRecordKey(rowKey.value());
         return provider.read(rowKey, cancellation)
                 .thenCompose(
                         current -> {
@@ -597,7 +569,6 @@ public final class ZLinkProviderDescriptorRepository {
                                             result -> {
                                                 if (!(result instanceof ZLinkStoreWriteApplied))
                                                     return ZLinkLocationWriteStatus.IGNORED_STALE;
-                                                ownerLeaseWait.clear(waitKey, owner);
                                                 return ZLinkLocationWriteStatus.STORED;
                                             });
                         });
@@ -1112,7 +1083,20 @@ public final class ZLinkProviderDescriptorRepository {
         }
     }
 
+    /** The same node lifecycle of one process under two OwnerIds. */
+    private static boolean isSameNode(Object stored, Object next) {
+        return stored instanceof ZLinkMeshNodeDescriptor current
+                && next instanceof ZLinkMeshNodeDescriptor own
+                && !current.ownerId().equals(own.ownerId())
+                && sameImmutableNode(current, own);
+    }
+
     private static boolean sameImmutableMesh(
+            ZLinkMeshNodeDescriptor current, ZLinkMeshNodeDescriptor next) {
+        return current.ownerId().equals(next.ownerId()) && sameImmutableNode(current, next);
+    }
+
+    private static boolean sameImmutableNode(
             ZLinkMeshNodeDescriptor current, ZLinkMeshNodeDescriptor next) {
         return current.meshName().equals(next.meshName())
                 && current.rid().equals(next.rid())
@@ -1125,8 +1109,7 @@ public final class ZLinkProviderDescriptorRepository {
                 && current.entrySpotId().equals(next.entrySpotId())
                 && current.capacity().actors().limit() == next.capacity().actors().limit()
                 && current.capacity().spots().limit() == next.capacity().spots().limit()
-                && current.securityIdentity().equals(next.securityIdentity())
-                && current.ownerId().equals(next.ownerId());
+                && current.securityIdentity().equals(next.securityIdentity());
     }
 
     private static long decodeOwnerGeneration(byte[] bytes) {
@@ -1144,11 +1127,11 @@ public final class ZLinkProviderDescriptorRepository {
     // NUL-separated, no length prefix. A runtime in any language derives
     // the same SHA-256-hashed opaque record key from this same string.
     public static ZLinkStoreKey meshKey(String meshName, RoutingId rid) {
-        return ZLinkOpaqueRecordKey.of("mesh-node", meshName, rid.toHex());
+        return ZLinkOpaqueRecordKey.of(MESH_NODE_RECORD, meshName, rid.toHex());
     }
 
     public static String meshPrefix(String meshName) {
-        return ZLinkOpaqueRecordKey.of("mesh-node", meshName).value() + "\0";
+        return ZLinkOpaqueRecordKey.of(MESH_NODE_RECORD, meshName).value() + "\0";
     }
 
     // Canonical cross-language logical key preimage
