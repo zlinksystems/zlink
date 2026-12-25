@@ -1696,6 +1696,13 @@ preserved. An absent or expired route or a loop is `Unavailable`; a generation m
 restricting a regular message's target. A runtime change to `MessageFollowDuration` applies to
 new relocations.
 
+**A message that the application on the previous owner node sends itself after the move follows the same rules, starting
+with the first one.** Its destination is chosen by the same sending rules, and the cache rules above, as for an
+application on another node.
+When that destination is the previous location on this node, the node forwards the message by the Message Follow rules
+above and does not end it as `Unavailable` only because it is no longer the owner. The forwarding step does not read the
+Store again to look for a route.
+
 **A Ready Instance Spot one-way (command 39, operation ID 0) is forwarded as command 55
 `instanceSpotFollow`.** The Spot forwarding commands 21 and 22 require a non-zero operation ID and a
 source Spot ID, so converting the message to them would change the operation ID or drop the original
@@ -2714,6 +2721,10 @@ store record golden fixture. Each item maps to one test.
   can be reached, an entry older than `RouteCacheMaxAge` isn't used without reading it again. An entry
   whose owner lease `ExpiresAt` has been reached by the confirmed Store time is never used. Delivery through the previous
   owner is at most 8 hops, with no cap on the retained amount (§7.3).
+- After a move is committed, the first send and the first request that the application on the previous owner node sends to
+  the previous location of a moved Actor or Spot each run once on the new owner when a valid Message Follow route for the
+  same `ObjectGeneration` exists. They also run on the new owner when the sending step read the new owner. Without a route
+  or after it expired the result is `Unavailable`; with another generation it is `InvalidOperation` (§7.3).
 - The target commit batch creates one result row per accepted request, the result CAS succeeds once per request, and
   delivery confirmation changes only on the original requester's answer or the end of the source lease. A second
   transition to a different terminal state and a CAS after the writer lease ended are rejected (§9.3).
