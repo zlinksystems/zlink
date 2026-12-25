@@ -3,11 +3,25 @@
 #include "sockets/common/routed_submit_target.hpp"
 #include "../testutil_unity.hpp"
 
+#include "api/socket/socket_api_internal.hpp"
 #include "core/mailbox.hpp"
 #include "core/ctx.hpp"
+#include "core/io_thread.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "sockets/common/socket_runtime.hpp"
 #include "utils/config.hpp"
+
+#include <atomic>
+
+class worker_access_t : public zlink::worker_poller_base_t
+{
+  public:
+    static void join (zlink::worker_poller_base_t *worker_)
+    {
+        const auto stop = &worker_access_t::stop_worker;
+        (worker_->*stop) ();
+    }
+};
 
 namespace zlink
 {
@@ -41,6 +55,11 @@ class session_termination_test_access_t
     static socket_monitor_runtime_t &monitor_for (socket_base_t *socket_)
     {
         return socket_->monitor_runtime ();
+    }
+
+    static socket_lifecycle_coordinator_t &lifecycle_for (socket_base_t *socket_)
+    {
+        return socket_->lifecycle_coordinator ();
     }
 };
 }
@@ -669,6 +688,142 @@ void test_mailbox_command_survives_primary_signaler_drain ()
     TEST_ASSERT_EQUAL_INT (zlink::command_t::stop, command.type);
 }
 
+void count_completion_pull_wait_hook (void *userdata_)
+{
+    static_cast<std::atomic<uint64_t> *> (userdata_)->fetch_add (
+      1, std::memory_order_relaxed);
+}
+
+void test_mailbox_clears_pending_hint_when_empty ()
+{
+    zlink::mailbox_t mailbox;
+    zlink::command_t command;
+    memset (&command, 0, sizeof (command));
+    command.type = zlink::command_t::stop;
+
+    auto set_pending_hint_on_empty = [&] () {
+        mailbox.send (command);
+        zlink::command_t drained;
+        memset (&drained, 0, sizeof (drained));
+        TEST_ASSERT_EQUAL_INT (0, mailbox.recv (&drained, 0, false));
+        TEST_ASSERT_EQUAL_INT (zlink::command_t::stop, drained.type);
+        errno = 0;
+        TEST_ASSERT_EQUAL_INT (-1, mailbox.recv (&drained, 0, false));
+        TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+        TEST_ASSERT_TRUE (mailbox.has_command_pending_hint ());
+    };
+
+    set_pending_hint_on_empty ();
+    TEST_ASSERT_FALSE (mailbox.reschedule_if_needed ());
+    TEST_ASSERT_FALSE (mailbox.has_command_pending_hint ());
+
+    mailbox.send (command);
+    TEST_ASSERT_TRUE (mailbox.has_command_pending_hint ());
+    TEST_ASSERT_TRUE (mailbox.reschedule_if_needed ());
+    TEST_ASSERT_TRUE (mailbox.has_command_pending_hint ());
+    zlink::command_t drained;
+    memset (&drained, 0, sizeof (drained));
+    TEST_ASSERT_EQUAL_INT (0, mailbox.recv (&drained, 0, false));
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (-1, mailbox.recv (&drained, 0, false));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+    TEST_ASSERT_TRUE (mailbox.take_command_pending_hint ());
+
+    set_pending_hint_on_empty ();
+    TEST_ASSERT_TRUE (mailbox.detach_io_context (true));
+    TEST_ASSERT_FALSE (mailbox.has_command_pending_hint ());
+
+    set_pending_hint_on_empty ();
+    TEST_ASSERT_TRUE (mailbox.detach_io_context (false));
+    TEST_ASSERT_FALSE (mailbox.has_command_pending_hint ());
+
+    mailbox.send (command);
+    TEST_ASSERT_TRUE (mailbox.take_command_pending_hint ());
+    TEST_ASSERT_FALSE (mailbox.detach_io_context (true));
+    TEST_ASSERT_TRUE (mailbox.detach_io_context (false));
+    TEST_ASSERT_TRUE (mailbox.has_command_pending_hint ());
+    memset (&drained, 0, sizeof (drained));
+    TEST_ASSERT_EQUAL_INT (0, mailbox.recv (&drained, 0, false));
+}
+
+void test_completion_pull_waits_when_mailbox_empty ()
+{
+    void *context = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (context);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_ctx_set (context, ZLINK_IO_THREADS, 1));
+    void *router = zlink_socket (context, ZLINK_SOCKET_ROUTER);
+    TEST_ASSERT_NOT_NULL (router);
+    const int zero = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_set_option (router, ZLINK_OPT_LINGER, &zero, sizeof (zero)));
+
+    zlink::socket_base_t *const core = as_socket_handle (router).socket;
+    TEST_ASSERT_NOT_NULL (core);
+    zlink::io_thread_t *const io = core->get_ctx ()->choose_io_thread (0);
+    TEST_ASSERT_NOT_NULL (io);
+    io->stop ();
+    worker_access_t::join (io->get_poller ());
+    io->get_io_context ().restart ();
+
+    zlink::mailbox_t *const mailbox =
+      static_cast<zlink::mailbox_t *> (core->get_mailbox ());
+    TEST_ASSERT_NOT_NULL (mailbox);
+    TEST_ASSERT_EQUAL_INT (0, core->acquire_transport_pair_owner_progress ());
+
+    zlink::command_t command;
+    memset (&command, 0, sizeof (command));
+    command.destination = core;
+    command.type = zlink::command_t::request_completion;
+    mailbox->send (command);
+
+    zlink::command_t drained;
+    memset (&drained, 0, sizeof (drained));
+    TEST_ASSERT_EQUAL_INT (0, mailbox->recv (&drained, 0, false));
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (-1, mailbox->recv (&drained, 0, false));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+    TEST_ASSERT_TRUE (mailbox->has_command_pending_hint ());
+    TEST_ASSERT_FALSE (mailbox->reschedule_if_needed ());
+
+    // Clear the one-shot wake from async start before measuring the idle wait.
+    (void) mailbox->wait_for_command_signal (0);
+
+    const uint64_t observed_epoch = mailbox->begin_command_wait_observation ();
+    errno = 0;
+    const int wait_rc = mailbox->wait_for_command_signal (100, &observed_epoch);
+    const int wait_errno = errno;
+    mailbox->end_command_wait_observation ();
+
+    std::atomic<uint64_t> wait_attempts (0);
+    const uint64_t waits_before = mailbox->test_wait_for_command_signal_count ();
+    zlink::test_set_completion_pull_before_wait_hook (
+      &count_completion_pull_wait_hook, &wait_attempts);
+    errno = 0;
+    const int rc = core->prepare_completion_pull (100);
+    const int saved_errno = errno;
+    zlink::test_set_completion_pull_before_wait_hook (NULL, NULL);
+    const uint64_t waits_after = mailbox->test_wait_for_command_signal_count ();
+
+    core->release_transport_pair_owner_progress ();
+    while (zlink::session_termination_test_access_t::lifecycle_for (core)
+             .is_async_mailbox_active ()) {
+        io->get_io_context ().restart ();
+        if (io->get_io_context ().poll () == 0)
+            break;
+    }
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (router));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (context));
+
+    TEST_ASSERT_EQUAL_INT (-1, wait_rc);
+    TEST_ASSERT_EQUAL_INT (EAGAIN, wait_errno);
+    TEST_ASSERT_EQUAL_INT (-1, rc);
+    TEST_ASSERT_EQUAL_INT (EAGAIN, saved_errno);
+    TEST_ASSERT_EQUAL_UINT64 (1u, waits_after - waits_before);
+    TEST_ASSERT_TRUE (wait_attempts.load (std::memory_order_relaxed) <= 2u);
+}
+
 void test_socket_lifecycle_coordinator_close_handoff_waits_pending_async_quiesce ()
 {
     zlink::socket_lifecycle_coordinator_t coordinator;
@@ -897,6 +1052,8 @@ int main (int, char **)
     RUN_TEST (test_socket_lifecycle_coordinator_completes_close_handoff_without_async_mailbox);
     RUN_TEST (test_mailbox_pending_hint_distinguishes_commands_from_plain_signals);
     RUN_TEST (test_mailbox_command_survives_primary_signaler_drain);
+    RUN_TEST (test_mailbox_clears_pending_hint_when_empty);
+    RUN_TEST (test_completion_pull_waits_when_mailbox_empty);
     RUN_TEST (test_socket_lifecycle_coordinator_close_handoff_waits_pending_async_quiesce);
     RUN_TEST (test_socket_public_api_scope_releases_inflight_admission);
     RUN_TEST (test_socket_public_api_lock_scope_releases_sync_bit_on_exit);
