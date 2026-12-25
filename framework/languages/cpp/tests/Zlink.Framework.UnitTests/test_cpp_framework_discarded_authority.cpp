@@ -156,6 +156,8 @@ TEST (DiscardedAuthorityStore, IsolatesTheSameBrokenVersionOnceWithoutChangingTh
 {
     observed_store_t store;
     provider_location_repository_t repository (store);
+    ASSERT_TRUE (repository.ensure_store_format ({}).result ());
+    store.writes.clear ();
     const auto key = actor_authority_key ("broken");
     const store_key_t raw{std::string ("authority") + '\0' + "actor" + '\0' + "broken"};
     const std::vector<std::byte> bytes{std::byte{'{'}};
@@ -391,6 +393,8 @@ TEST (DiscardedAuthorityStore, RenewalAcknowledgmentsStayWithinProviderBatchLimi
             .value ()));
         seed_isolation_markers (store.inner, marker_count, "", 2000000000000LL);
 
+        // The format and the claim came before the markers. Only the renewal counts.
+        store.writes.clear ();
         const auto renewed = repository.renew_owner_lease (token, 1h).result ().value ();
         ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (renewed));
         provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
@@ -408,14 +412,14 @@ TEST (DiscardedAuthorityStore, RenewalAcknowledgmentsStayWithinProviderBatchLimi
           });
         EXPECT_EQ (renewal_mutations, 1);
         EXPECT_TRUE (has_revision_fence (renewal, revision_key));
-        for (auto iterator = store.writes.begin () + 1; iterator != store.writes.end (); ++iterator)
+        for (auto iterator = store.writes.begin (); iterator != store.writes.end (); ++iterator)
             EXPECT_TRUE (has_revision_fence (*iterator, revision_key));
         if (marker_count <= 2046) {
             EXPECT_EQ (renewal.mutations.size (), marker_count + 1);
         } else {
             EXPECT_EQ (renewal.mutations.size (), 1u);
-            EXPECT_GT (store.writes.size (), 2u);
-            for (auto iterator = store.writes.begin () + 1; iterator != store.writes.end () - 1;
+            EXPECT_GT (store.writes.size (), 1u);
+            for (auto iterator = store.writes.begin (); iterator != store.writes.end () - 1;
                  ++iterator)
                 EXPECT_LE (iterator->mutations.size (), 2047u);
         }
