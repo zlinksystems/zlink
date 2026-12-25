@@ -290,8 +290,9 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                               actor_join_dispatch_open] () mutable {
             auto &completion = *completion_record;
             std::shared_ptr<join_completion_delivery_fence_scope_t> delivery_scope;
+            std::optional<service_provider_t> root_services;
             try {
-                auto root_services = node->lane.run ([&] { return node->root_services; }).get ();
+                root_services = node->lane.run ([&] { return node->root_services; }).get ();
                 if (!root_services) {
                     fail_commit (result_t<void>::failure (
                       framework_error_kind_t::internal_failure,
@@ -312,7 +313,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
             auto fail_join = [delivery_scope, fail_commit] (result_t<void> failed) mutable {
                 delivery_scope->settle (std::move (failed), fail_commit);
             };
-            auto finish_join = [node, completion_record, delivery_scope, fail_commit,
+            auto finish_join = [node, completion_record, delivery_scope, fail_commit, root_services,
                                 actor_join_dispatch_open] (result_t<void> joined,
                                                            std::optional<message_t> reply) mutable {
                 auto &completion = *completion_record;
@@ -327,7 +328,7 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                         completion.operation_high, completion.operation_low, joined.error_kind ()});
                 runtime.deliver_actor_join_completion_async (
                   actor, std::move (outcome),
-                  [node, completion_record, joined = std::move (joined), fail_commit,
+                  [node, completion_record, joined = std::move (joined), fail_commit, root_services,
                    actor_join_dispatch_open] (result_t<void> delivered) mutable noexcept {
                       if (!joined) {
                           fail_commit (!delivered ? std::move (delivered) : std::move (joined));
@@ -335,35 +336,78 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                       }
                       try {
                           const auto commit = [] (auto node, auto completion_record,
-                                                  result_t<void> delivered,
-                                                  auto dispatch_open) -> task_t<void> {
+                                                  result_t<void> delivered, auto dispatch_open,
+                                                  service_provider_t services) -> task_t<void> {
                               const auto &completion = *completion_record;
                               const auto key = actor_key (completion.actor);
                               auto &coordinator = *node->actor_transfer_coordinator;
-                              // GCC-COAWAIT-01: await outside a conditional expression.
-                              detail::actor_transfer_coordinator_t::backlog_result_t replay;
-                              if (delivered)
-                                  replay =
-                                    co_await coordinator.complete_commit_and_take_backlog_async (
-                                      completion.handoff_id, completion.source_actor,
-                                      completion.target_spot_id);
-                              else
-                                  replay = co_await coordinator.seal_failed_join_completion (
+                              std::optional<std::vector<handoff_packet_t>> replay;
+                              bool prefix_refused = false;
+                              if (delivered) {
+                                  spot_node_runtime_t owner (node);
+                                  auto queue = co_await owner.actor_application_queue (
+                                    completion.actor.actor_id ().value ());
+                                  if (queue) {
+                                      const auto accepted =
+                                        co_await queue->adopt_application_prefix ([&] {
+                                            replay = coordinator.complete_commit_and_take_backlog (
+                                              completion.handoff_id, completion.source_actor,
+                                              completion.target_spot_id);
+                                            if (!replay)
+                                                return std::vector<runtime::serial_prefix_work_t>{};
+                                            return owner.actor_handoff_prefix (
+                                              completion.actor, std::move (*replay), services,
+                                              completion.handoff_id);
+                                        });
+                                      if (!accepted) {
+                                          prefix_refused = true;
+                                          if (!replay) {
+                                              replay =
+                                                coordinator.complete_commit_and_take_backlog (
+                                                  completion.handoff_id, completion.source_actor,
+                                                  completion.target_spot_id);
+                                              if (replay)
+                                                  fail_handoff_backlog (node, std::move (*replay),
+                                                                        &completion.actor);
+                                          }
+                                      }
+                                  } else {
+                                      replay = coordinator.complete_commit_and_take_backlog (
+                                        completion.handoff_id, completion.source_actor,
+                                        completion.target_spot_id);
+                                      if (replay && !replay->empty ()) {
+                                          prefix_refused = true;
+                                          fail_handoff_backlog (node, std::move (*replay),
+                                                                &completion.actor);
+                                      }
+                                  }
+                              } else {
+                                  auto sealed = co_await coordinator.seal_failed_join_completion (
                                     key, completion.handoff_id);
-                              auto replay_services = co_await node->lane.run_task ([&] {
+                                  if (sealed)
+                                      replay.emplace (std::move (*sealed));
+                              }
+                              co_await node->lane.run_task ([&] {
                                   if (replay) {
                                       const auto context = node->spot_contexts_by_id.find (
                                         std::string (completion.target_spot_id));
                                       if (context != node->spot_contexts_by_id.end ()
                                           && node->location_lifecycle) {
-                                          const auto state =
-                                            spot_context_access_t::state (context->second);
-                                          state->ensure_spot_serial_executor ()
-                                            ->actor_executor (key)
-                                            ->queue ()
-                                            ->confirm_execution_ready (
-                                              node->location_lifecycle->execution_runtime ()
-                                                .execution_clock () ());
+                                          if (const auto state =
+                                                spot_context_access_t::state (context->second)) {
+                                              if (const auto spot_exec =
+                                                    state->spot_serial_executor) {
+                                                  if (const auto actor_exec =
+                                                        spot_exec->actor_executor (key);
+                                                      actor_exec && actor_exec->queue ()) {
+                                                      actor_exec->queue ()
+                                                        ->confirm_execution_ready (
+                                                          node->location_lifecycle
+                                                            ->execution_runtime ()
+                                                            .execution_clock () ());
+                                                  }
+                                              }
+                                          }
                                       }
                                       const auto found =
                                         node->actor_join_relocation_recoveries.find (key);
@@ -371,12 +415,15 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                           && found->second.handoff_id == completion.handoff_id)
                                           node->actor_join_relocation_recoveries.erase (found);
                                   }
-                                  return node->root_services;
                               });
                               if (!replay)
                                   throw framework_exception_t (
                                     framework_error_kind_t::internal_failure,
                                     "Actor Join completion commit failed");
+                              if (prefix_refused)
+                                  throw framework_exception_t (
+                                    framework_error_kind_t::shutting_down,
+                                    "remote Actor handoff prefix was refused");
                               if (dispatch_open)
                                   dispatch_open ();
                               if (!delivered) {
@@ -391,28 +438,10 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                                     delivered.exception (), {});
                                   co_return;
                               }
-                              if (!replay->empty ()) {
-                                  if (replay_services) {
-                                      spot_node_runtime_t (node).enqueue_actor_handoff_replay (
-                                        completion.actor, std::move (*replay), *replay_services,
-                                        completion.handoff_id);
-                                  } else {
-                                      auto runtime = spot_node_runtime_t (node);
-                                      if (runtime.actor_transfer_marker_enabled (
-                                            message_flow_result_t::failed)) {
-                                          runtime.emit_actor_transfer_marker (
-                                            "handoff_replay_unavailable", completion.actor,
-                                            completion.handoff_id, std::nullopt, std::nullopt,
-                                            std::make_exception_ptr (framework_exception_t (
-                                              framework_error_kind_t::unavailable,
-                                              "Actor handoff replay owner is unavailable")));
-                                      }
-                                  }
-                              }
                               co_return;
                           };
                           auto committed = commit (node, completion_record, std::move (delivered),
-                                                   actor_join_dispatch_open);
+                                                   actor_join_dispatch_open, *root_services);
                           detail::observe_task_completion (
                             committed, [fail_commit] (const result_t<void> &result) {
                                 if (!result)

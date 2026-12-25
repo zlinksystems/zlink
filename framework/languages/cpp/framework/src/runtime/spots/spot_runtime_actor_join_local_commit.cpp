@@ -638,19 +638,6 @@ task_t<void> spot_node_runtime_t::replay_actor_handoff_batch (actor_ref_t actor_
     }
 }
 
-void spot_node_runtime_t::enqueue_actor_handoff_replay (const actor_ref_t &actor_ref,
-                                                        std::vector<handoff_packet_t> backlog,
-                                                        service_provider_t &services,
-                                                        std::string transfer_id)
-{
-    auto replay_owner = std::make_shared<spot_node_runtime_t> (_state);
-    auto replay = replay_owner->replay_actor_handoff_batch (
-      actor_ref, std::move (backlog), services, std::move (transfer_id), false, {});
-    // Register the terminal observer before this fire-and-forget entry returns:
-    // the replay coroutine owns its serial handler and terminal-send continuations.
-    detail::observe_task_completion (replay, [replay_owner] (const result_t<void> &) {});
-}
-
 void spot_node_runtime_t::replay_actor_handoff_until_move_closed (const actor_ref_t &actor_ref)
 {
     replay_actor_handoff_core (actor_ref).result ().value ();
