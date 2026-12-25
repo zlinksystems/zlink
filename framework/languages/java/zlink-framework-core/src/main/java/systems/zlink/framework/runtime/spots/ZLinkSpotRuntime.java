@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
-
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
@@ -86,12 +84,12 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityExhausted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
-import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkLocalActorJoiner;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
@@ -108,6 +106,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
+import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -1511,14 +1510,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         ZLinkLocationRepository locations = requireUserSpotLocationStore();
         String selectedMesh = resolveObjectMesh(meshName);
         String spotId = requestedId == null ? UUID.randomUUID().toString() : requestedId;
-        byte[] applicationBytes =
-                ZLinkEncodedPayloadAccess.borrow(request.toEncodedPayload(serializer));
+        var encodedRequest = ZLinkPayloadEncoding.encode(serializer, request);
+        byte[] applicationBytes;
+        try (var requestPayload = encodedRequest.payload()) {
+            java.nio.ByteBuffer buffer = ZLinkFrameworkMultipartView.buffer(requestPayload, 0);
+            applicationBytes = new byte[buffer.remaining()];
+            buffer.get(applicationBytes);
+        }
         byte[] envelope =
                 userSpotPayloads.encodeApplicationPayload(
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6AWireCodec.ApplicationPayload(
                                 "zlink.user-spot-create",
-                                LEGACY_JSON_CONTENT_TYPE,
+                                encodedRequest.contentType(),
                                 applicationBytes));
         if (envelope.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
             return CompletableFuture.failedFuture(
@@ -1953,15 +1957,32 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                             })
                                     .thenApply(
                                             response -> {
-                                                ZLinkMessage reply =
-                                                        response.applicationReply().isEmpty()
-                                                                ? null
-                                                                : ZLinkMessage.fromEncoded(
-                                                                        ZLinkEncodedPayload.from(
-                                                                                response.applicationReply()
-                                                                                        .getLast()
-                                                                                        .toByteArray()),
-                                                                        serializer);
+                                                ZLinkMessage reply = null;
+                                                if (!response.applicationReply().isEmpty()) {
+                                                    byte[] replyBytes =
+                                                            response.applicationReply()
+                                                                    .getLast()
+                                                                    .toByteArray();
+                                                    String contentType =
+                                                            response.applicationReplyContentType();
+                                                    reply =
+                                                            contentType == null
+                                                                    ? ZLinkMessage.fromEncoded(
+                                                                            ZLinkEncodedPayload
+                                                                                    .from(
+                                                                                            replyBytes),
+                                                                            serializer)
+                                                                    : ZLinkReceivedPayload
+                                                                            .fromEncoded(
+                                                                                    ZLinkEncodedPayload
+                                                                                            .from(
+                                                                                                    replyBytes),
+                                                                                    ZLinkCodecRegistration
+                                                                                            .serializerForReceivedContentType(
+                                                                                                    serializer,
+                                                                                                    contentType),
+                                                                                    contentType);
+                                                }
                                                 response.applicationReply().forEach(Message::close);
                                                 return new ZLinkSpotCreateResult(
                                                         new SpotRef(

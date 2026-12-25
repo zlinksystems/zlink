@@ -1121,6 +1121,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             long sourceSessionSequence,
             long requestSequence,
             String packetName,
+            String contentType,
             Map<String, String> metadata,
             byte[] payload) {
         return owner.encodeLocalActorAccepted(
@@ -1131,6 +1132,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 sourceSessionSequence,
                 requestSequence,
                 packetName,
+                contentType,
                 metadata,
                 payload);
     }

@@ -154,6 +154,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             0,
                             0,
                             "Send",
+                            "application/octet-stream",
                             java.util.Map.of(),
                             new byte[0]));
             assertNull(
@@ -165,6 +166,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                             1,
                             0,
                             "Send",
+                            "application/octet-stream",
                             java.util.Map.of(),
                             new byte[0]));
         }

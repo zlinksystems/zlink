@@ -43,6 +43,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdmissionKey
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
@@ -2974,6 +2975,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkStreamHeader header,
             Message payload) {
         ZLinkPayloadEncoding.requireOpenMessage(payload);
+        String contentType =
+                header.codec() == ZLinkStreamCodec.RAW
+                        ? BINARY_CONTENT_TYPE
+                        : ZLinkCodecRegistration.contentTypeForReceivedStreamCodec(
+                                serializer, header.codec());
         return spotNode.encodeLocalSessionActorAccepted(
                 actor,
                 sourceNodeRid,
@@ -2982,6 +2988,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 acceptedSessionSequence,
                 header.requestSequence().orElse(0L),
                 header.packetName(),
+                contentType,
                 header.metadata(),
                 payload.toByteArray());
     }

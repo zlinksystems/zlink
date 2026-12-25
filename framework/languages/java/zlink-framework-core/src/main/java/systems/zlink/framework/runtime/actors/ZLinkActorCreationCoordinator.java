@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.actors;
 
-import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
-
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
@@ -21,11 +19,13 @@ import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
-import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
@@ -37,8 +37,10 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
+import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -630,9 +632,12 @@ public final class ZLinkActorCreationCoordinator
                                             new IllegalArgumentException(
                                                     "Invalid creation request record")));
             createRequest =
-                    ZLinkMessage.fromEncoded(
-                            ZLinkEncodedPayload.from(application.payload()), serializer);
-        } catch (IllegalArgumentException invalid) {
+                    ZLinkReceivedPayload.fromEncoded(
+                            ZLinkEncodedPayload.from(application.payload()),
+                            ZLinkCodecRegistration.serializerForReceivedContentType(
+                                    serializer, application.contentType()),
+                            application.contentType());
+        } catch (IllegalArgumentException | ZLinkFrameworkException invalid) {
             return failReserved(request, operation, reservation, actorCreateFailed(invalid));
         }
         return ZLinkHandlerStages.fromStageSupplier(
@@ -911,13 +916,7 @@ public final class ZLinkActorCreationCoordinator
             int terminalResult,
             int failureCode) {
         var application =
-                reply == null
-                        ? null
-                        : new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                "zlink.actor-create-reply",
-                                LEGACY_JSON_CONTENT_TYPE,
-                                ZLinkEncodedPayloadAccess.borrow(
-                                        reply.toEncodedPayload(serializer)));
+                reply == null ? null : encodeApplicationPayload("zlink.actor-create-reply", reply);
         return wire.encodeCreationOperationTerminal(
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                         terminalResult, failureCode, creation, application));
@@ -996,8 +995,11 @@ public final class ZLinkActorCreationCoordinator
             ZLinkMessage reply =
                     application == null
                             ? null
-                            : ZLinkMessage.fromEncoded(
-                                    ZLinkEncodedPayload.from(application.payload()), serializer);
+                            : ZLinkReceivedPayload.fromEncoded(
+                                    ZLinkEncodedPayload.from(application.payload()),
+                                    ZLinkCodecRegistration.serializerForReceivedContentType(
+                                            serializer, application.contentType()),
+                                    application.contentType());
             return CompletableFuture.completedFuture(
                     switch (terminal.creation().result()) {
                         case EXISTING ->
@@ -1110,10 +1112,20 @@ public final class ZLinkActorCreationCoordinator
     }
 
     private byte[] encodeCreateRequest(ZLinkMessage request) {
-        byte[] encoded = ZLinkEncodedPayloadAccess.borrow(request.toEncodedPayload(serializer));
         return payloads.encodeApplicationPayload(
-                new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                        "zlink.actor-create", LEGACY_JSON_CONTENT_TYPE, encoded));
+                encodeApplicationPayload("zlink.actor-create", request));
+    }
+
+    private ZLinkServiceM6AWireCodec.ApplicationPayload encodeApplicationPayload(
+            String packetName, ZLinkMessage message) {
+        var encoded = ZLinkPayloadEncoding.encode(serializer, message);
+        try (var payload = encoded.payload()) {
+            ByteBuffer buffer = ZLinkFrameworkMultipartView.buffer(payload, 0);
+            byte[] bytes = new byte[buffer.remaining()];
+            buffer.get(bytes);
+            return new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                    packetName, encoded.contentType(), bytes);
+        }
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> response(byte[] envelope) {

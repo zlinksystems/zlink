@@ -1043,6 +1043,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             long sourceSessionSequence,
             long requestId,
             String packetName,
+            String contentType,
             Map<String, String> metadata,
             byte[] payload) {
         ZLinkInternalMeshNode.PeerAuthorityFence local = localAuthorityFence;
@@ -1079,7 +1080,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 message,
                 metadata == null ? Map.of() : metadata,
                 new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                        packetName, LEGACY_JSON_CONTENT_TYPE, payload));
+                        packetName, Objects.requireNonNull(contentType, "contentType"), payload));
     }
 
     private ZLinkServiceM6BWireCodec.ActorRouteFence localActorMessageTarget(
@@ -5467,8 +5468,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         "remote User Spot create reply was malformed");
             }
             List<Message> applicationReply;
-            if (reply.application() != null) {
-                applicationReply = decodeApplicationMessages(reply.application());
+            String applicationReplyContentType = null;
+            var application = reply.application();
+            if (application != null) {
+                var multipart = ZLinkServiceM6AWireCodec.multipartDescriptor();
+                if (multipart.getPacketName().equals(application.packetName())
+                        && multipart.getContentType().equals(application.contentType())) {
+                    applicationReply = decodeApplicationMessages(application);
+                } else {
+                    applicationReply = List.of(Message.from(application.payload()));
+                    applicationReplyContentType = application.contentType();
+                }
             } else {
                 applicationReply = List.of();
             }
@@ -5477,7 +5487,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             reply.success().result(),
                             reply.success().spotId(),
                             reply.success().objectGeneration(),
-                            applicationReply);
+                            applicationReply,
+                            applicationReplyContentType);
             if (!operations.complete(operationId, response)) {
                 response.applicationReply().forEach(Message::close);
             }
@@ -8101,7 +8112,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         var application =
                                 result.applicationReply().isEmpty()
                                         ? null
-                                        : applicationPayload(result.applicationReply());
+                                        : result.applicationReply().size() == 1
+                                                        && result.applicationReplyContentType()
+                                                                != null
+                                                ? new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                                        "zlink.spot-create-reply",
+                                                        result.applicationReplyContentType(),
+                                                        result.applicationReply()
+                                                                .getFirst()
+                                                                .toByteArray())
+                                                : applicationPayload(result.applicationReply());
                         UserSpotTerminalReply reply =
                                 new UserSpotTerminalReply(
                                         RequestResult.OK.value(),

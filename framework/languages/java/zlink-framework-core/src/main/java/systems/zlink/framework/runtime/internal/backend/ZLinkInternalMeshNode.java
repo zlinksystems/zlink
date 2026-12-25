@@ -1074,12 +1074,24 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
             ZLinkServiceM6BWireCodec.UserSpotCreateResult result,
             String spotId,
             long objectGeneration,
-            List<Message> applicationReply) {
+            List<Message> applicationReply,
+            String applicationReplyContentType) {
+        public UserSpotCreateResponse(
+                ZLinkServiceM6BWireCodec.UserSpotCreateResult result,
+                String spotId,
+                long objectGeneration,
+                List<Message> applicationReply) {
+            this(result, spotId, objectGeneration, applicationReply, null);
+        }
+
         public UserSpotCreateResponse {
             Objects.requireNonNull(result, "result");
             Objects.requireNonNull(spotId, "spotId");
             applicationReply =
                     List.copyOf(Objects.requireNonNull(applicationReply, "applicationReply"));
+            if (applicationReplyContentType != null && applicationReplyContentType.isBlank()) {
+                throw new IllegalArgumentException("applicationReplyContentType must not be blank");
+            }
         }
     }
 

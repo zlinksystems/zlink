@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
-
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
@@ -21,10 +19,13 @@ import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.backend.ZLinkUserSpotOperationException;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
+import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
@@ -32,10 +33,11 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
-import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
+import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -226,9 +228,12 @@ final class ZLinkUserSpotOperationHandler
                                             new IllegalArgumentException(
                                                     "Invalid creation request record")));
             createRequest =
-                    ZLinkMessage.fromEncoded(
-                            ZLinkEncodedPayload.from(application.payload()), serializer);
-        } catch (IllegalArgumentException invalid) {
+                    ZLinkReceivedPayload.fromEncoded(
+                            ZLinkEncodedPayload.from(application.payload()),
+                            ZLinkCodecRegistration.serializerForReceivedContentType(
+                                    serializer, application.contentType()),
+                            application.contentType());
+        } catch (IllegalArgumentException | ZLinkFrameworkException invalid) {
             return failCreate(request, operation, admission.reservation(), invalid);
         }
         return prepare(request, operation, creation, snapshot, admission, createRequest);
@@ -357,8 +362,11 @@ final class ZLinkUserSpotOperationHandler
                 ZLinkMessage reply =
                         frame == null
                                 ? null
-                                : ZLinkMessage.fromEncoded(
-                                        ZLinkEncodedPayload.from(frame.payload()), serializer);
+                                : ZLinkReceivedPayload.fromEncoded(
+                                        ZLinkEncodedPayload.from(frame.payload()),
+                                        ZLinkCodecRegistration.serializerForReceivedContentType(
+                                                serializer, frame.contentType()),
+                                        frame.contentType());
                 return CompletableFuture.completedFuture(
                         response(
                                 ZLinkServiceM6BWireCodec.UserSpotCreateResult.REJECTED,
@@ -366,7 +374,7 @@ final class ZLinkUserSpotOperationHandler
                                 request.intent().reservation().objectGeneration(),
                                 reply));
             }
-        } catch (IllegalArgumentException undecodable) {
+        } catch (IllegalArgumentException | ZLinkFrameworkException undecodable) {
             return failed(
                     RequestResult.PROTOCOL_ERROR.value(),
                     FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE,
@@ -863,13 +871,18 @@ final class ZLinkUserSpotOperationHandler
         }
         ZLinkMessage reply = prepared.created().response().reply();
         if (!prepared.created().response().accepted()) {
-            ZLinkServiceM6AWireCodec.ApplicationPayload frame =
-                    reply == null
-                            ? null
-                            : new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                    "zlink.spot-create-reply",
-                                    LEGACY_JSON_CONTENT_TYPE,
-                                    reply.toEncodedPayload(serializer).bytes());
+            ZLinkServiceM6AWireCodec.ApplicationPayload frame = null;
+            if (reply != null) {
+                var encoded = ZLinkPayloadEncoding.encode(serializer, reply);
+                try (var payload = encoded.payload()) {
+                    ByteBuffer buffer = ZLinkFrameworkMultipartView.buffer(payload, 0);
+                    byte[] bytes = new byte[buffer.remaining()];
+                    buffer.get(bytes);
+                    frame =
+                            new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                    "zlink.spot-create-reply", encoded.contentType(), bytes);
+                }
+            }
             byte[] envelope =
                     wire.encodeCreationOperationTerminal(
                             new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
@@ -1038,12 +1051,19 @@ final class ZLinkUserSpotOperationHandler
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             long generation,
             ZLinkMessage reply) {
-        List<Message> parts =
-                reply == null
-                        ? List.of()
-                        : List.of(ZLinkMessagePayloads.message(reply, serializer));
-        return new ZLinkInternalMeshNode.UserSpotCreateResponse(
-                result, request.intent().spotId(), generation, parts);
+        if (reply == null) {
+            return new ZLinkInternalMeshNode.UserSpotCreateResponse(
+                    result, request.intent().spotId(), generation, List.of());
+        }
+        var encoded = ZLinkPayloadEncoding.encode(serializer, reply);
+        try (var payload = encoded.payload()) {
+            return new ZLinkInternalMeshNode.UserSpotCreateResponse(
+                    result,
+                    request.intent().spotId(),
+                    generation,
+                    List.of(Message.from(ZLinkFrameworkMultipartView.buffer(payload, 0))),
+                    encoded.contentType());
+        }
     }
 
     private static ZLinkUserSpotOperationException closeConflict(int failureCode, String message) {
