@@ -1236,6 +1236,7 @@ no WRITABLE record. A REQUEST keeps its wait token and WRITABLE record in the sa
 | Immediate `DONTWAIT` admission | `ZLINK_SUBMIT_OK` | 0 | none |
 | `DONTWAIT` backpressured or target not ready yet | `ZLINK_SUBMIT_BACKPRESSURED`, `EAGAIN` | nonzero wait token | one WRITABLE record |
 | STREAM RID with no route | `ZLINK_SUBMIT_NOT_CONNECTED`, `EHOSTUNREACH` | 0 | none |
+| STREAM physical connection ends during a `NONE` wait | `ZLINK_SUBMIT_NOT_CONNECTED`, `ENOTCONN` | 0 | none |
 | ROUTER directed send with no route | [ROUTER options §5](07-router.en.md#5-router-options) | §5 | §5 |
 | Completion reservation limit exceeded | `ZLINK_SUBMIT_BACKPRESSURED`, `EAGAIN` | 0 | none |
 | Validation or target failure | applicable submit result | 0 | none |
@@ -1300,7 +1301,8 @@ payload before admission and has no Core-owned retry FIFO. A transient transport
 or an in-progress NONE wait. A STREAM physical disconnect ends its RID; its
 [STREAM routed-send contract](08-stream.en.md#4-routed-send) returns `ZLINK_SEND_NOT_CONNECTED` with `ENOTCONN`. NONE creates no
 token; it waits for reconnect and admission to the same target within the
-snapshotted `SNDTIMEO`.
+snapshotted `SNDTIMEO`. On STREAM, NONE waits for admission only: with no connection, or when it
+ends during the wait, the send ends at once with the [STREAM routed-send](08-stream.en.md#4-routed-send) result.
 
 A wait token has no deadline. `SNDTIMEO` applies only to a `NONE` wait and does not end a wait token.
 An application that abandons the wait receives the later WRITABLE record with `zlink_completion_recv()`

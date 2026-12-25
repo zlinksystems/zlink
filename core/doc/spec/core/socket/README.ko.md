@@ -1152,6 +1152,7 @@ Core는 대기 토큰을 등록하지 않는다. 호출은 그대로 `ZLINK_SUBM
 | `DONTWAIT` 즉시 admission | `ZLINK_SUBMIT_OK` | 0 | 없음 |
 | `DONTWAIT` backpressure 또는 target 준비 전 | `ZLINK_SUBMIT_BACKPRESSURED`, `EAGAIN` | nonzero 대기 토큰 | WRITABLE 한 건 |
 | STREAM RID에 route 없음 | `ZLINK_SUBMIT_NOT_CONNECTED`, `EHOSTUNREACH` | 0 | 없음 |
+| STREAM `NONE`이 기다리는 중에 물리 연결이 끊김 | `ZLINK_SUBMIT_NOT_CONNECTED`, `ENOTCONN` | 0 | 없음 |
 | ROUTER directed send에서 route 없음 | [ROUTER option §5](07-router.ko.md#5-router-option) | §5 | §5 |
 | completion reservation 상한 초과 | `ZLINK_SUBMIT_BACKPRESSURED`, `EAGAIN` | 0 | 없음 |
 | validation·target 실패 | 해당 submit result | 0 | 없음 |
@@ -1201,7 +1202,8 @@ PAIR·DEALER·ROUTER의 일시적인 transport 종료는 대기 토큰이나 진
 STREAM은 물리 연결 종료 시 RID가 끝나므로 [STREAM routed send](08-stream.ko.md#4-routed-send)의
 `ZLINK_SEND_NOT_CONNECTED`·`ENOTCONN` 결과를 따른다.
 `NONE`은 토큰을 만들지 않고 snapshot한 `SNDTIMEO` 안에서 같은 target의 reconnect와 admission을
-기다린다.
+기다린다. STREAM의 `NONE`은 admission만 기다린다. 연결이 없거나 기다리는 중에 끊기면
+[STREAM routed send](08-stream.ko.md#4-routed-send)의 결과로 바로 끝난다.
 
 대기 토큰에는 기한이 없다. `SNDTIMEO`는 `NONE` wait에만 적용하며 대기 토큰을 끝내지 않는다.
 대기를 중단한 application은 뒤에 오는 WRITABLE record를 `zlink_completion_recv()`로 꺼내

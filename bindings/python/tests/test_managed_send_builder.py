@@ -174,8 +174,8 @@ def test_stream_send_preserves_single_part_contract(stream_link):
     missing = stream.send(unknown).message(b"missing")
     with pytest.raises(zlink.SubmitError) as raised:
         missing.submit_sync()
-    assert raised.value.result is zlink.SubmitResult.BACKPRESSURED
-    assert raised.value.internal_errno == errno.EAGAIN
+    assert raised.value.result is zlink.SubmitResult.NOT_CONNECTED
+    assert raised.value.internal_errno == errno.EHOSTUNREACH
     assert_submitted(missing)
 
     assert stream.send(rid).message(b"").submit_sync() is None
