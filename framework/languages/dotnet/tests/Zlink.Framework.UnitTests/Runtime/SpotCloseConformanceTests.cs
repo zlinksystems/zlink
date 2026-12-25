@@ -379,6 +379,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             );
         Assert.NotNull(activation);
         Assert.NotNull(context);
+        await LifecycleLaneIsFreeAsync(activation);
         var ownerYielded = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1801,6 +1802,16 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             await activation.DisposeAsync();
         }
     }
+
+    // The reply to the message that activated a Spot can precede the end of the activation's
+    // lifecycle item. A Close requested between them starts behind that item, and the messages
+    // before it still run on this incarnation (Spot messaging §7 step 1).
+    private static async Task LifecycleLaneIsFreeAsync(ZLinkSpotActivation activation) =>
+        Assert.True(
+            await activation
+                ._serial.PostLifecycleOperation((_, _) => ValueTask.FromResult(true))!
+                .WaitAsync(Wait)
+        );
 
     private static async Task<Task<InstanceSpotActivationTerminal>> AdmitRetainedIntentAsync(
         SpotCloseHost host,
