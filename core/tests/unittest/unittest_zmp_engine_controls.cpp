@@ -7,6 +7,8 @@
 #include "sockets/router/router.hpp"
 #include "transports/ws/ws_batch_policy.hpp"
 
+#include <limits.h>
+
 SETUP_TEARDOWN_TESTCONTEXT
 
 namespace
@@ -239,6 +241,78 @@ void test_terminated_pipe_input_does_not_send_error_frame ()
         TEST_ASSERT_EQUAL_UINT (0, application.state->sync_write_attempts);
     }
     test_context_socket_close_zero_linger (dealer);
+}
+
+void test_ending_pipe_finishes_pending_output ()
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    {
+        contract_zmp_engine_t application (dealer, true);
+        application.handshake (test_zmp_wire::socket_router, "ending-peer");
+        assert_ready_reply (application);
+        //  The first message is being written, the others are still queued.
+        const size_t message_count = 3;
+        const size_t message_size = 65536;
+        application.state->hold_writes = true;
+        application.session->test_output_enabled = true;
+        for (size_t i = 0; i != message_count; ++i) {
+            zlink::msg_t message;
+            TEST_ASSERT_SUCCESS_ERRNO (message.init_size (message_size));
+            memset (message.data (), static_cast<int> ('a' + i), message_size);
+            application.session->queue_test_output (message);
+            TEST_ASSERT_SUCCESS_ERRNO (message.close ());
+        }
+        application.engine->restart_output ();
+        application.pump ();
+        TEST_ASSERT_EQUAL_UINT (1, application.state->writes.size ());
+
+        application_pipe (application, true)->get_peer ()->terminate (false);
+        const unsigned char payload[] = {'d', 'a', 't', 'a'};
+        application.feed (
+          make_zmp_wire_frame (0, test_zmp_wire::zmp_kind_data, 0, payload, sizeof (payload)));
+        TEST_ASSERT_TRUE (application.state->opened);
+
+        while (application.state->opened && !application.state->writes.empty ()) {
+            application.state->drain_writes ();
+            application.pump ();
+        }
+        application.wait_applied ([&] { return !application.state->opened; });
+        TEST_ASSERT_FALSE (application.state->opened);
+        TEST_ASSERT_EQUAL_UINT (0, application.state->sync_write_attempts);
+
+        const std::vector<contract_zmp_wire_frame_t> frames =
+          contract_zmp_take_output (*application.state);
+        TEST_ASSERT_EQUAL_UINT (message_count, frames.size ());
+        for (size_t i = 0; i != message_count; ++i) {
+            TEST_ASSERT_EQUAL_UINT8 (test_zmp_wire::zmp_kind_data, frames[i].kind);
+            TEST_ASSERT_TRUE (
+              frames[i].body
+              == std::vector<unsigned char> (message_size, static_cast<unsigned char> ('a' + i)));
+        }
+    }
+    test_context_socket_close_zero_linger (dealer);
+}
+
+//  The socket can get another linger after the connection was made.
+void test_connection_closes_with_the_linger_that_the_socket_has_then ()
+{
+    const int lingers[] = {0, 200, -1};
+    for (size_t i = 0; i != sizeof (lingers) / sizeof (lingers[0]); ++i) {
+        void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+        {
+            contract_zmp_engine_t application (dealer, true);
+            application.handshake (test_zmp_wire::socket_router, "ending-peer");
+            assert_ready_reply (application);
+            application.state->close_linger = INT_MIN;
+            TEST_ASSERT_SUCCESS_ERRNO (
+              zlink_set_option (dealer, ZLINK_OPT_LINGER, &lingers[i], sizeof (lingers[i])));
+            application_pipe (application, true)->get_peer ()->terminate (false);
+            application.wait_applied ([&] { return !application.state->opened; });
+            TEST_ASSERT_FALSE (application.state->opened);
+            TEST_ASSERT_EQUAL_INT (lingers[i], application.state->close_linger);
+        }
+        test_context_socket_close_zero_linger (dealer);
+    }
 }
 
 void test_malformed_input_waits_for_pending_write_before_error_frame ()
@@ -634,6 +708,8 @@ int main ()
     RUN_TEST (test_ws_batch_over_max_uses_two_encoder_writes);
     RUN_TEST (test_ws_batch_two_pointer_bodies_use_two_writes);
     RUN_TEST (test_terminated_pipe_input_does_not_send_error_frame);
+    RUN_TEST (test_ending_pipe_finishes_pending_output);
+    RUN_TEST (test_connection_closes_with_the_linger_that_the_socket_has_then);
     RUN_TEST (test_malformed_input_waits_for_pending_write_before_error_frame);
     RUN_TEST (test_handshake_timeout_closes_pending_error_without_error_frame);
     RUN_TEST (test_malformed_input_without_pending_write_sends_error_frame);
