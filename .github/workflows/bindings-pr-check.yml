@@ -104,11 +104,8 @@ jobs:
     name: Bindings ${{ matrix.name }}
     # If the changes job fails, these checks are skipped, so a required check stays unmet (fail-closed).
     needs: changes
-    # Fork PRs run on GitHub-hosted runners.
-    runs-on: >-
-      ${{ matrix.cmake && needs.changes.outputs[matrix.scope] == 'true' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    # Always run on GitHub-hosted runners.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
