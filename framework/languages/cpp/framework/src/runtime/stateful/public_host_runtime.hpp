@@ -1002,9 +1002,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         const stateful::object_ref_t &)>;
     using native_spot_target_t =
       std::function<task_t<std::shared_ptr<runtime::serial_application_target_t>> (
-        std::string,
-        std::optional<protocol::spot_route_fence_t>,
-        const protocol::request_source_fence_t *)>;
+        std::string, std::optional<protocol::spot_route_fence_t>)>;
     void configure_relocation_gate (relocation_gate_t gate,
                                     native_spot_target_t target = {},
                                     mesh::service_mailbox_t::application_dispatch_t resume = {});

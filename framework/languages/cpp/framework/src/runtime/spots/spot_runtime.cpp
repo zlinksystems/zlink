@@ -1424,19 +1424,11 @@ spot_context_state_t::ensure_spot_serial_executor_on_lane (runtime::state_lane_t
 
 bool spot_context_state_t::accepts_route_fence (
   const runtime::protocol::spot_route_fence_t &target,
-  const std::optional<location_owner_token_t> &owner_token,
-  const runtime::protocol::request_source_fence_t *sender) const
+  const std::optional<location_owner_token_t> &owner_token) const noexcept
 {
-    if (target.spot_id != spot_id || !owner_token
-        || owner_token->lease_generation != target.owner_lease_generation)
-        return false;
-    // Relocation flow §4.4: what the source of this Spot's move accepted before the commit
-    // still carries the source's generation.
-    return target.authority_owner_generation == authority_owner_generation
-           || (sender && relocated_source
-               && runtime::stateful::accepts_relocated_source (
-                 *relocated_source, target.object_generation, target.authority_owner_generation,
-                 *sender));
+    return target.spot_id == spot_id
+           && target.authority_owner_generation == authority_owner_generation && owner_token
+           && owner_token->lease_generation == target.owner_lease_generation;
 }
 
 std::uint64_t spot_context_state_t::begin_idle_close_reservation ()

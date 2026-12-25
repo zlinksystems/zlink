@@ -486,47 +486,68 @@ void public_host_runtime_t::configure_stateful_dispatch (
                    std::move (resolver)] (const stateful::accepted_record_authority_query_t &query)
             -> task_t<std::optional<stateful::accepted_record_authority_t>> {
               using authority_t = std::optional<stateful::accepted_record_authority_t>;
+              struct relayed_t
+              {
+                  authority_t authority;
+                  bool source_route = false;
+              };
               try {
-                  auto accepted =
-                    _relocation_session_terminal_lane.run_task ([&] () -> authority_t {
-                        for (const auto &[key, attempt] : _relocation_target_attempts) {
-                            const auto &prepare = attempt.prepare;
-                            if (prepare.source_node_routing_id != query.source_node_routing_id
-                                || prepare.source_node_generation != query.source_node_generation
-                                || prepare.target.target_node_routing_id
-                                     != query.target_node_routing_id
-                                || prepare.target.target_node_generation
-                                     != query.target_node_generation)
-                                continue;
-                            const auto target = std::find (attempt.targets.begin (),
-                                                           attempt.targets.end (), query.target);
-                            if (target == attempt.targets.end ())
-                                continue;
-                            const auto index = static_cast<std::size_t> (
-                              std::distance (attempt.targets.begin (), target));
-                            // A post-boundary relay can cross target CAS in flight (§4.4).
-                            // Its exact source attempt remains valid alongside the committed fence.
-                            if (query.requested_authority_owner_generation
-                                  != target->authority_owner_generation
-                                && (index >= attempt.sources.size ()
-                                    || query.requested_authority_owner_generation
-                                         != attempt.sources[index].authority_owner_generation))
-                                continue;
-                            return stateful::accepted_record_authority_t{
+                  auto accepted = _relocation_session_terminal_lane.run_task ([&] () -> relayed_t {
+                      for (const auto &[key, attempt] : _relocation_target_attempts) {
+                          const auto &prepare = attempt.prepare;
+                          if (prepare.source_node_routing_id != query.source_node_routing_id
+                              || prepare.source_node_generation != query.source_node_generation
+                              || prepare.target.target_node_routing_id
+                                   != query.target_node_routing_id
+                              || prepare.target.target_node_generation
+                                   != query.target_node_generation)
+                              continue;
+                          const auto target = std::find (attempt.targets.begin (),
+                                                         attempt.targets.end (), query.target);
+                          if (target == attempt.targets.end ())
+                              continue;
+                          const auto index = static_cast<std::size_t> (
+                            std::distance (attempt.targets.begin (), target));
+                          // A post-boundary relay can cross target CAS in flight (§4.4).
+                          // The object's owner decides how long its exact source route
+                          // remains valid alongside the committed fence.
+                          const bool source_route = query.requested_authority_owner_generation
+                                                    != target->authority_owner_generation;
+                          if (source_route
+                              && (index >= attempt.sources.size ()
+                                  || query.requested_authority_owner_generation
+                                       != attempt.sources[index].authority_owner_generation))
+                              continue;
+                          return {
+                            stateful::accepted_record_authority_t{
                               {prepare.coordinator.owner_id, prepare.coordinator.lease_generation,
                                prepare.source_node_routing_id, prepare.source_node_generation},
-                              prepare.target.target_owner_lease_generation};
-                        }
-                        return std::nullopt;
-                    });
+                              prepare.target.target_owner_lease_generation},
+                            source_route};
+                      }
+                      return {};
+                  });
                   // resolve_accepted_authority owns query until this task completes;
                   // the configured dispatch owns resolver for the same lifetime.
                   return continue_task<authority_t> (
-                    std::move (accepted), [&resolver, &query] (authority_t authority) {
-                        if (authority)
+                    std::move (accepted), [this, &resolver, &query] (relayed_t relayed) {
+                        if (!relayed.authority)
+                            return resolver (query);
+                        if (!relayed.source_route)
                             return task_t<authority_t> (
-                              result_t<authority_t>::success (std::move (authority)));
-                        return resolver (query);
+                              result_t<authority_t>::success (std::move (relayed.authority)));
+                        auto owner = _objects.resolve_route_async (
+                          query.target.kind, query.target.key, query.requested_object_generation,
+                          query.requested_authority_owner_generation, relayed.authority->source);
+                        return continue_task<authority_t> (
+                          std::move (owner),
+                          [&resolver, &query, authority = std::move (relayed.authority)] (
+                            std::optional<stateful::object_ref_t> owner) mutable {
+                              if (owner != query.target)
+                                  return resolver (query);
+                              return task_t<authority_t> (
+                                result_t<authority_t>::success (std::move (authority)));
+                          });
                     });
               }
               catch (...) {
@@ -1330,7 +1351,6 @@ using native_spot_admission_t = std::pair<std::shared_ptr<runtime::serial_execut
 task_t<native_spot_admission_t>
 prepare_native_spot_application (const stateful::object_ref_t &object,
                                  const protocol::spot_route_fence_t &route,
-                                 const protocol::request_source_fence_t &sender,
                                  const public_host_runtime_t::native_spot_target_t &prepare,
                                  const public_host_runtime_t::relocation_gate_t &locate)
 {
@@ -1338,7 +1358,7 @@ prepare_native_spot_application (const stateful::object_ref_t &object,
     std::shared_ptr<runtime::serial_application_target_t> target;
     if (prepare) {
         try {
-            target = co_await prepare (object.key, route, &sender);
+            target = co_await prepare (object.key, route);
             if (target)
                 gate = target->queue;
         }
@@ -1392,23 +1412,29 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
         co_return false; // Existing ingress owns protocol rejection and its reply.
     }
     auto [gate, target] = co_await prepare_native_spot_application (
-      object, header.target, authority->source, _native_spot_target, _relocation_gate);
+      object, header.target, _native_spot_target, _relocation_gate);
     if (!gate && !target)
         co_return false;
-    if (target && std::holds_alternative<framework_exception_t> (target->context)) {
-        // A sender that read the commit first can reach this Spot before the commit does.
-        // Once the Spot's gate admits, the commit is in place and the same exact fence check
-        // decides a route that carries the committed generation.
+    const auto *refused = target ? std::get_if<framework_exception_t> (&target->context) : nullptr;
+    if (refused && refused->kind () == framework_error_kind_t::unavailable) {
+        // A move can apply its commit between the sender's route and this Spot. Once the Spot's
+        // gate admits, the commit is in place: the object's owner decides whether the route is
+        // the object's own or that of the move's source, and the Spot checks it as its own.
         bool open = false;
-        co_await admit_spot_application (object, gate, dispatch, [&open] { open = true; });
+        const auto opened = [&open] { open = true; };
+        co_await admit_spot_application (object, gate, dispatch, opened);
         if (!open)
             co_return false; // The restoring Spot holds its ingress in the existing queue.
-        auto committed = object;
-        committed.object_generation = header.target.object_generation;
-        committed.authority_owner_generation = header.target.authority_owner_generation;
-        if (co_await _objects.has_relocated_source_async (std::move (committed)))
-            std::tie (gate, target) = co_await prepare_native_spot_application (
-              object, header.target, authority->source, _native_spot_target, _relocation_gate);
+        const auto owner = co_await _objects.resolve_route_async (
+          object.kind, object.key, header.target.object_generation,
+          header.target.authority_owner_generation, authority->source);
+        if (owner) {
+            header.target.authority_owner_generation = owner->authority_owner_generation;
+            auto admission = co_await prepare_native_spot_application (
+              object, header.target, _native_spot_target, _relocation_gate);
+            gate = std::move (admission.first);
+            target = std::move (admission.second);
+        }
     }
     bool native = false;
     const auto publish = [&] {
@@ -1602,7 +1628,7 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
         co_return validation;
     spot.target.owner_lease_generation = authority->target_owner_lease_generation;
     auto [gate, target] = co_await prepare_native_spot_application (
-      *object, spot.target, authority->source, _native_spot_target, _relocation_gate);
+      *object, spot.target, _native_spot_target, _relocation_gate);
     if (!gate)
         co_return error_t::not_found;
 

@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <future>
 #include <memory>
@@ -40,7 +41,9 @@
 #include <variant>
 #include <vector>
 
-namespace
+// Named: every test file is linked into one program, where the handler registry's templates
+// for equally named types of two files' anonymous namespaces are one instance.
+namespace relocated_send_test
 {
 struct enter_t
 {
@@ -69,28 +72,33 @@ struct told_t
 };
 }
 
-template <> struct zlink::json::dto_traits<enter_t>
+template <> struct zlink::json::dto_traits<relocated_send_test::enter_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("spot", &enter_t::spot)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("spot", &relocated_send_test::enter_t::spot)};
 };
-template <> struct zlink::json::dto_traits<ready_t>
+template <> struct zlink::json::dto_traits<relocated_send_test::ready_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("item", &ready_t::item)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("item", &relocated_send_test::ready_t::item)};
 };
-template <> struct zlink::json::dto_traits<sent_t>
+template <> struct zlink::json::dto_traits<relocated_send_test::sent_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("item", &sent_t::item)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("item", &relocated_send_test::sent_t::item)};
 };
-template <> struct zlink::json::dto_traits<asked_t>
+template <> struct zlink::json::dto_traits<relocated_send_test::asked_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("item", &asked_t::item)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("item", &relocated_send_test::asked_t::item)};
 };
-template <> struct zlink::json::dto_traits<told_t>
+template <> struct zlink::json::dto_traits<relocated_send_test::told_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("item", &told_t::item)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("item", &relocated_send_test::told_t::item)};
 };
 
-namespace
+namespace relocated_send_test
 {
 namespace fw = zlink::framework;
 namespace rt = fw::runtime;
@@ -109,6 +117,9 @@ constexpr auto room_type = "room";
 constexpr auto room_id = "relocated-send-room";
 constexpr auto actor_type = "member";
 constexpr auto member_id = "relocated-send-member";
+// The Store key of the member's authority row.
+const auto member_row = std::string ("authority") + '\0' + "actor" + '\0' + member_id;
+constexpr auto caller_spot = "relocated-send-caller";
 constexpr auto relocation_budget = 30s;
 constexpr std::size_t maximum_moves = 2;
 // A fence follows every item its sender sent before it.
@@ -140,8 +151,20 @@ class held_commit_store_t final : public fw::location_store_t
     {
         const bool committing = std::ranges::any_of (request.mutations, [] (const auto &mutation) {
             const auto *put = std::get_if<fw::store_put_t> (&mutation);
-            return put && put->key.value.starts_with ("zlink:v11:aggregate:")
-                   && nlohmann::json::parse (put->bytes).at ("state") == "committed";
+            if (!put)
+                return false;
+            if (put->key.value.starts_with ("zlink:v11:aggregate:"))
+                return nlohmann::json::parse (put->bytes).at ("state") == "committed";
+            // One object commits in its own authority row.
+            if (put->key.value != member_row)
+                return false;
+            const auto row = nlohmann::json::parse (put->bytes);
+            const auto aggregate = row.find ("aggregate");
+            if (aggregate == row.end () || !aggregate->is_object ())
+                return false;
+            const auto relocation = aggregate->find ("relocation");
+            return relocation != aggregate->end ()
+                   && relocation->value ("phase", "") == "committed";
         });
         if (committing) {
             raise (waiting);
@@ -231,13 +254,30 @@ class member_factory_t final : public fw::actor_factory_t<member_t>
 class entry_t final : public fw::entry_spot_t<member_t>
 {
   public:
-    explicit entry_t (fw::entry_spot_context_t context) : _context (std::move (context)) {}
+    entry_t (fw::entry_spot_context_t context, scenario_t &scenario) :
+        _context (std::move (context)), _scenario (scenario)
+    {
+    }
     fw::entry_spot_context_t &context () noexcept override { return _context; }
     const fw::entry_spot_context_t &context () const noexcept override { return _context; }
-    void configure () override { _context.handlers ().add_actor_send<&entry_t::enter> (); }
+    void configure () override
+    {
+        _context.handlers ().add_actor_send<&entry_t::enter> ();
+        _context.handlers ().add_actor_send<&entry_t::told> ();
+        _context.handlers ().add_actor_request<&entry_t::asked> ();
+    }
     void enter (member_t &actor, fw::message_context_t &, const enter_t &request)
     {
         actor.context ().join_spot (fw::spot_id_t (request.spot)).defer ();
+    }
+    void told (member_t &, fw::message_context_t &, const told_t &message)
+    {
+        _scenario.record (message.item);
+    }
+    asked_t asked (member_t &, fw::message_context_t &, const asked_t &request)
+    {
+        _scenario.record (request.item);
+        return request;
     }
     fw::task_t<fw::actor_create_response_t> on_create_actor (member_t &,
                                                              const fw::message_t &) override
@@ -249,6 +289,7 @@ class entry_t final : public fw::entry_spot_t<member_t>
 
   private:
     fw::entry_spot_context_t _context;
+    scenario_t &_scenario;
 };
 
 class room_t final : public fw::spot_t<member_t>
@@ -266,6 +307,7 @@ class room_t final : public fw::spot_t<member_t>
         _context.handlers ().add_handler<&room_t::sent> ();
         _context.handlers ().add_handler<&room_t::asked> ();
         _context.handlers ().add_actor_send<&room_t::told> ();
+        _context.handlers ().add_actor_request<&room_t::member_asked> ();
     }
 
     // item is the index of the move this declaration belongs to.
@@ -285,6 +327,11 @@ class room_t final : public fw::spot_t<member_t>
     void told (member_t &, fw::message_context_t &, const told_t &message)
     {
         scenario.record (message.item);
+    }
+    asked_t member_asked (member_t &, fw::message_context_t &, const asked_t &request)
+    {
+        scenario.record (request.item);
+        return request;
     }
 
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &) override
@@ -378,7 +425,14 @@ std::shared_ptr<ingress_probe_t> probe_ingress (host::public_host_runtime_t &nod
     return probe;
 }
 
-// Hosts of one mesh. Host 0 owns the Spot and its one member when start () returns.
+// The unit that host 0 owns when hosts_t::start () returns.
+enum class unit_t
+{
+    room,       // a User Spot and its one member
+    entry_actor // the member alone, in the Entry Spot
+};
+
+// Hosts of one mesh.
 class hosts_t
 {
   public:
@@ -389,26 +443,29 @@ class hosts_t
             _hosts.push_back (std::make_unique<host_t> ());
     }
 
-    void start (std::chrono::milliseconds follow = 30s)
+    void start (std::chrono::milliseconds follow = 30s, unit_t unit = unit_t::room)
     {
+        _principal = unit == unit_t::room ? spot_kind : sf::object_kind_t::actor;
         configure (0, follow);
         ASSERT_TRUE (_hosts[0]->start (mesh_name));
         auto services = _hosts[0]->app.advanced ().services ().build_provider ();
-        const auto created = services.get_required<fw::spot_manager_t> ()
-                               .get_or_create (fw::spot_id_t (room_id), room_type)
-                               .async ()
-                               .result ();
-        ASSERT_TRUE (created);
+        if (unit == unit_t::room)
+            ASSERT_TRUE (services.get_required<fw::spot_manager_t> ()
+                           .get_or_create (fw::spot_id_t (room_id), room_type)
+                           .async ()
+                           .result ());
         // A member makes the unit an aggregate, whose commit the store can hold.
         ASSERT_TRUE (services.get_required<fw::actor_manager_t> ()
                        .get_or_create (fw::actor_id_t (member_id), actor_type)
                        .async ()
                        .result ());
-        ASSERT_TRUE (services.get_required<fw::actor_client_t> ()
-                       .send (fw::actor_id_t (member_id), enter_t{room_id})
-                       .async ()
-                       .result ());
-        ASSERT_TRUE (observe ([&] { return _scenario.joined.load () == 1; }));
+        if (unit == unit_t::room) {
+            ASSERT_TRUE (services.get_required<fw::actor_client_t> ()
+                           .send (fw::actor_id_t (member_id), enter_t{room_id})
+                           .async ()
+                           .result ());
+            ASSERT_TRUE (observe ([&] { return _scenario.joined.load () == 1; }));
+        }
         for (std::size_t index = 1; index != _hosts.size (); ++index) {
             configure (index, follow);
             ASSERT_TRUE (_hosts[index]->start (mesh_name));
@@ -453,7 +510,7 @@ class hosts_t
     {
         return node (index)
           .objects ()
-          .find (kind, kind == spot_kind ? room_id : member_id)
+          .find (kind, kind == spot_kind ? room_id : member_id, std::nullopt)
           .value_or (sf::object_ref_t{});
     }
 
@@ -468,7 +525,7 @@ class hosts_t
 
     std::size_t owner ()
     {
-        const auto current = committed ();
+        const auto current = committed (_principal);
         std::size_t index = 0;
         while (index != _hosts.size () && rid (index) != current.node_id)
             ++index;
@@ -506,15 +563,8 @@ class hosts_t
         const auto submitted =
           node (from)
             .transport ()
-            .request_to_spot (target.target_node_routing_id, {}, target, payload, relocation_budget,
-                              rt::foundation::completion_sink_t::with_reply (
-                                [answers] (rt::foundation::operation_terminal_t terminal,
-                                           rt::foundation::completion_payload_t reply) {
-                                    if (terminal == rt::foundation::operation_terminal_t::completed
-                                        && reply.application ())
-                                        ++answers->replies;
-                                    ++answers->terminals;
-                                }))
+            .request_to_spot (target.target_node_routing_id, caller_spot, target, payload,
+                              relocation_budget, count (answers))
             .result ();
         EXPECT_TRUE (submitted && submitted.value ());
         return answers;
@@ -522,21 +572,32 @@ class hosts_t
 
     bool tell_member (std::size_t from, std::size_t to, const sf::object_ref_t &actor, int item)
     {
-        const auto spot = route (to, actor);
-        auto header = rt::messaging::client_call_codec_t{}.create_envelope (
-          rt::messaging::message_kind_t::command, fw::detail::actor_message_channel_name,
-          told_t::packet_name);
-        const auto parts = fw::detail::encode_actor_packet (header, body (item));
+        const auto target = member_route (to, actor);
         const auto submitted =
           node (from)
             .transport ()
-            .send_to_actor (spot.target_node_routing_id, std::nullopt,
-                            {actor.key, actor.object_generation, spot.target_node_routing_id,
-                             spot.target_node_generation, actor.authority_owner_generation,
-                             spot.owner_lease_generation},
-                            wire::application_payload_t::from_parts (parts.items ()))
+            .send_to_actor (target.target_node_routing_id, std::nullopt, target,
+                            member_application (rt::messaging::message_kind_t::command,
+                                                told_t::packet_name, item))
             .result ();
         return submitted && submitted.value ();
+    }
+
+    std::shared_ptr<answers_t>
+    ask_member (std::size_t from, std::size_t to, const sf::object_ref_t &actor, int item)
+    {
+        auto answers = std::make_shared<answers_t> ();
+        const auto target = member_route (to, actor);
+        const auto payload =
+          member_application (rt::messaging::message_kind_t::request, asked_t::packet_name, item);
+        const auto submitted =
+          node (from)
+            .transport ()
+            .request_to_actor (target.target_node_routing_id, std::nullopt, target, payload,
+                               relocation_budget, count (answers))
+            .result ();
+        EXPECT_TRUE (submitted && submitted.value ());
+        return answers;
     }
 
     // Starts the move of the Spot away from the host at index. An application-signaled Spot
@@ -585,6 +646,38 @@ class hosts_t
         return zlink::message_t::from ("{\"item\":" + std::to_string (item) + "}");
     }
 
+    static rt::foundation::completion_sink_t count (std::shared_ptr<answers_t> answers)
+    {
+        return rt::foundation::completion_sink_t::with_reply (
+          [answers = std::move (answers)] (rt::foundation::operation_terminal_t terminal,
+                                           rt::foundation::completion_payload_t reply) {
+              if (terminal == rt::foundation::operation_terminal_t::completed
+                  && reply.application ())
+                  ++answers->replies;
+              ++answers->terminals;
+          });
+    }
+
+    wire::actor_route_fence_t member_route (std::size_t to, const sf::object_ref_t &actor)
+    {
+        const auto address = route (to, actor);
+        return {actor.key,
+                actor.object_generation,
+                address.target_node_routing_id,
+                address.target_node_generation,
+                actor.authority_owner_generation,
+                address.owner_lease_generation};
+    }
+
+    static wire::application_payload_t
+    member_application (rt::messaging::message_kind_t kind, const char *packet, int item)
+    {
+        const auto header = rt::messaging::client_call_codec_t{}.create_envelope (
+          kind, fw::detail::actor_message_channel_name, packet);
+        const auto parts = fw::detail::encode_actor_packet (header, body (item));
+        return wire::application_payload_t::from_parts (parts.items ());
+    }
+
     static wire::application_payload_t
     application (rt::messaging::message_kind_t kind, const char *packet, int item)
     {
@@ -604,7 +697,7 @@ class hosts_t
         const auto submitted =
           node (from)
             .transport ()
-            .send_to_spot (target.target_node_routing_id, {}, target,
+            .send_to_spot (target.target_node_routing_id, caller_spot, target,
                            application (rt::messaging::message_kind_t::command, packet, item))
             .result ();
         return submitted && submitted.value ();
@@ -622,8 +715,8 @@ class hosts_t
         mesh.set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid (index)))
           .listen ("tcp://127.0.0.1:0")
-          .add_entry_spot<entry_t> ([] (fw::entry_spot_context_t context) {
-              return std::make_shared<entry_t> (std::move (context));
+          .add_entry_spot<entry_t> ([&scenario = _scenario] (fw::entry_spot_context_t context) {
+              return std::make_shared<entry_t> (std::move (context), scenario);
           })
           .add_actor_factory<member_t, member_factory_t> (
             actor_type, std::make_shared<member_factory_t> (_scenario),
@@ -642,6 +735,7 @@ class hosts_t
 
     scenario_t &_scenario;
     coordination_t _coordination;
+    sf::object_kind_t _principal = spot_kind;
     std::shared_ptr<rt::in_memory_relocation_store_t> _relocations =
       std::make_shared<rt::in_memory_relocation_store_t> ();
     std::vector<std::unique_ptr<host_t>> _hosts;
@@ -792,7 +886,9 @@ INSTANTIATE_TEST_SUITE_P (Moments,
                                                              moment_t::generation_replaced,
                                                              moment_t::gate_open)),
                           [] (const auto &info) {
-                              const auto [coordination, number, moment] = info.param;
+                              const auto coordination = std::get<0> (info.param);
+                              const auto number = std::get<1> (info.param);
+                              const auto moment = std::get<2> (info.param);
                               return name_of (coordination)
                                      + (number == number_t::source ? "SourceNumber"
                                                                    : "CommittedNumber")
@@ -802,15 +898,116 @@ INSTANTIATE_TEST_SUITE_P (Moments,
                                           : "GateOpen");
                           });
 
-class RelocatedMessageModes : public testing::TestWithParam<coordination_t>
+// The Store has accepted the commit and the target still has the staged number, while a sender,
+// or the source that read the commit, already uses the committed one.
+enum class way_t
+{
+    direct,
+    through_source
+};
+enum class receiver_t
+{
+    spot,
+    member,
+    entry_actor
+};
+
+class CommittedRouteBeforeAdoption
+    : public testing::TestWithParam<std::tuple<way_t, receiver_t, kind_t>>
 {
 };
 
-TEST_P (RelocatedMessageModes, ActorMessageReadBeforeTheCommitIsPlacedAfterIt)
+TEST_P (CommittedRouteBeforeAdoption, RunsOnceOnTheTarget)
+{
+    const auto [way, receiver, kind] = GetParam ();
+    const auto unit = receiver == receiver_t::entry_actor ? unit_t::entry_actor : unit_t::room;
+    const auto object =
+      receiver == receiver_t::spot ? hosts_t::spot_kind : sf::object_kind_t::actor;
+    scenario_t scenario;
+    hosts_t hosts (scenario, coordination_t::framework_managed, 3);
+    fw::test::scope_exit_t release ([&] { scenario.release_everything (); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start (30s, unit));
+    const std::array probes{probe_ingress (hosts.node (1)), probe_ingress (hosts.node (2))};
+    const auto source = hosts.object (0, object);
+    auto moving = hosts.begin_move (0);
+    ASSERT_TRUE (observe ([&] { return raised (scenario.locations->waiting); }));
+    raise (scenario.locations->allowed);
+    ASSERT_TRUE (observe ([&] { return raised (scenario.locations->applied); }));
+    const auto target = hosts.owner ();
+    ASSERT_TRUE (target == 1 || target == 2);
+    const std::size_t sender = 3 - target;
+    const auto committed = hosts.committed (object);
+    ASSERT_GT (committed.authority_owner_generation, source.authority_owner_generation);
+    const auto adopted = [&] { return hosts.object (target, object) == committed; };
+    ASSERT_FALSE (adopted ());
+    const bool relayed = way == way_t::through_source;
+    if (relayed)
+        ASSERT_TRUE (observe ([&] {
+            return hosts.node (0).objects ().finalized_relocation_source (source.kind, source.key,
+                                                                          source.object_generation);
+        }));
+
+    const std::size_t to = relayed ? 0 : target;
+    const auto &reference = relayed ? source : committed;
+    std::shared_ptr<hosts_t::answers_t> answers;
+    if (receiver == receiver_t::spot) {
+        if (kind == kind_t::send)
+            ASSERT_TRUE (hosts.send (sender, hosts.route (to, reference), 1));
+        else
+            answers = hosts.request (sender, hosts.route (to, reference), 1);
+    } else if (kind == kind_t::send)
+        ASSERT_TRUE (hosts.tell_member (sender, to, reference, 1));
+    else
+        answers = hosts.ask_member (sender, to, reference, 1);
+    // A Spot's ingress reads its sender again when the restoring gate has refused it.
+    const int reads = receiver == receiver_t::spot ? 2 : 1;
+    EXPECT_TRUE (
+      observe ([&] { return probes.at (target - 1)->authority_reads.load () >= reads; }));
+    ASSERT_FALSE (adopted ());
+    raise (scenario.locations->answered);
+    ASSERT_NO_FATAL_FAILURE (hosts_t::finish_move (moving));
+    EXPECT_TRUE (adopted ());
+    if (answers) {
+        ASSERT_TRUE (observe ([&] { return answers->terminals.load () != 0; }));
+        EXPECT_EQ (answers->terminals.load (), 1);
+        EXPECT_EQ (answers->replies.load (), 1);
+    }
+    EXPECT_TRUE (observe ([&] { return scenario.count (1) == 1; }));
+    if (receiver == receiver_t::spot)
+        ASSERT_TRUE (hosts.send (sender, hosts.route (target, committed), fence));
+    else
+        ASSERT_TRUE (hosts.tell_member (sender, target, committed, fence));
+    ASSERT_TRUE (observe ([&] { return scenario.count (fence) == 1; }));
+    EXPECT_EQ (scenario.executed (), (std::vector<int>{1, fence}));
+}
+
+INSTANTIATE_TEST_SUITE_P (
+  Ways,
+  CommittedRouteBeforeAdoption,
+  testing::Combine (testing::Values (way_t::direct, way_t::through_source),
+                    testing::Values (receiver_t::spot, receiver_t::member, receiver_t::entry_actor),
+                    testing::Values (kind_t::send, kind_t::request)),
+  [] (const auto &info) {
+      const auto way = std::get<0> (info.param);
+      const auto receiver = std::get<1> (info.param);
+      const auto kind = std::get<2> (info.param);
+      return std::string (way == way_t::direct ? "Direct" : "ThroughSource")
+             + (receiver == receiver_t::spot     ? "Spot"
+                : receiver == receiver_t::member ? "Member"
+                                                 : "EntryActor")
+             + (kind == kind_t::send ? "Send" : "Request");
+  });
+
+class RelocatedActorMessage : public testing::TestWithParam<std::pair<coordination_t, unit_t>>
+{
+};
+
+TEST_P (RelocatedActorMessage, SourceRouteReadBeforeTheCommitIsPlacedAfterIt)
 {
     scenario_t scenario;
-    hosts_t hosts (scenario, GetParam (), 2);
-    ASSERT_NO_FATAL_FAILURE (hosts.start ());
+    const auto [coordination, unit] = GetParam ();
+    hosts_t hosts (scenario, coordination, 2);
+    ASSERT_NO_FATAL_FAILURE (hosts.start (30s, unit));
     const auto probe = probe_ingress (hosts.node (1));
     fw::test::scope_exit_t release ([&] {
         raise (probe->resume);
@@ -838,6 +1035,21 @@ TEST_P (RelocatedMessageModes, ActorMessageReadBeforeTheCommitIsPlacedAfterIt)
     ASSERT_TRUE (observe ([&] { return scenario.count (fence) == 1; }));
     EXPECT_EQ (scenario.executed (), (std::vector<int>{1, 2, fence}));
 }
+
+INSTANTIATE_TEST_SUITE_P (
+  Units,
+  RelocatedActorMessage,
+  testing::Values (std::pair{coordination_t::framework_managed, unit_t::room},
+                   std::pair{coordination_t::application_signaled, unit_t::room},
+                   std::pair{coordination_t::framework_managed, unit_t::entry_actor}),
+  [] (const auto &info) {
+      return info.param.second == unit_t::entry_actor ? std::string ("EntryActor")
+                                                      : "Member" + name_of (info.param.first);
+  });
+
+class RelocatedMessageModes : public testing::TestWithParam<coordination_t>
+{
+};
 
 TEST_P (RelocatedMessageModes, SourceOrderIsKeptAcrossTheCommit)
 {
@@ -903,7 +1115,7 @@ TEST (RelocatedSpotRoute, OnlyTheMovesOwnSourceRouteIsAccepted)
     EXPECT_EQ (refused->terminals.load (), 1);
 }
 
-TEST (RelocatedSpotRoute, SecondMoveEndsTheFirstMovesSourceRoute)
+TEST (RelocatedSpotRoute, FirstMovesSourceRouteFollowsTheSecondMove)
 {
     scenario_t scenario;
     hosts_t hosts (scenario, coordination_t::framework_managed, 3);
@@ -912,6 +1124,7 @@ TEST (RelocatedSpotRoute, SecondMoveEndsTheFirstMovesSourceRoute)
     raise (scenario.locations->allowed);
     raise (scenario.locations->answered);
     const auto first = hosts.object (0);
+    const auto member = hosts.object (0, sf::object_kind_t::actor);
     auto moving = hosts.begin_move (0);
     ASSERT_NO_FATAL_FAILURE (hosts_t::finish_move (moving));
     const auto middle = hosts.owner ();
@@ -932,9 +1145,13 @@ TEST (RelocatedSpotRoute, SecondMoveEndsTheFirstMovesSourceRoute)
     ASSERT_NO_FATAL_FAILURE (hosts_t::finish_move (moving));
     ASSERT_EQ (hosts.owner (), last);
 
-    // The middle host answers after it has decided the request.
-    const auto refused = hosts.request (0, hosts.route (middle, first), 2);
-    ASSERT_TRUE (observe ([&] { return refused->terminals.load () != 0; }));
+    // What the first source relayed before its commit reaches the middle host only now. The
+    // middle host forwards it with its own route; the last host knows only that one.
+    const auto relayed = hosts.request (0, hosts.route (middle, first), 2);
+    ASSERT_TRUE (hosts.tell_member (0, middle, member, 6));
+    ASSERT_TRUE (observe ([&] { return relayed->terminals.load () != 0; }));
+    EXPECT_EQ (relayed->replies.load (), 1);
+    ASSERT_TRUE (observe ([&] { return scenario.count (6) == 1; }));
     ASSERT_TRUE (hosts.send (0, hosts.route (last, first), 3));
     ASSERT_TRUE (hosts.send (middle, hosts.route (last, first), 4));
     ASSERT_TRUE (hosts.send (middle, hosts.route (last, second), 5));
@@ -943,11 +1160,62 @@ TEST (RelocatedSpotRoute, SecondMoveEndsTheFirstMovesSourceRoute)
     ASSERT_TRUE (hosts.send (middle, committed, fence + 1));
     ASSERT_TRUE (
       observe ([&] { return scenario.count (fence) == 1 && scenario.count (fence + 1) == 1; }));
-    EXPECT_EQ (scenario.count (1), 1);
-    for (const int item : {2, 3, 4})
+    for (const int item : {1, 2, 5, 6})
+        EXPECT_EQ (scenario.count (item), 1) << "item " << item;
+    for (const int item : {3, 4})
         EXPECT_EQ (scenario.count (item), 0) << "item " << item;
-    EXPECT_EQ (scenario.count (5), 1);
+    EXPECT_EQ (relayed->terminals.load (), 1);
 }
+
+// Messages sent to the first host after both moves, within the Message Follow period and after it.
+class RelocatedMessageFollow : public testing::TestWithParam<bool>
+{
+};
+
+TEST_P (RelocatedMessageFollow, MessageToTheFirstHostFollowsBothMoves)
+{
+    const bool within = GetParam ();
+    scenario_t scenario;
+    hosts_t hosts (scenario, coordination_t::framework_managed, 3);
+    fw::test::scope_exit_t release ([&] { scenario.release_everything (); });
+    ASSERT_NO_FATAL_FAILURE (hosts.start (within ? 30s : 0ms));
+    raise (scenario.locations->allowed);
+    raise (scenario.locations->answered);
+    const auto first = hosts.object (0);
+    const auto member = hosts.object (0, sf::object_kind_t::actor);
+    auto moving = hosts.begin_move (0);
+    ASSERT_NO_FATAL_FAILURE (hosts_t::finish_move (moving));
+    const auto middle = hosts.owner ();
+    ASSERT_TRUE (middle == 1 || middle == 2);
+    const std::size_t last = 3 - middle;
+    moving = hosts.begin_move (middle, 1);
+    ASSERT_NO_FATAL_FAILURE (hosts_t::finish_move (moving));
+    ASSERT_EQ (hosts.owner (), last);
+
+    ASSERT_TRUE (hosts.tell_member (last, 0, member, 1));
+    ASSERT_TRUE (hosts.send (last, hosts.route (0, first), 2));
+    const auto answers = hosts.request (last, hosts.route (0, first), 3);
+    ASSERT_TRUE (observe ([&] { return answers->terminals.load () != 0; }));
+    if (within) {
+        ASSERT_TRUE (observe ([&] { return scenario.executed ().size () >= 3; }));
+        // The same ways once more: nothing sent before these is still on its way.
+        ASSERT_TRUE (hosts.tell_member (last, 0, member, fence));
+        ASSERT_TRUE (hosts.send (last, hosts.route (0, first), fence + 1));
+    } else {
+        ASSERT_TRUE (hosts.send (middle, hosts.route (last, hosts.committed ()), fence));
+        ASSERT_TRUE (hosts.send (middle, hosts.route (last, hosts.committed ()), fence + 1));
+    }
+    ASSERT_TRUE (
+      observe ([&] { return scenario.count (fence) == 1 && scenario.count (fence + 1) == 1; }));
+    for (const int item : {1, 2, 3})
+        EXPECT_EQ (scenario.count (item), within ? 1 : 0) << "item " << item;
+    EXPECT_EQ (answers->terminals.load (), 1);
+    EXPECT_EQ (answers->replies.load (), within ? 1 : 0);
+}
+
+INSTANTIATE_TEST_SUITE_P (Periods, RelocatedMessageFollow, testing::Bool (), [] (const auto &info) {
+    return info.param ? "WithinThePeriod" : "AfterThePeriod";
+});
 
 TEST (RelocatedSpotRoute, SourceRouteEndsWithTheMessageFollowPeriod)
 {
@@ -965,4 +1233,4 @@ TEST (RelocatedSpotRoute, SourceRouteEndsWithTheMessageFollowPeriod)
     ASSERT_TRUE (observe ([&] { return scenario.count (fence) == 1; }));
     EXPECT_EQ (scenario.executed (), (std::vector<int>{fence}));
 }
-} // namespace
+} // namespace relocated_send_test

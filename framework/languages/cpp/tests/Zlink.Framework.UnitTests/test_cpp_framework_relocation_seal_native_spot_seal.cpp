@@ -126,8 +126,8 @@ void verify_native_spot_seal (bool fail_second,
       [located_gate] (const auto &) -> task_t<std::shared_ptr<serial_execution_queue_t>> {
           co_return *located_gate;
       },
-      [located_gate] (std::string, std::optional<protocol::spot_route_fence_t>,
-                      const auto *) -> task_t<std::shared_ptr<serial_application_target_t>> {
+      [located_gate] (std::string, std::optional<protocol::spot_route_fence_t>)
+        -> task_t<std::shared_ptr<serial_application_target_t>> {
           if (!*located_gate)
               throw detail::make_framework_origin_exception (framework_error_kind_t::not_found,
                                                              "source activation was retired");
@@ -393,8 +393,8 @@ TEST (FrameworkRelocationSealContract, native_spot_target_wait_keeps_original_an
       [gate] (const auto &) -> task_t<std::shared_ptr<serial_execution_queue_t>> {
           co_return gate;
       },
-      [&] (std::string, std::optional<protocol::spot_route_fence_t>,
-           const auto *) -> task_t<std::shared_ptr<serial_application_target_t>> {
+      [&] (std::string, std::optional<protocol::spot_route_fence_t>)
+        -> task_t<std::shared_ptr<serial_application_target_t>> {
           entered.complete (result_t<void>::success ());
           co_return co_await release.task ();
       });
