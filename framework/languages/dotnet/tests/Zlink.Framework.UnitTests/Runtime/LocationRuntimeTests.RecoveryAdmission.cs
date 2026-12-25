@@ -67,6 +67,7 @@ public sealed partial class LocationRuntimeTests
             builder.UseTestTimeProvider(time);
             options = builder.ConfigureLocations();
             options.OwnerLeaseTtl = TimeSpan.FromDays(7);
+            options.OwnerLeaseFencingMargin = TimeSpan.FromMinutes(6);
             builder
                 .AddRouteMesh("recovery-instance")
                 .Listen("tcp://127.0.0.1:0")
