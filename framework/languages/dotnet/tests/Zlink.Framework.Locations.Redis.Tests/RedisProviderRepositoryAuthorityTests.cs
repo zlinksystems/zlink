@@ -111,37 +111,6 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         Assert.Equal(targetDescriptor.Rid, observed.Allocation.Descriptor.Rid);
     }
 
-    /// <summary>Stores a creation request at the provider value limit.</summary>
-    [SkippableFact]
-    public async Task ReserveStoresOneMiBCreationRequest()
-    {
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
-        await using var store = fixture.CreateStore(out _);
-        var repository = new ZLinkProviderLocationRepository(store);
-        var owner = await ClaimAsync(repository, "one-mib-owner");
-        var node = Descriptor("source", owner);
-        Assert.Equal(
-            ZLinkLocationWriteStatus.Stored,
-            (await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim)).Status
-        );
-
-        var request = new byte[ZLinkLocationStoreLimits.MaximumValueBytes];
-        new Random(19).NextBytes(request);
-        var actorId = $"actor:redis:{Guid.NewGuid():N}";
-        var create = Reservation(actorId, node, owner);
-        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
-            await repository.ReserveAsync(create)
-        );
-        var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
-            await repository.ReadAuthorityAsync(create.Key)
-        );
-        var pending = Assert.IsType<ZLinkReservedObjectCreation>(read.Snapshot.ReservedCreation);
-        Assert.Equal(reserved.Reservation.ReservationVersion, pending.ReservationId);
-        Assert.IsType<ZLinkObjectCommitResult.Committed>(
-            await repository.CommitAsync(reserved.Reservation, new byte[] { 0x41 })
-        );
-    }
-
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
@@ -385,21 +354,18 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         string actorId,
         ZLinkMeshNodeDescriptor descriptor,
         ZLinkLocationOwnerToken owner
-    )
-    {
-        var intent = Encoding.UTF8.GetBytes($"create:{actorId}");
-        return new ZLinkObjectReservationRequest(
+    ) =>
+        new(
             ZLinkPlacementObjectKind.Actor,
             ZLinkAuthorityKeyCodec.EncodeActor(actorId),
             "player",
-            intent,
+            ReadOnlyMemory<byte>.Empty,
             new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
             descriptor.LifecycleGeneration,
             owner,
             new byte[] { 0x11 },
             new ZLinkCapacityVector(1, 0, null)
         );
-    }
 
     /// <summary>Moves the Store time of every response ahead of the Redis server time.</summary>
     private sealed class StoreTimeAhead(IZLinkLocationStore inner) : IZLinkLocationStore

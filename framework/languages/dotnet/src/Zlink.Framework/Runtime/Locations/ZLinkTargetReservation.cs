@@ -562,9 +562,11 @@ internal static class ZLinkTargetReservation
                     return new(SettleOutcomeKind.Applied, Committed: committedOf(result));
                 }
             }
-            catch (ZLinkFrameworkException dataLost)
-                when (dataLost.Kind == ZLinkFrameworkErrorKind.DataLost)
+            catch (Exception error)
+                when (!ZLinkLocationStoreFailure.IsIndeterminate(error, hostStopping))
             {
+                if (hostStopping.IsCancellationRequested)
+                    return new(SettleOutcomeKind.LeaseEnded);
                 throw;
             }
             catch
@@ -705,6 +707,10 @@ internal static class ZLinkTargetReservation
                 SettleOutcome settled;
                 try
                 {
+                    using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+                        stopping,
+                        runtime.DrainAdmission.ShutdownToken
+                    );
                     settled = await SettleAsync(
                             store,
                             reservation,
@@ -714,7 +720,7 @@ internal static class ZLinkTargetReservation
                             isApplied,
                             terminalOf,
                             committedOf,
-                            stopping,
+                            stop.Token,
                             expectActiveOnApply
                         )
                         .ConfigureAwait(false);

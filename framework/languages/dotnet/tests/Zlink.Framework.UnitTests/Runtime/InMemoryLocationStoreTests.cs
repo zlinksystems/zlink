@@ -59,26 +59,9 @@ public sealed class InMemoryLocationStoreTests
         Assert.Equal(snapshotNow, page3.StoreNow);
     }
 
-    [Fact]
-    public async Task EmptyCreationRequestExistsUntilAbort()
-    {
-        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
-        var reservation = Assert
-            .IsType<ZLinkObjectReserveResult.Reserved>(
-                await ReserveAuthorityAsync(
-                    store,
-                    OwnerA,
-                    "empty-request",
-                    ReadOnlyMemory<byte>.Empty
-                )
-            )
-            .Reservation;
-        Assert.True(true);
-    }
-
     /// <summary>
-    /// Location runtime section 7: every batch that clears pendingCreation also deletes the
-    /// creation request record (Actor and User Spot), whichever way the reservation ends.
+    /// Location runtime section 7: every reservation exit clears pendingCreation (Actor and User
+    /// Spot) without leaving a pending reservation record behind.
     /// </summary>
     [Theory]
     [InlineData("commit")]

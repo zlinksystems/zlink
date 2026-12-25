@@ -61,6 +61,7 @@ internal sealed class ZLinkDrainAdmissionGate
     private long _actorAdmissionEpoch;
     private TaskCompletionSource? _actorAdmissionsDrained;
     private int _draining;
+    private CancellationTokenSource _shutdownRequested = new();
 
     // Owner and seal share one atomic publication; readers never combine different turns.
     private int _admissionState;
@@ -82,6 +83,8 @@ internal sealed class ZLinkDrainAdmissionGate
     public bool IsDraining => RunState(() => _draining != 0);
 
     internal ZLinkDrainOwner DrainOwner => RunState(() => Owner);
+
+    internal CancellationToken ShutdownToken => RunState(() => _shutdownRequested.Token);
 
     public bool BeginDrain() => BeginDrain(ZLinkDrainOwner.Relocation);
 
@@ -106,19 +109,32 @@ internal sealed class ZLinkDrainAdmissionGate
                     var rollbackLease = _rollbackLease;
                     _rollbackLease = null;
                     Owner = ZLinkDrainOwner.Shutdown;
-                    return (Started: true, RollbackLease: rollbackLease);
+                    return (
+                        Started: true,
+                        RollbackLease: rollbackLease,
+                        CancelShutdown: _shutdownRequested
+                    );
                 }
                 else
-                    return (Started: false, RollbackLease: (ZLinkRelocationRollbackLease?)null);
+                    return (
+                        Started: false,
+                        RollbackLease: (ZLinkRelocationRollbackLease?)null,
+                        CancelShutdown: (CancellationTokenSource?)null
+                    );
             }
             else
             {
                 _draining = 1;
                 Owner = owner;
-                return (Started: true, RollbackLease: (ZLinkRelocationRollbackLease?)null);
+                return (
+                    Started: true,
+                    RollbackLease: (ZLinkRelocationRollbackLease?)null,
+                    CancelShutdown: owner == ZLinkDrainOwner.Shutdown ? _shutdownRequested : null
+                );
             }
         });
         result.RollbackLease?.Invalidate();
+        CancelShutdown(result.CancelShutdown);
         return result.Started;
     }
 
@@ -128,7 +144,7 @@ internal sealed class ZLinkDrainAdmissionGate
 
     private void ClaimTerminal(ZLinkDrainOwner owner)
     {
-        var rollbackLease = RunState(() =>
+        var result = RunState(() =>
         {
             _draining = 1;
             var current = _rollbackLease;
@@ -137,9 +153,29 @@ internal sealed class ZLinkDrainAdmissionGate
             var terminalOwner =
                 Owner == ZLinkDrainOwner.Shutdown ? ZLinkDrainOwner.Shutdown : owner;
             Interlocked.Exchange(ref _admissionState, (int)terminalOwner | SealedBit);
-            return current;
+            return (
+                RollbackLease: current,
+                CancelShutdown: terminalOwner == ZLinkDrainOwner.Shutdown
+                    ? _shutdownRequested
+                    : null
+            );
         });
-        rollbackLease?.Invalidate();
+        result.RollbackLease?.Invalidate();
+        CancelShutdown(result.CancelShutdown);
+    }
+
+    private static void CancelShutdown(CancellationTokenSource? shutdown)
+    {
+        if (shutdown is null)
+            return;
+        try
+        {
+            shutdown.Cancel();
+        }
+        catch
+        {
+            // Shutdown state is already published; cancellation callbacks must not interrupt it.
+        }
     }
 
     public bool IsSealed => (Volatile.Read(ref _admissionState) & SealedBit) != 0;
@@ -193,6 +229,8 @@ internal sealed class ZLinkDrainAdmissionGate
             Interlocked.Exchange(ref _admissionState, 0);
             _draining = 0;
             _rollbackLease = null;
+            if (_shutdownRequested.IsCancellationRequested)
+                _shutdownRequested = new CancellationTokenSource();
         });
     }
 

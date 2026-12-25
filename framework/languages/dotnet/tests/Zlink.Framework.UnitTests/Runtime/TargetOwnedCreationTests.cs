@@ -831,4 +831,43 @@ public sealed class TargetOwnedCreationTests
                 ? OnAbort(inner, reservation, cancellationToken)
                 : inner.AbortAsync(reservation, cancellationToken);
     }
+
+    [Fact]
+    public async Task SettleStopsImmediatelyOnNonIndeterminateWriteFailure()
+    {
+        var (_, repository, owner, target) = await SetupRepositoryAsync();
+        var operation = new ZLinkCreationOperationId(RoutingId.From("src"), 1, 77, 78);
+        var reserved = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await repository.ReserveAsync(
+                    CreateActorRequest("actor-non-indeterminate", target, owner, operation)
+                )
+            )
+            .Reservation;
+        var attempts = 0;
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            ZLinkTargetReservation
+                .SettleAsync<ZLinkObjectCreationCompleteResult>(
+                    repository,
+                    reserved,
+                    operation,
+                    () => true,
+                    (_, _) =>
+                    {
+                        attempts++;
+                        return ValueTask.FromException<ZLinkObjectCreationCompleteResult>(
+                            new ArgumentException("invalid terminal")
+                        );
+                    },
+                    static _ => false,
+                    static _ => null,
+                    static _ => null,
+                    stop.Token
+                )
+                .AsTask()
+        );
+        Assert.Equal(1, attempts);
+    }
 }

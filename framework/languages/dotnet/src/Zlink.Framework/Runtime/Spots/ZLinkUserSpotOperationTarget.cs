@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using System.Runtime.ExceptionServices;
+using Zlink.Framework.Internal;
 using Zlink.Framework.Runtime.Locations;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -133,8 +134,36 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 operation.SpotId,
                 $"Host is closing admission and cannot create User Spot '{operation.SpotId}'."
             );
-        using var drainAdmissionLease = drainAdmission;
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? drainAdmissionLease = drainAdmission;
+        try
+        {
+            return await CreateAdmittedAsync(
+                    operation,
+                    operationId,
+                    factory,
+                    drainAdmissionLease,
+                    () => drainAdmissionLease = null,
+                    cancellationToken,
+                    preserveApplicationException
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            drainAdmissionLease?.Dispose();
+        }
+    }
 
+    private async ValueTask<UserSpotOperationTerminal> CreateAdmittedAsync(
+        UserSpotCreateOperation operation,
+        ZLinkCreationOperationId operationId,
+        ZLinkObjectRelocationRegistration factory,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease drainAdmissionLease,
+        Action clearDrainLease,
+        CancellationToken cancellationToken,
+        bool preserveApplicationException
+    )
+    {
         if (locationLifecycle is null || !locationLifecycle.TryGetLiveOwnerToken(out var owner))
             throw RouteNotConnected(
                 operation.SpotId,
@@ -336,88 +365,165 @@ internal sealed class ZLinkUserSpotOperationTarget(
                     $"user_spot_rejected_discard_failed spot={operation.SpotId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
                 );
             }
-            var terminal = SuccessCreate(
-                UserSpotCreateResult.Rejected,
-                operation,
-                reservation.ObjectGeneration,
-                rejectedResponse.Reply
-            );
+            UserSpotOperationTerminal rejectedTerminal;
+            byte[] rejectedEnvelope;
+            try
+            {
+                rejectedTerminal = SuccessCreate(
+                    UserSpotCreateResult.Rejected,
+                    operation,
+                    reservation.ObjectGeneration,
+                    rejectedResponse.Reply
+                );
+                rejectedEnvelope = EncodeRejected(
+                    operation.SpotId,
+                    reservation.ObjectGeneration,
+                    rejectedTerminal.ReplyParts
+                );
+                if (rejectedEnvelope.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
+                    throw new ArgumentException(
+                        "The creation terminal exceeds the Location Store value limit."
+                    );
+            }
+            catch (Exception)
+            {
+                return await FailAsync(
+                        operation,
+                        operationId,
+                        reservation,
+                        IsTargetLive,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
             return await CompleteAsync(
                     operation,
                     operationId,
                     reservation,
                     new ZLinkObjectCreationCompletion.Rejected(
-                        Publication(
-                            operation,
-                            operationId,
-                            EncodeRejected(
-                                operation.SpotId,
-                                reservation.ObjectGeneration,
-                                terminal.ReplyParts
-                            )
-                        )
+                        Publication(operation, operationId, rejectedEnvelope)
                     ),
-                    terminal,
+                    rejectedTerminal,
                     IsTargetLive,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
         }
 
-        var createdTerminal = SuccessCreate(
-            prepared.Existing ? UserSpotCreateResult.Existing : UserSpotCreateResult.Created,
-            operation,
-            reservation.ObjectGeneration,
-            prepared.Response?.Reply
-        );
-        var createdPublication = Publication(
-            operation,
-            operationId,
-            EncodeUserSpotCreated(
+        UserSpotOperationTerminal createdTerminal;
+        ZLinkCreationTerminalPublication createdPublication;
+        byte[] readyPayload;
+        try
+        {
+            createdTerminal = SuccessCreate(
+                prepared.Existing ? UserSpotCreateResult.Existing : UserSpotCreateResult.Created,
+                operation,
+                reservation.ObjectGeneration,
+                prepared.Response?.Reply
+            );
+            var createdEnvelope = EncodeUserSpotCreated(
                 operation.SpotId,
                 reservation.ObjectGeneration,
                 createdTerminal.ReplyParts
+            );
+            if (createdEnvelope.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
+                throw new ArgumentException(
+                    "The creation terminal exceeds the Location Store value limit."
+                );
+            createdPublication = Publication(operation, operationId, createdEnvelope);
+            readyPayload = ZLinkUserSpotAuthorityPayloadCodec.Encode(
+                new ZLinkUserSpotAuthorityPayload(
+                    ZLinkUserSpotAuthorityState.Ready,
+                    operation.StableType,
+                    operation.SpotId,
+                    owner.OwnerId,
+                    checked((ulong)owner.LeaseGeneration),
+                    registration.SpotNodeName,
+                    node.RoutingId,
+                    operation.TargetNodeGeneration
+                )
+            );
+        }
+        catch (Exception)
+        {
+            try
+            {
+                return await FailAsync(
+                        operation,
+                        operationId,
+                        reservation,
+                        IsTargetLive,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                await DiscardPreparedSafelyAsync(prepared).ConfigureAwait(false);
+            }
+        }
+        var concluded = 0;
+        // The outcome of the Ready commit ends drain admission, not this call.
+        clearDrainLease();
+        ZLinkTargetReservation.SettleOutcome settled;
+        try
+        {
+            settled = await ZLinkTargetReservation
+                .SettleDetachedAsync(
+                    catalog.Runtime,
+                    authorityStore,
+                    reservation,
+                    operationId,
+                    IsTargetLive,
+                    (current, token) =>
+                        authorityStore.CompleteCreationAsync(
+                            current,
+                            new ZLinkObjectCreationCompletion.Created(
+                                readyPayload,
+                                createdPublication
+                            ),
+                            token
+                        ),
+                    static result => result is ZLinkObjectCreationCompleteResult.Created,
+                    static result =>
+                        result is ZLinkObjectCreationCompleteResult.AlreadyCompleted completed
+                            ? completed.Terminal
+                            : null,
+                    static result =>
+                        result is ZLinkObjectCreationCompleteResult.Created created
+                            ? created.Snapshot
+                            : null,
+                    outcome => ConcludeAsync(outcome?.Committed),
+                    expectActiveOnApply: true
+                )
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ArgumentException)
+        {
+            return await FailAsync(
+                    operation,
+                    operationId,
+                    reservation,
+                    IsTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (error is not OperationCanceledException
+                && error is not ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
             )
-        );
-        var readyPayload = ZLinkUserSpotAuthorityPayloadCodec.Encode(
-            new ZLinkUserSpotAuthorityPayload(
-                ZLinkUserSpotAuthorityState.Ready,
-                operation.StableType,
-                operation.SpotId,
-                owner.OwnerId,
-                checked((ulong)owner.LeaseGeneration),
-                registration.SpotNodeName,
-                node.RoutingId,
-                operation.TargetNodeGeneration
-            )
-        );
-        var settled = await ZLinkTargetReservation
-            .SettleDetachedAsync(
-                catalog.Runtime,
-                authorityStore,
-                reservation,
-                operationId,
-                IsTargetLive,
-                (current, token) =>
-                    authorityStore.CompleteCreationAsync(
-                        current,
-                        new ZLinkObjectCreationCompletion.Created(readyPayload, createdPublication),
-                        token
-                    ),
-                static result => result is ZLinkObjectCreationCompleteResult.Created,
-                static result =>
-                    result is ZLinkObjectCreationCompleteResult.AlreadyCompleted completed
-                        ? completed.Terminal
-                        : null,
-                static result =>
-                    result is ZLinkObjectCreationCompleteResult.Created created
-                        ? created.Snapshot
-                        : null,
-                outcome => ConcludeAsync(outcome?.Committed),
-                expectActiveOnApply: true
-            )
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        {
+            await TryAbortReservationAsync(
+                    reservation,
+                    operationId,
+                    IsTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            throw;
+        }
 
         return settled.Kind switch
         {
@@ -433,12 +539,21 @@ internal sealed class ZLinkUserSpotOperationTarget(
 
         async ValueTask ConcludeAsync(ZLinkAuthoritySnapshot? authority)
         {
-            if (authority is null)
-                await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
-            else
-                await catalog
-                    .PublishReservedAsync(prepared, operation.StableType, authority)
-                    .ConfigureAwait(false);
+            if (Interlocked.Exchange(ref concluded, 1) != 0)
+                return;
+            try
+            {
+                if (authority is null)
+                    await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
+                else
+                    await catalog
+                        .PublishReservedAsync(prepared, operation.StableType, authority)
+                        .ConfigureAwait(false);
+            }
+            finally
+            {
+                drainAdmissionLease.Dispose();
+            }
         }
     }
 
@@ -483,7 +598,8 @@ internal sealed class ZLinkUserSpotOperationTarget(
             ),
             terminal,
             isTargetLive,
-            cancellationToken
+            cancellationToken,
+            allowFailFallback: false
         );
     }
 
@@ -507,31 +623,61 @@ internal sealed class ZLinkUserSpotOperationTarget(
         ZLinkObjectCreationCompletion completion,
         UserSpotOperationTerminal terminal,
         Func<bool> isTargetLive,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool allowFailFallback = true
     )
     {
-        var settled = await ZLinkTargetReservation
-            .SettleDetachedAsync(
-                catalog.Runtime,
-                authorityStore,
-                reservation,
-                operationId,
-                isTargetLive,
-                (current, token) =>
-                    authorityStore.CompleteCreationAsync(current, completion, token),
-                static result =>
-                    result
-                        is ZLinkObjectCreationCompleteResult.Rejected
-                            or ZLinkObjectCreationCompleteResult.Failed,
-                static result =>
-                    result is ZLinkObjectCreationCompleteResult.AlreadyCompleted completed
-                        ? completed.Terminal
-                        : null,
-                static _ => null,
-                static _ => ValueTask.CompletedTask
+        ZLinkTargetReservation.SettleOutcome settled;
+        try
+        {
+            settled = await ZLinkTargetReservation
+                .SettleDetachedAsync(
+                    catalog.Runtime,
+                    authorityStore,
+                    reservation,
+                    operationId,
+                    isTargetLive,
+                    (current, token) =>
+                        authorityStore.CompleteCreationAsync(current, completion, token),
+                    static result =>
+                        result
+                            is ZLinkObjectCreationCompleteResult.Rejected
+                                or ZLinkObjectCreationCompleteResult.Failed,
+                    static result =>
+                        result is ZLinkObjectCreationCompleteResult.AlreadyCompleted completed
+                            ? completed.Terminal
+                            : null,
+                    static _ => null,
+                    static _ => ValueTask.CompletedTask
+                )
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ArgumentException) when (allowFailFallback)
+        {
+            return await FailAsync(
+                    operation,
+                    operationId,
+                    reservation,
+                    isTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (error is not OperationCanceledException
+                && error is not ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
             )
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        {
+            await TryAbortReservationAsync(
+                    reservation,
+                    operationId,
+                    isTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            throw;
+        }
         return settled.Kind switch
         {
             ZLinkTargetReservation.SettleOutcomeKind.Applied => terminal,
@@ -543,6 +689,38 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 throw new ZLinkTargetReservation.OutcomeUnconfirmedException(),
             _ => throw Moving(operation.SpotId),
         };
+    }
+
+    private async ValueTask DiscardPreparedSafelyAsync(PreparedReservedSpot prepared)
+    {
+        try
+        {
+            await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
+        }
+        catch (Exception cleanupFailure)
+        {
+            ZLinkFrameworkDebugLog.SpotDiscovery(
+                $"user_spot_discard_failed spot={prepared.Activation.SpotId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
+            );
+        }
+    }
+
+    private async ValueTask TryAbortReservationAsync(
+        ZLinkObjectReservation reservation,
+        ZLinkCreationOperationId operationId,
+        Func<bool> isTargetLive,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await AbortReservationAsync(reservation, operationId, isTargetLive, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            // Keep the primary completion error when best-effort cleanup cannot settle.
+        }
     }
 
     private void StartDetachedAbortReservation(

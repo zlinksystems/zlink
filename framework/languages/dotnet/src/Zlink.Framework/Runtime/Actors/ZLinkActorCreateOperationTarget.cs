@@ -2,6 +2,7 @@
 
 using System.Runtime.ExceptionServices;
 using Google.Protobuf;
+using Zlink.Framework.Internal;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -75,8 +76,34 @@ internal sealed class ZLinkActorOperationTarget(
                 operation.ActorId,
                 $"Host is closing admission and cannot create Actor '{operation.ActorId}'."
             );
-        using var drainAdmissionLease = drainAdmission;
+        ZLinkDrainAdmissionGate.ActorAdmissionLease? drainAdmissionLease = drainAdmission;
+        try
+        {
+            return await CreateAdmittedAsync(
+                    operation,
+                    operationId,
+                    nodeStatus,
+                    drainAdmissionLease,
+                    clearDrainLease: () => drainAdmissionLease = null,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            drainAdmissionLease?.Dispose();
+        }
+    }
 
+    private async ValueTask<ActorCreateOperationTerminal> CreateAdmittedAsync(
+        ActorCreateOperation operation,
+        ZLinkCreationOperationId operationId,
+        MeshNodeStatus nodeStatus,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease drainAdmissionLease,
+        Action clearDrainLease,
+        CancellationToken cancellationToken
+    )
+    {
         ZLinkLocationOwnerToken owner;
         if (locationLifecycle is not null)
         {
@@ -297,16 +324,32 @@ internal sealed class ZLinkActorOperationTarget(
                         $"actor_create_rejected_discard_failed actor={operation.ActorId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
                     );
                 }
+                ActorCreateOperationTerminal rejectedTerminal;
+                try
+                {
+                    rejectedTerminal = new ActorCreateOperationTerminal(
+                        RequestResult.Ok,
+                        Pb.FrameworkErrorCode.Unspecified,
+                        new ActorCreateCompletion(ActorCreateResult.Rejected, published),
+                        EncodeReply(rejected.Reply)
+                    );
+                }
+                catch (Exception)
+                {
+                    return await FailAsync(
+                            operation,
+                            operationId,
+                            reservation,
+                            IsTargetLive,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
                 return await CompleteAsync(
                         operation,
                         operationId,
                         reservation,
-                        new ActorCreateOperationTerminal(
-                            RequestResult.Ok,
-                            Pb.FrameworkErrorCode.Unspecified,
-                            new ActorCreateCompletion(ActorCreateResult.Rejected, published),
-                            EncodeReply(rejected.Reply)
-                        ),
+                        rejectedTerminal,
                         IsTargetLive,
                         cancellationToken
                     )
@@ -348,14 +391,16 @@ internal sealed class ZLinkActorOperationTarget(
                 published,
                 admission!
             );
-            // The outcome of the commit ends the activation, not this call.
+            // The outcome of the commit ends the activation and drain admission, not this call.
             admission = null;
+            clearDrainLease();
             return await CommitReadyAsync(
                     operation,
                     operationId,
                     reservation,
                     ready,
                     prepared.Response?.Reply,
+                    drainAdmissionLease,
                     IsTargetLive,
                     cancellationToken
                 )
@@ -373,16 +418,46 @@ internal sealed class ZLinkActorOperationTarget(
         ZLinkObjectReservation reservation,
         ReadyActor ready,
         ZLinkMessage? reply,
+        ZLinkDrainAdmissionGate.ActorAdmissionLease drainAdmissionLease,
         Func<bool> isTargetLive,
         CancellationToken cancellationToken
     )
     {
-        var terminal = new ActorCreateOperationTerminal(
-            RequestResult.Ok,
-            Pb.FrameworkErrorCode.Unspecified,
-            new ActorCreateCompletion(ActorCreateResult.Created, ready.Actor),
-            EncodeReply(reply)
-        );
+        var concluded = 0;
+        ActorCreateOperationTerminal terminal;
+        ZLinkCreationTerminalPublication publication;
+        try
+        {
+            terminal = new ActorCreateOperationTerminal(
+                RequestResult.Ok,
+                Pb.FrameworkErrorCode.Unspecified,
+                new ActorCreateCompletion(ActorCreateResult.Created, ready.Actor),
+                EncodeReply(reply)
+            );
+            publication = Publication(operation, operationId, terminal);
+            if (publication.TerminalEnvelope.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
+                throw new ArgumentException(
+                    "The creation terminal exceeds the Location Store value limit."
+                );
+        }
+        catch (Exception)
+        {
+            try
+            {
+                return await FailAsync(
+                        operation,
+                        operationId,
+                        reservation,
+                        isTargetLive,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                await ConcludeAsync(null).ConfigureAwait(false);
+            }
+        }
         try
         {
             await runtime
@@ -391,15 +466,21 @@ internal sealed class ZLinkActorOperationTarget(
         }
         catch
         {
-            await AbortReservationAsync(
-                    operation.ActorId,
-                    reservation,
-                    operationId,
-                    isTargetLive,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            await ConcludeAsync(null).ConfigureAwait(false);
+            try
+            {
+                await AbortReservationAsync(
+                        operation.ActorId,
+                        reservation,
+                        operationId,
+                        isTargetLive,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                await ConcludeAsync(null).ConfigureAwait(false);
+            }
             throw;
         }
         if (
@@ -407,7 +488,78 @@ internal sealed class ZLinkActorOperationTarget(
             != ZLinkObjectExecutionStatus.Allowed
         )
         {
-            await AbortReservationAsync(
+            try
+            {
+                await AbortReservationAsync(
+                        operation.ActorId,
+                        reservation,
+                        operationId,
+                        isTargetLive,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                await ConcludeAsync(null).ConfigureAwait(false);
+            }
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.ShuttingDown,
+                $"Actor '{operation.ActorId}' execution right changed before Ready write."
+            );
+        }
+
+        ZLinkTargetReservation.SettleOutcome settled;
+        try
+        {
+            settled = await ZLinkTargetReservation
+                .SettleDetachedAsync(
+                    runtime,
+                    authorityStore,
+                    reservation,
+                    operationId,
+                    isTargetLive,
+                    (current, token) =>
+                        authorityStore.CompleteCreationAsync(
+                            current,
+                            new ZLinkObjectCreationCompletion.Created(
+                                ready.Snapshot.Payload,
+                                publication
+                            ),
+                            token
+                        ),
+                    static result => result is ZLinkObjectCreationCompleteResult.Created,
+                    static result =>
+                        result is ZLinkObjectCreationCompleteResult.AlreadyCompleted existing
+                            ? existing.Terminal
+                            : null,
+                    static result =>
+                        result is ZLinkObjectCreationCompleteResult.Created created
+                            ? created.Snapshot
+                            : null,
+                    outcome => ConcludeAsync(outcome?.Committed),
+                    expectActiveOnApply: true
+                )
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ArgumentException)
+        {
+            return await FailAsync(
+                    operation,
+                    operationId,
+                    reservation,
+                    isTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (error is not OperationCanceledException
+                && error is not ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
+            )
+        {
+            await TryAbortReservationAsync(
                     operation.ActorId,
                     reservation,
                     operationId,
@@ -415,44 +567,8 @@ internal sealed class ZLinkActorOperationTarget(
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            await ConcludeAsync(null).ConfigureAwait(false);
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ShuttingDown,
-                $"Actor '{operation.ActorId}' execution right changed before Ready write."
-            );
+            throw;
         }
-
-        var publication = Publication(operation, operationId, terminal);
-        var settled = await ZLinkTargetReservation
-            .SettleDetachedAsync(
-                runtime,
-                authorityStore,
-                reservation,
-                operationId,
-                isTargetLive,
-                (current, token) =>
-                    authorityStore.CompleteCreationAsync(
-                        current,
-                        new ZLinkObjectCreationCompletion.Created(
-                            ready.Snapshot.Payload,
-                            publication
-                        ),
-                        token
-                    ),
-                static result => result is ZLinkObjectCreationCompleteResult.Created,
-                static result =>
-                    result is ZLinkObjectCreationCompleteResult.AlreadyCompleted existing
-                        ? existing.Terminal
-                        : null,
-                static result =>
-                    result is ZLinkObjectCreationCompleteResult.Created created
-                        ? created.Snapshot
-                        : null,
-                outcome => ConcludeAsync(outcome?.Committed),
-                expectActiveOnApply: true
-            )
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
 
         return settled.Kind switch
         {
@@ -471,6 +587,8 @@ internal sealed class ZLinkActorOperationTarget(
 
         async ValueTask ConcludeAsync(ZLinkAuthoritySnapshot? authority)
         {
+            if (Interlocked.Exchange(ref concluded, 1) != 0)
+                return;
             try
             {
                 await (
@@ -482,6 +600,7 @@ internal sealed class ZLinkActorOperationTarget(
             finally
             {
                 ready.Admission.Release();
+                drainAdmissionLease.Dispose();
             }
         }
     }
@@ -584,7 +703,8 @@ internal sealed class ZLinkActorOperationTarget(
             reservation,
             terminal,
             isTargetLive,
-            cancellationToken
+            cancellationToken,
+            allowFailFallback: false
         );
     }
 
@@ -594,36 +714,89 @@ internal sealed class ZLinkActorOperationTarget(
         ZLinkObjectReservation reservation,
         ActorCreateOperationTerminal terminal,
         Func<bool> isTargetLive,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool allowFailFallback = true
     )
     {
-        var publication = Publication(operation, operationId, terminal);
+        ZLinkCreationTerminalPublication publication;
+        try
+        {
+            publication = Publication(operation, operationId, terminal);
+            if (
+                allowFailFallback
+                && publication.TerminalEnvelope.Length > ZLinkLocationStoreLimits.MaximumValueBytes
+            )
+                throw new ArgumentException(
+                    "The creation terminal exceeds the Location Store value limit."
+                );
+        }
+        catch (Exception) when (allowFailFallback)
+        {
+            return await FailAsync(
+                    operation,
+                    operationId,
+                    reservation,
+                    isTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
         ZLinkObjectCreationCompletion completion =
             terminal.Completion?.Result == ActorCreateResult.Rejected
                 ? new ZLinkObjectCreationCompletion.Rejected(publication)
                 : new ZLinkObjectCreationCompletion.Failed(publication);
-        var settled = await ZLinkTargetReservation
-            .SettleDetachedAsync(
-                runtime,
-                authorityStore,
-                reservation,
-                operationId,
-                isTargetLive,
-                (current, token) =>
-                    authorityStore.CompleteCreationAsync(current, completion, token),
-                static result =>
-                    result
-                        is ZLinkObjectCreationCompleteResult.Rejected
-                            or ZLinkObjectCreationCompleteResult.Failed,
-                static result =>
-                    result is ZLinkObjectCreationCompleteResult.AlreadyCompleted existing
-                        ? existing.Terminal
-                        : null,
-                static _ => null,
-                static _ => ValueTask.CompletedTask
+        ZLinkTargetReservation.SettleOutcome settled;
+        try
+        {
+            settled = await ZLinkTargetReservation
+                .SettleDetachedAsync(
+                    runtime,
+                    authorityStore,
+                    reservation,
+                    operationId,
+                    isTargetLive,
+                    (current, token) =>
+                        authorityStore.CompleteCreationAsync(current, completion, token),
+                    static result =>
+                        result
+                            is ZLinkObjectCreationCompleteResult.Rejected
+                                or ZLinkObjectCreationCompleteResult.Failed,
+                    static result =>
+                        result is ZLinkObjectCreationCompleteResult.AlreadyCompleted existing
+                            ? existing.Terminal
+                            : null,
+                    static _ => null,
+                    static _ => ValueTask.CompletedTask
+                )
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (ArgumentException) when (allowFailFallback)
+        {
+            return await FailAsync(
+                    operation,
+                    operationId,
+                    reservation,
+                    isTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (Exception error)
+            when (error is not OperationCanceledException
+                && error is not ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
             )
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        {
+            await TryAbortReservationAsync(
+                    operation.ActorId,
+                    reservation,
+                    operationId,
+                    isTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            throw;
+        }
         return settled.Kind switch
         {
             ZLinkTargetReservation.SettleOutcomeKind.Applied => terminal,
@@ -638,6 +811,31 @@ internal sealed class ZLinkActorOperationTarget(
                 "Actor creation lost its reservation without a retained terminal."
             ),
         };
+    }
+
+    private async ValueTask TryAbortReservationAsync(
+        string actorId,
+        ZLinkObjectReservation reservation,
+        ZLinkCreationOperationId operationId,
+        Func<bool> isTargetLive,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await AbortReservationAsync(
+                    actorId,
+                    reservation,
+                    operationId,
+                    isTargetLive,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            // Keep the primary completion error when best-effort cleanup cannot settle.
+        }
     }
 
     private async ValueTask AbortReservationAsync(
