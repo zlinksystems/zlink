@@ -381,9 +381,19 @@ public sealed class ClientServerControlReplyTests
             await WaitUntilAsync(() =>
                 ValueTask.FromResult(server.Failures.Failures.Count == peer + 1)
             );
-            await WaitUntilAsync(() =>
-                ValueTask.FromResult(server.Routes.All(route => route.RoutingId != client.Rid))
-            );
+            var elapsed = Stopwatch.StartNew();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var reported = false;
+            while (server.Routes.Any(route => route.RoutingId == client.Rid))
+            {
+                if (!reported && elapsed.ElapsedMilliseconds >= 10000)
+                {
+                    Console.WriteLine($"pending peer={peer} ms={elapsed.ElapsedMilliseconds}");
+                    reported = true;
+                }
+                await Task.Delay(1, deadline.Token);
+            }
+            Console.WriteLine($"removed peer={peer} ms={elapsed.ElapsedMilliseconds}");
             server.Drop(client);
         }
         Assert.All(
