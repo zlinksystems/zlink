@@ -417,15 +417,25 @@ export class ZLinkRuntimeAdmissionGate {
     this.requireObjectCreate(`Actor '${actorId}' create`, meshName);
   }
 
+  /** Checks runtime lifecycle, mesh seal, and execution right for an already-accepted actor create. */
+  requireAcceptedActorCreate(actorId: string, meshName?: string): void {
+    this.requireObjectCreate(`Actor '${actorId}' create`, meshName, true);
+  }
+
   requireSpotCreate(operation: string, meshName?: string): void {
     this.requireObjectCreate(operation, meshName);
   }
 
-  private requireObjectCreate(operation: string, meshName?: string): void {
+  private requireObjectCreate(
+    operation: string,
+    meshName?: string,
+    allowClosedMembership = false
+  ): void {
     // Call misuse (such as calling before start) takes precedence over create admission closure.
     this.requireCall();
+    // Public creates never inherit an outer accepted operation's membership claim.
     // Relocation/shutdown membership closure takes precedence over paused execution right.
-    if (!this.membershipOpen && !this.hasCurrentMembershipClaim) {
+    if (!allowClosedMembership && !this.membershipOpen) {
       this.requireMembershipAdmission(operation);
     }
     if (meshName === undefined) {

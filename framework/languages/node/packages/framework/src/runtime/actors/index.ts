@@ -905,7 +905,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         continue;
       }
       if (existingState?.hasActorOrCreation !== true) {
-        this.options.admission?.requireActorCreate(
+        this.options.admission?.requireAcceptedActorCreate(
           actorId,
           this.options.actorMeshNameProvider?.(actorType)
         );

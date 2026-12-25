@@ -394,18 +394,81 @@ test('create admission priority: InvalidOperation before admission refusal befor
   gate.requireSpotCreate('User Spot create', MESH);
 });
 
-test('already-accepted membership operation completes when relocation closes admission', async () => {
+test('already-accepted actor create continuation completes when relocation closes admission while nested public creates are rejected', async () => {
   const gate = createGate();
   await gate.runMembershipOperation('Accepted create', async () => {
     gate.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
-    gate.requireActorCreate('actor-1', MESH);
-    gate.requireSpotCreate('User Spot create', MESH);
+    gate.requireAcceptedActorCreate('actor-1', MESH);
+    assert.throws(
+      () => gate.requireActorCreate('actor-nested', MESH),
+      (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable
+    );
+    assert.throws(
+      () => gate.requireSpotCreate('User Spot create', MESH),
+      (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable
+    );
   });
   assert.throws(
     () => gate.requireActorCreate('actor-2', MESH),
     (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable
   );
 });
+
+for (const stateName of ['relocating', 'draining']) {
+  test(`public Actor and User Spot Create/GetOrCreate called inside an accepted factory callback fail before Store read when ${stateName}`, async () => {
+    const actorHarness = createCountingActorHarness({ hasRemoteTarget: true });
+    const spotHarness = createCountingSpotHarness({ hasRemoteTarget: true });
+    const expectedActor = applyClosedState(
+      new ZLinkRuntimeAdmissionGate(),
+      stateName
+    );
+
+    await actorHarness.admission.runMembershipOperation('Outer accepted create', async () => {
+      applyClosedState(actorHarness.admission, stateName);
+      await assert.rejects(
+        () => actorHarness.manager.create('nested-actor', 'player').inMesh(MESH).submit(),
+        (error) => {
+          assertFrameworkError(error, expectedActor);
+          return true;
+        }
+      );
+      await assert.rejects(
+        () => actorHarness.manager.getOrCreate('nested-actor', 'player').inMesh(MESH).submit(),
+        (error) => {
+          assertFrameworkError(error, expectedActor);
+          return true;
+        }
+      );
+    });
+
+    await spotHarness.admission.runMembershipOperation('Outer accepted create', async () => {
+      applyClosedState(spotHarness.admission, stateName);
+      await assert.rejects(
+        () => spotHarness.manager.create('room').inMesh(MESH).submit(),
+        (error) => {
+          assertFrameworkError(error, expectedActor);
+          return true;
+        }
+      );
+      await assert.rejects(
+        () => spotHarness.manager.getOrCreate('nested-spot', 'room').inMesh(MESH).submit(),
+        (error) => {
+          assertFrameworkError(error, expectedActor);
+          return true;
+        }
+      );
+    });
+
+    assert.equal(actorHarness.counts.reads, 0);
+    assert.equal(actorHarness.counts.reserves, 0);
+    assert.equal(actorHarness.counts.remoteCreates, 0);
+    assert.equal(actorHarness.counts.factoryCalls, 0);
+    assert.equal(spotHarness.counts.reads, 0);
+    assert.equal(spotHarness.counts.reserves, 0);
+    assert.equal(spotHarness.counts.remoteCreates, 0);
+    assert.equal(spotHarness.counts.factoryCalls, 0);
+  });
+}
 
 for (const stateName of ['relocation-closed', 'relocating', 'relocated', 'draining']) {
   for (const scenario of ['new-with-remote-target', 'existing-object']) {
