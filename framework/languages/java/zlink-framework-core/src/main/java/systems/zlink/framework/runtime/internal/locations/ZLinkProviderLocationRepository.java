@@ -133,7 +133,8 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
                         storeIds.readOrCreate(cancellation::isCancellationRequested)
                                 .thenApply(
                                         id -> {
-                                            observation.identified(id);
+                                            if (!observation.isObserved())
+                                                observation.identified(id);
                                             return id;
                                         }));
     }
@@ -149,9 +150,20 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public void storeIdentified(ZLinkStoreId storeId) {
+        observation.identified(Objects.requireNonNull(storeId, "storeId"));
+    }
+
+    @Override
+    public void ownerLeaseAccepted(ZLinkLocationOwnerToken token) {
+        writer.hold(Objects.requireNonNull(token, "token"));
+    }
+
+    @Override
     public void storeReplaced() {
         observation.forget();
         ownerLeaseWait.storeChanged();
+        writer.hold(null);
     }
 
     @Override
@@ -346,14 +358,16 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
                         owners.confirm(ownerId, discard)
                                 .thenApply(
                                         result -> {
-                                            if (result instanceof ZLinkOwnerLeaseFound found)
+                                            if (!observation.isObserved()
+                                                    && result instanceof ZLinkOwnerLeaseFound found)
                                                 writer.hold(found.token());
                                             return result;
                                         }));
     }
 
     private ZLinkOwnerLeaseClaimResult holdClaimed(ZLinkOwnerLeaseClaimResult result) {
-        if (result instanceof ZLinkOwnerLeaseClaimed claimed) writer.hold(claimed.token());
+        if (!observation.isObserved() && result instanceof ZLinkOwnerLeaseClaimed claimed)
+            writer.hold(claimed.token());
         return result;
     }
 

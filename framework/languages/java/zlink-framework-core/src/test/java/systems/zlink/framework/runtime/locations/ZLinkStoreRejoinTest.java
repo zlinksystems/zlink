@@ -12,15 +12,28 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreValue;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersion;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkPageRequest;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -28,19 +41,27 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteInte
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservationRequest;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserved;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimStoreChanged;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRecordCodec;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreId;
 import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** A running host publishes its nodes again after its Store was replaced (§5.1). */
 final class ZLinkStoreRejoinTest {
@@ -281,6 +302,395 @@ final class ZLinkStoreRejoinTest {
                 releaseLane.complete(null);
                 await(held);
             }
+        }
+    }
+
+    /** A late Store ID reply after the deadline keeps the new lease, object, Store ID, writer. */
+    @Test
+    void aLateStoreIdReplyAfterDeadlineDoesNotReplaceNewLeaseOrObjectOrWriter() {
+        var backing = new ZLinkReplaceableStore();
+        var storeIdKey = new ZLinkStoreKey("store-id");
+        var holdNextStoreIdRead = new AtomicBoolean();
+        var firstReadEntered = new CompletableFuture<Void>();
+        var releaseFirstRead = new CompletableFuture<ZLinkStoreReadResult>();
+        var store =
+                new ControlledProviderStore(
+                        backing,
+                        (key, cancellation) -> {
+                            if (key.equals(storeIdKey)
+                                    && holdNextStoreIdRead.compareAndSet(true, false)) {
+                                firstReadEntered.complete(null);
+                                return releaseFirstRead;
+                            }
+                            return null;
+                        },
+                        null);
+        var repository = new ZLinkProviderLocationRepository(store);
+        var now = new AtomicLong(100);
+        var renewTimeout = Duration.ofSeconds(30);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        "initial-owner",
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10),
+                        renewTimeout,
+                        now::get,
+                        scheduler,
+                        new ZLinkStateLane(Runnable::run))) {
+            await(runtime.start(RoutingId.from("node")));
+            var oldStoreId = readStoreId(backing);
+
+            // Force forgetStoreCore so the next renewal starts with no remembered Store ID.
+            regressOwnerCounter(backing, repository);
+            assertFalse(runtime.isOwnerAdmissionOpen());
+
+            holdNextStoreIdRead.set(true);
+            var timeout =
+                    scheduler.nextTask(
+                            task -> task.getDelay(TimeUnit.NANOSECONDS) == renewTimeout.toNanos());
+            var expiredAttempt = runtime.renewOwnerLeaseOnce();
+            await(firstReadEntered);
+            now.addAndGet(renewTimeout.toNanos());
+            await(timeout).run();
+            assertFalse(await(expiredAttempt));
+
+            // Rejoin against a fresh Store ID while the first read is still held.
+            backing.empty();
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            var newStoreId = readStoreId(backing);
+            assertNotEquals(oldStoreId, newStoreId);
+            var newToken = runtime.currentOwnerToken();
+            var newOwnerId = runtime.ownerId();
+            var target = publishTarget(repository, newToken);
+            var liveExecution =
+                    ZLinkLocationStoreOutageTest.objectExecution(runtime, () -> true, () -> {});
+            await(liveExecution.ready());
+            liveExecution.check(true);
+
+            backing.writes.clear();
+            releaseFirstRead.complete(
+                    new ZLinkStoreReadFound(
+                            new ZLinkStoreValue(
+                                    oldStoreId.bytes(),
+                                    new ZLinkStoreVersion("old"),
+                                    null,
+                                    Instant.now())));
+
+            assertEquals(List.of(), backing.writes, "expired attempt must not write to the Store");
+            assertEquals(newToken, runtime.currentOwnerToken());
+            assertTrue(runtime.isOwnerAdmissionOpen());
+            assertFalse(liveExecution.discarded());
+            liveExecution.check(true);
+
+            // Confirm writer still holds the new lease.
+            assertInstanceOf(ZLinkObjectReserved.class, reserveActor(repository, target, "actor1"));
+            assertTrue(
+                    ZLinkReplaceableStore.requires(
+                            backing.writes.getLast(),
+                            ZLinkOwnerLeaseRecordCodec.valueCondition(
+                                    newToken.ownerId(), newToken.leaseGeneration())));
+
+            // Confirm ZLinkLocationRuntime.storeId is still the new Store ID.
+            await(repository.releaseOwnerLease(newToken));
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            assertEquals(
+                    newOwnerId,
+                    runtime.ownerId(),
+                    "runtime Store ID must remain the new namespace");
+
+            // Confirm ZLinkStoreObservation still tracks the new Store namespace.
+            regressOwnerCounter(backing, repository);
+            assertFalse(
+                    runtime.isOwnerAdmissionOpen(),
+                    "observation must still detect rollback on the new namespace");
+        } finally {
+            releaseFirstRead.complete(new ZLinkStoreReadMissing(Instant.now()));
+        }
+    }
+
+    /** An expired rejoin attempt writes nothing when its held read finishes later. */
+    @Test
+    void anExpiredRejoinAttemptMakesNoStoreWritesWhenItsReadCompletes() {
+        var backing = new ZLinkReplaceableStore();
+        var storeIdKey = new ZLinkStoreKey("store-id");
+        var holdNextStoreIdRead = new AtomicBoolean();
+        var firstReadEntered = new CompletableFuture<Void>();
+        var releaseFirstRead = new CompletableFuture<ZLinkStoreReadResult>();
+        var store =
+                new ControlledProviderStore(
+                        backing,
+                        (key, cancellation) -> {
+                            if (key.equals(storeIdKey)
+                                    && holdNextStoreIdRead.compareAndSet(true, false)) {
+                                firstReadEntered.complete(null);
+                                return releaseFirstRead;
+                            }
+                            return null;
+                        },
+                        null);
+        var repository = new ZLinkProviderLocationRepository(store);
+        var now = new AtomicLong(100);
+        var renewTimeout = Duration.ofSeconds(30);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        "initial-owner",
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10),
+                        renewTimeout,
+                        now::get,
+                        scheduler,
+                        new ZLinkStateLane(Runnable::run))) {
+            await(runtime.start(RoutingId.from("node")));
+            regressOwnerCounter(backing, repository);
+
+            holdNextStoreIdRead.set(true);
+            var timeout =
+                    scheduler.nextTask(
+                            task -> task.getDelay(TimeUnit.NANOSECONDS) == renewTimeout.toNanos());
+            var expiredAttempt = runtime.renewOwnerLeaseOnce();
+            await(firstReadEntered);
+            now.addAndGet(renewTimeout.toNanos());
+            await(timeout).run();
+            assertFalse(await(expiredAttempt));
+
+            backing.writes.clear();
+            releaseFirstRead.complete(new ZLinkStoreReadMissing(Instant.now()));
+            assertEquals(List.of(), backing.writes);
+        } finally {
+            releaseFirstRead.complete(new ZLinkStoreReadMissing(Instant.now()));
+        }
+    }
+
+    /** Late claim or confirm answers must not revert the writer lease accepted by the runtime. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLateClaimOrConfirmReplyDoesNotRevertTheWriterLease(boolean confirm) {
+        var backing = new ZLinkReplaceableStore();
+        var holdNextClaim = new AtomicBoolean();
+        var holdNextConfirmWrite = new AtomicBoolean();
+        var entered = new CompletableFuture<Void>();
+        var releaseClaimWrite = new CompletableFuture<ZLinkStoreWriteResult>();
+        var lateConfirmWrite = new CompletableFuture<ZLinkStoreWriteResult>();
+        var store =
+                new ControlledProviderStore(
+                        backing,
+                        null,
+                        (request, cancellation) -> {
+                            if (confirm
+                                    && request.mutations().isEmpty()
+                                    && holdNextConfirmWrite.compareAndSet(true, false)) {
+                                var applied =
+                                        assertInstanceOf(
+                                                ZLinkStoreWriteApplied.class,
+                                                await(backing.write(request, cancellation)));
+                                entered.complete(null);
+                                return lateConfirmWrite.thenApply(ignored -> applied);
+                            }
+                            var leasePut =
+                                    request.mutations().stream()
+                                            .filter(ZLinkStorePut.class::isInstance)
+                                            .map(ZLinkStorePut.class::cast)
+                                            .filter(
+                                                    put ->
+                                                            put.key()
+                                                                    .value()
+                                                                    .startsWith("owner-lease\0"))
+                                            .findFirst()
+                                            .orElse(null);
+                            if (leasePut == null || !holdNextClaim.compareAndSet(true, false)) {
+                                return null;
+                            }
+                            var committed =
+                                    backing.write(request, cancellation).toCompletableFuture();
+                            var applied =
+                                    assertInstanceOf(
+                                            ZLinkStoreWriteApplied.class, await(committed));
+                            if (confirm) {
+                                holdNextConfirmWrite.set(true);
+                                return CompletableFuture.completedFuture(
+                                        new ZLinkStoreWriteConflict(applied.storeNow()));
+                            }
+                            entered.complete(null);
+                            return releaseClaimWrite.thenApply(ignored -> applied);
+                        });
+        var repository = new ZLinkProviderLocationRepository(store);
+        var now = new AtomicLong(100);
+        var renewTimeout = Duration.ofSeconds(30);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        "initial-owner",
+                        Duration.ofHours(1),
+                        Duration.ofMinutes(10),
+                        renewTimeout,
+                        now::get,
+                        scheduler,
+                        new ZLinkStateLane(Runnable::run))) {
+            await(runtime.start(RoutingId.from("node")));
+
+            // Force a fresh OwnerId and hold its claim or confirm reply.
+            regressOwnerCounter(backing, repository);
+            holdNextClaim.set(true);
+            var timeout =
+                    scheduler.nextTask(
+                            task -> task.getDelay(TimeUnit.NANOSECONDS) == renewTimeout.toNanos());
+            var timedOutAttempt = runtime.renewOwnerLeaseOnce();
+            await(entered);
+            now.addAndGet(renewTimeout.toNanos());
+            await(timeout).run();
+            assertFalse(await(timedOutAttempt));
+
+            // Rejoin on a fresh Store with a new OwnerId and token.
+            backing.empty();
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            var newToken = runtime.currentOwnerToken();
+            var target = publishTarget(repository, newToken);
+
+            // Release the delayed claim or confirm reply carrying the old token.
+            if (confirm) lateConfirmWrite.complete(null);
+            else releaseClaimWrite.complete(null);
+
+            assertEquals(newToken, runtime.currentOwnerToken());
+            assertTrue(runtime.isOwnerAdmissionOpen());
+            assertInstanceOf(
+                    ZLinkObjectReserved.class, reserveActor(repository, target, "after-late"));
+            assertTrue(
+                    ZLinkReplaceableStore.requires(
+                            backing.writes.getLast(),
+                            ZLinkOwnerLeaseRecordCodec.valueCondition(
+                                    newToken.ownerId(), newToken.leaseGeneration())));
+        } finally {
+            releaseClaimWrite.complete(null);
+            lateConfirmWrite.complete(null);
+        }
+    }
+
+    private static ZLinkStoreId readStoreId(ZLinkReplaceableStore store) {
+        var found =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        await(store.read(new ZLinkStoreKey("store-id"), () -> false)));
+        return ZLinkStoreId.of(found.value().bytes());
+    }
+
+    private static void regressOwnerCounter(
+            ZLinkReplaceableStore store, ZLinkProviderLocationRepository repository) {
+        var counter =
+                new ZLinkStorePut(
+                        new ZLinkStoreKey("zlink:v11:owner-counter"),
+                        "1".getBytes(StandardCharsets.UTF_8),
+                        null);
+        await(store.write(new ZLinkStoreWriteRequest(List.of(), List.of(counter)), () -> false));
+        await(repository.claimOwnerLease("rollback-probe", Duration.ofHours(1)));
+    }
+
+    private static ZLinkMeshNodeDescriptor publishTarget(
+            ZLinkProviderLocationRepository repository, ZLinkLocationOwnerToken owner) {
+        var node =
+                ZLinkLocationDescriptorFixture.descriptor(
+                        owner, "target-node", ZLinkPlacementObjectKind.USER_SPOT, 10);
+        assertEquals(
+                ZLinkLocationWriteStatus.STORED,
+                await(repository.updateMeshNode(node, ZLinkLocationWriteIntent.NEW_CLAIM))
+                        .status());
+        return node;
+    }
+
+    private static systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserveResult
+            reserveActor(
+                    ZLinkProviderLocationRepository repository,
+                    ZLinkMeshNodeDescriptor node,
+                    String actorId) {
+        var owner = new ZLinkLocationOwnerToken(node.ownerId(), node.leaseGeneration());
+        return await(
+                repository.reserve(
+                        new ZLinkObjectReservationRequest(
+                                ZLinkPlacementObjectKind.ACTOR,
+                                ZLinkAuthorityKeyCodec.actor(actorId),
+                                "player",
+                                new byte[1],
+                                new ZLinkMeshNodeDescriptorKey(node.meshName(), node.rid()),
+                                node.lifecycleGeneration(),
+                                owner,
+                                new ZLinkActorAuthorityPayloadCodec()
+                                        .encode(
+                                                ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                                                "player",
+                                                actorId,
+                                                node.entrySpotId().orElseThrow(),
+                                                1,
+                                                1,
+                                                node.ownerId(),
+                                                node.leaseGeneration(),
+                                                node.meshName(),
+                                                node.rid(),
+                                                node.lifecycleGeneration()),
+                                ZLinkPlacementCapacityBundle.actor(1)),
+                        () -> false));
+    }
+
+    private static final class ControlledProviderStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore backing;
+        volatile java.util.function.BiFunction<
+                        ZLinkStoreKey,
+                        ZLinkStoreCancellation,
+                        CompletionStage<ZLinkStoreReadResult>>
+                readHook;
+        volatile java.util.function.BiFunction<
+                        ZLinkStoreWriteRequest,
+                        ZLinkStoreCancellation,
+                        CompletionStage<ZLinkStoreWriteResult>>
+                writeHook;
+
+        ControlledProviderStore(
+                ZLinkLocationStore backing,
+                java.util.function.BiFunction<
+                                ZLinkStoreKey,
+                                ZLinkStoreCancellation,
+                                CompletionStage<ZLinkStoreReadResult>>
+                        readHook,
+                java.util.function.BiFunction<
+                                ZLinkStoreWriteRequest,
+                                ZLinkStoreCancellation,
+                                CompletionStage<ZLinkStoreWriteResult>>
+                        writeHook) {
+            this.backing = backing;
+            this.readHook = readHook;
+            this.writeHook = writeHook;
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            var hook = readHook;
+            if (hook != null) {
+                var intercepted = hook.apply(key, cancellation);
+                if (intercepted != null) return intercepted;
+            }
+            return backing.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            var hook = writeHook;
+            if (hook != null) {
+                var intercepted = hook.apply(request, cancellation);
+                if (intercepted != null) return intercepted;
+            }
+            return backing.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                systems.zlink.framework.locationprovider.ZLinkStoreScanRequest request,
+                ZLinkStoreCancellation cancellation) {
+            return backing.scan(request, cancellation);
         }
     }
 

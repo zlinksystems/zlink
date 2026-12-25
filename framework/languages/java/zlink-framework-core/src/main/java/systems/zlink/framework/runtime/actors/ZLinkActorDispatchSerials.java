@@ -314,14 +314,29 @@ final class ZLinkActorDispatchSerials {
     }
 
     CompletionStage<Void> removeAsync(String actorId) {
+        return removeAsync(actorId, null, false);
+    }
+
+    CompletionStage<Void> removeAsync(String actorId, Object incarnation) {
+        return removeAsync(actorId, Objects.requireNonNull(incarnation, "incarnation"), true);
+    }
+
+    private CompletionStage<Void> removeAsync(
+            String actorId, Object incarnation, boolean matchIncarnation) {
         CompletableFuture<Void> terminal = new CompletableFuture<>();
         return onRegistry(
                         () -> {
                             TeardownSetup existing = teardowns.get(actorId);
                             if (existing != null) {
-                                return new RemovalClaim(null, existing.teardown(), null, null);
+                                return !matchIncarnation || existing.incarnation() == incarnation
+                                        ? new RemovalClaim(null, existing.teardown(), null, null)
+                                        : new RemovalClaim(null, COMPLETED, null, null);
                             }
                             QueuedTurn tracked = actorTargets.get(actorId);
+                            if (matchIncarnation
+                                    && (tracked == null || tracked.incarnation() != incarnation)) {
+                                return new RemovalClaim(null, COMPLETED, null, null);
+                            }
                             teardowns.put(
                                     actorId,
                                     new TeardownSetup(

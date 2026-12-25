@@ -47,6 +47,10 @@ final class ZLinkStoreObservation {
         observer = value;
     }
 
+    boolean isObserved() {
+        return observer != null;
+    }
+
     void identified(ZLinkStoreId id) {
         Namespace known = current;
         if (known == null || !known.id.equals(id)) current = new Namespace(id);

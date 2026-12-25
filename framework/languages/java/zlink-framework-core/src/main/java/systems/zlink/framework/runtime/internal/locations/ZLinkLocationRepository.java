@@ -73,6 +73,12 @@ public interface ZLinkLocationRepository {
     /** Reports each Store time and a detected rollback. Without a durable Store nothing is. */
     default void observeStore(ZLinkStoreObserver observer) {}
 
+    /** Reports the Store ID that this host accepted for the current lifecycle. */
+    default void storeIdentified(ZLinkStoreId storeId) {}
+
+    /** Reports the owner lease token that this host accepted. */
+    default void ownerLeaseAccepted(ZLinkLocationOwnerToken token) {}
+
     /** Drops what was remembered about the Store, because it was replaced or went back. */
     default void storeReplaced() {}
 

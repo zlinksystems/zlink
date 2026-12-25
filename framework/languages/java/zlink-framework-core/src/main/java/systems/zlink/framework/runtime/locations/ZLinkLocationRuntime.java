@@ -142,13 +142,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private Set<String> isolatedAuthorities = Set.of();
     private volatile CompletableFuture<Void> isolationCleanup =
             CompletableFuture.completedFuture(null);
-    private StartupLifecycle startupLifecycle;
+    private volatile StartupLifecycle startupLifecycle;
     private RoutingId nodeRid;
     private volatile boolean started;
     private String lastError;
     private Instant ownerLeaseRenewedAt;
     // The Store this start joined. Only a start that remembers none may create the Store ID.
     private volatile ZLinkStoreId storeId;
+    private volatile long storeJoinEpoch;
     // The token that the next renewal names. Whether it still gives any right is not decided here.
     private volatile ZLinkLocationOwnerToken ownerToken;
     private volatile ZLinkLocationOwnerToken replacedOwnerToken;
@@ -659,9 +660,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         public void check(boolean application) {
             Admission admission = admission();
             if (admission == Admission.ALLOWED && started && !discarded()) return;
-            if (!started)
+            if (!started) {
+                if (!application && !discarded()) return;
                 throw systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
                         ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Location runtime is stopped.");
+            }
             if (application && lostAndSettled()) discard();
             if (discarded()) throw incarnationLost();
             if (!application) return;
@@ -1076,6 +1079,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             }
                             started = true;
                             storeId = null;
+                            storeJoinEpoch++;
                             ownerLeaseRecoveryOperation = null;
                             this.nodeRid = nodeRid;
                             startupLifecycle =
@@ -1146,8 +1150,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         : CompletableFuture.completedFuture(known))
                 .thenCompose(
                         joined -> {
-                            storeId = joined;
-                            right.storeIdentified(joined);
+                            applyStoreIdCore(joined);
                             return store.convertStoreFormat(joined, cancelled::getAsBoolean);
                         })
                 .thenAccept(
@@ -1155,6 +1158,59 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             if (result == ZLinkStoreFormatResult.STORE_CHANGED)
                                 throw new StoreChangedException();
                         });
+    }
+
+    private CompletionStage<ZLinkStoreId> prepareRejoinStore(
+            CompletableFuture<Void> lifecycle, PreparedStore start, long deadlineNanos) {
+        var store = stores.unifiedStore();
+        BooleanSupplier cancelled =
+                () ->
+                        !started
+                                || !ownsStartupCore(lifecycle)
+                                || lifecycle.isCancelled()
+                                || storeJoinEpoch != start.epoch()
+                                || isDeadlineExpired(deadlineNanos);
+        return (start.storeId() == null
+                        ? store.readOrCreateStoreId(cancelled::getAsBoolean)
+                        : CompletableFuture.completedFuture(start.storeId()))
+                .thenCompose(
+                        joined ->
+                                stateLane.runAsync(
+                                        () -> {
+                                            requireStoreJoinValidCore(
+                                                    lifecycle, start.epoch(), deadlineNanos);
+                                            applyStoreIdCore(joined);
+                                            return joined;
+                                        }))
+                .thenCompose(
+                        joined ->
+                                store.convertStoreFormat(joined, cancelled::getAsBoolean)
+                                        .thenApply(
+                                                result -> {
+                                                    if (result
+                                                            == ZLinkStoreFormatResult.STORE_CHANGED)
+                                                        throw new StoreChangedException();
+                                                    return joined;
+                                                }));
+    }
+
+    private void applyStoreIdCore(ZLinkStoreId joined) {
+        storeId = joined;
+        right.storeIdentified(joined);
+        stores.unifiedStore().storeIdentified(joined);
+    }
+
+    private boolean isDeadlineExpired(long deadlineNanos) {
+        return deadlineNanos != Long.MAX_VALUE && deadlineNanos - monotonicNow.getAsLong() <= 0L;
+    }
+
+    private void requireStoreJoinValidCore(
+            CompletableFuture<Void> lifecycle, long epoch, long deadlineNanos) {
+        requireLifecycleCore(lifecycle);
+        if (lifecycle.isCancelled() || storeJoinEpoch != epoch)
+            throw new CancellationException("owner lease store preparation ended");
+        if (isDeadlineExpired(deadlineNanos))
+            throw new CompletionException(new OwnerLeaseDeadlineExceeded());
     }
 
     /**
@@ -1166,6 +1222,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         endOwnerTokenCore();
         replacedOwnerToken = null;
         storeId = null;
+        storeJoinEpoch++;
         ownerId = newOwnerId();
         ownOwnerIds.add(ownerId);
         listedObjectHosts.clear();
@@ -1445,22 +1502,42 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private CompletionStage<Void> claimInPreparedStore(CompletableFuture<Void> lifecycle) {
         long prepareDeadline =
                 saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos());
-        return withinDeadline(() -> prepareStore(lifecycle::isCancelled), prepareDeadline)
+        PreparedStore start;
+        try {
+            start =
+                    inStateLane(
+                            () -> {
+                                requireLifecycleCore(lifecycle);
+                                if (isDeadlineExpired(prepareDeadline))
+                                    throw new CompletionException(new OwnerLeaseDeadlineExceeded());
+                                return new PreparedStore(storeId, ++storeJoinEpoch);
+                            });
+        } catch (RuntimeException ended) {
+            return CompletableFuture.failedFuture(unwrap(ended));
+        }
+        return withinDeadline(
+                        () -> prepareRejoinStore(lifecycle, start, prepareDeadline),
+                        prepareDeadline)
                 .thenCompose(
-                        ignored ->
+                        joined ->
                                 stateLane.runAsync(
                                         () -> {
-                                            requireLifecycleCore(lifecycle);
-                                            return startAttemptCore();
+                                            requireStoreJoinValidCore(
+                                                    lifecycle, start.epoch(), prepareDeadline);
+                                            return new PreparedAttempt(joined, startAttemptCore());
                                         }))
                 .thenCompose(
-                        attempt ->
+                        prepared ->
                                 resolveOwnerLeaseClaim(
-                                                deadlineOf(attempt), claimOwnerLease(), () -> false)
+                                                deadlineOf(prepared.attempt()),
+                                                claimOwnerLease(prepared.storeId()),
+                                                () -> false)
                                         .handle(
                                                 (claimed, failure) ->
                                                         installOwnerLease(
-                                                                attempt, claimed, failure,
+                                                                prepared.attempt(),
+                                                                claimed,
+                                                                failure,
                                                                 lifecycle))
                                         .thenCompose(Function.identity()));
     }
@@ -1470,10 +1547,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             throw new CancellationException("owner lease lifecycle ended");
     }
 
-    private CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease() {
+    private CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+            ZLinkStoreId targetStoreId) {
         try {
             return stores.ownerLeaseStore()
-                    .claimOwnerLease(ownerId, ownerLeaseTtl, storeId, this::discardIsolated);
+                    .claimOwnerLease(ownerId, ownerLeaseTtl, targetStoreId, this::discardIsolated);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
         }
@@ -1961,6 +2039,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
         if (!claimed.token().equals(ownerToken)) endOwnerTokenCore();
         ownerToken = claimed.token();
+        stores.unifiedStore().ownerLeaseAccepted(ownerToken);
         if (!publishesDescriptors) right.descriptorPublished(ownerToken);
         recordSuccessfulLeaseCore(claimed.storeNow());
         followRightCore();
@@ -2148,7 +2227,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             lifecycle.cleanup().complete(null);
             return;
         }
-        CompletionStage<ZLinkOwnerLeaseClaimResult> claimOperation = claimOwnerLease();
+        CompletionStage<ZLinkOwnerLeaseClaimResult> claimOperation = claimOwnerLease(storeId);
         CompletionStage<ZLinkLocationOwnerToken> terminalClaim =
                 claimOperation.handle(
                         (result, failure) ->
@@ -2436,6 +2515,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             task.cancel(false);
         }
     }
+
+    private record PreparedStore(ZLinkStoreId storeId, long epoch) {}
+
+    private record PreparedAttempt(ZLinkStoreId storeId, Attempt attempt) {}
 
     private record StartState(StartupLifecycle lifecycle, boolean claim) {}
 
