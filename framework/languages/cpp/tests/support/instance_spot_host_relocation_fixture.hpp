@@ -43,13 +43,25 @@ class counted_location_store_t final : public fw::location_store_t
   public:
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
     {
-        if (key.value == authority_key.value)
+        if (key.value == authority_key.value) {
             authority_reads.fetch_add (1, std::memory_order_relaxed);
+            if (hold_authority_read_when && !authority_read_held.load ()
+                && hold_authority_read_when () && !authority_read_held.exchange (true))
+                return read_while_held (std::move (key));
+        }
         return inner.read (std::move (key));
     }
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
+        if (hold_authority_write.load ()
+            && std::ranges::any_of (request.mutations,
+                                    [this] (const auto &entry) {
+                                        const auto *put = std::get_if<fw::store_put_t> (&entry);
+                                        return put && put->key.value == authority_key.value;
+                                    })
+            && hold_authority_write.exchange (false))
+            return write_then_hold (std::move (request));
         if (pause_target_commit && std::ranges::any_of (request.mutations, [] (const auto &entry) {
                 const auto *put = std::get_if<fw::store_put_t> (&entry);
                 return put
@@ -87,7 +99,26 @@ class counted_location_store_t final : public fw::location_store_t
         return inner.write (std::move (remove));
     }
 
+    fw::task_t<fw::store_write_result_t> remove_authority ()
+    {
+        fw::store_write_request_t remove;
+        remove.mutations.emplace_back (fw::store_delete_t{authority_key});
+        return inner.write (std::move (remove));
+    }
+
     std::atomic<unsigned> authority_reads{0};
+    // Holds the first authority read for which the predicate is true. The read sees the Store as
+    // it was before the hold, or as it is after the release when read_after_release is set. Set
+    // both before a host starts.
+    std::function<bool ()> hold_authority_read_when;
+    bool read_after_release = false;
+    std::atomic<bool> authority_read_held{false};
+    fw::task_completion_source_t<void> authority_read_waiting;
+    fw::task_completion_source_t<void> release_authority_read;
+    // Commits the next authority write and holds its reply from the writer.
+    std::atomic<bool> hold_authority_write{false};
+    fw::task_completion_source_t<void> authority_write_committed;
+    fw::task_completion_source_t<void> release_authority_write;
     bool pause_target_commit = false;
     fw::task_completion_source_t<void> target_commit_waiting;
     fw::task_completion_source_t<void> release_target_commit;
@@ -96,6 +127,24 @@ class counted_location_store_t final : public fw::location_store_t
     std::atomic<bool> prepared_authority_removed{false};
 
   private:
+    fw::task_t<fw::store_read_result_t> read_while_held (fw::store_key_t key)
+    {
+        auto result = co_await inner.read (key);
+        authority_read_waiting.complete (fw::result_t<void>::success ());
+        co_await release_authority_read.task ();
+        if (read_after_release)
+            result = co_await inner.read (std::move (key));
+        co_return std::move (result);
+    }
+
+    fw::task_t<fw::store_write_result_t> write_then_hold (fw::store_write_request_t request)
+    {
+        auto result = co_await inner.write (std::move (request));
+        authority_write_committed.complete (fw::result_t<void>::success ());
+        co_await release_authority_write.task ();
+        co_return std::move (result);
+    }
+
     fw::task_t<fw::store_write_result_t> write_after_preserve (fw::store_write_request_t request)
     {
         target_commit_waiting.complete (fw::result_t<void>::success ());
@@ -312,11 +361,11 @@ class InstanceSpotHostRelocation : public ::testing::Test
         }
     }
 
-    fw::authority_read_result_t read_authority ()
+    fw::authority_read_result_t read_authority (const char *id = spot_id)
     {
         auto services = source.app.advanced ().services ().build_provider ();
         return services.get_required<fw::location_repository_t> ()
-          .read_authority (fw::runtime::spot_authority_key (spot_id))
+          .read_authority (fw::runtime::spot_authority_key (id))
           .result ()
           .value ();
     }

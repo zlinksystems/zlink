@@ -426,6 +426,230 @@ TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingFenceCommittedFir
     EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
 }
 
+// Host relocation section 12: a Close that commits Closing first completes, and its Spot is not
+// moved. The Spots below are open when the relocation lists its units.
+// The parameter tells whether another host creates the next generation of the closed Spot.
+class InstanceSpotHostRelocationBehindAnother : public InstanceSpotHostRelocation,
+                                                public ::testing::WithParamInterface<bool>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P (Close,
+                          InstanceSpotHostRelocationBehindAnother,
+                          ::testing::Bool (),
+                          [] (const auto &info) {
+                              return info.param ? "ReopensOnTheTarget" : "StaysClosed";
+                          });
+
+TEST_P (InstanceSpotHostRelocationBehindAnother, SkipsAnInstanceThatClosesWhileItWaits)
+{
+    // The units move in the order of their Spot IDs, so this one waits behind spot_id.
+    constexpr auto closing_id = "instance-bob";
+    ASSERT_LT (std::string_view (spot_id), std::string_view (closing_id));
+    auto restoring_started = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto continue_restore = std::make_shared<fw::task_completion_source_t<void>> ();
+    restoring = [restoring_started, continue_restore] () -> fw::task_t<void> {
+        restoring_started->complete (fw::result_t<void>::success ());
+        co_await continue_restore->task ();
+    };
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    auto services = source.app.advanced ().services ().build_provider ();
+    auto client = source.app.advanced ().zlink ().route_client (
+      services.get_required<fw::serializer_registry_t> ());
+    const auto activated = client.request_to_spot (closing_id, request_t{})
+                             .instance_spot (stable_type)
+                             .timeout (wait_budget)
+                             .async<reply_t> ()
+                             .result ();
+    ASSERT_TRUE (activated) << (activated.error () ? activated.error ()->what () : "");
+    const auto closing_spot = source_spot;
+    ASSERT_EQ (closing_spot->context ().spot_id (), closing_id);
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+
+    const auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    fw::test::scope_exit_t release ([continue_restore] {
+        if (!continue_restore->task ().await_ready ())
+            continue_restore->complete (fw::result_t<void>::success ());
+    });
+    ASSERT_TRUE (observe ([&] { return restoring_started->task ().await_ready (); }));
+    const auto closed = closing_spot->context ().close ().result ();
+    ASSERT_TRUE (closed) << (closed.error () ? closed.error ()->what () : "");
+    ASSERT_TRUE (closed.value ());
+    ASSERT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority (closing_id)));
+    if (GetParam ()) {
+        // A new Spot is placed on the target once it sees that the source is leaving.
+        ASSERT_TRUE (observe (
+          [&] { return source_state_in_ready_mesh (target.app) == fw::peer_state_t::draining; }));
+        auto target_services = target.app.advanced ().services ().build_provider ();
+        auto target_client = target.app.advanced ().zlink ().route_client (
+          target_services.get_required<fw::serializer_registry_t> ());
+        const auto reopened = target_client.request_to_spot (closing_id, request_t{})
+                                .instance_spot (stable_type)
+                                .timeout (wait_budget)
+                                .async<reply_t> ()
+                                .result ();
+        ASSERT_TRUE (reopened) << (reopened.error () ? reopened.error ()->what () : "");
+    }
+
+    release.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::relocated);
+    EXPECT_EQ (restores.load (), 1u);
+    EXPECT_EQ (target_activations.load (), GetParam () ? 2u : 1u);
+    const auto authority = std::get<fw::authority_snapshot_t> (read_authority ());
+    EXPECT_EQ (authority.allocation.target.node_rid.value (), target_rid);
+    const auto closed_authority = read_authority (closing_id);
+    const auto *next = std::get_if<fw::authority_snapshot_t> (&closed_authority);
+    ASSERT_EQ (next != nullptr, GetParam ());
+    if (next)
+        EXPECT_EQ (next->allocation.target.node_rid.value (), target_rid);
+}
+
+// The parameter tells whether the relocation reads the authority after the Close deleted it.
+class InstanceSpotHostRelocationAuthorityRead : public InstanceSpotHostRelocation,
+                                                public ::testing::WithParamInterface<bool>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P (Close,
+                          InstanceSpotHostRelocationAuthorityRead,
+                          ::testing::Bool (),
+                          [] (const auto &info) {
+                              return info.param ? "BeforeTheRead" : "AfterTheRead";
+                          });
+
+TEST_P (InstanceSpotHostRelocationAuthorityRead, SkipsAnInstanceThatClosesAtItsTurn)
+{
+    locations->read_after_release = GetParam ();
+    // The preflight reads the authority too, before the host becomes Relocating.
+    locations->hold_authority_read_when = [this] {
+        return source.app.runtime_state () == fw::framework_runtime_state_t::relocating;
+    };
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    const auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    fw::test::scope_exit_t release (
+      [this] { locations->release_authority_read.complete (fw::result_t<void>::success ()); });
+    ASSERT_TRUE (
+      observe ([&] { return locations->authority_read_waiting.task ().await_ready (); }));
+    const auto closed = source_spot->context ().close ().result ();
+    ASSERT_TRUE (closed) << (closed.error () ? closed.error ()->what () : "");
+    ASSERT_TRUE (closed.value ());
+
+    release.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::relocated);
+    EXPECT_EQ (target_activations.load (), 0u);
+    EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
+}
+
+TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingCommitsBeforeItsCapture)
+{
+    locations->hold_authority_read_when = [this] {
+        return source.app.runtime_state () == fw::framework_runtime_state_t::relocating;
+    };
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    const auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    fw::test::scope_exit_t release_write (
+      [this] { locations->release_authority_write.complete (fw::result_t<void>::success ()); });
+    fw::test::scope_exit_t release_read (
+      [this] { locations->release_authority_read.complete (fw::result_t<void>::success ()); });
+    ASSERT_TRUE (
+      observe ([&] { return locations->authority_read_waiting.task ().await_ready (); }));
+
+    // The Store has Closing, and the source has not seen the reply of that commit.
+    locations->hold_authority_write = true;
+    const auto closing = source_spot->context ().close ();
+    ASSERT_TRUE (
+      observe ([&] { return locations->authority_write_committed.task ().await_ready (); }));
+    const auto current = std::get<fw::authority_snapshot_t> (read_authority ());
+    ASSERT_TRUE (fw::runtime::decode_instance_closing_state (current));
+
+    release_read.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::relocated);
+    EXPECT_EQ (target_activations.load (), 0u);
+
+    release_write.run ();
+    const auto closed = closing.result ();
+    ASSERT_TRUE (closed) << (closed.error () ? closed.error ()->what () : "");
+    EXPECT_TRUE (closed.value ());
+    EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
+}
+
+TEST_F (InstanceSpotHostRelocation, MissingAuthorityOfAnOpenInstanceFailsRelocation)
+{
+    locations->read_after_release = true;
+    locations->hold_authority_read_when = [this] {
+        return source.app.runtime_state () == fw::framework_runtime_state_t::relocating;
+    };
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    const auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    fw::test::scope_exit_t release (
+      [this] { locations->release_authority_read.complete (fw::result_t<void>::success ()); });
+    ASSERT_TRUE (
+      observe ([&] { return locations->authority_read_waiting.task ().await_ready (); }));
+    const auto removed = locations->remove_authority ().result ();
+    ASSERT_TRUE (removed && std::holds_alternative<fw::store_write_applied_t> (removed.value ()));
+
+    release.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::error);
+    EXPECT_EQ (target_activations.load (), 0u);
+}
+
+// The source discards its Spot when it loses the owner lease. That is not a Close of the Spot.
+TEST_F (InstanceSpotHostRelocation, DiscardedInstanceOfALostOwnerFailsRelocation)
+{
+    locations->read_after_release = true;
+    locations->hold_authority_read_when = [this] {
+        return source.app.runtime_state () == fw::framework_runtime_state_t::relocating;
+    };
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    auto discarded = std::make_shared<fw::task_completion_source_t<void>> ();
+    source_spot->closing = [discarded] () -> fw::task_t<void> {
+        discarded->complete (fw::result_t<void>::success ());
+        co_return;
+    };
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    const auto before = std::get<fw::authority_snapshot_t> (read_authority ());
+    const auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    fw::test::scope_exit_t release (
+      [this] { locations->release_authority_read.complete (fw::result_t<void>::success ()); });
+    ASSERT_TRUE (
+      observe ([&] { return locations->authority_read_waiting.task ().await_ready (); }));
+    ASSERT_TRUE (locations->remove_owner_lease (before.owner.owner_id).result ());
+    ASSERT_TRUE (observe ([&] { return discarded->task ().await_ready (); }));
+    ASSERT_TRUE (locations->remove_authority ().result ());
+    ASSERT_TRUE (std::holds_alternative<fw::authority_missing_t> (read_authority ()));
+
+    release.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    EXPECT_EQ (moved.value ().outcome, fw::relocation_outcome_t::blocked);
+    EXPECT_EQ (moved.value ().reason, fw::relocation_reason_t::relocation_failed);
+    EXPECT_EQ (target_activations.load (), 0u);
+}
+
 TEST_F (InstanceSpotHostRelocation, MissingAuthorityDuringSettlementFailsRelocation)
 {
     locations->remove_after_prepared = true;

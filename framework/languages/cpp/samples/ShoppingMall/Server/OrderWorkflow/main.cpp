@@ -407,6 +407,23 @@ class planned_relocation_handler_t
     spot_manager_t &_spots;
 };
 
+const char *relocation_reason_name (relocation_reason_t reason)
+{
+    // In the order of relocation_reason_t.
+    constexpr const char *names[] = {"none",
+                                     "target_unavailable",
+                                     "store_unavailable",
+                                     "relocation_disabled",
+                                     "state_incompatible",
+                                     "deadline_exceeded",
+                                     "relocation_failed",
+                                     "runtime_not_ready",
+                                     "manual_topology_unsupported",
+                                     "shutdown_requested",
+                                     "operation_in_progress"};
+    return names[static_cast<std::size_t> (reason)];
+}
+
 class planned_relocation_service_t final : public hosted_service_t
 {
   public:
@@ -489,9 +506,17 @@ class planned_relocation_service_t final : public hosted_service_t
                             }
                         }
                     });
-                    if (operation.result ().value ().outcome != relocation_outcome_t::relocated) {
-                        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                                     "planned relocation did not complete");
+                    const auto result = operation.result ().value ();
+                    if (result.outcome != relocation_outcome_t::relocated) {
+                        // A host that serves again kept every Spot. In any other state some Spot
+                        // moved, or this host no longer owns one of them.
+                        const auto state = _runtime->status ().state;
+                        throw framework_exception_t (
+                          framework_error_kind_t::invalid_operation,
+                          std::format (
+                            "planned relocation did not complete: reason={} kept-every-spot={}",
+                            relocation_reason_name (result.reason),
+                            state == framework_runtime_state_t::serving));
                     }
                     std::osyncstream (std::cout)
                       << "shoppingmall-order drained node=" << _instance_id << std::endl;

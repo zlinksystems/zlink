@@ -1,0 +1,13 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp b/framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp
+index 5a847aa9ff1..4343c35841f 100644
+--- a/framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp
++++ b/framework/languages/cpp/framework/src/runtime/host/app_maintenance.cpp
+@@ -406,7 +406,7 @@ task_t<bool> closed_before_relocation (const detail::spot_node_runtime_t &spots,
+     if (unit.kind != placement_object_kind_t::instance_spot)
+         co_return false;
+     const auto *current = std::get_if<authority_snapshot_t> (&read);
+-    if (!current || current->allocation.target.node_rid.value () != source.rid.to_string ())
++    if (!current)
+         co_return co_await spots.instance_closed_after_listing (unit);
+     const auto closing = runtime::decode_instance_closing_state (*current);
+     co_return closing && closing->stable_type == unit.spot_type && closing->spot_id == unit.spot_id

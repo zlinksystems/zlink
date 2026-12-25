@@ -391,6 +391,48 @@ wait_for_relocation_target (runtime::store_location_resolvers_t &peers,
     }
 }
 
+using relocation_unit_t = detail::spot_node_runtime_t::spot_relocation_unit_t;
+
+// Host relocation §12: whether a Close of this unit's Instance Spot came before its relocation.
+// The Close commits Closing, closes the local Spot and then deletes the authority. After that
+// another host may create the next generation. Neither a Missing authority nor another owner
+// proves a Close (§13), so the listed incarnation must then have closed by itself. An authority
+// that stays on the source belongs to an incarnation that still has to move.
+task_t<bool> closed_before_relocation (const detail::spot_node_runtime_t &spots,
+                                       const mesh_node_descriptor_t &source,
+                                       const authority_read_result_t &read,
+                                       const relocation_unit_t &unit)
+{
+    if (unit.kind != placement_object_kind_t::instance_spot)
+        co_return false;
+    const auto *current = std::get_if<authority_snapshot_t> (&read);
+    if (!current || current->allocation.target.node_rid.value () != source.rid.to_string ())
+        co_return co_await spots.instance_closed_after_listing (unit);
+    const auto closing = runtime::decode_instance_closing_state (*current);
+    co_return closing && closing->stable_type == unit.spot_type && closing->spot_id == unit.spot_id
+      && closing->object_generation == unit.object_generation
+      && closing->authority_owner_generation == unit.authority_owner_generation;
+}
+
+// The same question with the current authority.
+task_t<bool> closed_before_relocation (const detail::spot_node_runtime_t &spots,
+                                       const mesh_node_descriptor_t &source,
+                                       location_repository_t &store,
+                                       const relocation_unit_t &unit)
+{
+    if (unit.kind != placement_object_kind_t::instance_spot)
+        co_return false;
+    try {
+        const auto read =
+          co_await store.read_authority (runtime::spot_authority_key (unit.spot_id));
+        co_return co_await closed_before_relocation (spots, source, read, unit);
+    }
+    catch (...) {
+        // The caller keeps the result it already has.
+        co_return false;
+    }
+}
+
 bool publish_mesh_descriptor_state (detail::app_state_t &state,
                                     framework_runtime_state_t desired) noexcept
 {
@@ -809,6 +851,11 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 co_await detail::delay (state.delays, std::chrono::milliseconds (1));
             }
             for (const auto &unit : units.spots) {
+                // A Spot that has closed needs no target to wait for.
+                if (co_await spot_runtime.instance_closed_after_listing (unit)
+                    && co_await closed_before_relocation (spot_runtime, source_descriptor,
+                                                          location_store->get (), unit))
+                    continue;
                 const auto spot_key = runtime::spot_authority_key (unit.spot_id);
                 std::vector<std::string> actor_types;
                 actor_types.reserve (unit.actors.size ());
@@ -827,6 +874,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 }
 
                 auto spot_authority = co_await location_store->get ().read_authority (spot_key);
+                if (co_await closed_before_relocation (spot_runtime, source_descriptor,
+                                                       spot_authority, unit))
+                    continue;
                 if (std::holds_alternative<authority_missing_t> (spot_authority)) {
                     terminal.reason = relocation_reason_t::relocation_failed;
                     complete (terminal, runtime::stateful::relocation_reason_t::authority_missing);
@@ -838,6 +888,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                 const auto spot_source =
                   co_await node->native_node ().resolve_spot_async (std::string (unit.spot_id));
                 if (!spot_source) {
+                    if (co_await closed_before_relocation (spot_runtime, source_descriptor,
+                                                           location_store->get (), unit))
+                        continue;
                     terminal.reason = relocation_reason_t::state_incompatible;
                     complete (terminal);
                     co_return;
@@ -887,6 +940,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
                     == runtime::stateful::relocation_terminal_t::closed_before_relocation)
                     continue;
                 if (moved.terminal != runtime::stateful::relocation_terminal_t::completed) {
+                    if (co_await closed_before_relocation (spot_runtime, source_descriptor,
+                                                           location_store->get (), unit))
+                        continue;
                     terminal.reason = relocation_reason_t::relocation_failed;
                     complete (terminal, moved.reason);
                     co_return;

@@ -432,7 +432,9 @@ spot_node_runtime_t::relocation_units_t spot_node_runtime_t::collect_relocation_
                                 state->object_generation,
                                 !state->is_instance_spot ()
                                   && state->execution_mode == user_spot_execution_mode_t::per_actor,
-                                {}});
+                                {},
+                                state->authority_owner_generation,
+                                state->is_instance_spot () ? state : nullptr});
     }
     for (const auto &actor : inventory) {
         auto ref = ::zlink::framework::detail::actor_ref_access_t::make (
@@ -488,6 +490,17 @@ task_t<spot_node_runtime_t::relocation_units_t> spot_node_runtime_t::relocation_
     if (error)
         std::rethrow_exception (error);
     co_return units;
+}
+
+task_t<bool>
+spot_node_runtime_t::instance_closed_after_listing (const spot_relocation_unit_t &unit) const
+{
+    if (unit.kind != placement_object_kind_t::instance_spot || !unit.incarnation)
+        return task_t<bool> (result_t<bool>::success (false));
+    return _state->lane.run_task ([incarnation = unit.incarnation.get ()] {
+        return incarnation->closed == spot_close_reason_t::explicit_close
+               || incarnation->closed == spot_close_reason_t::idle_evicted;
+    });
 }
 
 void spot_node_runtime_t::begin_relocation_readiness ()

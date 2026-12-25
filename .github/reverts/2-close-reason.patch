@@ -1,0 +1,14 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+index a54d138a42c..677e6fdff6f 100644
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+@@ -498,8 +498,7 @@ spot_node_runtime_t::instance_closed_after_listing (const spot_relocation_unit_t
+     if (unit.kind != placement_object_kind_t::instance_spot || !unit.incarnation)
+         return task_t<bool> (result_t<bool>::success (false));
+     return _state->lane.run_task ([incarnation = unit.incarnation.get ()] {
+-        return incarnation->closed == spot_close_reason_t::explicit_close
+-               || incarnation->closed == spot_close_reason_t::idle_evicted;
++        return incarnation->closed.has_value ();
+     });
+ }
+ 

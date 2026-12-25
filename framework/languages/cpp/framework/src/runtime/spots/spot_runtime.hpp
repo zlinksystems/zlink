@@ -1219,6 +1219,9 @@ class spot_node_runtime_t
         std::uint64_t object_generation;
         bool per_actor_shell = false;
         std::vector<actor_ref_t> actors;
+        std::uint64_t authority_owner_generation = 0;
+        // The listed Instance Spot. It tells how it closed after it left the registry.
+        std::shared_ptr<const spot_context_state_t> incarnation;
     };
     struct relocation_units_t
     {
@@ -1375,6 +1378,10 @@ class spot_node_runtime_t
     task_t<bool> relocation_ready_async () const;
     task_t<relocation_units_t> read_relocation_units () const;
     task_t<relocation_units_t> relocation_units () const;
+    // Whether the listed Instance Spot has closed by its own Close or idle eviction. Another
+    // reason, such as a lost owner lease, is not a Close that precedes relocation. The caller
+    // keeps the unit until the task completes.
+    task_t<bool> instance_closed_after_listing (const spot_relocation_unit_t &unit) const;
     void begin_relocation_readiness ();
     task_t<void> begin_relocation_readiness_async ();
     void end_relocation_readiness (const std::vector<spot_id_t> &relocated_spots);
