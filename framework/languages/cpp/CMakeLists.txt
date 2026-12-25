@@ -3964,30 +3964,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
         PROPERTIES
           RESOURCE_LOCK zlink_cpp_heavy_runtime)
     endforeach()
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/diag825.sh" [=[
-set -o pipefail
-product=framework/languages/cpp/framework/src/runtime
-cd "$ZLINK_CPP_REPOSITORY_ROOT"
-count=20
-git diff --quiet HEAD -- $product && count=300
-grep -q has_reply $product/spots/spot_runtime.hpp || count=300
-cd "$OLDPWD"
-for i in $(seq "$(nproc)"); do (while :; do :; done) & done
-"$1" test_cpp_framework_spot_close_conformance \
-  --gtest_filter=ActorMaintenanceJoin.ConsecutiveDeferredJoinsDoNotHoldTargetSpotDuringCapture \
-  --gtest_repeat=$count --gtest_brief=1 \
-  | awk '/PASSED.*1 test/{n++; next} {print} END{print "OUT: passed iterations " n+0 " of '$count'"}'
-rc=$?
-kill $(jobs -p)
-exit $rc
-]=])
-    zlink_framework_cpp_add_test(
-      NAME test_cpp_framework_diag825_repeat
-      COMMAND bash "${CMAKE_CURRENT_BINARY_DIR}/diag825.sh" $<TARGET_FILE:zlink_cpp_framework_tests>
-      LABELS "framework-unit"
-      TIMEOUT 1200
-      PROPERTIES
-        RESOURCE_LOCK zlink_cpp_heavy_runtime)
     find_program(ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE NAMES valgrind)
     string(FIND "${CMAKE_CXX_FLAGS}" "-fsanitize=" zlink_framework_cpp_sanitizer_flag)
     if(ZLINK_FRAMEWORK_CPP_VALGRIND_EXECUTABLE
