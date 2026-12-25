@@ -145,6 +145,11 @@ final class ZLinkChannelSocketRegistry {
         }
     }
 
+    /** Ends the pending sends and requests of every ClientServer client. */
+    void releaseClientServerClientWaits() {
+        clientServerClients.values().forEach(ZLinkClientServerClientRuntime::releaseWaits);
+    }
+
     void onTopologyChanged(Runnable signal) {
         topologySignals.add(new TopologySignal(signal, () -> {}));
     }

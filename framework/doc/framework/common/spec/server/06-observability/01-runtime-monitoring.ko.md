@@ -426,6 +426,7 @@ version을 정하는 caller intent인
 | `zlink.runtime.client_server.state_changed` | ClientServer local role, lifecycle 또는 ready 상태가 바뀌었다. |
 | `zlink.runtime.client_server.server_changed` | ClientServer target의 weight, ready 또는 service 상태가 바뀌었다. |
 | `zlink.runtime.client_server.wrong_channel` | Server가 다른 ChannelName의 message를 받았다. Message마다 오류 수준으로 기록한다([다른 채널의 message](../02-channel-transport/03-client-server-channel.ko.md#wrong-channel)). |
+| `zlink.runtime.client_server.reply_wait_stalled` | Reply를 60초 동안 하나도 내보내지 못한 연결을 Server가 끊었다. 끊을 때 오류 수준으로 한 번 기록한다([보낼 자리를 기다리는 reply](../02-channel-transport/03-client-server-channel.ko.md#reply-wait-stall)). |
 | `zlink.runtime.fanout.publisher_changed` | Automatic publisher의 연결 대상 또는 ready 상태가 바뀌었다. |
 | `zlink.runtime.location.store_changed` | Location Store가 ready와 degraded 사이에서 바뀌었다. |
 | `zlink.runtime.host.local_job_backlog_exceeded` | 같은 host에서 만든 job 중 host permit을 기다리는 수가 Application job queue의 effective maximum을 넘었다. |

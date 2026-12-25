@@ -411,11 +411,8 @@ export class ZLinkSpotSerialTurnExecutor {
                   'The relocation target rejected the Spot request.'
                 );
               }
-              if (acquire !== undefined) {
-                prepared = await acquire(signal);
-                prepared.markApplicationQueued();
-              }
               signal.throwIfAborted();
+              prepared = acquire?.();
               if (claim !== undefined)
                 Object.defineProperties(context, Object.getOwnPropertyDescriptors(claim));
             } catch (error) {
