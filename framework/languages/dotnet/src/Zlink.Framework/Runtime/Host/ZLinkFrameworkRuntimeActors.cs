@@ -3263,7 +3263,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                         return false;
                     if (!string.IsNullOrEmpty(rejectionMessage))
                     {
-                        reply(RequestResult.Rejected, 0, rejectionMessage);
+                        reply(
+                            RequestResult.Rejected,
+                            (uint)Pb.FrameworkErrorCode.RequestRejected,
+                            rejectionMessage
+                        );
                         return true;
                     }
                     bindingCommitted.TrySetResult(ReplaceBinding());
