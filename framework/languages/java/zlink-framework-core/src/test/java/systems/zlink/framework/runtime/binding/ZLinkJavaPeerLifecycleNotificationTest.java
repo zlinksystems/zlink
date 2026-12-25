@@ -4,12 +4,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.testsupport.CommonPoolOccupation;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.List;
@@ -194,6 +201,99 @@ final class ZLinkJavaPeerLifecycleNotificationTest {
                 removed.close();
                 if (late != null) late.close();
             }
+        }
+    }
+
+    /**
+     * MeshNode §7.1: the peer keeps its connection and its admission, so only this node's new HELLO
+     * lets it accept the peer's requests again. The management period is far beyond this test.
+     */
+    @Test
+    void peerThatKeepsItsConnectionIsAnsweredAfterThisNodeForgetsIt() throws Exception {
+        var period = Duration.ofHours(1);
+        try (var context = Zlink.createContext();
+                var peer = node(context, period);
+                var source = node(context, period)) {
+            source.setApplicationReceiver(replyingReceiver());
+            start(source);
+            peer.setRoutingId(RoutingId.from("keeping-peer"));
+            peer.setBind("inproc://keeping-peer-" + java.util.UUID.randomUUID());
+            peer.start();
+            source.observePeerAdmissionExpectation(
+                            peer.routingId(),
+                            peer.advertisedEndpoint(),
+                            peer.lifecycleGeneration(),
+                            ZLinkServiceNodeDescriptor.PLAINTEXT_SECURITY_IDENTITY,
+                            ZLinkMeshNodeObjectRole.NONE)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            peer.connectPeer(source.advertisedEndpoint(), source.routingId());
+            awaitReady(source, peer.routingId());
+            awaitReady(peer, source.routingId());
+            long route = source.observePeerRoute(peer.routingId()).selectedGeneration();
+
+            source.forgetPeerAdmissionExpectation(peer.routingId())
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            awaitReady(source, peer.routingId());
+            assertEquals(route, source.observePeerRoute(peer.routingId()).selectedGeneration());
+            assertTrue(peer.observePeerRoute(source.routingId()).ready());
+            try (var body = Message.from("question");
+                    var answer =
+                            peer.requestNode(
+                                            source.routingId(),
+                                            MetadataFrame.getDefaultInstance(),
+                                            List.of(body),
+                                            Duration.ofSeconds(5),
+                                            null,
+                                            null,
+                                            null)
+                                    .toCompletableFuture()
+                                    .get(6, TimeUnit.SECONDS)) {
+                assertEquals("answer", answer.parts().getFirst().toUtf8String());
+            }
+        }
+    }
+
+    private static ZLinkJavaRawMeshNode node(Context context, Duration period) {
+        return new ZLinkJavaRawMeshNode(
+                context,
+                "keeping",
+                System::currentTimeMillis,
+                System::nanoTime,
+                period,
+                period.multipliedBy(3));
+    }
+
+    private static ZLinkMeshApplicationReceiver replyingReceiver() {
+        return new ZLinkMeshApplicationReceiver() {
+            @Override
+            public void accept(ZLinkMeshDispatchRecord record) {
+                try (record;
+                        var reply = Message.from("answer")) {
+                    record.reply(List.of(reply));
+                }
+            }
+
+            @Override
+            public CompletionStage<Integer> submitLocalNodeSend(
+                    RoutingId source, MetadataFrame metadata, List<Message> parts) {
+                throw new AssertionError("no local send");
+            }
+        };
+    }
+
+    /** Waits for the node's own route notification; registration reports the current state once. */
+    private static void awaitReady(ZLinkJavaRawMeshNode node, RoutingId target) throws Exception {
+        var ready = new CompletableFuture<Void>();
+        try (var observer =
+                node.onPeerStateChanged(
+                        target,
+                        () -> {
+                            if (node.observePeerRoute(target).ready()) ready.complete(null);
+                        },
+                        () -> {})) {
+            ready.get(5, TimeUnit.SECONDS);
         }
     }
 

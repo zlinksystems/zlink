@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.Context;
@@ -18,12 +19,15 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterRoute;
 import systems.zlink.contracts.sockets.RouterSocket;
+import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import zlink.framework.service.v1.ServiceWireV1.RejectReason;
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
@@ -191,6 +195,140 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         }
     }
 
+    /**
+     * MeshNode §7.1: the peer's own connection keeps the route when this node removes its side. The
+     * peer stays Ready and does not send HELLO again, so this node has to. The removal can arrive
+     * after the ADMIT was claimed and before its exchange ended.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void removalThatLeavesTheRouteSendsHelloWithoutTheNextPeriod(boolean exchangeOpen)
+            throws Exception {
+        try (var fixture = new Fixture(true)) {
+            ZLinkJavaRawMeshNodeTesting.submitHello(fixture.node, fixture.peerRid);
+            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            var inbound = fixture.receive(ServiceRecord.ADMIT_FIELD_NUMBER);
+            var admit = fixture.port.inStateLane(() -> fixture.node.claimRecord(inbound));
+            var admitToPeer = new CompletableFuture<Void>();
+            if (exchangeOpen) {
+                // This node's own ADMIT still waits in Core.
+                fixture.node.helloExchanges.get(fixture.peerRid).admitSubmission = admitToPeer;
+            } else {
+                admit.afterCommit.run();
+            }
+            assertEquals(exchangeOpen, fixture.node.helloExchanges.containsKey(fixture.peerRid));
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+
+            fixture.node.removePeerConnection(fixture.intent);
+            assertTrue(fixture.node.isPeerTransportConnected(fixture.peerRid));
+            assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            if (exchangeOpen) admit.afterCommit.run();
+            admit.inbound.close();
+
+            fixture.node.tickLiveness(System.nanoTime());
+            fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+            fixture.send(ServiceRecord.ADMIT_FIELD_NUMBER);
+            fixture.dispatch(ServiceRecord.ADMIT_FIELD_NUMBER);
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+            // The exchange ends, and a newer descriptor can follow, only after that ADMIT.
+            assertEquals(exchangeOpen, fixture.node.helloExchanges.containsKey(fixture.peerRid));
+            admitToPeer.complete(null);
+        }
+    }
+
+    /** The receive owner sleeps until a wake or its deadline, and a removal is neither in Core. */
+    @Test
+    void removalThatLeavesTheRouteWakesTheReceiveOwner() throws Exception {
+        try (var fixture = new Fixture(true)) {
+            fixture.admitRoute();
+            // Without an own connection the removal below changes nothing that Core reports.
+            fixture.expectPeer(1);
+            fixture.node.removePeerConnection(fixture.intent);
+            fixture.settle();
+            assertTrue(fixture.node.observePeerRoute(fixture.peerRid).ready());
+
+            var wake =
+                    CompletableFuture.supplyAsync(
+                            () ->
+                                    fixture.port.waitForManagementReady(
+                                            fixture.router,
+                                            ZLinkServiceLivenessRegistry.NO_DEADLINE,
+                                            System.nanoTime()));
+            try {
+                fixture.forgetPeer();
+                assertFalse(fixture.node.observePeerRoute(fixture.peerRid).ready());
+                assertEquals(0, wake.get(5, TimeUnit.SECONDS));
+            } finally {
+                fixture.port.signalReceiveOwner(fixture.router);
+                wake.get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    private enum NoHello {
+        HOST_SEALED,
+        REFUSED_BY_PEER,
+        REFUSED_HERE,
+        ROUTE_ENDED
+    }
+
+    /** MeshNode §7.1: a removal sends no HELLO here; REFUSED_BY_PEER waits for the next period. */
+    @ParameterizedTest
+    @EnumSource(NoHello.class)
+    void removalSendsNoHelloThatThePeerOrThisNodeRefuses(NoHello reason) throws Exception {
+        try (var fixture = new Fixture(reason != NoHello.ROUTE_ENDED)) {
+            fixture.admitRoute();
+            if (reason == NoHello.HOST_SEALED) fixture.node.peerAdmissionSealed = () -> true;
+            if (reason == NoHello.REFUSED_BY_PEER) {
+                fixture.send(ServiceRecord.REJECT_FIELD_NUMBER);
+                fixture.dispatch(ServiceRecord.REJECT_FIELD_NUMBER);
+                fixture.node.tickLiveness(System.nanoTime());
+                fixture.assertPeerReceives(ServiceRecord.HELLO_FIELD_NUMBER);
+                fixture.send(ServiceRecord.REJECT_FIELD_NUMBER);
+                fixture.dispatch(ServiceRecord.REJECT_FIELD_NUMBER);
+            }
+            if (reason == NoHello.REFUSED_HERE) {
+                // The peer is admitted when the node learns that it must have another lifecycle.
+                fixture.expectPeer(1);
+                fixture.node.removePeerConnection(fixture.intent);
+                fixture.expectPeer(2);
+                fixture.send(ServiceRecord.HELLO_FIELD_NUMBER);
+                fixture.dispatch(ServiceRecord.HELLO_FIELD_NUMBER);
+                fixture.assertPeerReceives(ServiceRecord.REJECT_FIELD_NUMBER);
+                fixture.forgetPeer();
+            } else {
+                fixture.node.removePeerConnection(fixture.intent);
+            }
+            assertEquals(List.of(), fixture.node.topology.peers());
+
+            if (reason == NoHello.ROUTE_ENDED) {
+                Fixture.awaitRouteEnd(fixture.port, fixture.router);
+                fixture.observe(ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+                fixture.node.tickLiveness(System.nanoTime());
+                assertTrue(fixture.node.helloExchanges.isEmpty());
+                return;
+            }
+            fixture.node.tickLiveness(System.nanoTime());
+            // A HELLO would have been submitted before this turn and arrive before this record.
+            fixture.node
+                    .descriptorStateLaneForTest()
+                    .runAsync(() -> null)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            fixture.port
+                    .send(
+                            fixture.router,
+                            fixture.peerRid,
+                            List.of(
+                                    fixture.wire.encodeAdmission(
+                                            ServiceRecord.UPDATE_FIELD_NUMBER, fixture.remote)))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            fixture.assertPeerReceives(ServiceRecord.UPDATE_FIELD_NUMBER);
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         private final String id = UUID.randomUUID().toString();
         private final RoutingId localRid = RoutingId.from("local-" + id);
@@ -216,7 +354,21 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
         private long peerRoute;
 
         Fixture() {
-            peer.bind(remote.advertisedEndpoint());
+            this(false);
+        }
+
+        /**
+         * With {@code peerConnects} the route is the peer's connection and the node's never ends.
+         */
+        Fixture(boolean peerConnects) {
+            if (!peerConnects) {
+                peer.bind(remote.advertisedEndpoint());
+                connect();
+                return;
+            }
+            String endpoint = descriptor(localRid).advertisedEndpoint();
+            router.bind(endpoint);
+            peer.connect(endpoint);
             connect();
         }
 
@@ -242,6 +394,14 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             node.observeTransportState(readiness);
         }
 
+        /** Takes every readiness Core still has, so that only a new one ends the next wait. */
+        void settle() {
+            observe(
+                    ZLinkJavaSocketReceivePoller.CONNECTION_CHANGED
+                            | ZLinkJavaSocketReceivePoller.ROUTE_CHANGED);
+            assertEquals(0, port.waitForReady(router, Duration.ZERO));
+        }
+
         /** Exchanges the node's HELLO for the peer's ADMIT on the selected route. */
         void admitRoute() throws Exception {
             ZLinkJavaRawMeshNodeTesting.submitHello(node, peerRid);
@@ -257,9 +417,30 @@ final class ZLinkJavaRawMeshNodeReconnectionTest {
             }
         }
 
-        /** The peer sends its HELLO or ADMIT on the route Core selected last. */
+        void expectPeer(long lifecycleGeneration) throws Exception {
+            node.observePeerAdmissionExpectation(
+                            peerRid,
+                            remote.advertisedEndpoint(),
+                            lifecycleGeneration,
+                            remote.securityIdentity(),
+                            ZLinkMeshNodeObjectRole.NONE)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+        }
+
+        void forgetPeer() throws Exception {
+            node.forgetPeerAdmissionExpectation(peerRid)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+        }
+
+        /** The peer sends its HELLO, ADMIT or REJECT on the route Core selected last. */
         void send(int command) throws Exception {
-            peerPort.send(peer, localRid, List.of(wire.encodeAdmission(command, remote)))
+            var record =
+                    command == ServiceRecord.REJECT_FIELD_NUMBER
+                            ? wire.encodeReject(RejectReason.REJECT_REASON_IDENTITY_MISMATCH)
+                            : wire.encodeAdmission(command, remote);
+            peerPort.send(peer, localRid, List.of(record))
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
         }
