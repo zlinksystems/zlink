@@ -20,6 +20,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.diagnostics.*;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateFence;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.TargetIngressAuthority;
@@ -1179,6 +1180,22 @@ final class ZLinkUserSpotRetireTargetEndpoint
         if (replyRouteId == 0) {
             return CompletableFuture.completedFuture(null);
         }
+        String opId = new UUID(operationHigh, operationLow).toString();
+        String routeStr = Long.toUnsignedString(replyRouteId);
+        ZLinkJoinDiag.record(
+                "reply.completeCanonical",
+                "node="
+                        + localNodeRid
+                        + " op="
+                        + opId
+                        + " route="
+                        + routeStr
+                        + " to="
+                        + sourceNodeRid
+                        + " actor="
+                        + actor
+                        + " err="
+                        + ZLinkJoinDiag.describeError(failure));
         int[] terminal =
                 failure == null
                         ? null
@@ -1220,6 +1237,18 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         this::sendStored);
         return delivery.whenComplete(
                 (ignored, relayFailure) -> {
+                    ZLinkJoinDiag.record(
+                            "reply.deliveryEnd",
+                            "node="
+                                    + localNodeRid
+                                    + " op="
+                                    + opId
+                                    + " route="
+                                    + routeStr
+                                    + " to="
+                                    + sourceNodeRid
+                                    + " err="
+                                    + ZLinkJoinDiag.describeError(relayFailure));
                     if (relayFailure != null
                             && sourceReplies != null
                             && sourceReplies.dispatchErrorsEnabled()) {
@@ -1327,13 +1356,43 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         source.leaseGeneration(),
                         RoutingId.fromHex(source.nodeRid()),
                         source.nodeGeneration());
+        ZLinkJoinDiag.record(
+                "reply.sendStoredStart",
+                "node="
+                        + localNodeRid
+                        + " op="
+                        + entry.operationId()
+                        + " route="
+                        + entry.replyRouteId()
+                        + " to="
+                        + expectedSource.nodeRid()
+                        + " state="
+                        + entry.state()
+                        + " timeoutMs="
+                        + routeTimeout.toMillis());
         return relocationClient
                 .relayCanonicalReply(expectedSource.nodeRid(), expectedSource, stored, routeTimeout)
                 .thenApply(
                         ack ->
                                 ack.status() == ReplyRelayAck.TERMINAL_RECEIVED
                                         ? State.TERMINAL_RECEIVED
-                                        : State.ALREADY_TERMINAL);
+                                        : State.ALREADY_TERMINAL)
+                .whenComplete(
+                        (nextState, failure) ->
+                                ZLinkJoinDiag.record(
+                                        "reply.sendStoredEnd",
+                                        "node="
+                                                + localNodeRid
+                                                + " op="
+                                                + entry.operationId()
+                                                + " route="
+                                                + entry.replyRouteId()
+                                                + " to="
+                                                + expectedSource.nodeRid()
+                                                + " nextState="
+                                                + nextState
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(failure)));
     }
 
     private static ParticipantSlot participant(
@@ -1551,6 +1610,14 @@ final class ZLinkUserSpotRetireTargetEndpoint
         var preparedAuthority = target.authority().prepared().get();
         return ZLinkSerialExecutionQueue.yieldCurrent(
                         coordinator.readTargetAuthorities(preparedAuthority, OPEN))
+                .whenComplete(
+                        (ignored, failure) ->
+                                ZLinkJoinDiag.record(
+                                        "commit.directReadTargetAuth",
+                                        "spot="
+                                                + request.spotId()
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(failure)))
                 .thenCompose(
                         snapshots -> {
                             Map<String, Long> generations = ownerGenerations(snapshots);
@@ -1634,6 +1701,14 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ActorTargetStage target,
             Map<String, Long> generations,
             Throwable joinedFailure) {
+        ZLinkJoinDiag.record(
+                "commit.finishDirectJoinPub",
+                "actor="
+                        + target.directAdmission().actorId()
+                        + " spot="
+                        + request.spotId()
+                        + " err="
+                        + ZLinkJoinDiag.describeError(joinedFailure));
         return actorJoin
                 .notifyTargetCompletion(target.directAdmission(), target.staged(), joinedFailure)
                 .thenCompose(
@@ -1879,6 +1954,14 @@ final class ZLinkUserSpotRetireTargetEndpoint
                             SpotDispatchLine context =
                                     Objects.requireNonNull(
                                             SpotDispatchLine.from(directAdmission.targetSpot()));
+                            ZLinkJoinDiag.record(
+                                    "commit.stageStandaloneDirect",
+                                    "actor="
+                                            + directAdmission.actorId()
+                                            + " spot="
+                                            + request.spotId()
+                                            + " reloc="
+                                            + request.fence().aggregateId());
                             context.postLifecycle(
                                             () ->
                                                     ZLinkSerialExecutionQueue.yieldCurrent(
@@ -1891,6 +1974,13 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                                                     completions)))
                                     .whenComplete(
                                             (ignored, failure) -> {
+                                                ZLinkJoinDiag.record(
+                                                        "commit.directLifecycleEnd",
+                                                        "actor="
+                                                                + directAdmission.actorId()
+                                                                + " err="
+                                                                + ZLinkJoinDiag.describeError(
+                                                                        failure));
                                                 if (failure == null) {
                                                     target.joinPublished().complete(null);
                                                 } else {

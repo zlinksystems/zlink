@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitResult;
@@ -234,6 +235,7 @@ final class ZLinkRelocationObservationPublicTest {
         var releaseCapture = new CompletableFuture<Void>();
         var actorId = "relocating-request-actor";
         joined = new CompletableFuture<>();
+        ZLinkJoinDiag.reset();
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(options("reply-source", locations, null))) {
             awaitReady(source);
@@ -297,7 +299,11 @@ final class ZLinkRelocationObservationPublicTest {
                                     return CompletableFuture.completedFuture(null);
                                 };
                         var first = source.relocate(relocationOptions());
+                        String waitStage = "init";
+                        boolean replyDone = false;
                         try {
+                            waitStage = "await(captured)";
+                            ZLinkJoinDiag.record("test.waitStart", waitStage);
                             await(captured);
                             var reply =
                                     (remoteRequester ? destination : source)
@@ -305,15 +311,30 @@ final class ZLinkRelocationObservationPublicTest {
                                             .requestToActor(actorId, new Join("reply-join-only"))
                                             .timeout(WAIT)
                                             .submit(String.class);
+                            waitStage = "await(reply.admitted)";
+                            ZLinkJoinDiag.record("test.waitStart", waitStage);
                             await(reply.admitted());
                             releaseCapture.complete(null);
+                            waitStage = "await(first)";
+                            ZLinkJoinDiag.record("test.waitStart", waitStage);
                             assertEquals(
                                     ZLinkFrameworkRelocationOutcome.RELOCATED,
                                     await(first).outcome());
+                            waitStage = "await(reply)";
+                            ZLinkJoinDiag.record("test.waitStart", waitStage);
                             assertEquals("scheduled", await(reply));
+                            replyDone = true;
+                            ZLinkJoinDiag.record("test.waitDone", waitStage);
+                            waitStage = "await(locations.terminalWrite)";
+                            ZLinkJoinDiag.record("test.waitStart", waitStage);
                             await(locations.terminalWrite);
+                            ZLinkJoinDiag.record("test.waitDone", waitStage);
+                            waitStage = "await(joined)";
+                            ZLinkJoinDiag.record("test.waitStart", waitStage);
                             assertInstanceOf(
                                     ZLinkActorJoinCompletion.Accepted.class, await(joined));
+                            waitStage = "await(authority)";
+                            ZLinkJoinDiag.record("test.waitStart", waitStage);
                             var authority =
                                     assertInstanceOf(
                                             ZLinkAuthoritySnapshot.class,
@@ -326,6 +347,23 @@ final class ZLinkRelocationObservationPublicTest {
                             assertEquals(
                                     RoutingId.from("reply-join-destination"),
                                     authority.allocation().descriptor().rid());
+                        } catch (Throwable failure) {
+                            ZLinkJoinDiag.dump(
+                                    System.err,
+                                    "remoteRequester="
+                                            + remoteRequester
+                                            + " waitStage="
+                                            + waitStage
+                                            + " replyDone="
+                                            + replyDone
+                                            + " joinedDone="
+                                            + joined.isDone()
+                                            + " terminalWriteDone="
+                                            + locations.terminalWrite.isDone()
+                                            + " releaseWriteDone="
+                                            + locations.releaseWrite.isDone(),
+                                    failure);
+                            throw failure;
                         } finally {
                             releaseCapture.complete(null);
                             locations.releaseWrite.complete(null);
@@ -353,12 +391,23 @@ final class ZLinkRelocationObservationPublicTest {
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             for (var mutation : request.mutations()) {
                 if (mutation instanceof ZLinkStorePut put
-                        && ZLinkRelocationReplyRow.isReplyKey(put.key())
-                        && ZLinkRelocationReplyRow.decode(put.key(), put.bytes()).state()
-                                == State.TERMINAL_RECEIVED) {
-                    terminalWrite.complete(null);
-                    return releaseWrite.thenCompose(
-                            ignored -> delegate.write(request, cancellation));
+                        && ZLinkRelocationReplyRow.isReplyKey(put.key())) {
+                    var row = ZLinkRelocationReplyRow.decode(put.key(), put.bytes());
+                    ZLinkJoinDiag.record(
+                            "test.storeReplyWrite",
+                            "op="
+                                    + row.operationId()
+                                    + " route="
+                                    + row.replyRouteId()
+                                    + " reloc="
+                                    + row.relocationId()
+                                    + " state="
+                                    + row.state());
+                    if (row.state() == State.TERMINAL_RECEIVED) {
+                        terminalWrite.complete(null);
+                        return releaseWrite.thenCompose(
+                                ignored -> delegate.write(request, cancellation));
+                    }
                 }
             }
             return delegate.write(request, cancellation);
@@ -1384,6 +1433,14 @@ final class ZLinkRelocationObservationPublicTest {
     public record Player(ZLinkActorContext context) implements ZLinkActor {
         @Override
         public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion completion) {
+            ZLinkJoinDiag.record(
+                    "deliver.onJoinCompleted",
+                    "actor="
+                            + context.actorId()
+                            + " gen="
+                            + context.objectGeneration()
+                            + " outcome="
+                            + completion.getClass().getSimpleName());
             joined.complete(completion);
             return CompletableFuture.completedFuture(null);
         }

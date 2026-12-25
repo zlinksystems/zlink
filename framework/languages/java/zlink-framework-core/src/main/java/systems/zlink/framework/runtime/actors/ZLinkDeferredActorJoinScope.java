@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.actors;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -214,15 +215,24 @@ final class ZLinkDeferredActorJoinScope {
                                                                                 .completedFuture(
                                                                                         null)));
             } catch (RuntimeException error) {
+                ZLinkJoinDiag.record(
+                        "discard.mailboxApply",
+                        "actor=" + actorId + " err=" + ZLinkJoinDiag.describeError(error));
                 state.releaseClaim(intent);
                 throw error;
             }
+            ZLinkJoinDiag.record("register.intent", "actor=" + actorId);
             intent.operation =
                     () -> {
+                        ZLinkJoinDiag.record("start.activateIntent", "actor=" + actorId);
                         activation.complete(true);
                         return barrier.exceptionally(error -> intent.apply(null, error));
                     };
-            intent.discard = () -> activation.complete(false);
+            intent.discard =
+                    () -> {
+                        ZLinkJoinDiag.record("discard.intent", "actor=" + actorId);
+                        activation.complete(false);
+                    };
         }
     }
 
@@ -244,9 +254,13 @@ final class ZLinkDeferredActorJoinScope {
                 return operation.handle(intent);
             }
         } catch (RuntimeException error) {
+            ZLinkJoinDiag.record(
+                    "discard.neutralizeThrow",
+                    "actor=" + intent.actorId + " err=" + ZLinkJoinDiag.describeError(error));
             intent.owner.releaseClaim(intent);
             return CompletableFuture.completedFuture(null);
         }
+        ZLinkJoinDiag.record("discard.neutralizeNull", "actor=" + intent.actorId);
         intent.owner.releaseClaim(intent);
         return CompletableFuture.completedFuture(null);
     }
@@ -282,6 +296,12 @@ final class ZLinkDeferredActorJoinScope {
                                     state.sealed = true;
                                 }
                                 removeActiveScope();
+                                ZLinkJoinDiag.record(
+                                        "start.scopeFinish",
+                                        "intents="
+                                                + state.intents.size()
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(error));
                                 if (error != null) {
                                     state.discardIntents();
                                     CompletionStage<Void> observed =
@@ -316,6 +336,8 @@ final class ZLinkDeferredActorJoinScope {
             }
             closed = true;
             if (!finished) {
+                ZLinkJoinDiag.record(
+                        "discard.scopeCloseUnfinished", "intents=" + state.intents.size());
                 state.sealed = true;
                 removeActiveScope();
                 state.discardIntents();
@@ -369,6 +391,7 @@ final class ZLinkDeferredActorJoinScope {
 
         private void discardIntents() {
             for (Intent intent : List.copyOf(intents)) {
+                ZLinkJoinDiag.record("discard.discardIntents", "actor=" + intent.actorId);
                 intent.discard.run();
                 releaseClaim(intent);
             }
@@ -397,6 +420,11 @@ final class ZLinkDeferredActorJoinScope {
 
         @Override
         public Void apply(Void ignored, Throwable error) {
+            if (error != null) {
+                ZLinkJoinDiag.record(
+                        "discard.intentApply",
+                        "actor=" + actorId + " err=" + ZLinkJoinDiag.describeError(error));
+            }
             owner.releaseClaim(this);
             return null;
         }
