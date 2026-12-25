@@ -494,6 +494,8 @@ interface SourceActorJoinProfile {
   readonly resolveReady: (failure?: ServiceRelocationPostCommitError) => void;
   sourceMembership?: PreviousActorMembership;
   sourceAuthorityOwnerGeneration?: bigint;
+  /** The matching actorLeft (29) of the target arrived, which it sends only after its commit. */
+  targetLeaveReceived?: boolean;
   retirement?: Promise<void>;
 }
 
@@ -3198,7 +3200,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         // pending request without a terminal gets one Unavailable.
         const unavailable = createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.RouteNotConnected,
-          `Relocation '${relayAuthorityId}' source authority ended (source owner lease expired, authority Missing, or owner changed).`,
+          `Relocation '${relayAuthorityId}' source authority ended (source owner lease expired, authority Missing without a confirmed target commit, or owner changed).`,
           true
         );
         let cause: unknown = unavailable;
@@ -3228,13 +3230,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       if (settlement === undefined || typeof settlement === 'string') throw error;
       // Target commit is confirmed; later source cleanup failures cannot move
       // the authority back (spec 28 §10).
-      const authority = await requireAuthority(
-        this.requireLocationStore(),
-        { value: primaryKey(captured.envelope) } as ZLinkAuthorityKey,
-        undefined
-      );
       throw new ServiceRelocationPostCommitError(
-        authority,
         { id: `${captured.envelope.aggregateId}:${captured.envelope.aggregateGeneration}` },
         error
       );
@@ -3482,8 +3478,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
    * excludes a late target commit. `target`: the
    * target committed. `source`: Preserve fenced the target out while the
    * source owner lease was valid. `lost`: the source owner lease ended first
-   * or authority is Missing or fails the same-object, advanced-generation fence.
-   * A committed later owner has no Follow snapshot (Location runtime §10). An uncertain
+   * or authority fails the same-object, advanced-generation fence. A Missing authority is
+   * `target` once the matching actorLeft (29) of an Actor Join arrives, and `lost` without it at
+   * the Restore deadline or source lease expiry, or at once when no 29 can match.
+   * A deleted or later owner has no Follow snapshot (Location runtime §10). An uncertain
    * Store or lease result keeps the work retained and repeats the same decision.
    */
   async settleSourceAuthority(
@@ -3561,20 +3559,42 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<SourceAuthorityCommit | 'source' | 'lost'> {
     const owner = { ownerId: primary.ownerId, leaseGeneration: primary.ownerLeaseGeneration };
     const store = this.requireLocationStore();
-    for (;;) {
-      const observed = await this.readSourceSettlement(
-        store,
-        envelope,
-        primary,
-        target,
-        activeStopDeadline
-      ).catch((error: unknown) => {
+    // An unreadable lease is an uncertain result, not an expiry.
+    const leaseExpired = () =>
+      this.exactSourceLeaseExpired(owner, activeStopDeadline(), store).catch((error: unknown) => {
         if (!isIndeterminateLocationStoreFailure(error)) throw error;
-        return undefined;
+        return false;
       });
+    const joinProfile = this.sourceActorJoinProfiles.get(envelope.aggregateId);
+    let missing = false;
+    for (;;) {
+      // A deleted authority never returns to this attempt; a later row is another object.
+      const observed = missing
+        ? undefined
+        : await this.readSourceSettlement(
+            store,
+            envelope,
+            primary,
+            target,
+            activeStopDeadline
+          ).catch((error: unknown) => {
+            if (!isIndeterminateLocationStoreFailure(error)) throw error;
+            return undefined;
+          });
       activeStopDeadline();
       if (observed?.kind === 'target') return observed;
       if (observed?.kind === 'other') return 'lost';
+      if (observed?.kind === 'missing') {
+        if (joinProfile?.sourceMembership === undefined) return 'lost';
+        missing = true;
+      }
+      if (missing) {
+        const expired = restoreDeadlineReached() || (await leaseExpired());
+        activeStopDeadline();
+        if (joinProfile?.targetLeaveReceived === true)
+          return { kind: 'target', followAuthorities: new Map() };
+        if (expired) return 'lost';
+      }
       // Host shutdown requested (host relocation §14) or the Restore deadline authorizes the
       // Preserve fence. A bare runtime stop authorizes it only once the cutover reached the
       // target, which may commit; an uncertain PREPARE with no cutover ends as stopped.
@@ -3583,16 +3603,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         this.options.shutdownRequested?.().aborted === true ||
         (this.disposed && window !== undefined);
       if (preserve && observed?.kind === 'source') {
-        // An unreadable lease is an uncertain result, not an expiry.
-        const leaseExpired = await this.exactSourceLeaseExpired(
-          owner,
-          activeStopDeadline(),
-          store
-        ).catch((error: unknown) => {
-          if (!isIndeterminateLocationStoreFailure(error)) throw error;
-          return false;
-        });
-        if (leaseExpired) return 'lost';
+        if (await leaseExpired()) return 'lost';
         const { payload, relocation, aggregateMarker } = observed.current;
         // The Preserve ends the relocation in the same write. A row that a prepared aggregate
         // holds leaves its relocation record to the Store, which aborts both together.
@@ -3628,7 +3639,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         this.completeSourceRelocationMetric(relocationMetric, undefined, true);
         throw new ServiceRelocationRuntimeStoppedError();
       }
-      if (!preserve && window !== undefined) await this.resendSourceCutover(window);
+      if (!preserve && !missing && window !== undefined) await this.resendSourceCutover(window);
       // The caller awaits this settlement, so the retry timer keeps the loop alive.
       await delay(RELOCATION_AUTHORITY_POLL_INTERVAL_MS, undefined, {
         signal: activeStopDeadline()
@@ -3645,7 +3656,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   ): Promise<
     | SourceAuthorityCommit
     | { readonly kind: 'source'; readonly current: ZLinkAuthoritySnapshot }
-    | { readonly kind: 'other' }
+    | { readonly kind: 'missing' | 'other' }
   > {
     const primaryAuthorityKey = primaryKey(envelope);
     let committed = 0;
@@ -3656,7 +3667,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         { value: participant.key } as ZLinkAuthorityKey,
         activeStopDeadline()
       );
-      if (current.kind !== 'snapshot') return { kind: 'other' };
+      if (current.kind !== 'snapshot') return { kind: 'missing' };
       if (
         current.objectGeneration === participant.objectGeneration &&
         current.authorityOwnerGeneration > participant.authorityOwnerGeneration &&
@@ -4380,7 +4391,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       stage.phase = 'failed';
       for (const hidden of stage.staging.hidden.values()) hidden.cancelIngress?.(error);
       if (authority !== undefined) {
-        throw new ServiceRelocationPostCommitError(authority, stage.staging, error);
+        throw new ServiceRelocationPostCommitError(stage.staging, error);
       }
       throw error;
     }
@@ -4536,10 +4547,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if (match !== undefined) {
       const [relocationId, profile] = match;
       if (
-        profile.retirement === undefined &&
+        profile.targetLeaveReceived !== true &&
         profile.sourceAuthorityOwnerGeneration !== undefined &&
         leave.currentAuthorityOwnerGeneration > profile.sourceAuthorityOwnerGeneration
       ) {
+        profile.targetLeaveReceived = true;
         // Retirement retains this notice until this attempt's source settlement completes.
         void this.retireActorJoinSource(relocationId, profile);
         return true;
