@@ -21,6 +21,9 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - Fixed inproc socket lifecycle handling (#1142).
 - One thread owns each end of an inproc connection until it ends, also while sockets and the context close (#1028).
 - Library state that other threads can use stays valid until the process ends (#1060).
+- A `zlink_request()` that waits for its peer to make room sleeps. Before, it could use a full CPU core until room came or `ZLINK_OPT_SNDTIMEO` passed, when no poller received the socket's completions. When the time is up it tries once more, like `zlink_reply()` (#56).
+- In a context with `ZLINK_IO_THREADS` 0, a waiting `zlink_send_rid()` ends as soon as another thread disconnects its peer with `zlink_disconnect_rid()`. Before, it ended after `ZLINK_OPT_SNDTIMEO` (#56).
+- A waiting `zlink_request()` ends with `ZLINK_SUBMIT_NOT_FOUND` as soon as another thread removes its target with `zlink_disconnect_rid()` or `zlink_disconnect()`, like a waiting send. Before, it could wait until `ZLINK_OPT_SNDTIMEO` passed or end with `ZLINK_SUBMIT_NOT_CONNECTED` (#56).
 
 ## [1.34.2]
 

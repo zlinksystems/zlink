@@ -1231,8 +1231,8 @@ internal sealed class ZLinkSpotNodeCatalog(
     /// <summary>
     /// Opens the Spot whose Ready authority is committed. Nothing here can refuse it any more. If
     /// the lease ended or the node closed since the commit, or the Spot cannot open, it is
-    /// discarded with its authority like any other one (§5.1). The first two return false. An
-    /// Instance Spot runs nothing before the message that activated it.
+    /// discarded with its authority like any other one (§5.1). The first two return false. The
+    /// queue of an Instance Spot stays closed until <see cref="OpenInstanceAsync"/>.
     /// </summary>
     internal async ValueTask<bool> PublishReservedAsync(
         PreparedReservedSpot prepared,
@@ -1294,9 +1294,13 @@ internal sealed class ZLinkSpotNodeCatalog(
                                 ZLinkFrameworkErrorKind.Unavailable,
                                 $"SPOT '{activation.SpotId}' became visible before publication."
                             );
-                        AddActivationLocked(activation);
-                        if (instanceType is not null)
+                        if (instanceType is null)
+                            AddActivationLocked(activation);
+                        else
+                        {
+                            _spots.Add(activation.SpotId, activation);
                             _instanceSpotTypes.Add(activation.SpotId, instanceType);
+                        }
                         return true;
                     })
                     .ConfigureAwait(false)
@@ -1320,12 +1324,32 @@ internal sealed class ZLinkSpotNodeCatalog(
             registration.SpotNodeName,
             instanceType is null ? "user" : "instance"
         );
-        await (
-            instanceType is null
-                ? activation._serial.FinishPublishedUserPreparationAsync()
-                : activation._serial.FinishActivationPreparation(waitForFirstTerminal: true)
-        ).ConfigureAwait(false);
+        if (instanceType is null)
+            await activation._serial.FinishPublishedUserPreparationAsync().ConfigureAwait(false);
         return true;
+    }
+
+    /// <summary>
+    /// Opens the queue of a published Instance Spot once it holds the message that activated it and
+    /// those that joined (Location runtime §7.1). Messages that already used the Ready route wait in
+    /// the native mailbox and enter behind them.
+    /// </summary>
+    internal async ValueTask OpenInstanceAsync(PreparedReservedSpot prepared, Task firstMessage)
+    {
+        if (prepared.Existing)
+            return;
+        var activation = prepared.Activation;
+        await _lane
+            .RunAsync(() =>
+            {
+                if (
+                    _spots.TryGetValue(activation.SpotId, out var current)
+                    && ReferenceEquals(current, activation)
+                )
+                    activation.AttachNativeDispatch();
+            })
+            .ConfigureAwait(false);
+        activation._serial.OpenAfterActivation(firstMessage);
     }
 
     internal ValueTask ValidateRelocatedReservedAsync(
@@ -2425,7 +2449,6 @@ internal sealed class ZLinkSpotNodeCatalog(
                 instance with
                 {
                     State = ZLinkInstanceSpotAuthorityState.Closing,
-                    ActivationRecovery = null,
                 }
             );
         var exchanged = await store
