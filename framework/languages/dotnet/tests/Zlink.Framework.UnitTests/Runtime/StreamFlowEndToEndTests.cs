@@ -13,6 +13,123 @@ namespace Zlink.Framework.UnitTests;
 public sealed class StreamFlowEndToEndTests
 {
     [Theory]
+    [InlineData("tcp")]
+    [InlineData("ws")]
+    [InlineData("tls")]
+    [InlineData("wss")]
+    public async Task Stream_delivers_reply_before_server_drain(string protocol)
+    {
+        var builder = Host.CreateApplicationBuilder();
+        var gate = new FlowHandlerGate();
+        builder.Services.AddSingleton(gate);
+        builder.Services.AddZLinkFramework(options =>
+        {
+            var node = options.AddStreamNode("drain");
+            node.Bind($"{protocol}://127.0.0.1:0").AddSession<FlowSession>();
+            if (protocol is "tls" or "wss")
+            {
+                var certs = Path.Combine(
+                    Zlink.Framework.Tests.Common.FrameworkTestEnvironment.GetRepoRoot(),
+                    "bindings",
+                    "dotnet",
+                    "tests",
+                    "certs"
+                );
+                node.SetTlsServer(
+                    Path.Combine(certs, "server.crt"),
+                    Path.Combine(certs, "server.key")
+                );
+            }
+        });
+        using var host = builder.Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        var endpoint = runtime.GetListenerStatus(ZLinkListenerKind.Stream, "drain").Endpoint;
+        await using var client = ZlinkStreamConnectorFactory.Create(
+            new ZlinkStreamConnectorOptions
+            {
+                Endpoint = new Uri(endpoint),
+                SkipServerCertificateValidation = protocol is "tls" or "wss",
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
+            }
+        );
+        var closed = new TaskCompletionSource<ZlinkStreamCloseReason>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var observation = client.OnDisconnected(
+            (info, _) =>
+            {
+                closed.TrySetResult(info.CloseReason);
+                return ValueTask.CompletedTask;
+            }
+        );
+        await client.Connect.Async();
+        var reply = new TaskCompletionSource<ZlinkStreamResult<FlowReply>>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        client
+            .Request(new FlowRequest("request"))
+            .PacketName(nameof(FlowRequest))
+            .Timeout(TimeSpan.FromSeconds(5))
+            .Submit<FlowReply>(result => reply.TrySetResult(result));
+        var timeout = TimeSpan.FromSeconds(5);
+        await gate.Entered.Task.WaitAsync(timeout);
+        gate.Release.TrySetResult();
+        await gate.Submitted.Task.WaitAsync(timeout);
+        await runtime.ShutdownAsync(timeout);
+        Assert.Equal("reply", (await reply.Task.WaitAsync(timeout)).Value?.Value);
+        Assert.Equal(ZlinkStreamCloseReason.ServerDrain, await closed.Task.WaitAsync(timeout));
+    }
+
+    [Fact]
+    public async Task Stream_shutdown_budget_with_one_hundred_clients()
+    {
+        async Task<TimeSpan> MeasureAsync(int count)
+        {
+            var builder = Host.CreateApplicationBuilder();
+            var gate = new FlowHandlerGate { Remaining = count };
+            builder.Services.AddSingleton(gate);
+            builder.Services.AddZLinkFramework(options =>
+                options.AddStreamNode("budget").Bind("tcp://127.0.0.1:0").AddSession<FlowSession>()
+            );
+            using var host = builder.Build();
+            await host.StartAsync();
+            var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            var address = new Uri(
+                runtime.GetListenerStatus(ZLinkListenerKind.Stream, "budget").Endpoint
+            );
+            var clients = Enumerable
+                .Range(0, count)
+                .Select(_ => new System.Net.Sockets.TcpClient())
+                .ToArray();
+            try
+            {
+                await Task.WhenAll(
+                    clients.Select(client => client.ConnectAsync(address.Host, address.Port))
+                );
+                if (count > 0)
+                    await gate.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+                watch.Stop();
+                Console.WriteLine($"clients={count} shutdownMs={watch.Elapsed.TotalMilliseconds}");
+                return watch.Elapsed;
+            }
+            finally
+            {
+                foreach (var client in clients)
+                    client.Dispose();
+            }
+        }
+
+        var baseline = await MeasureAsync(0);
+        var loaded = await MeasureAsync(100);
+        Assert.True(loaded - baseline <= TimeSpan.FromSeconds(2));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Session_Creation_Failure_Closes_Only_That_Connection(bool packetFirst)
@@ -575,6 +692,12 @@ public sealed class StreamFlowEndToEndTests
 
     private sealed class FlowHandlerGate
     {
+        public int Remaining;
+        public TaskCompletionSource Connected { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Submitted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public TaskCompletionSource<string> Entered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } =
@@ -586,8 +709,12 @@ public sealed class StreamFlowEndToEndTests
     {
         public IZLinkSessionContext Context { get; } = context;
 
-        public ValueTask OnConnectedAsync(CancellationToken cancellationToken) =>
-            ValueTask.CompletedTask;
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken)
+        {
+            if (Interlocked.Decrement(ref gate.Remaining) == 0)
+                gate.Connected.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
 
         public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
@@ -608,6 +735,7 @@ public sealed class StreamFlowEndToEndTests
             await gate.Release.Task.WaitAsync(cancellationToken);
             if (request.Value == "request")
                 await Context.Client.Reply(new FlowReply("reply", Context.SessionId)).Async();
+            gate.Submitted.TrySetResult();
         }
     }
 }

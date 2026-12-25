@@ -375,7 +375,10 @@ internal sealed class ZLinkStreamNodeRegistration
     public string? AdvertiseHost { get; set; }
 
     public ZLinkSocketConfig SocketConfig { get; } =
-        new(ZLinkSocketConfig.DefaultStreamMaxMessageSize);
+        new(ZLinkSocketConfig.DefaultStreamMaxMessageSize)
+        {
+            Linger = ZLinkSocketConfig.DefaultStreamLinger,
+        };
 
     public bool ActorDispatchEnabled { get; set; }
 

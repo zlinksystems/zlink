@@ -3,6 +3,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Backend.DotNet;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -17,6 +19,137 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class SharedAsyncDisposalTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stream_linger_at_native_disposal(bool forceStop)
+    {
+        var clock = new ControllableTimeProvider();
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options => options.UseTestTimeProvider(clock));
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var socket = context.CreateStreamSocket();
+        socket.Options.Linger = TimeSpan.FromSeconds(1);
+        var proxy = DispatchProxy.Create<IStreamSocket, BlockingStreamProxy>();
+        var capture = (BlockingStreamProxy)(object)proxy;
+        var closing = new BlockingSocket();
+        capture.Close = closing;
+        capture.Socket = socket;
+        var wrapper = new ZLinkBackendStreamSocketWrapper(
+            proxy,
+            null!,
+            new ZLinkMeshCompletionTable(),
+            ownsNode: false
+        );
+        var monitor = DispatchProxy.Create<IZLinkBackendSocketMonitor, BlockingMonitorProxy>();
+        var beforeClose = new BlockingSocket();
+        ((BlockingMonitorProxy)(object)monitor).Close = beforeClose;
+        var node = new ZLinkStreamNodeRuntime(
+            "drain",
+            provider,
+            wrapper,
+            monitor,
+            null,
+            state.TaskRunner,
+            "tcp",
+            clock
+        );
+        state.StreamNodes.Add(ZLinkStreamNodeName.FromBoundary("drain", "nodeName"), node);
+        var budget = TimeSpan.FromMilliseconds(350);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var stopping = (
+            forceStop
+                ? runtime.ForceStopAsync(timeout.Token)
+                : runtime.StopAsync(
+                    clock.GetUtcNow() + budget,
+                    clock.GetElapsedTime(0, clock.GetTimestamp()) + budget,
+                    timeout.Token
+                )
+        ).AsTask();
+        try
+        {
+            await beforeClose.Started.Task.WaitAsync(timeout.Token);
+            clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(100));
+            beforeClose.Release.TrySetResult();
+            await closing.Started.Task.WaitAsync(timeout.Token);
+            Assert.Equal(
+                forceStop ? TimeSpan.Zero : TimeSpan.FromMilliseconds(250),
+                socket.Options.Linger
+            );
+        }
+        finally
+        {
+            beforeClose.Release.TrySetResult();
+            closing.Release.TrySetResult();
+            await stopping.WaitAsync(timeout.Token);
+        }
+    }
+
+    public class BlockingMonitorProxy : DispatchProxy
+    {
+        internal IAsyncDisposable Close { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args) =>
+            method?.Name == nameof(IAsyncDisposable.DisposeAsync)
+                ? Close.DisposeAsync()
+                : throw new NotSupportedException(method?.Name);
+    }
+
+    public class BlockingStreamProxy : DispatchProxy
+    {
+        internal IStreamSocket Socket { get; set; } = null!;
+        internal IAsyncDisposable Close { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
+            targetMethod?.Name switch
+            {
+                "get_Options" => Socket.Options,
+                nameof(IAsyncDisposable.DisposeAsync) => Close.DisposeAsync(),
+                _ => throw new NotSupportedException(targetMethod?.Name),
+            };
+    }
+
+    [Theory]
+    [InlineData(null, 2000, 1000)]
+    [InlineData(700, 300, 300)]
+    [InlineData(200, 500, 200)]
+    [InlineData(0, 500, 0)]
+    [InlineData(500, 0, 0)]
+    [InlineData(500, -1, 0)]
+    public async Task Stream_linger_uses_host_clock(int? configured, int budget, int expected)
+    {
+        var clock = new ControllableTimeProvider();
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            options.UseTestTimeProvider(clock);
+            var node = options.AddStreamNode("linger");
+            node.Bind("tcp://127.0.0.1:0")
+                .AddSession<Runtime.BoundSessionShutdownTests.ShutdownBoundSession>();
+            Assert.Equal(TimeSpan.FromSeconds(1), node.ConfigureSocket().Linger);
+            node.ConfigureSocket().Linger = configured.HasValue
+                ? TimeSpan.FromMilliseconds(configured.Value)
+                : null;
+        });
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
+        var stream = state.StreamNodes.Values.Single();
+        var socket = Assert.IsType<ZLinkBackendStreamSocketWrapper>(stream.Socket).NativeSocket;
+        Assert.Equal(TimeSpan.FromMilliseconds(configured ?? 1000), socket.Options.Linger);
+        var now = clock.GetElapsedTime(0, clock.GetTimestamp());
+        stream.LimitLinger(now + TimeSpan.FromMilliseconds(budget));
+        Assert.Equal(TimeSpan.FromMilliseconds(expected), socket.Options.Linger);
+        await state.ForceStopStreamSessionsAsync(CancellationToken.None);
+        Assert.Equal(TimeSpan.Zero, socket.Options.Linger);
+        await runtime.ForceStopAsync(CancellationToken.None);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -43,6 +43,14 @@ internal sealed class ZLinkBackendStreamSocketWrapper : IZLinkBackendStreamSocke
     public IZLinkBackendSocketPoller CreateReceivePoller() =>
         ZLinkBackendSocketPoller.Create(_socket);
 
+    public void LimitLinger(TimeSpan remaining)
+    {
+        if (remaining <= TimeSpan.Zero)
+            _socket.Options.Linger = TimeSpan.Zero;
+        else if (_socket.Options.Linger > remaining)
+            _socket.Options.Linger = remaining;
+    }
+
     public void ApplySocketConfig(IZLinkSocketConfig config)
     {
         ZLinkBackendSocketOptionsMapper.Apply(_socket.Options, config);

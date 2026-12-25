@@ -68,6 +68,8 @@ internal sealed class ZLinkFrameworkComponentStateFactory(
             var failures = new ZLinkFailureCollector(error);
             if (state is not null)
             {
+                foreach (var stream in state.StreamNodes.Values)
+                    stream.Socket.LimitLinger(TimeSpan.Zero);
                 await failures.CaptureAsync(state.DisposeAsync).ConfigureAwait(false);
                 frameworkRuntime.DetachErrorSink(state.ErrorSink);
             }

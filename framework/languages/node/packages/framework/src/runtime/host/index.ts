@@ -2258,6 +2258,7 @@ export class ZLinkFrameworkRuntimeHost
             'The host stopped before the request completed.'
           )
         );
+      this.streamRuntime?.clearMeshLinger(meshName);
       await traceShutdownStep(
         'session_barrier.force_notify',
         () => waitForForcedSessionNotification(this.streamRuntime?.notifyServerDrain(meshName)),

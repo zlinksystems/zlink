@@ -1659,6 +1659,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             }
             catch (Exception startFailure)
             {
+                if (_state is not null)
+                    foreach (var stream in _state.StreamNodes.Values)
+                        stream.Socket.LimitLinger(TimeSpan.Zero);
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
                 using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
                 await CloseBoundSessionEgressAsync(_state).ConfigureAwait(false);
