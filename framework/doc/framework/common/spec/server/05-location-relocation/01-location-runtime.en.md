@@ -1537,11 +1537,15 @@ otherwise with the original failure. When the request certainly wasn't submitted
 the source picks another candidate as in the first row of the table above. An operation that received `Rejected` isn't
 submitted to another target.
 
-This read waits only for the renew timeout of the owner lease (3 seconds by default), counted from the moment the answer was
-lost. If the Store does not answer or cannot be reached within it, the call ends with the original failure, and if the record
-that was read cannot be decoded, it ends with `DataLost`. A call that lost its answer because its deadline passed can
-therefore end later than its deadline by at most this time. If the application canceled the call, the source does not start
-this read, and a read already in progress is not waited for: the call ends with the cancellation at once.
+This read never extends [the deadline of the call](../03-spot-actor/04-actor-model.en.md#62-create-and-getorcreate-input). It
+waits, from the moment the answer was lost, for the shorter of the renew timeout of the owner lease (3 seconds by default) and the time left for the call.
+
+| What happened meanwhile | Result of the call |
+|---|---|
+| The renew timeout expired first, or the Store could not be reached. | The original failure |
+| The deadline arrived. | `DeadlineExceeded`. The read is not started, and a read in progress is not waited for. |
+| The record that was read cannot be decoded. | `DataLost` |
+| The application canceled the call. | Cancellation. The read is not started, and a read in progress is not waited for. |
 
 **One operation never creates two objects.** A request that arrives late ends at the deadline check. If it arrives within the
 deadline, the first two conditions of `Reserve` stop it: when the earlier attempt is in progress or succeeded there is an
@@ -2667,10 +2671,13 @@ store record golden fixture. Each item maps to one test.
   stays on the first.
 - When `Reserve` fails because of another request's authority record, the candidate isn't excluded and the record is read
   again: `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`.
-- When only command 20 is lost for an Actor or User Spot, the source gets the stored `Created` or `Rejected` and doesn't
-  send the request again.
-- When the Store does not answer after command 20 was lost, the creation call ends with the original failure within the renew
-  timeout. If the application cancels during that read, the call ends with the cancellation at once.
+- When the connection breaks before the deadline and only command 20 is lost for an Actor or User Spot, the source gets the
+  stored `Created` or `Rejected` and doesn't send the request again.
+- When command 20 is lost and the Store does not answer, the call ends with the original failure if the renew timeout expires
+  first, and with `DeadlineExceeded` at the deadline of the call if that comes first. If the final result record that was read
+  cannot be decoded, it ends with `DataLost`.
+- When the application cancels after command 20 was lost but before the read, the Store is not read. When it cancels during the
+  read, the call ends with the cancellation at once, and a late answer does not change the result.
 - When the request of a declined operation arrives again within the deadline and the response of its `Reserve` is lost too,
   the target doesn't resubmit and answers with the stored `Rejected`.
 - When a User Spot creation is declined, the first answer, the answer to the request that arrives again, and the answer the
