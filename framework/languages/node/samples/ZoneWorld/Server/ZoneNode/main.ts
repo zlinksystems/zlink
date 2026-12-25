@@ -7,7 +7,6 @@ import {
   ZLINK_ACTOR_MANAGER,
   ZLINK_FANOUT_RUNTIME,
   ZLINK_LOCATION_RUNTIME_QUERY,
-  ZLINK_ROUTE_MESH_RUNTIME,
   ZLINK_ROUTE_MESH_RUNTIME_OPTIONS,
   ZLINK_SPOT_MANAGER
 } from '@zlink-systems/nestjs';
@@ -17,7 +16,6 @@ import type {
   ZLinkActorManager,
   ZLinkFanoutRuntime,
   ZLinkLocationRuntimeQuery,
-  ZLinkRouteMeshRuntime,
   ZLinkRouteMeshRuntimeOptions,
   ZLinkSpotManager
 } from '@zlink-systems/framework';
@@ -54,12 +52,6 @@ async function bootstrap(): Promise<void> {
     const maintenance = app.get(MaintenanceStore);
     state.restore(await maintenance.readAll());
     console.log(`maintenance restored node=${node.nodeId} enabled=${state.ownMaintenance()}`);
-    if (node.waitForPlacementPeer === true) {
-      const routeMeshRuntime = app.get<ZLinkRouteMeshRuntime>(ZLINK_ROUTE_MESH_RUNTIME, {
-        strict: false
-      });
-      await waitForPlacementPeer(routeMeshRuntime, ZoneWorldNames.zoneMesh);
-    }
     if (node.allowEmptyZoneSet === true) {
       await waitForEmptyZoneSet(state, node.nodeId);
     } else {
@@ -160,15 +152,6 @@ async function waitForBotStart(signalPath: string | undefined, signal: AbortSign
   if (signalPath === undefined) return;
   while (!fs.existsSync(signalPath)) await delay(50, undefined, { signal });
   signal.throwIfAborted();
-}
-
-async function waitForPlacementPeer(
-  runtime: ZLinkRouteMeshRuntime,
-  meshName: string
-): Promise<void> {
-  while (!runtime.isReady(meshName) || runtime.snapshot(meshName).readyPeerCount < 1) {
-    await delay(50);
-  }
 }
 
 async function updatePlacementWeight(

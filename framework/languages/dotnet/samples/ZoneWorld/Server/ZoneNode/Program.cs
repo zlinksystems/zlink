@@ -101,8 +101,6 @@ builder.Services.AddZLinkFramework(options =>
         .AddRouteMesh(ZoneWorldNames.MeshName)
         .SetRoutingIdPrefix("zn")
         .Listen(node.MeshEndpoint);
-    if (!string.IsNullOrWhiteSpace(node.MeshAdvertiseHost))
-        mesh.SetAdvertiseHost(node.MeshAdvertiseHost);
     mesh.Objects()
         .Server()
         .AddEntrySpot<ZoneEntrySpot>()

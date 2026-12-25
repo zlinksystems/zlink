@@ -59,7 +59,9 @@ Genre templates use only published packages ([template authoring rules](../../fr
 so the Framework and binding versions they pin move independently of the Framework `VERSION`.
 Each language's `framework/languages/<language>/templates/TEMPLATE_VERSIONS` owns them
 (`ZLINK_TEMPLATE_FRAMEWORK_VERSION`, plus `ZLINK_TEMPLATE_BINDING_VERSION` for .NET, Java and Node,
-which pin a binding; the Java file owns both the Java and the Kotlin templates; the .NET file also
+which pin a binding; the Java file owns both the Java and the Kotlin templates and also
+the Location server image version `ZLINK_TEMPLATE_LOCATION_SERVER_VERSION`, which goes only into each
+template's `docker-compose.yml`; the .NET file also
 owns the fps-entry-lobby opt-in Network Sync pins `ZLINK_TEMPLATE_NETWORK_SYNC_VERSION` and
 `ZLINK_TEMPLATE_NETWORK_SYNC_BINDING_VERSION`). `--sync-versions`
 writes these values into the templates' package configuration and the version sentences of their
@@ -70,6 +72,9 @@ After the packages are published, edit only this file and run `--sync-versions`.
 pin equals the binding that Framework release requires is checked by
 `scripts/templates/check-template-bindings.py` against the `framework-<language>/v<version>` tag.
 A missing tag fails the check, so it needs `git fetch --tags`.
+
+Do not edit the Location server image version in this file. `framework/location-server/VERSION` owns it, and
+`--sync-versions` writes it to `ZLINK_TEMPLATE_LOCATION_SERVER_VERSION` and to the samples' `location-server-image.txt`.
 
 ## Full build
 

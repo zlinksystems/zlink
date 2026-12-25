@@ -66,6 +66,7 @@ final class ZLinkSerialExecutionQueueTest {
                         jobs.acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
                                 .toCompletableFuture()
                                 .join()) {
+            held.queued();
             var permit =
                     jobs.acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
                             .toCompletableFuture()
@@ -576,31 +577,7 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
-    void successfulActivationPreparationDoesNotRunFailureCleanup() throws Exception {
-        var executor = new CountingExecutor();
-        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
-        var prepared = queue.prepareActivation(() -> CompletableFuture.completedFuture(null));
-        executor.runUntil(prepared.toCompletableFuture());
-        var discarded = new AtomicBoolean();
-        try {
-            var completed =
-                    queue.completeActivationPreparation(
-                            null,
-                            null,
-                            () -> {
-                                discarded.set(true);
-                                return CompletableFuture.completedFuture(null);
-                            });
-            executor.runUntil(completed.toCompletableFuture());
-            executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
-            assertFalse(discarded.get());
-        } finally {
-            queue.close();
-        }
-    }
-
-    @Test
-    void failedActivationPreparationRejectsPendingApplicationAndCloseWithOriginalFailure()
+    void failedActivationPreparationRejectsPendingApplicationAndRunsTheCloseBehindIt()
             throws Exception {
         var executor = new CountingExecutor();
         var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
@@ -624,11 +601,9 @@ final class ZLinkSerialExecutionQueueTest {
                         ignored -> CompletableFuture.completedFuture(null),
                         () -> false,
                         ignored -> false);
-        var original = new IllegalStateException("durable recovery failed");
+        var original = new IllegalStateException("Ready publication failed");
         try {
-            var failed =
-                    queue.completeActivationPreparation(
-                            null, original, () -> CompletableFuture.completedFuture(null));
+            var failed = queue.discardActivationPreparation(original);
             executor.runUntil(
                     CompletableFuture.allOf(
                             failed.toCompletableFuture(),
@@ -640,14 +615,10 @@ final class ZLinkSerialExecutionQueueTest {
                                     java.util.concurrent.CompletionException.class,
                                     () -> pending.toCompletableFuture().join())
                             .getCause());
-            assertSame(
-                    original,
-                    assertThrows(
-                                    java.util.concurrent.CompletionException.class,
-                                    () -> close.toCompletableFuture().join())
-                            .getCause());
+            // The Close decides its own result: nothing was activated, so it has nothing to close.
+            close.toCompletableFuture().join();
+            assertTrue(closed.get());
             assertFalse(invoked.get());
-            assertFalse(closed.get());
             var admission = new CompletableFuture<Void>();
             var later =
                     queue.enqueueMessage(
@@ -681,7 +652,7 @@ final class ZLinkSerialExecutionQueueTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void activationFirstRecordRunsBeforePendingTimerAndCloseWaitsForRecovery(boolean shared)
+    void activationFirstRecordRunsBeforePendingTimerAndCloseWaitsForItsTerminal(boolean shared)
             throws Exception {
         CountingExecutor executor = new CountingExecutor();
         var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
@@ -732,13 +703,9 @@ final class ZLinkSerialExecutionQueueTest {
             assertEquals(
                     List.of("first"),
                     events,
-                    "handler terminal alone must not open recovery admission");
+                    "the gate opens after the first terminal is acknowledged");
             assertFalse(close.toCompletableFuture().isDone());
-            var completed =
-                    queue.completeActivationPreparation(
-                            message -> message == firstRecord,
-                            null,
-                            () -> CompletableFuture.completedFuture(null));
+            var completed = queue.finishActivationPreparation();
             executor.runUntil(
                     CompletableFuture.allOf(
                             completed.toCompletableFuture(),
@@ -747,6 +714,46 @@ final class ZLinkSerialExecutionQueueTest {
             assertEquals(List.of("first", "close", "timer"), events);
         } finally {
             firstHandler.complete(null);
+            executor.runUntil(queue.finishActivationPreparation().toCompletableFuture());
+            executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
+            queue.close();
+        }
+    }
+
+    @Test
+    void admittedFirstMessageRunsBeforeRelocationBoundaryDuringActivationPreparation()
+            throws Exception {
+        CountingExecutor executor = new CountingExecutor();
+        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        var prepared = queue.prepareActivation(() -> CompletableFuture.completedFuture(null));
+        executor.runUntil(prepared.toCompletableFuture());
+        List<String> events = new CopyOnWriteArrayList<>();
+        Object firstRecord = new Object();
+        var first =
+                queue.enqueueMessage(
+                        firstRecord,
+                        ignored -> false,
+                        () -> {
+                            events.add("first");
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        () -> {},
+                        null);
+        // Open admission for the first message, then enqueue a relocation boundary before the
+        // drain step runs that admitted message.
+        var admitted = queue.openActivationPreparationAdmission(message -> message == firstRecord);
+        assertTrue(admitted.toCompletableFuture().isDone());
+        var boundary = queue.reserveRelocationTurnBoundary().orElseThrow();
+        var reached = boundary.reached().toCompletableFuture();
+        first.whenComplete((ignored, failure) -> queue.finishActivationPreparation());
+        try {
+            assertFalse(reached.isDone());
+            executor.runUntil(reached);
+            assertTrue(first.toCompletableFuture().isDone());
+            assertTrue(reached.isDone());
+            assertEquals(List.of("first"), events);
+        } finally {
+            boundary.release();
             executor.runUntil(queue.finishActivationPreparation().toCompletableFuture());
             executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
             queue.close();
@@ -1170,6 +1177,68 @@ final class ZLinkSerialExecutionQueueTest {
         }
         boundary.finished().toCompletableFuture().get(3, TimeUnit.SECONDS);
         queue.close();
+    }
+
+    @Test
+    void boundaryThatHoldsTheSharedSpotGateSealsFromAnotherThread() throws Exception {
+        CountingExecutor executor = new CountingExecutor();
+        ZLinkSerialExecutionQueue spot =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSerialExecutionQueue actor =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        actor.bindSharedSpotGate(new ZLinkSerialExecutionQueue.SharedSpotGate(spot));
+        ZLinkSerialExecutionQueue.RelocationBoundary boundary =
+                actor.reserveRelocationTurnBoundary().orElseThrow();
+        executor.take().run();
+        assertTrue(boundary.reached().toCompletableFuture().isDone());
+
+        // The gate turn has returned, so this thread is not the gate's.
+        var sealing =
+                ZLinkSpotCloseCallAccess.trySealRelocation(actor, boundary).toCompletableFuture();
+        assertTrue(sealing.isDone(), "the seal waits for the gate that its own boundary holds");
+        var seal = sealing.join().orElseThrow();
+
+        boundary.release();
+        executor.runUntil(boundary.finished().toCompletableFuture());
+        var aborted = ZLinkSpotCloseCallAccess.abortRelocation(actor, seal).toCompletableFuture();
+        executor.runUntil(aborted);
+        assertTrue(aborted.join());
+        AtomicInteger handled = new AtomicInteger();
+        var after =
+                spot.enqueue(
+                                () -> {
+                                    handled.incrementAndGet();
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                null)
+                        .toCompletableFuture();
+        executor.runUntil(after);
+        assertEquals(1, handled.get());
+    }
+
+    @Test
+    void boundaryOfASetSealsInATurnOfTheSharedSpotGate() throws Exception {
+        CountingExecutor executor = new CountingExecutor();
+        ZLinkSerialExecutionQueue spot =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        ZLinkSerialExecutionQueue actor =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        var gate = new ZLinkSerialExecutionQueue.SharedSpotGate(spot);
+        actor.bindSharedSpotGate(gate);
+        var reservation = gate.reserveBoundary(List.of(actor)).toCompletableFuture();
+        executor.runUntil(reservation);
+        ZLinkSerialExecutionQueue.RelocationBoundary boundary = reservation.join().get(actor);
+        executor.runUntil(boundary.reached().toCompletableFuture());
+
+        // The gate keeps running its turns, so the seal is one of them.
+        var sealing =
+                ZLinkSpotCloseCallAccess.trySealRelocation(actor, boundary).toCompletableFuture();
+        assertFalse(sealing.isDone());
+        executor.runUntil(sealing);
+        assertTrue(sealing.join().isPresent());
+
+        boundary.release();
+        executor.runUntil(boundary.finished().toCompletableFuture());
     }
 
     @Test
@@ -1770,6 +1839,89 @@ final class ZLinkSerialExecutionQueueTest {
         actorAGate.complete(null);
         actorASecond.get(3, TimeUnit.SECONDS);
         timerAGate.complete(null);
+    }
+
+    @Test
+    void discardedActivationFailsItsFirstMessageWhileExecutionIsPaused() throws Exception {
+        class PausedExecution
+                implements ZLinkSpotCloseCallAccess.ExecutionPolicy, ZLinkExecutionAvailability {
+            private volatile boolean paused = true;
+            private Runnable resume;
+
+            @Override
+            public void check(boolean application) {
+                if (application && paused) {
+                    throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Execution is paused");
+                }
+            }
+
+            @Override
+            public boolean paused() {
+                return paused;
+            }
+
+            @Override
+            public void onResume(Runnable action) {
+                resume = action;
+            }
+
+            void reopen() {
+                paused = false;
+                if (resume != null) resume.run();
+            }
+        }
+
+        var executor = new CountingExecutor();
+        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot());
+        var execution = new PausedExecution();
+        queue.executionPolicy(execution);
+        var prepared = new CompletableFuture<Void>();
+        var releases = new AtomicInteger();
+        var invoked = new AtomicBoolean();
+        try (var jobs =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var permit =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            queue.prepareActivation(() -> prepared);
+            CompletableFuture<Void> first;
+            try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
+                first =
+                        queue.enqueueMessage(
+                                        new Object(),
+                                        message -> true,
+                                        null,
+                                        () -> {
+                                            invoked.set(true);
+                                            return CompletableFuture.completedFuture(null);
+                                        },
+                                        releases::incrementAndGet,
+                                        null)
+                                .toCompletableFuture();
+            } finally {
+                permit.abandonReservation();
+            }
+            assertEquals(1, jobs.snapshot().permitsInUse());
+            prepared.complete(null);
+
+            executor.runUntil(queue.discardActivationPreparation().toCompletableFuture());
+            assertTrue(first.isCompletedExceptionally(), "no execution has to reopen to end it");
+            assertEquals(1, releases.get());
+            assertEquals(0, jobs.snapshot().permitsInUse());
+
+            execution.reopen();
+            executor.runUntil(queue.awaitQuiescence().toCompletableFuture());
+            assertFalse(invoked.get());
+            assertEquals(1, releases.get());
+        } finally {
+            prepared.complete(null);
+            queue.close();
+        }
     }
 
     @Test

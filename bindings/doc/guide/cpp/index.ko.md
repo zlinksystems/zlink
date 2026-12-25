@@ -18,15 +18,76 @@ C 코어를 RAII 래퍼로 감싼 바인딩입니다(header-only는 아니며 �
 
 ## 설치
 
-C++ 바인딩은 CMake로 제공합니다.
+C++ 바인딩은 CMake package `zlink_cpp`로 사용합니다. [GitHub Releases](https://github.com/zlinksystems/zlink/releases)에서
+빌드된 Core 묶음과 바인딩 소스 묶음을 받아, 바인딩을 한 번 빌드해 설치합니다.
 
-```cmake
-add_subdirectory(bindings/cpp)
-target_link_libraries(my_app PRIVATE zlink::cpp)
+**1. 도구와 OpenSSL 3 개발 패키지를 설치합니다.** Core의 CMake package가 OpenSSL 3 이상을 찾으므로,
+없으면 configure가 `No zlink core runtime found for this platform`으로 실패합니다.
+
+```bash
+# Ubuntu · Debian
+sudo apt-get update
+sudo apt-get install -y build-essential cmake curl libssl-dev
 ```
 
-- **C++20** 이상 (coroutine, concepts 사용).
-- 네이티브 코어가 함께 링크됩니다.
+```bash
+# macOS
+brew install cmake openssl@3
+export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+```
+
+Windows에도 OpenSSL 3 이상의 헤더와 라이브러리가 필요합니다. CMake가 찾지 못하면 환경 변수
+`OPENSSL_ROOT_DIR`에 설치 경로를 지정합니다.
+
+**2. 앱 폴더에서 두 묶음을 받아 풉니다.** 바인딩은 아래에 함께 적힌 버전의 Core만 받습니다.
+
+```bash
+curl -fLO https://github.com/zlinksystems/zlink/releases/download/core/v1.34.3/libzlink-linux-x64.tar.gz
+curl -fLO https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.3/zlink-cpp-1.34.3.tar.gz
+tar -xzf libzlink-linux-x64.tar.gz
+tar -xzf zlink-cpp-1.34.3.tar.gz
+```
+
+다른 플랫폼에서는 이 절의 `linux-x64`를 모두 `linux-arm64`, `macos-arm64`, `windows-x64` 중 하나로
+바꿉니다. Windows PowerShell에서는 `curl` 대신 `curl.exe`를 실행합니다.
+
+**3. 바인딩을 빌드해 `zlink-cpp` 폴더에 설치합니다.**
+
+```bash
+cmake -S zlink-cpp-1.34.3 -B build-zlink-cpp -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/libzlink-linux-x64" "-DCMAKE_INSTALL_PREFIX=$PWD/zlink-cpp"
+cmake --build build-zlink-cpp --config Release
+cmake --install build-zlink-cpp --config Release
+```
+
+**4. 앱의 `CMakeLists.txt`에서 `zlink_cpp`를 찾아 링크합니다.**
+
+```cmake
+cmake_minimum_required(VERSION 3.21)
+project(my_app CXX)
+
+find_package(zlink_cpp CONFIG REQUIRED)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE zlink::cpp)
+
+if(WIN32)
+  # zlink.dll과 OpenSSL DLL을 실행 파일 옆에 복사한다.
+  add_custom_command(TARGET my_app POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_RUNTIME_DLLS:my_app> $<TARGET_FILE_DIR:my_app>
+    COMMAND_EXPAND_LISTS)
+endif()
+```
+
+**5. `CMAKE_PREFIX_PATH`로 설치한 바인딩과 Core를 함께 가리켜 앱을 빌드합니다.**
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/zlink-cpp;$PWD/libzlink-linux-x64"
+cmake --build build --config Release
+```
+
+- **C++20** 이상 (coroutine, concepts 사용), **CMake 3.21** 이상.
+- Linux에서는 glibc 2.34 이상과 GCC 12 이상의 libstdc++가 필요합니다. macOS는 15 이상입니다.
 
 ```cpp
 #include <zlink.hpp>   // 모든 공개 API

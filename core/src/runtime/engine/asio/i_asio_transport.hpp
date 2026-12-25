@@ -3,6 +3,7 @@
 #ifndef __ZLINK_I_ASIO_TRANSPORT_HPP_INCLUDED__
 #define __ZLINK_I_ASIO_TRANSPORT_HPP_INCLUDED__
 
+#include "core/connection_close.hpp"
 #include "core/poller.hpp"
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO
 
@@ -68,9 +69,10 @@ class i_asio_transport
     //  Check if transport is open and ready for I/O
     virtual bool is_open () const = 0;
 
-    //  Close the transport.
-    //  Gracefully shuts down the connection if possible.
-    virtual void close () = 0;
+    //  Close the transport. The connection is gone for the engine at once.
+    //  The socket may stay until the peer has closed too
+    //  (asio_closing_connections_t).
+    virtual void close (const connection_close_t &how_) = 0;
 
     //  Start async read operation.
     //  Reads up to buffer_size bytes into buffer.

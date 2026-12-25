@@ -213,6 +213,8 @@ precise re-call semantics.
 connection. Use `ZLinkBoundSession.disconnect(signal?)` to disconnect a bound client connection
 from the Actor side.
 
+When the STREAM server shuts down with pending messages, closing the context can block the Node.js event loop for up to one second.
+
 ---
 
 ## `disconnect` (inside Actor code, bound session)

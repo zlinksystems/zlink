@@ -1006,7 +1006,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                         SendSubmitOperation.class.getClassLoader(),
                         new Class<?>[] {SendSubmitOperation.class},
                         (proxy, method, arguments) -> {
-                            boolean submit = method.getName().equals("submit_sync");
+                            boolean submit = method.getName().equals("submit");
                             if (submit) {
                                 entered.complete(null);
                                 release.join();
@@ -1059,7 +1059,7 @@ final class ZLinkStreamEgressAdmissionOrderTest {
                     var direct =
                             assertThrows(
                                     ZlinkSubmitException.class,
-                                    () -> nativeSocket.send(rid).message(frame).submit_sync());
+                                    () -> nativeSocket.send(rid).message(frame).submit());
                     assertEquals(direct.getResult(), failure.getResult());
                     assertEquals(direct.getNativeErrno(), failure.getNativeErrno());
                 }
@@ -1080,8 +1080,6 @@ final class ZLinkStreamEgressAdmissionOrderTest {
         try (var context = Zlink.createContext();
                 var nativeSocket = context.createStreamSocket();
                 var payload = Message.from("unknown")) {
-            // The first send ends when this time is over: the socket has no such peer.
-            nativeSocket.options().sendTimeout(Duration.ofMillis(50));
             var socket =
                     (StreamSocket)
                             Proxy.newProxyInstance(

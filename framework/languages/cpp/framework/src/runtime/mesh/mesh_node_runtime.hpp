@@ -4,13 +4,12 @@
 #include <zlink/framework/contracts/configuration/mesh_node.hpp>
 #include <runtime/locations/location_repository.hpp>
 
-#include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/actors/bound_session_relay_source.hpp"
 #include "runtime/channels/route_handler_registry.hpp"
 #include "runtime/configuration/request_defaults.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/operations/exactly_once_table.hpp"
-#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 
 #include <zlink/Contracts/Sockets/stream_socket.hpp>
@@ -43,7 +42,9 @@ namespace zlink::framework::detail
 framework_error_kind_t classify_remote_actor_join_target_failure (
   const std::optional<runtime::protocol::pb::FrameworkErrorCode> &failure_code) noexcept;
 
+class activation_admission_t;
 class delay_owner_t;
+class spot_node_builder_state_t;
 
 std::string canonical_actor_join_handoff_id (const std::vector<std::uint8_t> &source_actor_node_rid,
                                              std::string_view actor_id,
@@ -193,7 +194,8 @@ class mesh_node_runtime_t
                                 const authority_snapshot_t &authority,
                                 std::chrono::steady_clock::time_point restore_deadline);
     task_t<result_t<bool>> destroy_application_actor (actor_ref_t actor,
-                                                      std::string expected_store_version = {});
+                                                      std::string expected_store_version,
+                                                      bool authority_closing);
     task_t<runtime::stateful::aggregate_relocation_result_t>
     relocate_application_unit (std::vector<runtime::stateful::object_ref_t> sources,
                                std::vector<std::string> stable_types,

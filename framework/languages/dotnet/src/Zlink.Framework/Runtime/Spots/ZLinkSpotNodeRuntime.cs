@@ -233,7 +233,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 targetOwnerAdmissionOpen: () =>
                     autoConnect?.LocalSpotDescriptorState(spotChannelName)
                         == ZLinkFrameworkRuntimeState.Serving
-                    && _locationLifecycle?.IsOwnerAdmissionOpen == true,
+                    && _locationLifecycle?.IsOwnerAdmissionOpen == true
+                    && _locationLifecycle?.IsStoreReachable == true,
                 awaitTargetReady: async (envelope, cancellationToken) =>
                 {
                     foreach (
@@ -309,21 +310,22 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         if (
             registration.InstanceSpotFactories.Count > 0
             && frameworkRegistration.Locations.ResolveStore() is { } instanceLocationStore
-            && frameworkRegistration.Locations.ResolveRelocationStore() is { } relocationStore
             && locationLifecycle is not null
         )
         {
             _instanceSpotActivationTarget = new ZLinkInstanceSpotActivationTarget(
                 instanceLocationStore,
-                relocationStore,
                 _spots,
                 node,
                 registration,
                 () => locationLifecycle.OwnerToken,
                 _runtime.Flow,
-                frameworkRegistration.TimeProvider
+                frameworkRegistration.TimeProvider,
+                _stopSource.Token
             );
             node.SetInstanceSpotActivationTarget(_instanceSpotActivationTarget);
+            if (services.GetService<ZLinkLocationRuntime>() is { } locations)
+                locations.OwnerLeaseRenewed += _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
         }
         WireNodeRouteDispatch();
     }
@@ -392,19 +394,14 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 $"MeshNode '{Name}' does not host User Spot factories."
             );
-        var remaining =
-            checked((long)deadlineUnixMs) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (remaining <= 0)
-            throw new TimeoutException("The User Spot create deadline elapsed.");
-
         var operationId = Node.AllocateOperationId();
         var correlation = operationId.Low;
         var status = Node.MeshStatus();
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+        // The caller's token carries the one deadline of the creation.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _stopSource.Token
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
         var terminal = await target
             .CreateAsync(
                 new UserSpotCreateOperation(
@@ -417,7 +414,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
-                deadline.Token,
+                stop.Token,
                 preserveApplicationException: true
             )
             .ConfigureAwait(false);
@@ -475,6 +472,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             )
             : null;
         // Local relay acceptance precedes target activation and first dispatch.
+        var turn = activationTarget.Enter(target.TargetSpotId);
         try
         {
             if (
@@ -483,16 +481,22 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     async shutdownToken =>
                     {
                         using var ownership = backgroundOperation;
+                        using var place = turn;
                         try
                         {
-                            var terminal = await activationTarget
-                                .ActivateAsync(
-                                    operation,
-                                    metadata,
-                                    payload,
-                                    request ? cancellationToken : shutdownToken
-                                )
-                                .ConfigureAwait(false);
+                            var terminal =
+                                await activationTarget
+                                    .ActivateAsync(
+                                        operation,
+                                        metadata,
+                                        payload,
+                                        request ? cancellationToken : shutdownToken,
+                                        turn
+                                    )
+                                    .ConfigureAwait(false)
+                                ?? throw new InvalidOperationException(
+                                    "A local operation ID was used twice."
+                                );
                             if (reply is not null)
                                 reply.TrySetResult(terminal);
                             else if (terminal.Result != RequestResult.Ok)
@@ -516,6 +520,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         }
         catch
         {
+            turn?.Dispose();
             backgroundOperation.Dispose();
             throw;
         }
@@ -549,11 +554,6 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 $"MeshNode '{Name}' does not host Actor factories."
             );
-        var remaining =
-            checked((long)deadlineUnixMs) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (remaining <= 0)
-            throw new TimeoutException("The Actor create deadline elapsed.");
-
         var status = Node.MeshStatus();
         if (
             creationOperation.SourceNodeRid != Node.RoutingId
@@ -565,11 +565,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 nameof(creationOperation)
             );
         var correlation = Node.AllocateOperationId().Low;
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+        // The caller's token carries the one deadline of the creation.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _stopSource.Token
         );
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(remaining));
         var terminal = await target
             .CreateAsync(
                 new ActorCreateOperation(
@@ -585,7 +585,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
-                deadline.Token
+                stop.Token
             )
             .ConfigureAwait(false);
         if (terminal.Result != RequestResult.Ok || terminal.Completion is null)
@@ -979,6 +979,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     {
         var failures = new ZLinkFailureCollector();
         failures.Capture(DetachManualConnections);
+        if (
+            _instanceSpotActivationTarget is not null
+            && _services.GetService<ZLinkLocationRuntime>() is { } locations
+        )
+            locations.OwnerLeaseRenewed -= _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
         await CaptureAsync(async () =>
             {
                 try
@@ -1161,7 +1166,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         await TrackEntrySpotLocationAsync().ConfigureAwait(false);
         if (_instanceSpotActivationTarget is not null)
             await _instanceSpotActivationTarget
-                .RecoverAsync(_stopSource.Token)
+                .ReleaseEndedCreationsAsync(_stopSource.Token)
                 .ConfigureAwait(false);
         _entryOutbound ??= new ZLinkSpotOutboundTransport(_entrySpot, _stopSource.Token);
         if (Registration.EntrySpotType is null)

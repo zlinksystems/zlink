@@ -16,7 +16,6 @@ const {
 const { MemoryRelocationStore } = require('./instance-relocation-memory-store');
 const telemetry = require('../helpers/telemetry-log-capture');
 const deferred = require('../helpers/deferred.cjs');
-const { fixedRidHostClock } = require('../../helpers/fixed-rid-host-clock');
 
 const timeout = 10_000;
 const mesh = 'reply-mesh';
@@ -54,7 +53,13 @@ function actorReplyMutation(request) {
   return undefined;
 }
 
-async function startCapturedActorRequestRelocation(t, locations, independentRequester) {
+/** `replies` adds one Actor request handler per packet name; each entry makes the reply. */
+async function startCapturedActorRequestRelocation(
+  t,
+  locations,
+  independentRequester,
+  replies = {}
+) {
   await telemetry.observed();
   const captureStarted = deferred();
   const releaseCapture = deferred();
@@ -135,8 +140,19 @@ async function startCapturedActorRequestRelocation(t, locations, independentRequ
     actor: () => Player,
     packetName: 'Join'
   })(RelocatedJoinHandler);
+  const replyHandlers = Object.entries(replies).map(([packetName, reply]) => {
+    class ReplyHandler {
+      handle() {
+        return reply();
+      }
+    }
+    Injectable()(ReplyHandler);
+    nest.zlinkSpotActorRequestHandler({ spot: () => Room, actor: () => Player, packetName })(
+      ReplyHandler
+    );
+    return ReplyHandler;
+  });
 
-  const hostClock = fixedRidHostClock(t);
   async function start(rid, peer) {
     class Factory {
       create(context) {
@@ -154,7 +170,7 @@ async function startCapturedActorRequestRelocation(t, locations, independentRequ
       .pollingIntervalMs(20)
       .ownerLeaseRenewIntervalMs(100)
       .ownerLeaseTtlMs(5000)
-      .ownerLeaseFencingMarginMs(500)
+      .ownerLeaseFencingMarginMs(1_100)
       .ownerLeaseRenewTimeoutMs(500);
     const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
     if (peer !== undefined) route.peerConnections().connect(peer.rid, peer.endpoint);
@@ -172,14 +188,21 @@ async function startCapturedActorRequestRelocation(t, locations, independentRequ
     class App {}
     Module({
       imports: [nest.ZLinkModule.forRoot(builder.build())],
-      providers: [Factory, PlayerState, Entry, Room, JoinHandler, RelocatedJoinHandler]
+      providers: [
+        Factory,
+        PlayerState,
+        Entry,
+        Room,
+        JoinHandler,
+        RelocatedJoinHandler,
+        ...replyHandlers
+      ]
     })(App);
     const app = await NestFactory.createApplicationContext(App, {
       logger: false,
       abortOnError: false
     });
     apps.push(app);
-    hostClock.passRidRelease(500);
     const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {

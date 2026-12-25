@@ -5,6 +5,7 @@ import systems.zlink.framework.channels.ZLinkRequestHandler;
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkSmallSendSpaceBackend;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntimeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit;
  * Child JVM of {@link ZLinkBlockedCarrierShutdownTest}. In a host with {@code request}, an accepted
  * handler that never completes holds the drain, so only the deadline can end it. Its stage is
  * pending without a thread and it never replies; unrelated virtual threads hold the carriers.
+ * Another Client of that host takes none of its replies, so they wait until the forced stop.
  */
 public final class ZLinkBlockedCarrierShutdownProbe {
     static final Duration DEADLINE = Duration.ofSeconds(1);
@@ -38,6 +40,14 @@ public final class ZLinkBlockedCarrierShutdownProbe {
         public CompletionStage<Pong> handle(Ping request, ZLinkMessageContext context) {
             ENTERED.countDown();
             return new CompletableFuture<>();
+        }
+    }
+
+    public static final class LargeReplyHandler implements ZLinkRequestHandler<Ping, Pong> {
+        @Override
+        public CompletionStage<Pong> handle(Ping request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(
+                    new Pong("x".repeat(ZLinkClientServerReplyWaitTest.REPLY_BYTES)));
         }
     }
 
@@ -59,18 +69,27 @@ public final class ZLinkBlockedCarrierShutdownProbe {
             options.configureLocations().setOwnerLeaseRenewInterval(LEASE_RENEW_INTERVAL);
         }
         addHeldChannel(options);
-        var backend = new ZLinkClientServerDrainOrderTest.SpyBackendProvider();
+        options.addClientServerChannel(ZLinkClientServerReplyWaitTest.CHANNEL)
+                .server()
+                .setBindHost("127.0.0.1")
+                .addRequestHandler(LargeReplyHandler.class, Ping.class, Pong.class)
+                .listen();
         var server =
                 ZLinkFrameworkRuntime.startHost(
                         options,
-                        backend,
+                        new ZLinkSmallSendSpaceBackend(),
                         type ->
                                 type == NeverCompletingHandler.class
                                         ? new NeverCompletingHandler()
-                                        : null,
+                                        : type == LargeReplyHandler.class
+                                                ? new LargeReplyHandler()
+                                                : null,
                         null);
         ZLinkHostServing.await(server);
-        if (features.contains("request")) holdRequest(server);
+        if (features.contains("request")) {
+            holdRequest(server);
+            holdReplies(server);
+        }
         if (held) ZLinkBlockedCarriers.hold();
         // A lease renewal queues its turn on the location lane. Without a carrier the lane stays
         // claimed, so every caller that enters it waits.
@@ -81,12 +100,11 @@ public final class ZLinkBlockedCarrierShutdownProbe {
             ZLinkChannelRuntimeTestAccess.operationLane(server.channels())
                     .tryPost(() -> CompletableFuture.completedFuture(null));
 
-        var router = backend.lastRouter.get();
         ZLinkBlockedCarriers.reportStop(
                 options.registration(),
                 DEADLINE,
                 held,
-                () -> router.replyWait.isZero(),
+                () -> !repliesWait(server),
                 () -> features.contains("direct") ? closeDirectly(server) : shutDownTwice(server));
         ZLinkBlockedCarriers.report("STATE", server.status().state());
     }
@@ -106,6 +124,27 @@ public final class ZLinkBlockedCarrierShutdownProbe {
                     ZLinkBlockedCarriers.report("REPEATED_RESULT_SAME", result.equals(repeated));
                     return result;
                 });
+    }
+
+    private static boolean repliesWait(ZLinkFrameworkRuntime server) {
+        return ZLinkChannelRuntimeTestAccess.repliesWait(
+                server.channels(), ZLinkClientServerReplyWaitTest.CHANNEL);
+    }
+
+    /** Returns when replies wait for a Client that reads nothing. */
+    private static void holdReplies(ZLinkFrameworkRuntime server) throws Exception {
+        var endpoint =
+                server.listenerStatus(
+                                ZLinkListenerKind.CLIENT_SERVER,
+                                ZLinkClientServerReplyWaitTest.CHANNEL)
+                        .endpoint();
+        // The end of this JVM closes it.
+        new ZLinkClientServerReplyWaitTest.Client(endpoint, "slow").requestBurst(null);
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!repliesWait(server)) {
+            if (System.nanoTime() > limit) throw new AssertionError("no reply waits");
+            Thread.sleep(1);
+        }
     }
 
     static void addHeldChannel(ZLinkFrameworkOptions options) {

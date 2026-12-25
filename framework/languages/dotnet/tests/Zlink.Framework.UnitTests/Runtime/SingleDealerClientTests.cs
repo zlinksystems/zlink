@@ -795,10 +795,13 @@ public sealed class SingleDealerClientTests
             .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
             .Endpoint!;
 
+        var time = new ControllableTimeProvider();
         var clientServices = new ServiceCollection();
         clientServices.AddZLinkFramework(options =>
-            options.AddClientServerChannel("work").Client().Connect(endpoint)
-        );
+        {
+            options.UseTestTimeProvider(time);
+            options.AddClientServerChannel("work").Client().Connect(endpoint);
+        });
         await using var client = clientServices.BuildServiceProvider();
         var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
         await clientRuntime.StartAsync(CancellationToken.None);
@@ -812,34 +815,30 @@ public sealed class SingleDealerClientTests
                 TimeSpan.FromSeconds(5)
             );
 
-            // Issue request with 400ms total deadline while server weight == 0 (BACKPRESSURED).
+            // Keep Core's real timeout well beyond the test watchdog.
+            var timeout = TimeSpan.FromMinutes(1);
             var route = client.GetRequiredService<IZLinkRouteClient>();
-            var started = Stopwatch.GetTimestamp();
-            var reqTask = route
+            var request = route
                 .RequestToChannel("work", new EchoReq("late-admit"))
-                .Timeout(TimeSpan.FromMilliseconds(400))
-                .Async<EchoRep>()
-                .AsTask();
+                .Timeout(timeout)
+                .Async<EchoRep>();
+            var reqTask = request.AsTask();
             await WaitUntilAsync(
                 () => transport.DeadlineRegistrationCount == 1,
-                TimeSpan.FromSeconds(2)
+                TimeSpan.FromSeconds(5)
             );
 
-            // Open server after 250ms; handler enters and holds, so Core's fresh 400ms timer would
-            // not expire until ~650ms, but Framework's original 400ms absolute deadline MUST win!
-            await Task.Delay(250);
+            time.Advance(TimeSpan.FromSeconds(40));
             server.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 100;
-            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await request.Admitted.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(reqTask.IsCompleted);
 
+            time.Advance(TimeSpan.FromSeconds(20));
             var ex = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                reqTask.WaitAsync(TimeSpan.FromSeconds(2))
+                reqTask.WaitAsync(TimeSpan.FromSeconds(5))
             );
-            var elapsed = Stopwatch.GetElapsedTime(started);
             Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, ex.Kind);
-            Assert.True(
-                elapsed < TimeSpan.FromMilliseconds(600),
-                $"Expected expiry near original 400ms deadline, elapsed={elapsed.TotalMilliseconds:F0}ms."
-            );
 
             // Release late reply and verify no crash or leak.
             gate.Release();
@@ -1780,6 +1779,8 @@ public sealed class SingleDealerClientTests
         }
 
         public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
+
+        public void Shutdown() => inner.Shutdown();
 
         public IPubSocket CreatePublisherSocket() => inner.CreatePublisherSocket();
 

@@ -2033,6 +2033,11 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         @Override
+        public void setLinger(Duration linger) {
+            record("setLinger." + linger);
+        }
+
+        @Override
         public void setMaxMessageSize(long value) {
             record("setMaxMessageSize." + value);
         }

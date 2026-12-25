@@ -7,6 +7,7 @@
 #include <zlink/framework.hpp>
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime_failure_fixture.hpp"
 #include "../support/raw_mesh_node_owner_test_access.hpp"
 #include <cstdio>

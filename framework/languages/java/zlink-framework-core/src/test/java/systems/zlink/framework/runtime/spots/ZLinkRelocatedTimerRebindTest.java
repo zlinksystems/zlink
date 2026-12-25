@@ -589,7 +589,7 @@ final class ZLinkRelocatedTimerRebindTest {
         }
     }
 
-    static final class ManualScheduler extends ScheduledThreadPoolExecutor {
+    static class ManualScheduler extends ScheduledThreadPoolExecutor {
         final LinkedBlockingQueue<Runnable> due = new LinkedBlockingQueue<>();
 
         ManualScheduler() {

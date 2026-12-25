@@ -9,19 +9,16 @@ import systems.zlink.framework.locations.*;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -124,19 +121,18 @@ final class ZLinkEndedInstanceIntentTest {
             boolean fromClientNode,
             Boolean requestingNodeDisabled)
             throws Exception {
-        var oldOwnerExpiryClock = new OwnerExpiryClock();
         boolean expireOldOwner = fromClientNode && kind == ZLinkPlacementObjectKind.USER_SPOT;
-        Clock storeClock = expireOldOwner ? oldOwnerExpiryClock : Clock.systemUTC();
+        var monotonicNanos = new AtomicLong();
+        var storeClock = new ZLinkMonotonicClock(Instant.now(), monotonicNanos::get);
         ZLinkLocationStore provider =
                 backend.equals("memory")
                         ? new ZLinkInMemoryLocationStore(storeClock)
                         : new ZLinkInMemoryProviderLocationStore(storeClock);
-        var monotonicNanos = new AtomicLong();
-        var fencingMargin = Duration.ofNanos(1);
+        var releaseWait = Duration.ofSeconds(1);
         // Runtime resolves public LocationStore providers through the provider repository.
         // The internal in-memory repository is exercised separately by EndedSpotRecreationTest.
         ZLinkLocationRepository repository =
-                new ZLinkProviderLocationRepository(provider, monotonicNanos::get, fencingMargin);
+                new ZLinkProviderLocationRepository(provider, monotonicNanos::get, releaseWait);
         var owner =
                 ((ZLinkOwnerLeaseClaimed)
                                 repository
@@ -175,25 +171,6 @@ final class ZLinkEndedInstanceIntentTest {
                         owner.ownerId(),
                         owner.leaseGeneration(),
                         Instant.now());
-        var initialClaimWait =
-                assertThrows(
-                        java.util.concurrent.CompletionException.class,
-                        () ->
-                                repository
-                                        .updateMeshNode(
-                                                descriptor,
-                                                systems.zlink.framework.runtime.internal.locations
-                                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                                        .FIXED_RID_NEW_CLAIM)
-                                        .toCompletableFuture()
-                                        .join());
-        assertEquals(
-                systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
-                assertInstanceOf(
-                                systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                                initialClaimWait.getCause())
-                        .kind());
-        monotonicNanos.addAndGet(fencingMargin.multipliedBy(3).toNanos());
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 repository
@@ -219,13 +196,6 @@ final class ZLinkEndedInstanceIntentTest {
                                                                                 .INSTANCE_SPOT
                                                                 ? new byte[0]
                                                                 : new byte[1],
-                                                        kind
-                                                                        == ZLinkPlacementObjectKind
-                                                                                .INSTANCE_SPOT
-                                                                ? new ZLinkObjectReservationRequest
-                                                                        .InstanceActivationContent(
-                                                                        "intent", new byte[32], 1)
-                                                                : null,
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 MESH_NAME, rid),
                                                         1,
@@ -246,7 +216,7 @@ final class ZLinkEndedInstanceIntentTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 repository.commit(reservation, ready, () -> false).toCompletableFuture().join());
-        if (expireOldOwner) oldOwnerExpiryClock.advance(Duration.ofMinutes(5));
+        if (expireOldOwner) monotonicNanos.addAndGet(Duration.ofMinutes(5).toNanos());
         else repository.releaseOwnerLease(owner).toCompletableFuture().join();
         var endedAuthority =
                 (ZLinkAuthoritySnapshot)
@@ -257,12 +227,10 @@ final class ZLinkEndedInstanceIntentTest {
         var options = new DefaultZLinkFrameworkOptions();
         var runtimeStore = observed;
         options.addLocationStore(runtimeStore);
-        options.configureLocations().setOwnerLeaseFencingMargin(fencingMargin);
         var runtimeStores =
                 ZLinkRegisteredLocationStores.fromUnified(
                         new ZLinkProviderLocationRepository(
-                                runtimeStore, monotonicNanos::get, fencingMargin));
-        options.addRelocationStore(new InMemoryRelocationStore());
+                                runtimeStore, monotonicNanos::get, releaseWait));
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         var server =
@@ -295,7 +263,6 @@ final class ZLinkEndedInstanceIntentTest {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(10, TimeUnit.SECONDS);
-            monotonicNanos.addAndGet(fencingMargin.multipliedBy(3).toNanos());
             ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
                     .toCompletableFuture()
                     .get(10, TimeUnit.SECONDS);
@@ -306,12 +273,10 @@ final class ZLinkEndedInstanceIntentTest {
                     .messageFlow(
                             systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
             sourceOptions.addLocationStore(runtimeStore);
-            sourceOptions.addRelocationStore(new InMemoryRelocationStore());
-            sourceOptions.configureLocations().setOwnerLeaseFencingMargin(fencingMargin);
             var sourceStores =
                     ZLinkRegisteredLocationStores.fromUnified(
                             new ZLinkProviderLocationRepository(
-                                    runtimeStore, monotonicNanos::get, fencingMargin));
+                                    runtimeStore, monotonicNanos::get, releaseWait));
             var sourceMesh =
                     sourceOptions
                             .addRouteMesh(MESH_NAME)
@@ -345,7 +310,6 @@ final class ZLinkEndedInstanceIntentTest {
                             .toCompletableFuture()
                             .get(10, TimeUnit.SECONDS);
                 if (client != null) {
-                    monotonicNanos.addAndGet(fencingMargin.multipliedBy(3).toNanos());
                     ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(client)
                             .toCompletableFuture()
                             .get(10, TimeUnit.SECONDS);
@@ -355,7 +319,7 @@ final class ZLinkEndedInstanceIntentTest {
                 if (kind == ZLinkPlacementObjectKind.USER_SPOT) {
                     observeReleaseWait(
                             monotonicNanos,
-                            fencingMargin,
+                            releaseWait,
                             () ->
                                     (client == null ? runtime : client)
                                             .spotManager()
@@ -398,7 +362,7 @@ final class ZLinkEndedInstanceIntentTest {
                 }
                 observeReleaseWait(
                         monotonicNanos,
-                        fencingMargin,
+                        releaseWait,
                         () ->
                                 (client == null ? runtime : client)
                                         .route()
@@ -441,16 +405,16 @@ final class ZLinkEndedInstanceIntentTest {
                 var reply = replyOperation.get(10, TimeUnit.SECONDS);
                 assertTrue(reply.generation() > reservation.objectGeneration());
                 assertEquals(1, factories.get());
-                // The reply precedes the target's durable first-operation cleanup.
+
                 var current = observed.ready.toCompletableFuture().get(10, TimeUnit.SECONDS);
                 assertEquals(reply.generation(), current.objectGeneration());
                 assertEquals(TARGET_RID, current.allocation().descriptor().rid());
                 assertTrue(
                         new ZLinkServiceAuthorityPayloadCodec()
-                                .decode(current.payload())
-                                .orElseThrow()
-                                .activationRecoveryState()
-                                .isEmpty());
+                                        .decode(current.payload())
+                                        .orElseThrow()
+                                        .state()
+                                == ZLinkServiceAuthorityPayloadCodec.State.READY);
             }
         }
     }
@@ -484,7 +448,7 @@ final class ZLinkEndedInstanceIntentTest {
 
     private static void observeReleaseWait(
             AtomicLong monotonicNanos,
-            Duration fencingMargin,
+            Duration releaseWait,
             Supplier<? extends CompletableFuture<?>> operation)
             throws Exception {
         var failure =
@@ -497,7 +461,7 @@ final class ZLinkEndedInstanceIntentTest {
                                 systems.zlink.framework.errors.ZLinkFrameworkException.class,
                                 failure.getCause())
                         .kind());
-        monotonicNanos.addAndGet(fencingMargin.multipliedBy(3).toNanos());
+        monotonicNanos.addAndGet(releaseWait.toNanos());
     }
 
     private static ZLinkFrameworkRuntime startWithLocationStores(
@@ -514,29 +478,6 @@ final class ZLinkEndedInstanceIntentTest {
     public record Probe(String value) {}
 
     public record Reply(long generation) {}
-
-    private static final class OwnerExpiryClock extends Clock {
-        private volatile Instant now = Instant.now();
-
-        void advance(Duration duration) {
-            now = now.plus(duration);
-        }
-
-        @Override
-        public ZoneId getZone() {
-            return ZoneOffset.UTC;
-        }
-
-        @Override
-        public Clock withZone(ZoneId zone) {
-            return Clock.fixed(now, zone);
-        }
-
-        @Override
-        public Instant instant() {
-            return now;
-        }
-    }
 
     private static final class SteadyInstanceProvider implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
@@ -589,13 +530,10 @@ final class ZLinkEndedInstanceIntentTest {
                                                                         .filter(
                                                                                 authority ->
                                                                                         authority
-                                                                                                                .state()
-                                                                                                        == ZLinkServiceAuthorityPayloadCodec
-                                                                                                                .State
-                                                                                                                .READY
-                                                                                                && authority
-                                                                                                        .activationRecoveryState()
-                                                                                                        .isEmpty())
+                                                                                                        .state()
+                                                                                                == ZLinkServiceAuthorityPayloadCodec
+                                                                                                        .State
+                                                                                                        .READY)
                                                                         .isPresent()) {
                                                             ready.complete(snapshot);
                                                         }

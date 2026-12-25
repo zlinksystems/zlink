@@ -29,15 +29,47 @@ import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkApplicationJobQueueTest {
     @Test
+    void aWaitingReplyAddsJobMemoryButNoJobAndItsReleaseGrantsTheWaiter() {
+        long reply = ZLinkApplicationJobQueue.jobMemoryBytesForPayload(1024);
+        try (var queue =
+                ZLinkApplicationJobQueueTesting.withMemoryLimit(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.empty(),
+                        candidates(8),
+                        80,
+                        60,
+                        2 * reply)) {
+            queue.chargeWaitingReply(1024);
+            assertEquals(reply, queue.jobMemoryBytes());
+            assertQueue(queue, 0, 0, 0, 0, 0);
+
+            // The limit does not refuse a reply.
+            queue.chargeWaitingReply(1024);
+            queue.chargeWaitingReply(1024);
+            assertEquals(3 * reply, queue.jobMemoryBytes());
+            assertEquals(3 * reply, queue.peakJobMemoryBytes());
+            var next = queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+            assertFalse(next.isDone());
+
+            queue.releaseWaitingReply(1024);
+            assertFalse(next.isDone());
+            queue.releaseWaitingReply(1024);
+            next.join().close();
+            queue.releaseWaitingReply(1024);
+            assertEquals(0L, queue.jobMemoryBytes());
+        }
+    }
+
+    @Test
     void publishedAcquisitionKeepsCancellationShapeAfterReleasingAdmission() {
         try (var queue = queue(1);
                 var held =
-                        queue.acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
+                        queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                                 .toCompletableFuture()
                                 .join()) {
             var caller =
                     queue.acquireAndPublish(
-                                    ZLinkApplicationJobQueue.Origin.LOCAL,
+                                    ZLinkApplicationJobQueue.Origin.UNPAUSABLE,
                                     task -> CompletableFuture.completedFuture(null),
                                     permit -> CompletableFuture.completedFuture("reply"))
                             .toCompletableFuture();
@@ -63,11 +95,11 @@ final class ZLinkApplicationJobQueueTest {
     void cancellationRemovesCapacityWaiterBeforePublicContinuation() {
         try (var queue = queue(1);
                 var held =
-                        queue.acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
+                        queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                                 .toCompletableFuture()
                                 .join()) {
             var waiting =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.LOCAL).toCompletableFuture();
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
             var observed = waiting.handle((value, error) -> queue.snapshot());
             assertTrue(waiting.cancel(false));
             assertEquals(0, observed.join().capacityWaiters());
@@ -76,11 +108,12 @@ final class ZLinkApplicationJobQueueTest {
     }
 
     @Test
-    void rotationCountAndResumedSourceRespectOlderFifoWaiters() {
+    void unpausableWaitersRespectOlderFifoOrderWithoutBlockingPausableSources() {
         try (var queue = queue(1)) {
-            assertEquals(
-                    1, queue.reserveRotationBudget(ZLinkReceiveBatchBudget.DEFAULT_MAX_MESSAGES));
-            var older = queue.acquire(ZLinkApplicationJobQueue.Origin.LOCAL).toCompletableFuture();
+            var first = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+            assertTrue(first != null);
+            var older =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
             var tasks = new java.util.ArrayDeque<Runnable>();
             var pending = new AtomicReference<CompletableFuture<ZLinkApplicationJobQueue.Permit>>();
             var resumed = new AtomicReference<ZLinkApplicationJobQueue.Permit>();
@@ -89,49 +122,45 @@ final class ZLinkApplicationJobQueueTest {
                             tasks::add,
                             resumed::set,
                             pending,
-                            ZLinkApplicationJobQueue.Origin.REMOTE));
+                            ZLinkApplicationJobQueue.Origin.UNPAUSABLE));
             assertEquals(2, queue.snapshot().capacityWaiters());
-            assertEquals(
-                    0, queue.reserveRotationBudget(ZLinkReceiveBatchBudget.DEFAULT_MAX_MESSAGES));
-            queue.abandonRotationBudget(1);
+            var pausable = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.REMOTE);
+            assertTrue(pausable != null);
+            pausable.abandonReservation();
+            assertNull(queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.UNPAUSABLE));
+            first.abandonReservation();
             assertTrue(older.isDone());
             assertTrue(tasks.isEmpty());
             assertEquals(1, queue.snapshot().capacityWaiters());
-            assertEquals(
-                    0, queue.reserveRotationBudget(ZLinkReceiveBatchBudget.DEFAULT_MAX_MESSAGES));
+            assertNull(queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.UNPAUSABLE));
             older.join().close();
             assertEquals(1, tasks.size());
             tasks.removeFirst().run();
             assertNull(pending.get());
             assertEquals(0, queue.snapshot().capacityWaiters());
-            assertEquals(
-                    0,
-                    queue.reserveRotationBudget(ZLinkReceiveBatchBudget.DEFAULT_MAX_MESSAGES - 1));
+            assertNull(queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.UNPAUSABLE));
             resumed.get().abandonReservation();
             assertEquals(0, queue.snapshot().permitsInUse());
         }
     }
 
     @Test
-    void rotationBudgetReservesFreeCapacityOnceAndReturnsTheRestToWaiters() {
-        try (var queue = queue(4)) {
+    void unpausableReserveReturnsUnusedPermitToOldestWaiter() {
+        try (var queue = queue(2)) {
             var first =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
-            assertEquals(3, queue.reserveRotationBudget(63));
-            assertEquals(4, queue.snapshot().permitsInUse());
-            var taken = queue.takeRotationPermit();
+            var second = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+            assertTrue(second != null);
+            assertEquals(2, queue.snapshot().permitsInUse());
             var waiter =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
             assertFalse(waiter.isDone());
-            queue.abandonRotationBudget(2);
-            assertTrue(waiter.isDone(), "a returned budget permit grants the oldest waiter");
-            assertEquals(3, queue.snapshot().permitsInUse());
-            assertEquals(1, queue.reserveRotationBudget(63));
-            queue.abandonRotationBudget(1);
+            second.abandonReservation();
+            assertTrue(waiter.isDone(), "a returned unpausable permit grants the oldest waiter");
+            assertEquals(2, queue.snapshot().permitsInUse());
             waiter.join().close();
-            taken.abandonReservation();
             first.abandonReservation();
             assertEquals(0, queue.snapshot().permitsInUse());
         }
@@ -141,16 +170,17 @@ final class ZLinkApplicationJobQueueTest {
     void inlineAcquireContinuationDoesNotBlockAnotherGrant() throws Exception {
         try (var queue = queue(2)) {
             var heldFirst =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
             var heldSecond =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
             var entered = new CountDownLatch(1);
             var proceed = new CountDownLatch(1);
-            var first = queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+            var first =
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
             first.thenAccept(
                     permit -> {
                         entered.countDown();
@@ -164,7 +194,7 @@ final class ZLinkApplicationJobQueueTest {
                         }
                     });
             var second =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
             var release = CompletableFuture.runAsync(heldFirst::close);
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
@@ -183,18 +213,18 @@ final class ZLinkApplicationJobQueueTest {
     void publicationStaysInGrantOrderAcrossConcurrentReturnsAndHandlerEntry() {
         try (var queue = queue(2)) {
             var heldFirst =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
             var heldSecond =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
             var deliveries = new java.util.ArrayDeque<Runnable>();
             var published = new ArrayList<Integer>();
             var first =
                     queue.acquireAndPublish(
-                            ZLinkApplicationJobQueue.Origin.REMOTE,
+                            ZLinkApplicationJobQueue.Origin.UNPAUSABLE,
                             task -> {
                                 deliveries.add(task);
                                 return CompletableFuture.completedFuture(null);
@@ -210,7 +240,7 @@ final class ZLinkApplicationJobQueueTest {
                             });
             var second =
                     queue.acquireAndPublish(
-                            ZLinkApplicationJobQueue.Origin.REMOTE,
+                            ZLinkApplicationJobQueue.Origin.UNPAUSABLE,
                             task -> {
                                 deliveries.add(task);
                                 return CompletableFuture.completedFuture(null);
@@ -243,7 +273,7 @@ final class ZLinkApplicationJobQueueTest {
             var deliveries = new java.util.ArrayDeque<Runnable>();
             var first =
                     queue.acquireAndPublish(
-                                    ZLinkApplicationJobQueue.Origin.REMOTE,
+                                    ZLinkApplicationJobQueue.Origin.UNPAUSABLE,
                                     task -> {
                                         deliveries.add(task);
                                         return CompletableFuture.completedFuture(null);
@@ -254,7 +284,7 @@ final class ZLinkApplicationJobQueueTest {
                             .toCompletableFuture();
             var second =
                     queue.acquireAndPublish(
-                                    ZLinkApplicationJobQueue.Origin.REMOTE,
+                                    ZLinkApplicationJobQueue.Origin.UNPAUSABLE,
                                     task -> {
                                         deliveries.add(task);
                                         return CompletableFuture.completedFuture(null);
@@ -281,7 +311,7 @@ final class ZLinkApplicationJobQueueTest {
         var posted = new CompletableFuture<Void>();
         var result =
                 queue.acquireAndPublish(
-                                ZLinkApplicationJobQueue.Origin.REMOTE,
+                                ZLinkApplicationJobQueue.Origin.UNPAUSABLE,
                                 task -> {
                                     deliveries.add(task);
                                     return posted;
@@ -356,7 +386,9 @@ final class ZLinkApplicationJobQueueTest {
     void tracksReservedQueuedAndInUseUntilTheHandlerFirstInstruction() {
         ZLinkApplicationJobQueue queue = queue(1);
         ZLinkApplicationJobQueue.Permit permit =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
 
         assertQueue(queue, 1, 0, 1, 1, 0);
         permit.queued();
@@ -373,14 +405,16 @@ final class ZLinkApplicationJobQueueTest {
     void handsReleasedCapacityToTheOldestLiveWaiterWithoutBarging() {
         ZLinkApplicationJobQueue queue = queue(1);
         ZLinkApplicationJobQueue.Permit active =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         List<Integer> order = new ArrayList<>();
         CompletableFuture<ZLinkApplicationJobQueue.Permit> first =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         CompletableFuture<ZLinkApplicationJobQueue.Permit> cancelledOldest =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         CompletableFuture<ZLinkApplicationJobQueue.Permit> third =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         first.thenAccept(permit -> order.add(1));
         cancelledOldest.thenAccept(permit -> order.add(2));
         third.thenAccept(permit -> order.add(3));
@@ -395,7 +429,7 @@ final class ZLinkApplicationJobQueueTest {
         assertFalse(third.isDone());
 
         CompletableFuture<ZLinkApplicationJobQueue.Permit> barger =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         firstPermit.handlerStarted();
         ZLinkApplicationJobQueue.Permit thirdPermit = third.join();
         assertEquals(List.of(1, 3), order);
@@ -416,9 +450,11 @@ final class ZLinkApplicationJobQueueTest {
                         candidates(8),
                         now::get);
         ZLinkApplicationJobQueue.Permit active =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         CompletableFuture<ZLinkApplicationJobQueue.Permit> waiter =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         now.addAndGet(5_000_000L);
         assertTrue(waiter.cancel(false));
 
@@ -439,6 +475,38 @@ final class ZLinkApplicationJobQueueTest {
     }
 
     @Test
+    void acquisitionGrantedAtOnceIsNotCountedAsAWait() {
+        AtomicLong now = new AtomicLong();
+        ZLinkApplicationJobQueue queue =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        candidates(1),
+                        now::get);
+        String published =
+                queue.acquireAndPublish(
+                                ZLinkApplicationJobQueue.Origin.LOCAL,
+                                0L,
+                                task -> {
+                                    now.addAndGet(5_000_000L);
+                                    task.run();
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                permit -> {
+                                    permit.close();
+                                    return CompletableFuture.completedFuture("ok");
+                                })
+                        .toCompletableFuture()
+                        .join();
+
+        assertEquals("ok", published);
+        var status = queue.snapshot();
+        assertEquals(0, status.capacityWaiters());
+        assertEquals(0, status.capacityWaitCount());
+        assertEquals(Duration.ZERO, status.capacityWaitDuration());
+    }
+
+    @Test
     void capacityWaitDurationStaysInTheEpochWhereTheWaitStarted() {
         AtomicLong now = new AtomicLong(1_000L);
         ZLinkApplicationJobQueue queue =
@@ -448,9 +516,11 @@ final class ZLinkApplicationJobQueueTest {
                         candidates(1),
                         now::get);
         ZLinkApplicationJobQueue.Permit active =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         CompletableFuture<ZLinkApplicationJobQueue.Permit> waiter =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         assertEquals(1, queue.snapshot().capacityWaitCount());
 
         now.set(2_000L);
@@ -468,9 +538,11 @@ final class ZLinkApplicationJobQueueTest {
     void closeReleasesParkedWaitersExactlyOnceAndStaysIdempotent() {
         ZLinkApplicationJobQueue queue = queue(1);
         ZLinkApplicationJobQueue.Permit held =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         CompletableFuture<ZLinkApplicationJobQueue.Permit> parked =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         assertFalse(parked.isDone());
         assertEquals(1, queue.snapshot().capacityWaiters());
 
@@ -490,48 +562,40 @@ final class ZLinkApplicationJobQueueTest {
         queue.close();
         assertQueue(queue, 0, 0, 0, 1, 0);
         assertTrue(
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                         .toCompletableFuture()
                         .isCompletedExceptionally());
     }
 
     @Test
-    void oneToManyChildrenNeverMaterializeBeyondSecuredPermits() {
-        //  Spec 33 §5/§8 — 1:N children acquire one permit each, lazily and
-        //  in order; no more children materialize than secured permits.
+    void oneToManyChildrenAfterFirstAcquireImmediatelyAndStillCount() {
         ZLinkApplicationJobQueue queue = queue(1);
-        List<Integer> materialized = new ArrayList<>();
-
         ZLinkApplicationJobQueue.Permit firstChild =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
-        firstChild.queued();
-        materialized.add(1);
-        CompletableFuture<ZLinkApplicationJobQueue.Permit> secondChild =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
-        assertFalse(secondChild.isDone());
-        assertEquals(List.of(1), materialized);
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
+        firstChild.queued(10);
+        ZLinkApplicationJobQueue.Permit secondChild =
+                queue.acquireImmediate(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+        secondChild.queued(10);
+        ZLinkApplicationJobQueue.Permit thirdChild =
+                queue.acquireImmediate(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+        thirdChild.queued(10);
+
+        assertEquals(3, queue.queuedApplicationJobs());
+        assertEquals(3, queue.unpausableInUse());
+        assertEquals(3L * (4096L + 20L), queue.jobMemoryBytes());
 
         firstChild.handlerStarted();
-        ZLinkApplicationJobQueue.Permit secondPermit = secondChild.join();
-        secondPermit.queued();
-        materialized.add(2);
-        CompletableFuture<ZLinkApplicationJobQueue.Permit> thirdChild =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
-        assertFalse(thirdChild.isDone());
-
-        secondPermit.handlerStarted();
-        ZLinkApplicationJobQueue.Permit thirdPermit = thirdChild.join();
-        thirdPermit.queued();
-        materialized.add(3);
-        thirdPermit.handlerStarted();
-
-        assertEquals(List.of(1, 2, 3), materialized);
-        assertEquals(1, queue.snapshot().peakPermitsInUse());
-        assertEquals(0, queue.snapshot().permitsInUse());
+        secondChild.handlerStarted();
+        thirdChild.handlerStarted();
+        assertEquals(0, queue.queuedApplicationJobs());
+        assertEquals(0, queue.unpausableInUse());
+        assertEquals(0L, queue.jobMemoryBytes());
     }
 
     @Test
-    void appliesOneHystereticPressureTransitionForReservedAndQueuedPermits() {
+    void appliesOneHystereticPressureTransitionForQueuedJobsOnly() {
         AtomicLong now = new AtomicLong(1_000L);
         ZLinkApplicationJobQueue queue =
                 new ZLinkApplicationJobQueue(
@@ -546,29 +610,36 @@ final class ZLinkApplicationJobQueueTest {
         List<ZLinkApplicationJobQueue.Permit> permits = new ArrayList<>();
         for (int index = 0; index < 8; index++) {
             permits.add(
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join());
         }
 
+        assertEquals(
+                ZLinkApplicationJobQueuePressureState.RUNNING, queue.snapshot().pressureState());
+        assertEquals(List.of(ReceiveFlowState.RUNNING), applied);
+
+        for (int index = 0; index < 7; index++) {
+            permits.get(index).queued();
+        }
+        assertEquals(
+                ZLinkApplicationJobQueuePressureState.RUNNING, queue.snapshot().pressureState());
+        assertEquals(List.of(ReceiveFlowState.RUNNING), applied);
+
+        permits.get(7).queued();
         var paused = queue.snapshot();
         assertEquals(8, paused.pausePermitCount());
         assertEquals(6, paused.resumePermitCount());
-        assertEquals(8, paused.reservedSupplyPermits());
-        assertEquals(0, paused.queuedApplicationJobs());
+        assertEquals(0, paused.reservedSupplyPermits());
+        assertEquals(8, paused.queuedApplicationJobs());
         assertEquals(8, paused.permitsInUse());
         assertEquals(ZLinkApplicationJobQueuePressureState.PAUSED, paused.pressureState());
         assertEquals(List.of(ReceiveFlowState.RUNNING, ReceiveFlowState.PAUSED), applied);
 
-        permits.getFirst().queued();
-        assertEquals(7, queue.snapshot().reservedSupplyPermits());
-        assertEquals(1, queue.snapshot().queuedApplicationJobs());
-        assertEquals(List.of(ReceiveFlowState.RUNNING, ReceiveFlowState.PAUSED), applied);
-
-        permits.get(1).close();
+        permits.get(0).close();
         assertEquals(
                 ZLinkApplicationJobQueuePressureState.PAUSED, queue.snapshot().pressureState());
-        permits.get(2).close();
+        permits.get(1).close();
         assertEquals(
                 ZLinkApplicationJobQueuePressureState.RUNNING, queue.snapshot().pressureState());
         assertEquals(
@@ -595,6 +666,7 @@ final class ZLinkApplicationJobQueueTest {
         var registration = queue.registerReceiveFlowTarget(applied::add);
         ZLinkApplicationJobQueue.Permit permit =
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        permit.queued();
         registration.close();
         permit.close();
 
@@ -619,10 +691,12 @@ final class ZLinkApplicationJobQueueTest {
                         state -> {
                             applied.add(state);
                             if (state == ReceiveFlowState.RUNNING) {
-                                held.set(
+                                var p =
                                         queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                                                 .toCompletableFuture()
-                                                .join());
+                                                .join();
+                                p.queued();
+                                held.set(p);
                                 // This is deliberately inside the initial setter. The target
                                 // has already been registered but its initial snapshot has
                                 // not completed, matching the registration/transition race.
@@ -695,9 +769,11 @@ final class ZLinkApplicationJobQueueTest {
                         100,
                         0);
         ZLinkApplicationJobQueue.Permit held =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         CompletableFuture<ZLinkApplicationJobQueue.Permit> waiting =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         AtomicLong calls = new AtomicLong();
         AtomicReference<ZLinkApplicationJobReceiveFlowController.Registration> registration =
                 new AtomicReference<>();
@@ -751,10 +827,14 @@ final class ZLinkApplicationJobQueueTest {
         var second = queue.registerReceiveFlowTarget(apply::accept);
         CompletableFuture<ZLinkApplicationJobQueue.Permit> acquire =
                 CompletableFuture.supplyAsync(
-                        () ->
-                                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
-                                        .toCompletableFuture()
-                                        .join(),
+                        () -> {
+                            var p =
+                                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                                            .toCompletableFuture()
+                                            .join();
+                            p.queued();
+                            return p;
+                        },
                         executor);
         assertTrue(firstPauseEntered.await(1, TimeUnit.SECONDS));
 
@@ -831,6 +911,7 @@ final class ZLinkApplicationJobQueueTest {
                 });
         ZLinkApplicationJobQueue.Permit held =
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        held.queued();
         now.addAndGet(10L);
 
         var before = queue.pressureMetrics();

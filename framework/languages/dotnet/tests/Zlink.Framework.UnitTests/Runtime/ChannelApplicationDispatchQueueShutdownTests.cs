@@ -231,33 +231,24 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
     }
 
     [Fact]
-    public void ChannelReplyGate_BoundsEachSubmitByTheTimeLeftUntilItsEarliestDeadline()
+    public void ChannelReplyGate_LeavesTheTimeUntilItsEarliestDeadline()
     {
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = context.CreateRouterSocket();
-        var unchanged = router.Options.SendTimeout;
         var clock = new ControllableTimeProvider();
         var clockReads = 0;
         clock.TimestampRead = () => clockReads++;
         var gate = new ZLinkChannelReplyGate();
 
-        Assert.True(gate.TryLimitSubmitWait(router));
-        Assert.Equal(unchanged, router.Options.SendTimeout);
+        Assert.Null(gate.Remaining);
 
         gate.LimitDeadline(TimeSpan.FromMilliseconds(200), clock);
         gate.LimitDeadline(TimeSpan.FromMilliseconds(500), clock);
         Assert.Equal(0, clockReads);
-        router.Options.SendTimeout = TimeSpan.FromMilliseconds(50);
-        Assert.True(gate.TryLimitSubmitWait(router));
-        Assert.Equal(TimeSpan.FromMilliseconds(50), router.Options.SendTimeout);
 
-        router.Options.SendTimeout = null;
         clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(190));
-        Assert.True(gate.TryLimitSubmitWait(router));
-        Assert.Equal(TimeSpan.FromMilliseconds(10), router.Options.SendTimeout);
+        Assert.Equal(TimeSpan.FromMilliseconds(10), gate.Remaining);
 
         clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(10));
-        Assert.False(gate.TryLimitSubmitWait(router));
+        Assert.Equal(TimeSpan.Zero, gate.Remaining);
     }
 
     [Fact]
@@ -541,7 +532,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
             async (work, _) =>
             {
                 using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Lease);
-                await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
+                ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStart();
                 // Releasing again inside the handler or on disposal must be a no-op.
                 work.Lease.Dispose();
                 switch (work.Kind)
@@ -574,7 +565,7 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         );
         var leases = new List<ZLinkApplicationJobQueueLease>(4);
         for (var i = 0; i < 4; i++)
-            leases.Add(reservation.Claim()!);
+            leases.Add(reservation.Claim(0)!);
         // Returns the 5th unclaimed reserved permit.
         reservation.Dispose();
 

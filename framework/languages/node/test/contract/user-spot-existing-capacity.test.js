@@ -25,7 +25,7 @@ async function capacityOne(run, t) {
   }
   Injectable({ scope: Scope.TRANSIENT })(Room);
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder
     .addRouteMesh('existing-capacity')
@@ -91,7 +91,6 @@ test('GetOrCreate still rejects another Spot ID when its target capacity is full
 });
 
 const internal = require('../../packages/framework/dist/internal');
-const { encodeRoutingIdStorageHex } = require('../../packages/framework/dist/runtime/routing-id');
 const {
   ZLinkOwnerLeaseTracker
 } = require('../../packages/framework/dist/runtime/locations/lease-tracker');
@@ -114,6 +113,10 @@ function deferred() {
   });
   return { promise, resolve };
 }
+const FENCING_MARGIN_MS = 1_100;
+/** Isolation timeout (TTL + 30 s) + fencing margin - TTL. */
+const RELEASE_WAIT_MS = 30_000 + FENCING_MARGIN_MS;
+
 async function creationFixture(policy = 'disabled') {
   let now = new Date(1000);
   let monotonicOffsetMs = 0;
@@ -190,7 +193,11 @@ async function creationFixture(policy = 'disabled') {
       return result;
     }
   }
-  const store = new Repository(provider, () => now, undefined, monotonicNowMs, 1);
+  const store = new Repository(provider, () => now, undefined, monotonicNowMs, FENCING_MARGIN_MS);
+  const passReleaseWait = () => {
+    now = new Date(now.getTime() + RELEASE_WAIT_MS);
+    monotonicOffsetMs += RELEASE_WAIT_MS;
+  };
   const lease = await store.claimOwnerLease('owner', 30000);
   assert.equal(lease.kind, 'claimed');
   let owner = lease.token;
@@ -220,11 +227,6 @@ async function creationFixture(policy = 'disabled') {
     leaseGeneration: owner.leaseGeneration,
     updatedAt: now
   };
-  await assert.rejects(
-    store.updateMeshNode(descriptor, internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim),
-    (error) => error.kind === internal.ZLinkFrameworkErrorKind.Unavailable
-  );
-  monotonicOffsetMs += 3;
   assert.equal(
     (await store.updateMeshNode(descriptor, internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim)).status,
     internal.ZLinkLocationWriteStatus.Stored
@@ -238,13 +240,20 @@ async function creationFixture(policy = 'disabled') {
       if (
         live.kind !== 'found' ||
         live.leaseExpiresAt.getTime() <= live.storeNow.getTime() ||
-        excluded?.has(encodeRoutingIdStorageHex('node'))
+        excluded?.contains({ ...descriptor, ...owner })
       )
         return undefined;
       const capacity = (await store.listMeshNodes('mesh', {}, signal)).items[0].populationCapacity
         .spots;
       if (capacity.active + capacity.reserved >= capacity.limit) return undefined;
-      return { meshName: 'mesh', nodeRid: 'node', nodeGeneration: 1n, owner, isLocal: true };
+      return {
+        meshName: 'mesh',
+        nodeRid: 'node',
+        nodeGeneration: 1n,
+        descriptorRevision: descriptor.descriptorRevision,
+        owner,
+        isLocal: true
+      };
     }
   });
   return {
@@ -263,7 +272,7 @@ async function creationFixture(policy = 'disabled') {
     },
     // The same fixed RID starts again under a new owner token. The ended record still fills it.
     async restart() {
-      const next = await store.claimOwnerLease('restarted-owner', 30000);
+      const next = await store.claimOwnerLease('restarted-owner', 120_000);
       assert.equal(next.kind, 'claimed');
       const claim = () =>
         store.updateMeshNode(
@@ -271,13 +280,11 @@ async function creationFixture(policy = 'disabled') {
           internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
         );
       await assert.rejects(claim(), { kind: ZLinkFrameworkErrorKind.Unavailable });
-      monotonicOffsetMs += 3;
+      passReleaseWait();
       assert.equal((await claim()).status, internal.ZLinkLocationWriteStatus.Stored);
       owner = next.token;
     },
-    passReleaseDelay() {
-      monotonicOffsetMs += 3;
-    },
+    passReleaseWait,
     conflictReleaseOnce() {
       conflictRelease = true;
     },
@@ -319,7 +326,7 @@ async function creationFixture(policy = 'disabled') {
 }
 for (const conflict of [false, true]) {
   test(`expired Ready is released without a factory target (conflict=${conflict})`, async (t) => {
-    let monotonicMs = 0;
+    const monotonicMs = 0;
     t.mock.method(performance, 'now', () => monotonicMs);
     const f = await creationFixture();
     assert.equal((await f.create('expired-room')).result.state, ZLinkSpotCreateState.Created);
@@ -338,7 +345,7 @@ for (const conflict of [false, true]) {
       1
     );
 
-    monotonicMs = 15_000;
+    f.passReleaseWait();
     // Location runtime §6.1: the release commits even when no node can take the new incarnation.
     await assert.rejects(
       f.create('expired-room'),
@@ -359,19 +366,19 @@ for (const policy of ['recreate', 'snapshot']) {
       original = await f.create('retained-room');
     const key = encodeAuthorityKey('user_spot', 'retained-room');
     f.expire();
-    await f.restart();
     const before = await f.store.readAuthority(key);
     await assert.rejects(
       f.create('retained-room'),
       (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
     );
     assert.deepEqual(await f.store.readAuthority(key), before);
+    await f.restart();
     // The ended record uses the only place of the node, so another new ID has none.
     await assert.rejects(
       f.create('another-room'),
       (e) => e.kind === ZLinkFrameworkErrorKind.Unavailable
     );
-    f.passReleaseDelay();
+    // The descriptor and the record name the same ended token, so they waited together.
     const recreated = await f.create('retained-room');
     assert.equal(recreated.result.state, ZLinkSpotCreateState.Created);
     assert.ok(recreated.spot.objectGeneration > original.spot.objectGeneration);
@@ -404,7 +411,7 @@ test('capacity race follows the same ID winner after reservation qualification c
   }
 });
 test('provider descriptors project reserved, active and released capacity across repositories', async (t) => {
-  let monotonicMs = 0;
+  const monotonicMs = 0;
   t.mock.method(performance, 'now', () => monotonicMs);
   const f = await creationFixture(),
     entered = deferred(),
@@ -433,7 +440,7 @@ test('provider descriptors project reserved, active and released capacity across
       releaseAuthority(),
       (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable
     );
-    monotonicMs = 15_000;
+    f.passReleaseWait();
     assert.equal(await releaseAuthority(), true);
     assert.ok(created.spot.objectGeneration > 0n);
     const final = (await f.observer.listMeshNodes('mesh')).items[0];

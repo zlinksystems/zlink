@@ -13,8 +13,6 @@ import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
-import systems.zlink.framework.locations.postgresql.ZLinkPostgresqlLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshMonitorEvent;
 import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -173,8 +171,6 @@ final class JavaTerminatorInventoryTest {
                         "zlink-framework-codec-msgpack",
                         "zlink-framework-codec-protobuf",
                         "zlink-framework-locations-etcd",
-                        "zlink-framework-locations-postgresql",
-                        "zlink-framework-locations-redis",
                         "zlink-framework-spring-boot-starter");
         JvmTerminatorInventory.assertFilter(
                 inventory, Map.of("namePrefix", "ZLink", "nameSuffix", "Call", "outputs", outputs));
@@ -184,16 +180,12 @@ final class JavaTerminatorInventoryTest {
                 ZLinkMessagePackCodec.class,
                 ZLinkProtobufCodec.class,
                 ZLinkEtcdLocationOptions.class,
-                ZLinkPostgresqlLocationOptions.class,
-                ZLinkRedisLocationOptions.class,
                 ZLinkFrameworkConfigurer.class);
         var surface =
                 JvmTerminatorInventory.javaSurface(
                         ZLinkMessagePackCodec.class,
                         ZLinkProtobufCodec.class,
                         ZLinkEtcdLocationOptions.class,
-                        ZLinkPostgresqlLocationOptions.class,
-                        ZLinkRedisLocationOptions.class,
                         ZLinkFrameworkConfigurer.class);
         JvmTerminatorInventory.assertPackageSurface(
                 inventory,
@@ -216,8 +208,6 @@ final class JavaTerminatorInventoryTest {
                         ZLinkMessagePackCodec.class,
                         ZLinkProtobufCodec.class,
                         ZLinkEtcdLocationOptions.class,
-                        ZLinkPostgresqlLocationOptions.class,
-                        ZLinkRedisLocationOptions.class,
                         ZLinkFrameworkConfigurer.class,
                         ZLinkStoreKey.class,
                         FakeZLinkBackendAdapterFactory.class);

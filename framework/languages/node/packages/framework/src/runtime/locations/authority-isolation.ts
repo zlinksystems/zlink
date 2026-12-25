@@ -29,6 +29,10 @@ import {
   readStoreCounter
 } from './provider-write-request';
 import { opaqueRecordPreimage } from './opaque-record-key';
+import type {
+  ZLinkOwnerLeaseReleaseDelay,
+  ZLinkStoreTimeObservation
+} from './owner-lease-release-delay';
 import { validateStoreWriteRequest, StoreBatchBoundError } from './provider-store-input';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
 
@@ -60,9 +64,33 @@ export interface IsolationCleanup extends ZLinkStoreWriteRequest {
   allocation?: ZLinkPlacementAllocation;
 }
 
+/** A live owner lease of one complete scan. */
+export interface IsolationLease extends ZLinkLocationOwnerToken {
+  readonly expiresAtMs: number;
+}
+
+/**
+ * Every lease generation without an acknowledgment ends within `lifetimeMs` of this scan, because
+ * a later claim or renewal must leave one (§3.5).
+ */
+interface UnconfirmedLeases {
+  readonly scanned: ZLinkStoreTimeObservation;
+  readonly lifetimeMs: number;
+}
+
 export interface IsolationHost {
-  readonly releaseAfterMs: number;
-  close(keys: ReadonlySet<string>): Promise<void>;
+  readonly releaseWaitMs: number;
+  /** Closes local admission and returns the keys whose cleanup has not ended yet. */
+  close(keys: ReadonlySet<string>, attempt?: number, deadlineMs?: number): ReadonlySet<string>;
+  /** False when a newer renewal superseded this scan or its deadline has passed. */
+  canApply?(attempt?: number, deadlineMs?: number): boolean;
+}
+
+class StaleIsolationScanError extends Error {
+  constructor() {
+    super('Isolation scan is no longer current.');
+    this.name = 'StaleIsolationScanError';
+  }
 }
 
 function markerKey(key: ZLinkStoreKey): ZLinkStoreKey {
@@ -183,17 +211,21 @@ function confirms(
 
 /** The repository owns marker identity and the atomic lease and release checks (§3.5). */
 export class AuthorityIsolation {
-  // Only unresolved acknowledgments seen during a holder scan need §6.1 observations.
-  private readonly unconfirmed = new Map<string, Map<bigint, ZLinkLocationOwnerToken>>();
+  private readonly unconfirmed = new Map<string, UnconfirmedLeases>();
 
   constructor(
     private readonly provider: ZLinkLocationStore,
+    private readonly releaseDelay: ZLinkOwnerLeaseReleaseDelay,
     private readonly cleanup: (
       key: ZLinkAuthorityKey,
       value: ZLinkStoreValue,
       signal?: AbortSignal
     ) => Promise<IsolationCleanup | undefined>
   ) {}
+
+  storeChanged(): void {
+    this.unconfirmed.clear();
+  }
 
   /** A timestamp update does not change the isolation set or its revision (§3.5). */
   private async stamp(
@@ -300,7 +332,7 @@ export class AuthorityIsolation {
       : current.kind === 'found' && current.value.version.value === before.value.version.value;
   }
 
-  async rows(prefix: string, signal?: AbortSignal) {
+  async rows(prefix: string, signal?: AbortSignal, onFirstPage?: (storeNow: Date) => void) {
     const rows: ZLinkStoreScanItem[] = [];
     let cursor: ZLinkStoreScanCursor | undefined;
     do {
@@ -310,6 +342,7 @@ export class AuthorityIsolation {
         signal
       );
       if (page.kind === 'expired') throw unavailable();
+      if (cursor === undefined) onFirstPage?.(page.value.storeNow);
       rows.push(...page.value.items);
       cursor = page.value.nextCursor;
     } while (cursor !== undefined);
@@ -351,18 +384,25 @@ export class AuthorityIsolation {
     return conditionFor(revisionKey, before);
   }
 
-  private async scan(host: IsolationHost | undefined, signal?: AbortSignal) {
+  private async scan(
+    host: IsolationHost | undefined,
+    signal?: AbortSignal,
+    attempt?: number,
+    deadlineMs?: number
+  ) {
     const { before, markers } = await this.markerSnapshot(signal);
+    if (host?.canApply?.(attempt, deadlineMs) === false) throw new StaleIsolationScanError();
     const closed = new Set(markers.map(({ key }) => key.value));
     if (host === undefined && closed.size > 0) throw unavailable();
-    await host?.close(closed);
+    const unfinished = host?.close(closed, attempt, deadlineMs) ?? new Set<string>();
     signal?.throwIfAborted();
-    return { before, markers, closed };
+    return { before, markers, closed, unfinished };
   }
 
-  async eligible({ before, markers }: IsolationScan, releaseAfterMs: number) {
+  /** The markers that need an owner lease scan now, to start their wait or to end it. */
+  async due({ before, markers }: IsolationScan) {
     if (before.kind === 'missing') return [];
-    const started = before.value.storeNow.getTime();
+    const now = this.releaseDelay.observe(before.value.storeNow);
     const ready: Isolation[] = [];
     for (const item of markers) {
       const when = item.marker.isolatedAtStoreMs;
@@ -385,17 +425,72 @@ export class AuthorityIsolation {
           error
         });
         continue;
-      } else if (when + releaseAfterMs <= started) ready.push(item);
+      } else {
+        const known = this.unconfirmed.get(item.marker.isolationGeneration);
+        if (known === undefined || this.releaseDelay.passed(known.scanned, known.lifetimeMs, now))
+          ready.push(item);
+      }
     }
     return ready;
+  }
+
+  /**
+   * The due markers whose release wait ended before this complete scan. The first scan after the
+   * isolation, and every scan that still shows an unconfirmed lease, starts the wait again from
+   * the end of the last such lease (§3.5).
+   */
+  async waited(
+    markers: readonly Isolation[],
+    leases: readonly IsolationLease[],
+    scanned: ZLinkStoreTimeObservation,
+    signal?: AbortSignal
+  ) {
+    const ended: Isolation[] = [];
+    for (const item of markers) {
+      const { isolationGeneration, isolatedAtStoreMs } = item.marker;
+      // A Store that went back shows leases from before the isolation.
+      if (scanned.storeMs < Number(isolatedAtStoreMs)) continue;
+      const { acknowledged } = await this.acknowledgments(item.marker, signal);
+      const unconfirmed = leases.filter((lease) => !acknowledged(lease));
+      if (unconfirmed.length === 0 && this.unconfirmed.has(isolationGeneration)) {
+        ended.push(item);
+        continue;
+      }
+      let lastExpiryMs = scanned.storeMs;
+      for (const lease of unconfirmed) lastExpiryMs = Math.max(lastExpiryMs, lease.expiresAtMs);
+      this.unconfirmed.set(isolationGeneration, {
+        scanned,
+        lifetimeMs: lastExpiryMs - scanned.storeMs
+      });
+    }
+    return ended;
+  }
+
+  private async acknowledgments(marker: Marker, signal?: AbortSignal) {
+    const acks = await this.rows(
+      opaqueRecordPreimage(
+        'authority-isolation-ack',
+        marker.kind,
+        marker.id,
+        marker.isolationGeneration,
+        ''
+      ),
+      signal
+    );
+    const byOwner = new Map(acks.map((ack) => [ack.key.value, ack.value.bytes]));
+    return {
+      acks,
+      acknowledged: (owner: ZLinkLocationOwnerToken) => {
+        const expected = acknowledgment(marker, owner);
+        return confirms(expected.record, byOwner.get(expected.key.value));
+      }
+    };
   }
 
   /** Remove each qualified row, its marker and its acknowledgments under the same revision. */
   async release(
     { before, markers }: IsolationScan,
-    holders: readonly ZLinkLocationOwnerToken[],
     ownerCounter: ZLinkStoreCondition,
-    invalidOwner: (owner: ZLinkLocationOwnerToken) => Promise<ZLinkStoreCondition | undefined>,
     signal?: AbortSignal
   ) {
     const removed: ZLinkStoreScanItem[] = [];
@@ -410,46 +505,7 @@ export class AuthorityIsolation {
       const original = await this.provider.read(authority, signal);
       if (original.kind !== 'found' || original.value.version.value !== marker.brokenRawVersion)
         continue;
-      const acks = await this.rows(
-        opaqueRecordPreimage(
-          'authority-isolation-ack',
-          marker.kind,
-          marker.id,
-          marker.isolationGeneration,
-          ''
-        ),
-        signal
-      );
-      const byOwner = new Map(acks.map((ack) => [ack.key.value, ack.value.bytes]));
-      const acknowledged = (owner: ZLinkLocationOwnerToken) => {
-        const expected = acknowledgment(marker, owner);
-        return confirms(expected.record, byOwner.get(expected.key.value));
-      };
-      const pending =
-        this.unconfirmed.get(marker.isolationGeneration) ??
-        new Map<bigint, ZLinkLocationOwnerToken>();
-      for (const holder of holders) {
-        if (!acknowledged(holder)) pending.set(holder.leaseGeneration, holder);
-      }
-      let confirmed = true;
-      for (const [generation, owner] of pending) {
-        if (acknowledged(owner)) {
-          pending.delete(generation);
-          continue;
-        }
-        const invalid = await invalidOwner(owner);
-        if (invalid === undefined || invalid.kind === 'sumAtMost') {
-          confirmed = false;
-          continue;
-        }
-        if (!checked.has(invalid.key.value)) {
-          checked.add(invalid.key.value);
-          conditions.push(invalid);
-        }
-      }
-      if (pending.size > 0) this.unconfirmed.set(marker.isolationGeneration, pending);
-      else this.unconfirmed.delete(marker.isolationGeneration);
-      if (!confirmed) continue;
+      const { acks } = await this.acknowledgments(marker, signal);
       const cleanup = await this.cleanup(key, original.value, signal);
       if (cleanup === undefined) continue;
       candidates.push(candidate);
@@ -532,7 +588,8 @@ export class AuthorityIsolation {
     for (const { marker } of markers) {
       const { key, record } = acknowledgment(marker, owner);
       const ack = await this.provider.read(key, signal);
-      if (ack.kind === 'missing' || !confirms(record, ack.value.bytes)) throw unavailable();
+      // The claim leaves out an acknowledgment whose cleanup had not ended. A renewal adds it.
+      if (ack.kind === 'found' && !confirms(record, ack.value.bytes)) throw unavailable();
     }
     if (!(await this.revisionUnchanged(before, signal))) throw unavailable();
   }
@@ -560,19 +617,47 @@ export class AuthorityIsolation {
     owner: ZLinkLocationOwnerToken,
     request: ZLinkStoreWriteRequest,
     host: IsolationHost | undefined,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    attempt?: number,
+    deadlineMs?: number
   ) {
     for (;;) {
-      const { before, markers, closed } = await this.scan(host, signal);
+      let scanned: Awaited<ReturnType<AuthorityIsolation['scan']>>;
+      try {
+        scanned = await this.scan(host, signal, attempt, deadlineMs);
+      } catch (error) {
+        if (error instanceof StaleIsolationScanError) {
+          return {
+            result: { kind: 'conflict' as const, storeNow: new Date(0) },
+            before: { kind: 'missing' as const, storeNow: new Date(0) },
+            markers: [] as readonly Isolation[],
+            closed: new Set<string>(),
+            staleScan: true
+          };
+        }
+        throw error;
+      }
+      const { before, markers, closed, unfinished } = scanned;
       const fence = conditionFor(revisionKey, before);
       const conditions = [...request.conditions, fence];
       const missing: ZLinkStoreMutation[] = [];
-      for (const { marker } of markers) {
+      for (const { marker, key: authority } of markers) {
+        // Without its acknowledgment, this live lease keeps the row from removal.
+        if (unfinished.has(authority.value)) continue;
         const { key, record } = acknowledgment(marker, owner);
         const ack = await this.provider.read(key, signal);
         if (ack.kind === 'missing')
           missing.push({ kind: 'put', key, bytes: Buffer.from(JSON.stringify(record)) });
         else if (!confirms(record, ack.value.bytes)) throw unavailable();
+      }
+      if (host?.canApply?.(attempt, deadlineMs) === false) {
+        return {
+          result: { kind: 'conflict' as const, storeNow: new Date(0) },
+          before,
+          markers,
+          closed,
+          staleScan: true
+        };
       }
       const batch = { conditions, mutations: [...request.mutations, ...missing] };
       try {
@@ -582,6 +667,15 @@ export class AuthorityIsolation {
         if (!(await this.stageAcknowledgments(fence, missing, signal))) {
           if (!(await this.revisionUnchanged(before, signal))) continue;
           throw unavailable();
+        }
+        if (host?.canApply?.(attempt, deadlineMs) === false) {
+          return {
+            result: { kind: 'conflict' as const, storeNow: new Date(0) },
+            before,
+            markers,
+            closed,
+            staleScan: true
+          };
         }
         batch.mutations = [...request.mutations];
       }
@@ -593,7 +687,7 @@ export class AuthorityIsolation {
         }
       }
       if (result.kind !== 'conflict' || (await this.revisionUnchanged(before, signal)))
-        return { result, before, markers, closed };
+        return { result, before, markers, closed, staleScan: false };
     }
   }
 }

@@ -31,6 +31,10 @@ import { resolveLifecycleHandler } from '../handlers/handler-instance-scope';
 import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
 import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
 import { ZLINK_RECV_DONT_WAIT } from './spot-native-flags';
+import type {
+  ServiceSpotPublishTurn,
+  ServiceSpotTargetAdmission
+} from '../foundation/service-stateful-runtime';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -74,8 +78,18 @@ export class ZLinkSpotSubscriptionDispatch {
       const existing = this.handlers.get(key) ?? [];
       existing.push(registration);
       this.handlers.set(key, existing);
-      this.options.nativeSpot.setSubscription(registration.channelName, registration.topic);
     }
+  }
+
+  /** From here the mesh matches this Spot to the topics its handlers subscribe to. */
+  open(): void {
+    for (const key of this.handlers.keys())
+      this.options.nativeSpot.setSubscription(...subscriptionOf(key));
+  }
+
+  close(): void {
+    for (const key of this.handlers.keys())
+      this.options.nativeSpot.unsetSubscription(...subscriptionOf(key));
   }
 
   async drain(): Promise<void> {
@@ -102,13 +116,17 @@ export class ZLinkSpotSubscriptionDispatch {
     topic: string,
     parts: readonly Message[],
     sourceRid: RoutingId | null,
-    applicationMetadata?: ServiceMetadataWire | null
+    applicationMetadata?: ServiceMetadataWire | null,
+    relocationAdmission?: ServiceSpotTargetAdmission,
+    turn?: ServiceSpotPublishTurn
   ): Promise<void> {
     await this.dispatch({
       topic,
       parts,
       routingId: sourceRid,
-      applicationMetadata
+      applicationMetadata,
+      relocationAdmission,
+      turn
     });
   }
 
@@ -138,6 +156,8 @@ export class ZLinkSpotSubscriptionDispatch {
     readonly parts: readonly Message[];
     readonly applicationMetadata?: ServiceMetadataWire | null;
     readonly routingId: RoutingId | unknown | null;
+    readonly relocationAdmission?: ServiceSpotTargetAdmission;
+    readonly turn?: ServiceSpotPublishTurn;
   }): Promise<void> {
     const receivedAt = new Date();
     let envelope: ReturnType<typeof decodeChannelEnvelope> | undefined;
@@ -205,9 +225,14 @@ export class ZLinkSpotSubscriptionDispatch {
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
       undefined
     );
+    const { serial } = this.options;
+    const { relocationAdmission, turn } = message;
     try {
-      await this.options.serial.post(() =>
+      // A relocation that sealed the Spot carries this publish.
+      if (turn?.pending === false) return;
+      const runHandlers = () =>
         runWithFlow(inboundFlow, async () => {
+          if (turn?.take() === false) return;
           // Payload deserialization belongs to the Spot serial turn. Queue
           // admission and execution authority therefore precede this work.
           for (const registration of registrations) {
@@ -248,8 +273,10 @@ export class ZLinkSpotSubscriptionDispatch {
               throw error;
             }
           }
-        })
-      );
+        });
+      await (relocationAdmission === undefined
+        ? serial.post(runHandlers)
+        : serial.executeRelocationRequest(runHandlers, undefined, relocationAdmission));
     } catch (error) {
       if (
         error instanceof ZLinkFrameworkException &&
@@ -275,4 +302,9 @@ export class ZLinkSpotSubscriptionDispatch {
 
 function subscriptionKey(channelName: string, topic: string): string {
   return `${channelName}\u0000${topic}`;
+}
+
+function subscriptionOf(key: string): [channelName: string, topic: string] {
+  const separator = key.indexOf('\u0000');
+  return [key.slice(0, separator), key.slice(separator + 1)];
 }

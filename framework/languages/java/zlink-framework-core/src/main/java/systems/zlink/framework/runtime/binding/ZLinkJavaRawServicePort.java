@@ -7,11 +7,13 @@ import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.ReplyToken;
+import systems.zlink.contracts.messaging.RequestSubmission;
 import systems.zlink.contracts.messaging.RequestSubmitOperation;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RecvResult;
 import systems.zlink.contracts.sockets.RouterRoute;
 import systems.zlink.contracts.sockets.RouterSocket;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
@@ -19,6 +21,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkSentRequests;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
@@ -60,6 +63,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             new LinkedHashMap<>();
     private final ZLinkStateLane stateLane;
     final ZLinkServiceOperationRegistry operations;
+    final ZLinkSentRequests sentRequests = new ZLinkSentRequests();
     private CloseAttempt closeAttempt;
 
     private Function<
@@ -290,14 +294,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             Duration timeout,
             CompletableFuture<Void> requestAdmission,
             BiConsumer<List<byte[]>, Throwable> terminal) {
-        return requestTo(
-                router,
-                target,
-                frames,
-                timeout,
-                requestAdmission,
-                terminal,
-                ZLinkServiceRequestProgress.NONE);
+        return requestTo(router, target, frames, timeout, requestAdmission, terminal, null);
     }
 
     CompletionStage<?> requestTo(
@@ -307,7 +304,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             Duration timeout,
             CompletableFuture<Void> requestAdmission,
             BiConsumer<List<byte[]>, Throwable> terminal,
-            ZLinkServiceRequestProgress progress) {
+            ZLinkServiceOperationRegistry.Operation<?> caller) {
         return requestMessagesTo(
                 router,
                 target,
@@ -318,7 +315,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                 terminal,
                 null,
                 requestAdmission,
-                progress);
+                caller);
     }
 
     <T> CompletionStage<?> requestTo(
@@ -330,14 +327,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             CompletableFuture<Void> requestAdmission,
             BiConsumer<T, Throwable> terminal) {
         return requestTo(
-                router,
-                target,
-                frames,
-                timeout,
-                decodeReply,
-                requestAdmission,
-                terminal,
-                ZLinkServiceRequestProgress.NONE);
+                router, target, frames, timeout, decodeReply, requestAdmission, terminal, null);
     }
 
     <T> CompletionStage<?> requestTo(
@@ -348,7 +338,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             Function<List<Message>, T> decodeReply,
             CompletableFuture<Void> requestAdmission,
             BiConsumer<T, Throwable> terminal,
-            ZLinkServiceRequestProgress progress) {
+            ZLinkServiceOperationRegistry.Operation<?> caller) {
         return requestMessagesTo(
                 router,
                 target,
@@ -359,7 +349,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                 terminal,
                 null,
                 requestAdmission,
-                progress);
+                caller);
     }
 
     <T> CompletionStage<T> request(
@@ -472,7 +462,7 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                 terminal,
                 receivedAdmission,
                 requestAdmission,
-                ZLinkServiceRequestProgress.NONE);
+                null);
     }
 
     <T> CompletionStage<?> requestMessagesTo(
@@ -486,9 +476,10 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry.PeerState
                     receivedAdmission,
             CompletableFuture<Void> requestAdmission,
-            ZLinkServiceRequestProgress progress) {
+            ZLinkServiceOperationRegistry.Operation<?> caller) {
         List<Message> ownedMessages = claimMessages(messages);
         boolean replyOwns = false;
+        var progress = caller == null ? ZLinkServiceRequestProgress.NONE : caller.requestProgress();
         try {
             Objects.requireNonNull(decodeReply, "decodeReply");
             Objects.requireNonNull(terminal, "terminal");
@@ -501,6 +492,8 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                     receivedAdmission != null
                             ? receivedAdmission
                             : receiveSource == null ? null : receiveSource.apply(target);
+            // Counted before the submit: a request is never out while Shutdown sees none waiting.
+            if (caller != null) caller.beginSent(sentRequests);
             var submission =
                     inStateLane(
                             () -> {
@@ -519,7 +512,8 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                     ZLinkJavaSocketSupport.observeReply(
                             submission,
                             admission,
-                            progress.bindingAdmission(requestAdmission),
+                            progress.bindingAdmission(
+                                    countedAdmission(submission, caller, requestAdmission)),
                             (reply, failure) -> {
                                 try {
                                     deliverTerminal(reply, failure, decoder, mapFailure, terminal);
@@ -538,6 +532,22 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                 Message.closeAll(ownedMessages);
             }
         }
+    }
+
+    /** Counts a request that has to wait when it is admitted, before the caller hears of it. */
+    private CompletableFuture<Void> countedAdmission(
+            RequestSubmission submission,
+            ZLinkServiceOperationRegistry.Operation<?> caller,
+            CompletableFuture<Void> requestAdmission) {
+        if (caller == null || submission.result() == SubmitResult.OK) return requestAdmission;
+        caller.retractSent(sentRequests);
+        var admitted = new CompletableFuture<Void>();
+        admitted.thenRun(
+                () -> {
+                    caller.beginSent(sentRequests);
+                    if (requestAdmission != null) requestAdmission.complete(null);
+                });
+        return admitted;
     }
 
     private static <T> void deliverTerminal(
@@ -641,6 +651,14 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
         return receivePoller == null
                 ? 0
                 : consumeOwnerWake(receivePoller, receivePoller.waitForOwnerReady(timeout));
+    }
+
+    void setReceiveReadableEnabled(RouterSocket router, boolean enabled) {
+        if (router == null) return;
+        ZLinkJavaSocketReceivePoller receivePoller = inStateLane(() -> receivePollerOnLane(router));
+        if (receivePoller != null) {
+            receivePoller.setReadableEnabled(enabled);
+        }
     }
 
     int waitForManagementReady(RouterSocket router, long deadline, long now) {

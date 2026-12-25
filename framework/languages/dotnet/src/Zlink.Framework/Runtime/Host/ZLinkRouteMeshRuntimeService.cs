@@ -70,11 +70,7 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
         bool locationUnavailable
     ) =>
         available ? null
-        : hostState
-            is ZLinkFrameworkRuntimeState.Relocating
-                or ZLinkFrameworkRuntimeState.Relocated
-                or ZLinkFrameworkRuntimeState.Draining
-            ? ZLinkTopologyReason.Draining
+        : IsDraining(hostState) ? ZLinkTopologyReason.Draining
         : hostState != ZLinkFrameworkRuntimeState.Serving ? ZLinkTopologyReason.RuntimeNotReady
         : locationUnavailable ? ZLinkTopologyReason.LocationUnavailable
         : ZLinkTopologyReason.CapacityExceeded;
@@ -336,14 +332,41 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
         );
     }
 
-    private static ZLinkPeerState MapPeerState(MeshPeerState state)
+    private static bool IsDraining(ZLinkFrameworkRuntimeState? state) =>
+        state
+            is ZLinkFrameworkRuntimeState.Relocating
+                or ZLinkFrameworkRuntimeState.Relocated
+                or ZLinkFrameworkRuntimeState.Draining;
+
+    private static ZLinkPeerState PhysicalPeerState(
+        ZLinkManagedMeshNode.TopologyPeer peer,
+        ImmutableDictionary<RoutingId, ZLinkMeshNodeDescriptor> descriptors
+    )
     {
+        var descriptor = descriptors.GetValueOrDefault(peer.Rid);
+        var announced =
+            peer.LifecycleGeneration == 0
+            || peer.LifecycleGeneration == descriptor?.LifecycleGeneration
+                ? descriptor?.State
+                : null;
+        return MapPeerState(peer.State, announced, peer.HostState);
+    }
+
+    private static ZLinkPeerState MapPeerState(
+        MeshPeerState? state,
+        ZLinkFrameworkRuntimeState? host,
+        ZLinkFrameworkRuntimeState? admission = null
+    )
+    {
+        if (state == MeshPeerState.NotRequired)
+            return ZLinkPeerState.NotRequired;
+        if (IsDraining(host) || IsDraining(admission))
+            return ZLinkPeerState.Draining;
         return state switch
         {
             MeshPeerState.Configured or MeshPeerState.Connecting => ZLinkPeerState.Connecting,
             MeshPeerState.Admitted => ZLinkPeerState.Ready,
             MeshPeerState.Draining => ZLinkPeerState.Draining,
-            MeshPeerState.NotRequired => ZLinkPeerState.NotRequired,
             _ => ZLinkPeerState.NotConnected,
         };
     }
@@ -755,6 +778,11 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                     );
                 if (
                     previous.ObjectRole != descriptor.ObjectRole
+                    || descriptor.Rid != sourceRid
+                        && (
+                            previous.State != descriptor.State
+                            || previous.LifecycleGeneration != descriptor.LifecycleGeneration
+                        )
                     || placementChanged && descriptor.Rid == sourceRid
                     || channelsChanged
                 )
@@ -1046,7 +1074,7 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
             var readyCount = 0;
             var requiredUnavailable = false;
             foreach (var peer in physical)
-                Add(peer.Rid, MapPeerState(peer.State));
+                Add(peer.Rid, PhysicalPeerState(peer, descriptors));
             foreach (var (_, descriptor) in descriptors)
                 if (
                     descriptor.Rid != localRid
@@ -1082,7 +1110,7 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                 descriptor.ChannelWeights.Count != 0
             )
                 ? ZLinkPeerState.NotRequired
-                : ZLinkPeerState.NotConnected;
+                : MapPeerState(null, descriptor.State);
 
         private static bool SamePeers(
             IReadOnlyList<ZLinkPeerStatus> previous,
@@ -1123,7 +1151,7 @@ internal sealed class ZLinkRouteMeshRuntimeService : IZLinkRouteMeshRuntime, IAs
                     var remaining = end - start;
                     do
                     {
-                        if (--stateCounts[(int)MapPeerState(peers.Current.State)] < 0)
+                        if (--stateCounts[(int)PhysicalPeerState(peers.Current, descriptors)] < 0)
                             return false;
                         remaining--;
                     } while (peers.MoveNext());

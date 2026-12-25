@@ -534,6 +534,123 @@ field number is blocked with `reserved` and never reused.
 This grammar doesn't change whether a field must be present or what its value means. The sections of this
 document and of [channel messaging](02-channel-messaging.en.md) define that.
 
+<a id="reply-wait"></a>
+### 5.4 Replies Waiting for Room to Send
+
+When a Client has not yet taken earlier replies, the Server's `ROUTER` may have no room to send to that Client. This
+section defines where a reply waits in that case and when the wait ends. It applies equally to a reply that a handler
+returned and to an error reply that the Framework created, including a rejection that the receiving thread sends without
+handing the request to a handler. A RouteMesh reply travels on the
+[Completion connection](../00-foundation/02-glossary.en.md#completion-connection), which has no limit, so it does not wait
+and is outside this section.
+
+**The call that submits a reply does not wait for room.** The Server sets `ZLINK_OPT_SNDTIMEO` of the `ROUTER` to `0`.
+When there is no room, the reply goes to a Framework queue and the calling thread returns at once.
+
+- **There is one queue per Client connection.** A new reply takes its place in that connection's order once it has been
+  encoded. With no reply waiting ahead of it, it is submitted to Core right there; otherwise it is not submitted and goes
+  to the end of the queue. Replies on different connections do not wait for each other. A connection is identified by the RID
+  and the [route generation](../../../../../../../core/doc/spec/core/socket/07-router.en.md#101-observing-the-selected-route) with which the
+  request was received. So a Client that reconnects with the same RID is a different connection.
+- **Replies on one connection are submitted one at a time.** The next one is submitted only after the result of the
+  previous submission is known and a reply without room has entered the queue. So a later reply never overtakes an
+  earlier one, and no reply is submitted from two places at once.
+- **The order goes no further than that.** No order is promised between a reply and any other message, or between replies
+  on different connections. [Handler turn §2](../01-execution/02-handler-turn-and-execution-gate.en.md#execution-gate) defines
+  the order in which handlers finish.
+- **A waiting reply is not the handler's work.** The handler's turn ends when the handler has finished and its reply has
+  been encoded and handed over. While the reply waits for room, it holds no execution gate, Actor claim, or permit. An
+  encoding failure is still a failure inside the handler turn.
+- **A waiting reply counts toward [job memory](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory).**
+  So when many Clients do not take their replies, the host stops receiving new requests. It is added when the reply enters
+  the queue and removed when the reply leaves. When a rule below replaces the reply, it is counted again at the size of the
+  replacement. It does not count toward the number of jobs.
+- **A reply enters the queue even at the limit.** When the reply of a handler that was already running goes over the limit, it
+  is neither discarded nor held back. Only receiving new work stops.
+
+**When a reply is submitted again.** While at least one reply waits, the thread (or loop, or lane) that receives on the
+Server socket goes through the connections each time `ZLINK_POLLOUT` is raised or 5 ms pass, and submits from the front of
+each queue. It stops at a connection without room and goes on to the next one. One round submits only
+the replies that were waiting when it began, and those that arrive meanwhile are submitted in the next one. After a round, the
+thread handles receiving and shutdown. So replies that keep arriving on one connection do not hold up other connections or
+receiving. After a round in which nothing was sent, the
+next round comes 5 ms later even when `ZLINK_POLLOUT` stays raised. The first reply that enters a queue wakes this thread.
+While no reply waits, there is no timer for this interval.
+
+Each time, the whole reply that was kept is submitted again with the original RID and reply token.
+
+**Resubmission goes on while receiving is stopped.** While the receiving thread waits for a permit or for job memory,
+`ZLINK_POLLOUT` and the 5 ms interval keep working and waiting replies are submitted. When the waiting replies are what fills
+the limit, job memory falls only by sending them, so a host that stopped here as well could never free itself.
+
+The interval is needed because `ZLINK_POLLOUT` is one signal per socket, and another submission on the same socket can clear
+it ([Core ROUTER §10](../../../../../../../core/doc/spec/core/socket/07-router.en.md#10-results-and-readiness)).
+
+**When a reply ends.** It ends once, with whichever of these happens first. This applies to the result of the first submission
+as well. The time that one reply has waited for room does not end it by itself.
+
+| What happened | Reply | Record |
+|---|---|---|
+| Core accepted it | Sent | The existing reply record |
+| The connection that carried the request ended, which includes a submission that returns `NOT_FOUND` or `NOT_CONNECTED` | Discarded | `zlink.dispatch_error`, `reason=stale_target`, `action=drop` |
+| The shutdown deadline passed, or the stop was forced ([§6](#6-drain)), which includes a submission that returns `TERMINATED` | Discarded | `zlink.dispatch_error`, `reason=shutdown`, `action=drop` |
+
+**When a small error reply takes its place.** Simply discarding a reply on a live connection would leave its reply token in
+Core, and once the tokens left behind reach
+[the limit of the socket](../../../../../../../core/doc/spec/core/socket/README.en.md#request-and-reply), no new request can be received.
+So in the cases below, an error reply takes the same place in the queue and the original payload is released at once. A
+reply is replaced only once. This applies to the result of the first submission as well. The
+replacement ends as the table above states. When Core refuses the replacement too, it keeps its place and is submitted again in
+the next round.
+
+| What happened | Replacement | Record |
+|---|---|---|
+| The request's deadline passed and 2 more seconds passed, also when the reply is not at the front | `DeadlineExceeded` | `zlink.dispatch_error`, `reason=backpressure`, `action=reply_error` |
+| Core refused the reply because it exceeds the Client's maximum message size ([wire protocol §2](06-wire-protocol.en.md#decode-validation-and-size-limits)) | `Rejected` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
+| Core refused it with an error that is in neither table, such as a failure to get memory | `InternalFailure` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
+
+**The deadline is checked when a reply enters the queue and right before each resubmission, and for the others once per
+round.** A reply that is being submitted is not replaced. The result of a submission always comes first, and the deadline is
+looked at only when the result is missing room. So a reply whose 2 seconds have already passed is still submitted once, and
+enters the queue as its replacement when there is no room. One that could not be submitted because another reply waits ahead of
+it has its deadline checked as it enters: it enters as its replacement when the 2 seconds have already passed, and unchanged
+otherwise.
+
+For a reply whose deadline passed, `backpressure` means that it could not be submitted in time for lack of room. The
+Client's request has usually ended by then, so this late reply is discarded there.
+
+<a id="reply-wait-stall"></a>
+**A connection on which nothing leaves for 60 seconds is disconnected.** A reply has left when Core
+accepted it. The time is measured with a monotonic clock from when the first reply entered the empty queue, and it starts again
+when one leaves and others remain. Nothing is measured while the queue is empty. More replies entering, or a reply being replaced
+by a small one, does not restart it. When 60 seconds pass, the Server disconnects the connection and writes
+`zlink.runtime.client_server.reply_wait_stalled` once at error level. The waiting replies end as replies whose connection ended. Replies to requests without a
+deadline and the small replacements end by this rule too. So one Client that does not take its replies cannot hold job
+memory or reply tokens without end. The Server does not disconnect when a new connection with the same RID is already in place,
+because Core is already ending the old one. Core disconnects by RID, so a new connection that appears right after that check can
+be disconnected. Core connects it again in that case too.
+
+- **On the Server it ends at once.** The reply tokens of that connection end, and the job memory of the waiting replies is
+  returned. The TCP connection and the replies that Core had already accepted can remain until the Client takes them or the
+  operating system drops the connection, and the HWM of one connection limits them.
+- **Core connects the Client again once the Client learns of the disconnect.** A Client that was hung learns of it after it
+  runs again. Requests that waited for a reply on that connection end as
+  `Unavailable` as [§7](#7-server-restart) states, and requests made after the reconnection are processed as usual.
+- **A healthy Client can be disconnected too.** This happens when it takes its replies very slowly, or when the network is so
+  slow that sending one reply takes more than 60 seconds. Core accepts the next reply only after enough of what it accepted before
+  has left, so it can go 60 seconds without accepting one while bytes keep flowing.
+
+**The request's deadline.** For every request, the Client writes into `ChannelHeader.deadline` the UTC time at which its
+timeout ends. The Server uses this value only to replace a waiting reply. The value is an RFC 3339 time. Digits below the
+second may be present or absent, and the receiver reads both `Z` and a numeric offset.
+
+- The Server computes the remaining time once, when it receives the request, and measures it with a monotonic clock from
+  then on.
+- The 2 seconds allow for a difference between the clocks of the two hosts. When the clocks differ by more, a reply that
+  the Client still waits for can be replaced.
+- When `deadline` is absent, cannot be read, or has already passed on receipt, the request is treated as having no
+  deadline. This keeps a host whose clock is far off from having every waiting reply replaced.
+
 ## 6. Drain
 
 Server drain is a procedure that blocks new requests and finishes already-
@@ -549,8 +666,14 @@ received ones, processed in the following order.
 4. Once every final result is confirmed, releases the ClientServer Server
    descriptor and [owner lease](../00-foundation/02-glossary.en.md#owner-lease) and closes
    the listener.
+   A [reply waiting for room to send](#reply-wait) also counts as a result that is not
+   confirmed yet and is submitted again until the remaining deadline. Once every
+   accepted handler has finished and no reply waits, the listener closes without waiting for the
+   deadline. When the deadline passes or the stop is forced, new submissions are blocked first, the
+   result of a submission in progress is applied, and then the remaining replies are discarded.
+   The reply of a handler that finishes later is discarded without entering the queue.
    A reply that was submitted but not yet sent is sent until the remaining
-   deadline and discarded after it. The linger of the listener socket is set to
+   deadline and discarded after it. The linger of the ClientServer Server's `ROUTER` listener socket is set to
    the remaining deadline just before closing, leaving this to Core; if no time
    remains, it is set to 0. A stop call without a deadline uses the default
    Shutdown deadline.
@@ -594,11 +717,12 @@ stops computing additions and removals of new ClientServer Server descriptors.
   stopping and the validity of an already-verified transport connection are
   separate concerns.
 
-If a Server fails to renew its owner lease and the allowed time elapses, it
-stops accepting new business messages. This final time point is called the
-[`fencing deadline`](../00-foundation/02-glossary.en.md#fencing-deadline). At that point the Server
-sets the weight of its `ROUTER` socket to `0`, and restores the configured weight once it
-confirms a new valid lease. A request that had already left for this Server ends with `Rejected`, as
+A Server keeps accepting business messages while it can't reach the Store. It sets the weight of its
+`ROUTER` socket to `0` only when the host's
+[execution right](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+is temporarily closed, or when it confirms that the host lost its owner lease. It restores the
+configured weight once the execution right opens again, or once it confirms that the descriptor of
+the new lease is published. A request that had already left for this Server ends with `Rejected`, as
 during drain, and a one-way send is dropped and recorded once. Once the Store
 recovers, the target list is re-aligned based on the latest descriptor
 revision and lifecycle generation.
@@ -670,6 +794,47 @@ provided by monitoring.
 - After the reply reaches the Core physical head and Core identifies it as a
   completion, it acquires no Application Job Queue permit, but it doesn't
   bypass earlier DATA, Core HWM, or `PAUSED`.
+
+**Replies Waiting for Room to Send**
+
+- With the Client and the Server in one process, many large replies requested together all complete, and no request fails
+  for lack of capacity.
+- While one Client does not take its replies and job memory is below the limit, requests and replies of other Clients
+  complete as usual. The threads that run handlers are not blocked.
+- When that Client starts taking replies again before the requests time out and before the 60-second rule applies, the waiting replies
+  arrive once each, in the order in which they entered the queue.
+- When that Client disconnects or the shutdown deadline passes, the waiting replies are discarded and their job memory is
+  returned. Each discarded reply leaves one record.
+- When 2 seconds pass after the request's deadline, the job memory of the payload is returned wherever the reply is in the
+  queue, and one record is left. When the Client takes replies again before the 60-second rule applies, Core accepts the
+  replacement error reply and the reply token of that request does not stay in Core.
+- When replies stay in the queue of a Client that does not read and none leaves for 60 seconds, the Client is disconnected on
+  both Linux and Windows, also when
+  only replies to requests without a deadline wait. After that, job memory and reply tokens are returned and new requests
+  of other Clients are processed. The disconnected Client connects again and completes new requests. When one
+  reply leaves at 50 seconds and none after that, the disconnect comes at 110 seconds. When the queue empties and fills again
+  later, the 60 seconds are measured from then. The test changes the clock and does not wait
+  60 real seconds.
+- When Core refuses a reply with an error such as a failure to get memory, a small error reply leaves in its place and no reply
+  token stays. When Core refuses the replacement once too, it is submitted again.
+- When replies keep arriving on one connection, waiting replies of other connections and the receiving of new requests are not
+  held up.
+- When a Client reconnects with the same RID, replies on the new connection leave at once even if replies of the old
+  connection remain.
+- When replies of several handlers and immediate rejections overlap, no reply is sent twice.
+- The four languages read each other's `deadline`. A reply to a request without a `deadline`, or whose `deadline` had
+  already passed on receipt, is not replaced because of a deadline. A change of the Server's clock after receipt does not change the
+  remaining time.
+- When two hosts are each other's Client and Server and both reach the job memory limit, the waiting replies still leave
+  as long as both Clients keep taking replies, and both hosts receive requests again.
+- When waiting replies alone bring job memory to the limit and the Client then starts taking replies again, all of them leave
+  and the host receives new requests.
+- The reply of a handler that finished after job memory reached the limit is not discarded and arrives.
+- A normal shutdown submits waiting replies again until the shutdown deadline and closes without waiting for it once all
+  accepted work has ended and no reply waits.
+- When a forced stop overlaps with the submission of a reply, one reply never leaves both a sent record and a discarded record,
+  and all job memory is returned.
+- No resubmission timer runs while no reply waits (internal confirmation condition).
 
 ---
 

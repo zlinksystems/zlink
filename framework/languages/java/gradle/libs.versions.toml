@@ -1,5 +1,5 @@
 [versions]
-zlinkBindings = "1.34.0"
+zlinkBindings = "1.34.3"
 
 [libraries]
 zlink-bindings = { module = "systems.zlink:zlink", version.ref = "zlinkBindings" }

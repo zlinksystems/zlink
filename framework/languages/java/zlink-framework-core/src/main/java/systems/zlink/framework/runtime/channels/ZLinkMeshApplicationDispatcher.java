@@ -352,6 +352,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                             : ZLinkApplicationMetadata.values(metadataBytes);
             String contentType = envelope.contentType();
             Message ownedPayload = payload;
+            long localJobBytes = parts.getFirst().size() + (long) payload.size();
             CompletableFuture<ZLinkApplicationJobQueue.Permit> acquisition =
                     applicationJobQueue
                             .acquire(ZLinkApplicationJobQueue.Origin.LOCAL)
@@ -373,6 +374,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                             return;
                         }
                         Instant receivedAt = Instant.now();
+                        permit.setPayloadBytes(localJobBytes);
                         try (ZLinkApplicationJobContext.Scope ignored =
                                 ZLinkApplicationJobContext.enter(permit)) {
                             boolean accepted =

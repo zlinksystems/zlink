@@ -980,8 +980,6 @@ int main (int argc, char **argv)
         // --8<-- [start:doc-zw-node-register]
         auto mesh = options.add_route_mesh (names_t::mesh);
         mesh.set_automatic_routing_id_prefix ("zn");
-        if (configuration.mesh_advertise_host)
-            mesh.set_advertise_host (*configuration.mesh_advertise_host);
         mesh.listen (configuration.mesh_endpoint);
         // --8<-- [start:doc-multi-channel-register]
         mesh.channel (names_t::zone_channel).server ();

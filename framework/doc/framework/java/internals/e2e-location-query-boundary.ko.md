@@ -54,12 +54,13 @@ B를 장애 전에 시작하면 시나리오 구현과 공통 절차 사이에 g
 Kotlin fixture는 이 순서를 따르도록 runner를 구성한다. Framework runtime은 초기 owner lease
 claim이 일시적으로 실패해도 heartbeat 주기로 claim을 재시도하고, lease generation이 바뀌면
 owner-scoped descriptor를 새 generation으로 다시 게시해야 한다. 이 동작을 구현한 뒤 SF-D2는
-장애 중 A traffic 유지, A 재게시, 종료된 B 제외까지 통과했다. SF-B2 recovery에서 B가
+장애 중 A traffic 유지, A 재게시, 종료된 B 제외까지 통과했다. 이 결과는 lease가 장애 중에 만료되던 옛 규칙에서 얻은
+것이며, 지금 규칙에서는 다시 확인해야 한다. SF-B2 recovery에서 B가
 `READY` target으로 수렴하는 검증은 추가 확인 중이며, 통과하기 전에는 완료로 기록하지 않는다.
 
-SF-D2는 긴 Store 장애 중 B가 종료된 뒤 A가 current lifecycle을 다시 게시하고, 복구 후 A만
+SF-D2는 긴 Store 장애 중 B가 종료된 뒤 A가 같은 lease를 갱신해 이어 가고, 복구 후 A만
 `READY` target으로 남아야 한다. 장애 전 peer-ready evidence가 있어도 복구 후 topology query에서
-A row가 사라지면 이는 fixture의 기대값 문제가 아니라 location runtime의 lease 재게시 또는
+A row가 사라지면 이는 fixture의 기대값 문제가 아니라 location runtime의 lease 갱신 또는
 reconcile 경계 문제로 분류한다. B가 제외되었는지만으로 SF-D2를 통과시키지 않는다.
 
 ## Local readiness 진단

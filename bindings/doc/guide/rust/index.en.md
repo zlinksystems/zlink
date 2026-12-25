@@ -19,15 +19,7 @@ messaging concepts.
 
 ## Installation
 
-> **Not published yet.** This binding is not on crates.io yet; it ships after performance work.
-> The commands below show how it will install. Do not run `cargo add zlink` now: the `zlink` crate on crates.io belongs to a different project.
-
-Add it to `Cargo.toml`.
-
-```toml
-[dependencies]
-zlink = "11.2"
-```
+> **Not published yet.** This binding is not on crates.io. The `zlink` crate on crates.io belongs to a different project, so do not run `cargo add zlink`.
 
 - **Rust 1.85** or later (edition 2024).
 - The native core is linked in at build time.

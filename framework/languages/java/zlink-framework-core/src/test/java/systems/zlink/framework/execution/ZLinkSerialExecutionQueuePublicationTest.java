@@ -70,8 +70,9 @@ final class ZLinkSerialExecutionQueuePublicationTest {
             var newOwner =
                     new ZLinkSerialExecutionQueue(tasks::add, ZLinkExecutionLanePolicy.spot());
             oldOwner.sealClosingAdmission();
+            // Only a source that cannot be paused reports the permit it reserved before receiving.
             var permit =
-                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
             try (var ignored = ZLinkApplicationJobContext.enter(permit)) {

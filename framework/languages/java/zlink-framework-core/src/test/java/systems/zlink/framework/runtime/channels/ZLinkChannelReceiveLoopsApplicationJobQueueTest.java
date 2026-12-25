@@ -38,6 +38,130 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
+    void midBatchHandoffFlushesOnceBeforeRegisteringAndNeverAfterGrant() throws Exception {
+        try (var queue =
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(4),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                8192L)) {
+            var loops = new ZLinkChannelReceiveLoops(queue);
+            var recvCount = new AtomicInteger();
+            var staged = new AtomicInteger();
+            var flushedItems = new AtomicInteger();
+            var preRegisterFlushed = new AtomicBoolean();
+            var postRegisterFlushes = new AtomicInteger();
+            var heldRef =
+                    new java.util.concurrent.atomic.AtomicReference<
+                            ZLinkApplicationJobQueue.Permit>();
+            var done = new CountDownLatch(1);
+            var secondTurnFinished = new CountDownLatch(1);
+            var releaser = Executors.newSingleThreadExecutor();
+            var failure = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+            var router =
+                    new FakeRouter() {
+                        @Override
+                        public boolean waitForReadable(Duration timeout) {
+                            if (recvCount.get() >= 2) {
+                                secondTurnFinished.countDown();
+                                return false;
+                            }
+                            // The batch time budget can end Turn 1's batch before it asks for the
+                            // next permit. Its next batch asks first and flushes twice until then.
+                            if (recvCount.get() == 1) postRegisterFlushes.set(-2);
+                            return true;
+                        }
+
+                        @Override
+                        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+                            if (recvCount.incrementAndGet() == 1) {
+                                return ZLinkTestReceived.populate(target, received("first"));
+                            }
+                            return false;
+                        }
+                    };
+            try {
+                loops.startRequest(
+                        router,
+                        new ZLinkChannelReceiveLoops.RequestHandler() {
+                            @Override
+                            public boolean handle(
+                                    Received received, ZLinkApplicationJobQueue.Permit permit) {
+                                permit.setPayloadBytes(2048L);
+                                permit.queued();
+                                heldRef.set(permit);
+                                staged.incrementAndGet();
+                                // The grant starts Turn 2 only after Turn 1 registered its wait
+                                // and ended: its thread then idles in the pool, its only timed
+                                // wait.
+                                var firstTurn = Thread.currentThread();
+                                releaser.execute(
+                                        () -> {
+                                            long deadline =
+                                                    System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                                            while ((queue.snapshot().capacityWaiters() == 0
+                                                            || firstTurn.getState()
+                                                                    != Thread.State.TIMED_WAITING)
+                                                    && System.nanoTime() < deadline) {
+                                                Thread.onSpinWait();
+                                            }
+                                            var p = heldRef.getAndSet(null);
+                                            if (p != null) {
+                                                p.close();
+                                            }
+                                        });
+                                return true;
+                            }
+
+                            @Override
+                            public void flushBatch() {
+                                if (preRegisterFlushed.get()) {
+                                    postRegisterFlushes.incrementAndGet();
+                                }
+                                int count = staged.getAndSet(0);
+                                if (count > 0) {
+                                    flushedItems.addAndGet(count);
+                                    preRegisterFlushed.set(true);
+                                    done.countDown();
+                                }
+                            }
+                        },
+                        error -> {
+                            failure.set(error);
+                            done.countDown();
+                        });
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+                assertTrue(secondTurnFinished.await(5, TimeUnit.SECONDS));
+                loops.close();
+                loops.awaitTermination();
+                assertEquals(null, failure.get());
+                assertTrue(preRegisterFlushed.get(), "staged record must flush before registering");
+                assertEquals(1, flushedItems.get(), "staged record must be flushed exactly once");
+                // Turn 2 runs batchBoundary (entry), batchBoundary (exit), and finally
+                // flushPending (3 calls total). A 4th call means Turn 1 flushed after handoff.
+                assertEquals(
+                        3,
+                        postRegisterFlushes.get(),
+                        "previous turn must not call flushPending() after handing off to queue");
+                assertEquals(0L, queue.queuedApplicationJobs());
+                assertEquals(0L, queue.jobMemoryBytes());
+            } finally {
+                var p = heldRef.getAndSet(null);
+                if (p != null) {
+                    p.close();
+                }
+                loops.close();
+                loops.awaitTermination();
+                releaser.shutdownNow();
+            }
+        }
+    }
+
+    @Test
     void routeRotationDrainsBridgeRecordsBeforeTheNextReadableWait() {
         try (var queue =
                 new ZLinkApplicationJobQueue(
@@ -117,6 +241,9 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
 
                         @Override
                         public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+                            if (pendingRecords.get() > 0) {
+                                return false;
+                            }
                             pendingRecords.incrementAndGet();
                             return ZLinkTestReceived.populate(target, received("ordinary"));
                         }
@@ -198,7 +325,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                             });
                     var snapshot = atClaim.get(5, TimeUnit.SECONDS);
                     loops.awaitTermination();
-                    assertEquals(3, snapshot.reservedSupplyPermits(), exit);
+                    assertEquals(0, queue.snapshot().reservedSupplyPermits(), exit);
                     assertEquals(exit.equals("error") ? 1 : 2, boundaries.get(), exit);
                     assertEquals(exit.equals("error") ? 1 : 0, failures.get(), exit);
                     assertEquals(0, queue.snapshot().permitsInUse(), exit);
@@ -214,15 +341,20 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
     void completionAndManagementRunWithoutCapacityWhileOrdinaryInputWaits() throws Exception {
         try (var queue =
-                        new ZLinkApplicationJobQueue(
+                        systems.zlink.framework.runtime.internal.dispatch
+                                .ZLinkApplicationJobQueueTesting.withMemoryLimit(
                                 ZLinkApplicationJobQueueProfile.BALANCED,
                                 OptionalLong.of(1),
                                 new ZLinkApplicationJobQueue.ProcessorCandidates(
-                                        1, null, null, null));
+                                        1, null, null, null),
+                                80,
+                                60,
+                                4096L);
                 var held =
                         queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                                 .toCompletableFuture()
                                 .join()) {
+            held.queued();
             var loops = new ZLinkChannelReceiveLoops(queue);
             var managed = new CompletableFuture<Boolean>();
             var router = new FakeRouter();
@@ -317,10 +449,15 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
     void ordinaryReceiveReservesBeforeRecvAndDoesNotBuildAHiddenSerialBacklog() throws Exception {
         ZLinkApplicationJobQueue queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                80,
+                                60,
+                                4096L);
         FakeRouter router = new FakeRouter();
         router.inbound.add(received("one"));
         router.inbound.add(received("two"));
@@ -377,16 +514,22 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
     void permitWaitReleasesTheReceiveThreadAndTheGrantResumesReceive() throws Exception {
         ZLinkApplicationJobQueue queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                80,
+                                60,
+                                4096L);
         FakeRouter router = new FakeRouter();
         router.inbound.add(received("after-grant"));
         CountDownLatch dispatched = new CountDownLatch(1);
         ZLinkChannelReceiveLoops loops = new ZLinkChannelReceiveLoops(queue);
         ZLinkApplicationJobQueue.Permit held =
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        held.queued();
         try {
             loops.startRequest(
                     router,
@@ -418,15 +561,21 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
     @Test
     void closingReceiveOwnerCancelsItsFifoWaitWithoutResumingOrLeakingCapacity() throws Exception {
         ZLinkApplicationJobQueue queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                80,
+                                60,
+                                4096L);
         FakeRouter router = new FakeRouter();
         router.inbound.add(received("after-close"));
         ZLinkChannelReceiveLoops loops = new ZLinkChannelReceiveLoops(queue);
         ZLinkApplicationJobQueue.Permit held =
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        held.queued();
         try {
             loops.startRequest(
                     router,
@@ -446,7 +595,7 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
                             .toCompletableFuture()
                             .get(1, TimeUnit.SECONDS)) {
                 assertEquals(0, router.receiveCount.get());
-                assertEquals(1, queue.snapshot().permitsInUse());
+                assertEquals(0, queue.snapshot().permitsInUse());
             }
             assertEquals(0, queue.snapshot().permitsInUse());
         } finally {
@@ -550,8 +699,8 @@ final class ZLinkChannelReceiveLoopsApplicationJobQueueTest {
         assertTrue(condition.getAsBoolean(), message);
     }
 
-    private static class FakeRouter implements ZLinkBackendRouterSocket {
-        private final java.util.Queue<ZLinkBackendReceived> inbound =
+    static class FakeRouter implements ZLinkBackendRouterSocket {
+        final java.util.Queue<ZLinkBackendReceived> inbound =
                 new java.util.concurrent.ConcurrentLinkedQueue<>();
         private final AtomicInteger receiveCount = new AtomicInteger();
         private final AtomicInteger activeReceives = new AtomicInteger();

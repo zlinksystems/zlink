@@ -371,6 +371,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 ImplicitHandlerAutoRegistrationEnabled = false,
             };
             registration.Locations.StoreInstance = provider;
+            registration.Locations._repository = store;
             var locationOptions = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
             var locationRuntime = new ZLinkLocationRuntime(locationOptions, store);
             Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
@@ -470,7 +471,10 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                     .Snapshot;
 
                 var sourceOwner = $"source-owner-{Guid.NewGuid():N}";
-                await store.ClaimLiveOwnerAsync(sourceOwner, TimeSpan.FromMinutes(5));
+                await new ZLinkProviderLocationRepository(provider).ClaimLiveOwnerAsync(
+                    sourceOwner,
+                    TimeSpan.FromMinutes(5)
+                );
                 var sourceRid = RoutingId.From($"source-{Guid.NewGuid():N}");
                 var actorRow = InMemoryLocationStoreTests.Actor(sourceOwner, ActorId) with
                 {

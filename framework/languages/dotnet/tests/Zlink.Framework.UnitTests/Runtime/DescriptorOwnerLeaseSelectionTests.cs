@@ -19,12 +19,12 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private static readonly TimeSpan JoinDecisionBudget = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan OwnerLeaseObservationTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan ShutdownSchedulingWindow = TimeSpan.FromMilliseconds(100);
 
     [Fact]
     public async Task ColdActivation_ExcludesExpiredDescriptorAndSelectsLiveOwner()
     {
         var time = new ManualTimeProvider();
+        var requestTime = new ControllableTimeProvider();
         var node = new CapturingSpotNode();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
@@ -33,19 +33,20 @@ public sealed partial class EntrySpotActorDispatchTests
             instanceSpotType: typeof(RecoveryColdSpot),
             relocationStore: new InMemoryRelocationStore(),
             locationTimeProvider: time,
-            joinTimeProvider: new ControllableTimeProvider()
+            joinTimeProvider: requestTime
         );
         try
         {
             var store = RequireLocationStore(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 "expired-cold-owner",
                 RoutingId.From("expired-cold-node"),
                 TimeSpan.FromSeconds(1),
                 placementWeight: 10_000
             );
             time.Advance(TimeSpan.FromSeconds(2));
+            requestTime.AdjustUtc(TimeSpan.FromSeconds(2));
 
             await RequestInstanceReadyAsync(runtime, "cold-expired-owner");
 
@@ -129,16 +130,12 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task Stop_WaitsForFirstTerminalStoreWriteBeforeAuthorityRelease()
+    public async Task ColdActivation_RetainsRuntimeOperationBeforeReadyPublication()
     {
-        const string spotId = "held-terminal-owner";
-        using var flow = CreateOwnerLeaseFlowListener();
+        const string spotId = "held-ready-owner";
         AsynchronousLocationStore? store = null;
         var (runtime, _) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
-            messageFlowMode: flow is null
-                ? null
-                : Zlink.Framework.Contracts.Dispatch.ZLinkDiagnosticsLevel.Normal,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             locationStoreWrapper: inner =>
@@ -154,62 +151,15 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             await SendInstanceIntentAsync(runtime, spotId);
-            await store!.TerminalWriteEntered.Task.WaitAsync(OwnerLeaseObservationTimeout);
-            var activation = Assert.Single(
-                runtime.GetSpotNodeRuntime(RoutingId.From("entry-node")).Spots
-            );
-            var cancelled = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            using var registration = activation.StopToken.Register(() => cancelled.TrySetResult());
-            stop = runtime.StopAsync(CancellationToken.None).AsTask();
-            await cancelled.Task.WaitAsync(OwnerLeaseObservationTimeout);
-            // Give shutdown a scheduling boundary while the Store completion is held.
-            await Task.WhenAny(
-                store.AuthorityDeleteEntered.Task,
-                Task.Delay(ShutdownSchedulingWindow)
-            );
-            Assert.False(store.AuthorityDeleteEntered.Task.IsCompleted);
-            Assert.False(stop.IsCompleted);
-        }
-        finally
-        {
-            store!.ReleaseTerminalWrite.TrySetResult();
-            await (stop ?? runtime.StopAsync(CancellationToken.None).AsTask());
-        }
-    }
-
-    [Fact]
-    public async Task ColdActivation_RetainsRuntimeOperationBeforeReadyPublication()
-    {
-        const string spotId = "held-ready-owner";
-        AsynchronousLocationStore? store = null;
-        var (runtime, _) = await CreateStartedRuntimeAsync(
-            new CapturingSpotNode(),
-            includeActorFactory: false,
-            includeInstanceSpotRoute: true,
-            locationStoreWrapper: inner =>
-                store = new AsynchronousLocationStore(
-                    inner,
-                    ZLinkProviderLocationRepository.AuthorityMetaKey(
-                        ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
-                    ),
-                    heldWriteOrdinal: AsynchronousLocationStore.ReadyAuthorityWriteOrdinal
-                ),
-            relocationStore: new InMemoryRelocationStore()
-        );
-        Task? stop = null;
-        try
-        {
-            await SendInstanceIntentAsync(runtime, spotId);
-            await store!.TerminalWriteEntered.Task.WaitAsync(OwnerLeaseObservationTimeout);
+            await store!.ReadyWriteEntered.Task.WaitAsync(OwnerLeaseObservationTimeout);
             Assert.True(runtime.SnapshotOperationAdmissions().ActiveCount > 0);
             stop = runtime.StopAsync(CancellationToken.None).AsTask();
             Assert.False(stop.IsCompleted);
+            Assert.False(store.AuthorityDeleteEntered.Task.IsCompleted);
         }
         finally
         {
-            store!.ReleaseTerminalWrite.TrySetResult();
+            store!.ReleaseReadyWrite.TrySetResult();
             await (stop ?? runtime.StopAsync(CancellationToken.None).AsTask());
         }
     }
@@ -232,9 +182,8 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         try
         {
-            var store = RequireLocationStore(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 corruptOwnerId,
                 RoutingId.From("corrupt-cold-node"),
                 TimeSpan.FromMinutes(1),
@@ -268,9 +217,8 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         try
         {
-            var store = RequireLocationStore(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 "expired-entry-owner",
                 RoutingId.From("expired-entry-node"),
                 TimeSpan.FromSeconds(1),
@@ -316,7 +264,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await RenewEntryDescriptorAsync(store, local with { PlacementWeight = 0 });
             await ObserveEntryDiscoveryAsync(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 corruptOwnerId,
                 RoutingId.From("corrupt-entry-node"),
                 TimeSpan.FromMinutes(1),
@@ -368,7 +316,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await fixture.Runtime.GetOrCreate(fixture.ObjectId, fixture.StableType).Async()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
-        fixture.Time.Advance(TimeSpan.FromSeconds(15));
+        await PassReleaseWaitAsync(fixture.Runtime, fixture.Time);
         var result = await fixture
             .Runtime.GetOrCreate(fixture.ObjectId, fixture.StableType)
             .Async();
@@ -501,7 +449,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     .Async()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, waiting.Kind);
-            fixture.Time.Advance(TimeSpan.FromSeconds(15));
+            await PassReleaseWaitAsync(fixture.Runtime, fixture.Time);
             var wrongType = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await manager
                     .GetOrCreate(fixture.ObjectId, fixture.StableType + "-other")
@@ -682,7 +630,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var store = RequireLocationStore(runtime);
             _ = await PublishCandidateAsync(
-                store,
+                runtime,
                 "response-loss-owner",
                 targetRid,
                 TimeSpan.FromMinutes(1),
@@ -845,8 +793,27 @@ public sealed partial class EntrySpotActorDispatchTests
         runtime.Registration.Locations.ResolveStore()
         ?? throw new InvalidOperationException("A Location Store is required.");
 
+    /// <summary>The repository of another host on the same Store.</summary>
+    private static ZLinkProviderLocationRepository PeerLocationStore(
+        ZLinkFrameworkRuntime runtime
+    ) => new(runtime.Registration.Locations.StoreInstance!);
+
+    /// <summary>The wait passes while the host of the runtime keeps its owner lease.</summary>
+    private static async Task PassReleaseWaitAsync(
+        ZLinkFrameworkRuntime runtime,
+        ManualTimeProvider time
+    )
+    {
+        var locations = runtime.Services.GetRequiredService<ZLinkLocationRuntime>();
+        for (var passed = 0; passed < 35; passed += 5)
+        {
+            Assert.True(await locations.RenewOwnerLeaseOnceAsync());
+            time.Advance(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private static async Task<ZLinkLocationOwnerToken> PublishCandidateAsync(
-        IZLinkLocationRepository store,
+        ZLinkFrameworkRuntime runtime,
         string ownerId,
         RoutingId routingId,
         TimeSpan leaseTtl,
@@ -854,6 +821,7 @@ public sealed partial class EntrySpotActorDispatchTests
         string? actorType = null
     )
     {
+        var store = PeerLocationStore(runtime);
         var owner = await store.ClaimLiveOwnerAsync(ownerId, leaseTtl);
         var local = Assert.Single(
             (await store.ListMeshNodesAsync("entry", new ZLinkPageRequest(100))).Items,
@@ -937,7 +905,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             var store = RequireLocationStore(runtime);
             var owner = await PublishCandidateAsync(
-                store,
+                runtime,
                 ownerId,
                 ownerNodeRid,
                 leaseTtl,
@@ -1085,16 +1053,14 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class AsynchronousLocationStore(
         IZLinkLocationStore inner,
-        ZLinkStoreKey? heldAuthority = null,
-        int heldWriteOrdinal = AsynchronousLocationStore.TerminalCursorWriteOrdinal
+        ZLinkStoreKey? heldAuthority = null
     ) : IZLinkLocationStore
     {
-        internal const int ReadyAuthorityWriteOrdinal = 2;
-        internal const int TerminalCursorWriteOrdinal = 3;
+        private const int ReadyAuthorityWrite = 2;
         private int _authorityWrites;
-        public TaskCompletionSource TerminalWriteEntered { get; } =
+        public TaskCompletionSource ReadyWriteEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource ReleaseTerminalWrite { get; } =
+        public TaskCompletionSource ReleaseReadyWrite { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AuthorityDeleteEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1128,11 +1094,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 && request.Mutations.Any(m =>
                     m is ZLinkStoreMutation.Put put && put.Key == authority
                 )
-                && Interlocked.Increment(ref _authorityWrites) == heldWriteOrdinal
+                && Interlocked.Increment(ref _authorityWrites) == ReadyAuthorityWrite
             )
             {
-                TerminalWriteEntered.TrySetResult();
-                await ReleaseTerminalWrite.Task;
+                ReadyWriteEntered.TrySetResult();
+                await ReleaseReadyWrite.Task;
             }
             return result;
         }

@@ -201,7 +201,7 @@ class serial_deferred_barrier_t final
         for (const auto &queue : queues) {
             auto reserved = queue->observe_handler_terminal ();
             if (!reserved)
-                throw framework_exception_t (reserved.error_kind (),
+                throw framework_exception_t (detail::failure_kind (reserved),
                                              "Relocation participant queue is closed");
             retain_participant (std::move (reserved.value ()));
         }
@@ -829,7 +829,7 @@ class serial_turn_handle_impl_t final
         if (!barrier) {
             auto reserved = owner->queue.reserve_deferred_barrier_next (std::move (name));
             if (!reserved)
-                return result_t<void>::failure (reserved.error_kind (),
+                return result_t<void>::failure (detail::failure_kind (reserved),
                                                 "serial execution queue is closed");
             barrier = std::move (reserved.value ());
         }
@@ -953,6 +953,11 @@ class serial_turn_handle_impl_t final
     std::shared_ptr<serial_turn_chain_t> chain (bool create = true)
     {
         std::lock_guard lock (_mutex);
+        return chain_locked (create);
+    }
+
+    std::shared_ptr<serial_turn_chain_t> chain_locked (bool create)
+    {
         return std::visit (
           [this, create] (auto &origin) -> std::shared_ptr<serial_turn_chain_t> {
               using origin_t = std::decay_t<decltype (origin)>;
@@ -1016,6 +1021,9 @@ class serial_turn_handle_impl_t final
         {
             std::lock_guard lock (_mutex);
             _phase = phase_t::finished;
+            // An observer outside the turn can create the chain while the handler ends.
+            if (!owner)
+                owner = chain_locked (false);
         }
         if (owner)
             owner->finish ();
@@ -1507,136 +1515,35 @@ void serial_execution_queue_t::mutate_fifo_locked (lane_state_t &lane,
 #endif
 }
 
-bool serial_execution_queue_t::prepare_application_head_owned ()
+std::shared_ptr<application_job_queue_t> serial_execution_queue_t::prepare_application_head_owned ()
 {
-    std::shared_ptr<serial_application_record_t> record;
-    {
-        const auto next = next_application_locked ().next;
-        if (next == _application.queue.end ())
-            return false;
-        // Actor tickets advertise pending payload without acquiring supply.
-        // Only the shared gate's idle head selection prepares their payload.
-        if (next->actor_mailbox) {
-            return next->actor_mailbox->prepare_application_head_owned ();
-        }
-        record = next->application_record;
-        if (!record || record->admission.ready ())
-            return false;
-        if (!record->admission.durable ()) {
-            // Taking over a waiting head raises the tail decision producers read.
-            std::unique_lock producer (_mutex, std::defer_lock);
-            if (shared_spot_gate ())
-                producer.lock ();
-            record->admission.take_over ();
-            refresh_application_tail ();
-        }
-        auto &owned =
-          std::get<serial_application_admission_t::durable_t> (record->admission.reservation);
-        if (std::holds_alternative<application_job_queue_t::waiter_t> (owned.supply))
-            return false;
-        owned.supply.emplace<application_job_queue_t::waiter_t> ();
+    const auto [next, ready] = next_application_locked ();
+    if (!ready)
+        return {};
+    // Actor tickets advertise pending payload without a permit. Only the
+    // shared gate's idle head selection prepares their payload.
+    if (next->actor_mailbox)
+        return next->actor_mailbox->prepare_application_head_owned ();
+    const auto record = next->application_record;
+    if (!record || record->admission.ready ())
+        return {};
+    if (!record->admission.durable ()) {
+        // Taking over a waiting head raises the tail decision producers read.
+        std::unique_lock producer (_mutex, std::defer_lock);
+        if (shared_spot_gate ())
+            producer.lock ();
+        record->admission.take_over ();
+        refresh_application_tail ();
+        if (record->admission.ready ())
+            return {};
     }
-    std::weak_ptr<serial_application_record_t> weak_record = record;
-    auto self = shared_from_this ();
-    auto registration = record->admission.jobs->register_supply (
-      [self, weak_record] (std::optional<application_job_queue_t::permit_t> permit) {
-          auto grant =
-            std::make_shared<std::optional<application_job_queue_t::permit_t>> (std::move (permit));
-          // Returning another record's initial permit can grant this waiter
-          // inside an owner turn. Late delivery therefore schedules the owner.
-          (void) self->_executor.try_submit_internal ([self, weak_record, grant] {
-              self->notify_control ("application-permit", [self, weak_record, grant] {
-                  decltype (serial_application_admission_t::durable_t::supply) retired;
-                  const auto record = weak_record.lock ();
-                  std::unique_lock lock (self->_mutex, std::defer_lock);
-                  if (!self->owns_shared_gate ())
-                      lock.lock ();
-                  if (!record || !record->admission.durable ())
-                      return;
-                  {
-                      const auto next = self->next_application_locked ().next;
-                      auto owned = next;
-                      if (owned == self->_application.queue.end ()
-                          || owned->application_record != record)
-                          owned = std::find_if (self->_application.queue.begin (),
-                                                self->_application.queue.end (),
-                                                [&record] (const work_item_t &item) {
-                                                    return item.application_record == record;
-                                                });
-                      if (owned == self->_application.queue.end ())
-                          return;
-                      if (*grant) {
-                          auto &state = std::get<serial_application_admission_t::durable_t> (
-                            record->admission.reservation);
-                          retired = std::move (state.supply);
-                          if (owned != next) {
-                              state.supply.emplace<serial_application_admission_t::initial_t> ();
-                          } else {
-                              state.supply.emplace<application_job_queue_t::permit_t> (
-                                std::move (**grant));
-                              std::get<application_job_queue_t::permit_t> (state.supply)
-                                .mark_queued ();
-                          }
-                      }
-                  }
-                  if (!*grant) {
-                      if (lock.owns_lock ())
-                          lock.unlock ();
-                      self->cancel_pending_owned ();
-                      return;
-                  }
-                  grant->reset ();
-                  if (self->shared_spot_gate ())
-                      (void) self->submit_control (
-                        [self] { (void) self->schedule_drain_locked ({}); }, nullptr, {});
-                  else
-                      (void) self->schedule_drain_locked ({});
-              });
-          });
-      },
-      application_job_queue_t::origin_t::local);
-    // A stopped registration owns its callback locally during delivery.
-    if (registration.immediate && !*registration.immediate) {
-        record->admission.jobs->deliver_immediate (registration, registration.waiter);
-        return true;
-    }
-    // Registration may invoke callbacks. Revalidate membership under admission;
-    // no selected iterator or nested reservation reference crosses its boundary.
-    decltype (serial_application_admission_t::durable_t::supply) retired;
-    {
-        const auto next = next_application_locked ().next;
-        auto pending = next;
-        if (pending == _application.queue.end () || pending->application_record != record)
-            pending = std::find_if (
-              _application.queue.begin (), _application.queue.end (),
-              [&record] (const work_item_t &item) { return item.application_record == record; });
-        if (pending != _application.queue.end () && record->admission.durable ()) {
-            auto &supply =
-              std::get<serial_application_admission_t::durable_t> (record->admission.reservation)
-                .supply;
-            if (std::holds_alternative<application_job_queue_t::waiter_t> (supply)) {
-                retired = std::move (supply);
-                if (pending != next) {
-                    // A registration callback changed the executable head. The
-                    // local registration retains its waiter/permit until unlock.
-                    supply.emplace<serial_application_admission_t::initial_t> ();
-                } else {
-                    supply = std::move (registration.waiter);
-                    if (registration.immediate) {
-                        retired = std::move (supply);
-                        supply.emplace<application_job_queue_t::permit_t> (
-                          (**registration.immediate).take ());
-                        std::get<application_job_queue_t::permit_t> (supply).mark_queued ();
-                    }
-                }
-            }
-        }
-    }
-    // For a queued registration delivery settles released capacity and does
-    // not inspect the moved waiter. Immediate success was consumed above.
-    if (!registration.immediate)
-        record->admission.jobs->deliver_immediate (registration, registration.waiter);
-    return true;
+    if (record->admission.reacquire (record->payload_bytes ()))
+        return record->admission.jobs;
+    // The caller can hold the FIFO lock, so the cancellation takes its own owner turn.
+    (void) _executor.try_submit_internal ([self = shared_from_this ()] {
+        self->notify_control ("application-permit", [self] { self->cancel_pending_owned (); });
+    });
+    return {};
 }
 
 task_t<void>
@@ -2328,6 +2235,14 @@ bool serial_execution_queue_t::try_post_deferred_task (std::string name,
       turn->register_deferred (std::move (name), std::move (work), {}, true));
 }
 
+void serial_execution_queue_t::run_after_turn (const std::shared_ptr<detail::serial_turn_t> &turn,
+                                               std::function<void ()> work)
+{
+    auto terminal = std::static_pointer_cast<serial_turn_handle_impl_t> (turn)->observe_handler ();
+    detail::observe_task_terminal (terminal,
+                                   [work = std::move (work)] (const result_t<void> &) { work (); });
+}
+
 result_t<std::shared_ptr<detail::deferred_barrier_t>>
 serial_execution_queue_t::reserve_deferred_barrier_next (
   std::string name,
@@ -2500,7 +2415,7 @@ serial_execution_queue_t::reserve_barrier_next (
     if (!submission) {
         barrier->cancel ();
         return result_t<std::shared_ptr<detail::deferred_barrier_t>>::failure (
-          submission.error_kind (), "Relocation readiness queue is closed");
+          detail::failure_kind (submission), "Relocation readiness queue is closed");
     }
     return result_t<std::shared_ptr<detail::deferred_barrier_t>>::success (std::move (barrier));
 }
@@ -2580,7 +2495,7 @@ serial_execution_queue_t::observe_handler_terminal ()
         if (!retained) {
             observer->cancel ();
             return result_t<std::shared_ptr<serial_handler_participant_t>>::failure (
-              retained.error_kind (), "Actor mailbox executor is stopping");
+              detail::failure_kind (retained), "Actor mailbox executor is stopping");
         }
     }
     // Actor retention precedes observation of its current handler. A Spot
@@ -2859,14 +2774,10 @@ void serial_execution_queue_t::cancel_pending_owned () noexcept
         }
     }
     cancel_waits ();
-    const auto status = _closed.load (std::memory_order_acquire);
+    const auto refused = refusal ();
     for (auto &item : cancelled_items)
         if (auto complete = std::move (item.completion))
-            complete (result_t<void>::failure (
-              status == execution_status_t::ownership_lost ? framework_error_kind_t::not_found
-                                                           : framework_error_kind_t::shutting_down,
-              status == execution_status_t::ownership_lost ? "object no longer owns execution"
-                                                           : "serial execution queue is stopping"));
+            complete (refused);
     for (auto &cancel : active_cancellations)
         cancel ();
     if (shared_spot_gate ())
@@ -2901,6 +2812,15 @@ std::size_t serial_execution_queue_t::pending_bytes () const
     return _application.bytes + _lifecycle.bytes;
 }
 
+result_t<void> serial_execution_queue_t::refusal () const
+{
+    if (_closed.load (std::memory_order_acquire) == execution_status_t::ownership_lost)
+        return result_t<void>::failure (framework_error_kind_t::not_found,
+                                        "object no longer owns execution");
+    return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                    "serial execution queue is stopping");
+}
+
 bool serial_execution_queue_t::closed () const
 {
     if (owns_shared_gate ())
@@ -2929,8 +2849,6 @@ bool serial_execution_queue_t::schedule_drain_locked (
             _spot_gate->connect_actor_head (shared_from_this ());
         return true;
     }
-    if (!owns_shared_gate () && _active == 0)
-        (void) prepare_application_head_owned ();
     if (_lane_policy.owns_spot_gate ()) {
         auto idle = gate_state_t::idle;
         if (!_gate_state.compare_exchange_strong (idle, gate_state_t::scheduled,
@@ -3116,10 +3034,12 @@ void serial_execution_queue_t::run_shared_gate ()
             }
             _gate_state.store (gate_state_t::running, std::memory_order_release);
         }
-        const bool prepared = _active == 0 && prepare_application_head_owned ();
+        const auto counted = _active == 0 ? prepare_application_head_owned () : nullptr;
+        if (counted)
+            counted->publish_pressure ();
         if (current_shared_gate != this)
             break;
-        if (prepared)
+        if (counted)
             continue;
         if (_active == 0 && has_ready_locked ()) {
             if (!_claim_started_at)
@@ -3414,7 +3334,7 @@ serial_execution_queue_t::next_application_locked () noexcept
       });
     const bool ready =
       next != _application.queue.end ()
-      && (!next->application_record || next->application_record->admission.ready ())
+      && (!next->application_record || !next->application_record->admission.stopped ())
       && (!_suspended_lifecycle || !_suspended_lifecycle->turn->holds_application_while_waiting ())
       && (_application_barriers == 0
           || (!_spot_gate
@@ -3627,6 +3547,9 @@ void serial_execution_queue_t::execute_actor_head (work_item_t spot_item)
     // Take the Actor claim only after the shared gate confirms execution.
     spot_item.work = [this, actor, spot_turn, lane] (auto spot_complete) mutable {
         actor->import_publications ();
+        // The import can put another saved record at the head.
+        while (const auto counted = actor->prepare_application_head_owned ())
+            counted->publish_pressure ();
         if (!actor->has_ready_locked ()) {
             spot_complete ([] {});
             return;
@@ -3699,6 +3622,7 @@ void serial_execution_queue_t::report_deferred_error (
 void serial_execution_queue_t::drain_loop ()
 {
     work_item_t item;
+    std::shared_ptr<application_job_queue_t> counted;
     {
         std::lock_guard<std::mutex> lock (_mutex);
         _drain_scheduled = false;
@@ -3707,6 +3631,7 @@ void serial_execution_queue_t::drain_loop ()
             _draining = true;
             return;
         }
+        counted = prepare_application_head_owned ();
         if (!has_ready_locked ()) {
             _draining = false;
             _claim_started_at.reset ();
@@ -3721,6 +3646,8 @@ void serial_execution_queue_t::drain_loop ()
         _active_bytes = item.byte_cost;
     }
 
+    if (counted)
+        counted->publish_pressure ();
     execute_item (std::move (item));
 }
 
@@ -3921,6 +3848,7 @@ void serial_execution_queue_t::complete_one (std::string name,
     }
     work_item_t next_item;
     bool execute_next = false;
+    std::shared_ptr<application_job_queue_t> counted;
     {
         if (!claim.mutex ())
             claim = std::unique_lock<std::mutex> (_mutex, std::defer_lock);
@@ -3936,7 +3864,7 @@ void serial_execution_queue_t::complete_one (std::string name,
         _active_lane.reset ();
         _active_bytes = 0;
         --_active;
-        (void) prepare_application_head_owned ();
+        counted = prepare_application_head_owned ();
         const bool claim_expired =
           _options.owner_time_budget.count () != 0 && _claim_started_at
           && std::chrono::steady_clock::now () - *_claim_started_at >= _options.owner_time_budget;
@@ -3963,6 +3891,8 @@ void serial_execution_queue_t::complete_one (std::string name,
     }
     if (claim.owns_lock ())
         claim.unlock ();
+    if (counted)
+        counted->publish_pressure ();
     if (execute_next)
         execute_item (std::move (next_item));
 }

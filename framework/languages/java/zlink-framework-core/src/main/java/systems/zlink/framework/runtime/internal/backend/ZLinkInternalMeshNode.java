@@ -18,10 +18,9 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.binding.spot.PeerChannels;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -51,6 +50,11 @@ import java.util.function.Supplier;
 
 public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     default void cancelPendingOperations() {}
+
+    /** Completes when every request that left this node has its result. */
+    default CompletionStage<Void> awaitSentRequests() {
+        return CompletableFuture.completedFuture(null);
+    }
 
     /** Installs the host-owned dispatch-error sink used by transport completion observers. */
     default void setDispatchErrorReporter(ZLinkDispatchErrorReporter reporter) {
@@ -529,7 +533,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not accept stateful service operations.
     }
 
+    /** Sets how long this node waits for a Store read of a message without a deadline. */
+    default void setDefaultRequestTimeout(Duration timeout) {}
+
     default void confirmLocalOwnerFence(PeerAuthorityFence confirmed) {}
+
+    default void clearLocalOwnerFence() {}
 
     default CompletionStage<Void> refreshLocalAuthorityFence() {
         return CompletableFuture.completedFuture(null);
@@ -681,14 +690,22 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                         "Bound Session replacement notification is unavailable"));
     }
 
+    /** Shutdown waits for {@code application}, the operation this request is sent for. */
     default CompletionStage<ActorCreateResponse> requestActorCreate(
-            RoutingId targetNodeRid, ActorCreateIntent intent, Duration timeout) {
+            RoutingId targetNodeRid,
+            ActorCreateIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote Actor create is unavailable"));
     }
 
+    /** Shutdown waits for {@code application}, the operation this request is sent for. */
     default CompletionStage<UserSpotCreateResponse> requestUserSpotCreate(
-            RoutingId targetNodeRid, UserSpotCreateIntent intent, Duration timeout) {
+            RoutingId targetNodeRid,
+            UserSpotCreateIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote User Spot create is unavailable"));
     }
@@ -701,8 +718,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     default void setActorDestroyHandler(
             Function<ZLinkServiceM6BWireCodec.ActorRouteFence, CompletionStage<Void>> handler) {}
 
+    /** Shutdown waits for {@code application}, the operation this request is sent for. */
     default CompletionStage<UserSpotCloseResponse> requestUserSpotClose(
-            RoutingId targetNodeRid, UserSpotCloseIntent intent, Duration timeout) {
+            RoutingId targetNodeRid,
+            UserSpotCloseIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote User Spot close is unavailable"));
     }
@@ -730,7 +751,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
 
     default void setInstanceSpotActivationValidator(
             java.util.function.Function<
-                            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope,
+                            ZLinkInstanceActivationRequest,
                             CompletionStage<ZLinkAuthorityReadResult>>
                     validator) {}
 
@@ -741,21 +762,6 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
 
     default void forgetInstanceIntent(ZLinkServiceM6BWireCodec.InstanceRouteFence route) {
         // Alternate backends may materialize Instance Spot elsewhere.
-    }
-
-    default CompletionStage<Void> recoverInstanceActivation(
-            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route) {
-        return CompletableFuture.failedFuture(
-                new UnsupportedOperationException("Instance activation recovery is unavailable"));
-    }
-
-    /** {@code committed} is the authority that the completed recovery left; null on failure. */
-    default CompletionStage<Void> instanceActivationRecoveryCompleted(
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-            ZLinkAuthoritySnapshot committed,
-            Throwable failure) {
-        return CompletableFuture.completedFuture(null);
     }
 
     @FunctionalInterface
@@ -769,16 +775,18 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                 ZLinkBackendSpot backendSpot);
 
-        default CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
-                ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
-                ZLinkAuthorityReadResult authority) {
-            return CompletableFuture.failedFuture(
-                    new UnsupportedOperationException("Cold activation is unavailable"));
+        /**
+         * The failure of a request whose deadline passed, or null. Decides without waiting, because
+         * the messages behind this one wait for it.
+         */
+        default RuntimeException expiryRefusal(boolean request, long deadlineUnixMs) {
+            return null;
         }
 
-        default CompletionStage<Void> completed(
-                ZLinkServiceM6BWireCodec.InstanceSpotMessage message) {
-            return CompletableFuture.completedFuture(null);
+        default CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
+                ZLinkInstanceActivationRequest envelope, ZLinkAuthorityReadResult authority) {
+            return CompletableFuture.failedFuture(
+                    new UnsupportedOperationException("Cold activation is unavailable"));
         }
 
         default CompletionStage<Void> activate(
@@ -796,9 +804,15 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 long deadlineUnixMs,
                 java.util.function.BiFunction<
                                 ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                        restoreFirst) {
+                        enqueueFirst) {
             return activate(stableType, route, backendSpot, deadlineUnixMs)
-                    .thenRun(() -> restoreFirst.apply(backendSpot, new CompletableFuture<>()));
+                    .thenRun(() -> enqueueFirst.apply(backendSpot, new CompletableFuture<>()));
+        }
+
+        @FunctionalInterface
+        interface JoinAdmission {
+            CompletionStage<Void> admit(
+                    Runnable register, Supplier<CompletionStage<Void>> openQueue);
         }
 
         default CompletionStage<Void> activate(
@@ -808,16 +822,15 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 long deadlineUnixMs,
                 java.util.function.BiFunction<
                                 ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                        restoreFirst,
-                boolean request) {
-            return activate(stableType, route, backendSpot, deadlineUnixMs, restoreFirst);
-        }
-
-        default CompletionStage<Void> recovered(
-                ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-                ZLinkAuthoritySnapshot committed,
-                Throwable failure) {
-            return CompletableFuture.completedFuture(null);
+                        enqueueFirst,
+                boolean request,
+                JoinAdmission admitJoined) {
+            return activate(stableType, route, backendSpot, deadlineUnixMs, enqueueFirst)
+                    .thenCompose(
+                            ignored ->
+                                    admitJoined.admit(
+                                            () -> {},
+                                            () -> CompletableFuture.completedFuture(null)));
         }
 
         default CompletionStage<Void> admitExisting(

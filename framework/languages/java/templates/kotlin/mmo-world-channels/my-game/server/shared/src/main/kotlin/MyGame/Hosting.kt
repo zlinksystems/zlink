@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit
 import org.springframework.boot.WebApplicationType
 import org.springframework.boot.builder.SpringApplicationBuilder
 import systems.zlink.framework.configuration.*
-import systems.zlink.framework.locations.redis.*
+import systems.zlink.framework.locations.etcd.*
 import systems.zlink.framework.monitoring.*
 import systems.zlink.framework.runtime.host.*
 import systems.zlink.framework.spots.*
@@ -18,15 +18,10 @@ private fun createZone(spots: ZLinkSpotManager, mesh: String, id: String) {
     check(result.state() != ZLinkSpotCreateState.REJECTED) { "Zone creation rejected: $id" }
 }
 
-fun configure(
-    options: ZLinkFrameworkOptions,
-    locations: ZLinkRedisLocationStore,
-    relocations: ZLinkRedisRelocationStore,
-) {
+fun configure(options: ZLinkFrameworkOptions, locations: ZLinkEtcdLocationStore) {
     options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)
     options.configureLocations().setMessageFollowDuration(Control.MESSAGE_FOLLOW)
     options.addLocationStore(locations)
-    options.addRelocationStore(relocations)
 }
 
 fun <T> observe(
@@ -80,7 +75,9 @@ fun runNode(application: Class<*>, args: Array<String>) {
                         )
                     }
                     if (observation.loss().discardedTerminalCount() != 0L)
-                        ready.completeExceptionally(IllegalStateException("Startup observation lost"))
+                        ready.completeExceptionally(
+                            IllegalStateException("Startup observation lost")
+                        )
                     else if (status.state() == ZLinkFrameworkRuntimeState.SERVING)
                         ready.complete(null)
                     else if (status.state() != ZLinkFrameworkRuntimeState.PREPARING)

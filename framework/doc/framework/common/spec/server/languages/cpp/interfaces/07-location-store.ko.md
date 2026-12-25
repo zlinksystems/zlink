@@ -1,11 +1,11 @@
-# C++ Location·Relocation Store·Redis 언어별 interface
+# C++ Location Store 언어별 interface
 
 [C++ 언어별 interface 목차](README.ko.md) ·
 [Location Runtime](../../../05-location-relocation/01-location-runtime.ko.md) ·
-[Redis Location Store](../../../05-location-relocation/02-location-store-redis.ko.md)
+[Location Store SPI](../../../05-location-relocation/02-location-store.ko.md)
 
 이 문서는 외부 provider가 구현하는 최소 public SPI, application이 사용하는 location option과 운영
-query, 공식 Redis extension의 public declaration을 고정한다. Authority, owner lease, reservation,
+query, 공식 etcd extension의 public declaration을 고정한다. Authority, owner lease, reservation,
 capacity, aggregate와 relocation state machine은 Framework가 opaque record로 encoding한다. Provider는
 해당 domain type이나 처리 단계를 알지 않는다.
 
@@ -37,25 +37,23 @@ struct location_options_t {
     std::uint64_t relocation_payload_chunk_limit_bytes{262144};
     std::uint64_t relocation_in_flight_payload_budget_bytes{16777216};
     std::uint64_t relocation_node_in_flight_payload_budget_bytes{0};
-    bool store_outage_retention{false};
+    std::optional<std::chrono::milliseconds> owner_isolation_timeout;
 };
 
 } // namespace zlink::framework
 ```
 
-`owner_lease_ttl` 기본값은 30초다. `store_outage_retention`은 startup-only bool option이며 기본값은 `false`다.
-보존 활성 조건·`false`의 admission 한도·domain 동일 설정 요구는
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)을 따른다.
+`owner_lease_ttl` 기본값은 30초다. `owner_isolation_timeout`은 Location Store에 닿지 못하고 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간이다.
+Startup에만 정하며, 지정하지 않으면 owner lease TTL에 30초를 더한 값이다. 허용 범위와 같은 namespace의 host들이 맞춰야 하는 조건은
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)가 정한다.
 
 Store 등록 member는 [Configuration과 host](02-configuration-host.ko.md)의
-`zlink_framework_options_t`가 소유한다. Application은 기존 `add_location_store(...)`와
-`add_relocation_store(...)`로 두 capability를 각각 한 번 등록한다. 같은 의미의 `use_*` member나
-Redis 전용 등록 helper는 제공하지 않는다.
+`zlink_framework_options_t`가 소유한다. Application은 `add_location_store(...)`로 Store를 한 번 등록한다. 같은 의미의
+`use_*` member나 특정 provider 전용 등록 helper는 제공하지 않는다.
 
 등록이 성공하면 Store instance의 논리적 수명은 Framework가 인수한다. Caller는 등록 뒤 Store를 직접
 호출하거나 교체하지 않는다. Framework가 보관한 `std::shared_ptr`는 dependent runtime과 진행 중인
-operation을 먼저 종료한 뒤 해제한다. 두 Store가 connection을 공유하면 마지막 Store가 해제될 때
-connection을 닫는지, 외부 owner가 connection을 유지하는지는 provider가 관리한다.
+operation을 먼저 종료한 뒤 해제한다. Store가 쓰는 connection을 언제 닫는지는 provider가 관리한다.
 
 ## 2. Location Store
 
@@ -202,7 +200,7 @@ Value는 최대 1 MiB다. `retention`이 없으면 만료되지 않으며, 만�
 `write(...)`는 모든 condition을 먼저 검사하고 모두 참일 때만 모든 mutation을 하나의 atomic
 commit으로 적용한다. 조건 하나라도 거짓이면 mutation과 version 증가는 모두 0이고
 `store_write_conflict_t`를 반환한다. Condition 종류와 수용 공간 counter 연산(`store_sum_at_most_condition_t`·`store_add_t`), `store_write_corrupt_t`의 의미는
-[Location Store §4](../../../05-location-relocation/02-location-store-redis.ko.md#4-conditional-atomic-batch)·[§4.1](../../../05-location-relocation/02-location-store-redis.ko.md#41-수용-공간-counter)이 정한다.
+[Location Store §4](../../../05-location-relocation/02-location-store.ko.md#4-conditional-atomic-batch)·[§4.1](../../../05-location-relocation/02-location-store.ko.md#41-수용-공간-counter)이 정한다.
 Conflict 결과에 domain state나 current value를 싣지 않으며 Framework가 필요한 key를 직접 read한다.
 
 한 write request는 condition과 mutation을 합쳐 최대 2,048개의 unique key와 최대 4 MiB의 encoded
@@ -214,101 +212,19 @@ UTF-8 `0..1024` bytes이고 limit은 `1..1000`이다. 첫 page가 만든 snapsho
 부분 결과를 버린 뒤 첫 page부터 다시 읽는다. 한 page는 encoded 4 MiB에 도달하면 limit보다 적은
 item을 반환할 수 있다.
 
-## 3. Relocation Store
-
-```cpp
-namespace zlink::framework {
-
-struct blob_reference_t {
-    std::string value;
-};
-
-struct blob_stored_t {
-    std::chrono::system_clock::time_point expires_at{};
-    std::chrono::system_clock::time_point store_now{};
-};
-
-struct blob_already_stored_t {
-    std::chrono::system_clock::time_point expires_at{};
-    std::chrono::system_clock::time_point store_now{};
-};
-
-struct blob_conflict_t {
-    std::chrono::system_clock::time_point store_now{};
-};
-
-using blob_put_result_t =
-  std::variant<blob_stored_t, blob_already_stored_t, blob_conflict_t>;
-
-struct blob_missing_t {
-    std::chrono::system_clock::time_point store_now{};
-};
-
-struct blob_found_t {
-    std::vector<std::byte> bytes;
-    std::chrono::system_clock::time_point expires_at{};
-    std::chrono::system_clock::time_point store_now{};
-};
-
-using blob_read_result_t = std::variant<blob_missing_t, blob_found_t>;
-
-struct blob_renewed_t {
-    std::chrono::system_clock::time_point expires_at{};
-    std::chrono::system_clock::time_point store_now{};
-};
-
-using blob_renew_result_t = std::variant<blob_missing_t, blob_renewed_t>;
-
-class relocation_store_t {
-public:
-    virtual ~relocation_store_t() = default;
-
-    virtual task_t<blob_put_result_t> put(
-      blob_reference_t reference,
-      std::span<const std::byte> payload,
-      std::chrono::milliseconds retention) = 0;
-
-    virtual task_t<blob_read_result_t> read(
-      blob_reference_t reference) = 0;
-
-    virtual task_t<blob_renew_result_t> renew(
-      blob_reference_t reference,
-      std::chrono::milliseconds retention) = 0;
-
-    // Reference가 없어도 성공하는 idempotent operation이다.
-    virtual task_t<void> erase(blob_reference_t reference) = 0;
-};
-
-} // namespace zlink::framework
-```
-
-Reference와 put 재시도의 의미는 [Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.ko.md#3-reference와-저장-크기)가 정한다.
-C++는 두 결과를 `blob_already_stored_t`와 `blob_conflict_t`로 표현한다. `retention`은 양수여야 한다.
-
-Data chunk 하나는 application bytes 기준 최대 64 MiB이고, provider가 받는 encoded blob 상한은
-[Relocation Store Redis §3](../../../05-location-relocation/03-relocation-store-redis.ko.md#3-reference와-저장-크기)이 소유한다. Actor·Spot relocation의 state·queue·timer handoff payload는 이 Store를
-지나지 않는다 — Framework는 source memory의 payload를 chunk로 나눠 source–target ordered mesh
-연결로 직접 전송한다. Store에 남는 정상 실행 책임은 Instance Spot cold activation의 최초
-message·생성 정보 기록과, relocation 뒤 완료되는 pending request의 reply payload·terminal 결과
-기록이다. Checksum과 record encoding은 Framework가 소유하며 provider는 payload를 해석하지 않는다.
-
-Provider가 받은 input span은 asynchronous operation이 끝날 때까지만 유효하다. 반환한 byte vector의
-ownership은 caller에게 이전된다.
-
-## 4. 호출 실패와 재조정
+## 3. 호출 실패와 재조정
 
 C++ interface는 다른 언어의 cancellation token을 그대로 옮기지 않는다. Framework가 operation을
 시작하지 않은 상태에서 host shutdown이나 deadline이 확정되면 provider를 호출하지 않는다. 호출을
 시작한 뒤 timeout, transport 오류 또는 process interruption이 발생하면 commit 여부가 불확실할 수
-있다. Framework는 Location Store의 직접 read와 version 또는 Relocation Store의 Framework-issued
-reference로 결과를 재조정한다.
+있다. Framework는 Location Store의 직접 read와 version으로 결과를 재조정한다.
 
-입력 범위 위반과 같은 caller 오류는 operation을 시작하기 전에 검증한다. Conflict, Missing,
-Expired와 AlreadyStored는 정상 result variant이며 exception으로 표현하지 않는다. Provider 장애는
-runtime의 provider failure 분류로 변환하며 Redis key나 script 같은 내부 정보를 application error에
+입력 범위 위반과 같은 caller 오류는 operation을 시작하기 전에 검증한다. Conflict, Missing과
+Expired는 정상 result variant이며 exception으로 표현하지 않는다. Provider 장애는
+runtime의 provider failure 분류로 변환하며 저장소의 key 같은 내부 정보를 application error에
 노출하지 않는다.
 
-## 5. 운영 query
+## 4. 운영 query
 
 Application은 저장 key나 private record를 직접 읽지 않고 aggregate projection을 조회한다.
 
@@ -449,44 +365,7 @@ Actor ID와 Spot ID의 lookup은 각각 현재 object location 하나를 조회�
 `1..1000`, encoded page는 최대 4 MiB이고 continuation token은 query가 발급한 opaque 값이다. Store 조회가
 실패하면 operation 전체가 `framework_error_kind_t::unavailable`로 실패하며 page 일부를 반환하지 않는다.
 
-## 6. Redis extension
-
-```cpp
-namespace zlink::framework::redis {
-
-struct redis_location_options_t {
-    std::string connection_string;
-    std::string key_prefix;
-    std::chrono::milliseconds operation_timeout{5000};
-};
-
-struct redis_relocation_options_t {
-    std::string connection_string;
-    std::string key_prefix;
-    std::chrono::milliseconds operation_timeout{5000};
-};
-
-class redis_location_store_t final : public location_store_t {
-public:
-    explicit redis_location_store_t(redis_location_options_t options);
-    ~redis_location_store_t() override;
-};
-
-class redis_relocation_store_t final : public relocation_store_t {
-public:
-    explicit redis_relocation_store_t(redis_relocation_options_t options);
-    ~redis_relocation_store_t() override;
-};
-
-} // namespace zlink::framework::redis
-```
-
-공식 Redis package가 공개하는 provider 표면은 options 두 개와 Store 구현 class 두 개다. Redis key
-layout, Lua script, private record encoding, retry와 connection lease는 implementation detail이다. 두
-Store는 같은 Redis deployment를 사용하거나 물리적으로 분리할 수 있다. 같은 deployment를 사용해도
-서로 다른 `key_prefix`를 사용하며 cross-store transaction은 요구하지 않는다.
-
-## 7. etcd extension
+## 5. etcd extension
 
 ```cpp
 namespace zlink::framework::etcd {
@@ -523,55 +402,19 @@ public:
 } // namespace zlink::framework::etcd
 ```
 
-공식 etcd package가 공개하는 provider 표면은 options와 Location Store 구현 class 하나다. Relocation
-Store는 제공하지 않는다. 각 option의 뜻과 조건은 [공통 option](../../../05-location-relocation/07-location-store-etcd.ko.md#11-공개-option)이 정하며,
+공식 etcd package가 공개하는 provider 표면은 options와 Location Store 구현 class 하나다. 각 option의 뜻과 조건은 [공통 option](../../../05-location-relocation/07-location-store-etcd.ko.md#11-공개-option)이 정하며,
 `key_namespace`는 공통 option의 `namespace`다. 생성자는 그 조건에 어긋나면 etcd에 접속하기 전에
 `std::invalid_argument`를 던진다. 공개 header는 gRPC와 etcd client type을 노출하지 않는다. 나머지
 동작은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
 
-## 8. PostgreSQL extension
+## 6. 공개하지 않는 타입
 
-```cpp
-namespace zlink::framework::postgresql {
-
-struct postgresql_location_options_t {
-    std::string connection_string;                       // libpq connection string(keyword/value 또는 URI)
-    std::string schema{"zlink"};
-    std::string key_namespace;
-    std::chrono::milliseconds operation_timeout{5000};
-};
-
-class postgresql_location_store_t final : public location_store_t {
-public:
-    explicit postgresql_location_store_t(postgresql_location_options_t options);
-    ~postgresql_location_store_t() override;
-};
-
-class postgresql_relocation_store_t final : public relocation_store_t {
-public:
-    explicit postgresql_relocation_store_t(postgresql_location_options_t options);
-    ~postgresql_relocation_store_t() override;
-};
-
-} // namespace zlink::framework::postgresql
-```
-
-공식 PostgreSQL package(header `<zlink/locations/postgresql.hpp>`, CMake target
-`zlink::framework_locations_postgresql`)가 공개하는 provider 표면은 options와 Location Store·Relocation Store
-구현 class 하나씩이다. 두 Store는 같은 options를 받으며 각각 `add_location_store`·`add_relocation_store`로
-등록한다(§1). 각 option의 뜻과 조건은 [공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)이 정하며,
-`key_namespace`는 공통 option의 `namespace`다. `connection_string`은 libpq가 해석하는 connection string이다.
-생성자는 그 조건에 어긋나면 database에 접속하기 전에 `std::invalid_argument`를 던진다. 공개 header는
-database client type을 노출하지 않는다. 나머지 동작은 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
-
-## 9. 공개하지 않는 타입
-
-다음 타입과 operation은 Framework private record 또는 Redis implementation detail이다.
+다음 타입과 operation은 Framework private record 또는 provider의 implementation detail이다.
 
 - Authority·owner lease·reservation·capacity·fence·aggregate DTO
 - `reserve`, `commit`, `abort`, `prepare_aggregate` 같은 domain operation
 - relocation phase·manifest·participant DTO와 provider-generated relocation reference
-- raw Redis command adapter, script와 key codec
+- 저장소의 raw command adapter와 key codec
 - Spot·Actor 전용 Store와 capability별 Store interface
 
 ## Session relocation seal timeout

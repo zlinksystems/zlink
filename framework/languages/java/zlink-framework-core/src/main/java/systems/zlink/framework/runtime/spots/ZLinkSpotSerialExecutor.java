@@ -175,6 +175,12 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return submitActor(() -> enqueueActor(activation, operation, release, admission), null);
     }
 
+    @Override
+    public CompletionStage<Void> executeActorDisconnect(
+            ZLinkActorSerialExecutor activation, Supplier<CompletionStage<Void>> operation) {
+        return submitActor(() -> activation.executeActorDisconnect(operation), null);
+    }
+
     private CompletionStage<Void> enqueueActor(
             ZLinkActorSerialExecutor activation,
             Supplier<CompletionStage<Void>> operation,
@@ -554,7 +560,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         resumeTimerQueues();
     }
 
-    private CompletionStage<Void> resumeTimerQueues() {
+    CompletionStage<Void> resumeTimerQueues() {
         return stateLane
                 .submitTurn(
                         () -> CompletableFuture.completedFuture(List.copyOf(timerQueues.values())),
@@ -564,36 +570,51 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     /** For a caller that waits: inside a turn of this Spot the operation joins that turn. */
     CompletionStage<Void> executeLifecycle(Supplier<CompletionStage<Void>> operation) {
+        return executeLifecycle(operation, () -> spotQueue.enqueueLifecycleBarrier(operation));
+    }
+
+    /** Runs OnClosing after the accepted turns and after a relocation that seals this Spot. */
+    CompletionStage<Void> executeClosing(Supplier<CompletionStage<Void>> operation) {
+        return executeLifecycle(
+                operation, () -> ZLinkSpotCloseCallAccess.enqueueClosing(spotQueue, operation));
+    }
+
+    private CompletionStage<Void> executeLifecycle(
+            Supplier<CompletionStage<Void>> operation, Supplier<CompletionStage<Void>> enqueue) {
         if (spotQueue.isCurrent()) {
             return ZLinkHandlerStages.fromStageSupplier(operation);
         }
         boolean ownsDependencyTurn =
                 !sharedSpotGate && ZLinkSerialExecutionQueue.isCurrentTimerOf(spotQueue);
-        CompletionStage<Void> lifecycle = requestLifecycle(operation);
+        CompletionStage<Void> lifecycle = awaitTimerTurns().thenCompose(ignored -> enqueue.get());
         return ownsDependencyTurn ? ZLinkSerialExecutionQueue.yieldCurrent(lifecycle) : lifecycle;
     }
 
     /** Always gives the operation a turn of its own; a caller that does not wait uses this. */
     CompletionStage<Void> requestLifecycle(Supplier<CompletionStage<Void>> operation) {
+        return awaitTimerTurns()
+                .thenCompose(ignored -> spotQueue.enqueueLifecycleBarrier(operation));
+    }
+
+    private CompletionStage<Void> awaitTimerTurns() {
         CompletionStage<List<ZLinkSerialExecutionQueue>> timers =
                 sharedSpotGate
                         ? CompletableFuture.completedFuture(List.of())
                         : stateLane.runNowOrQueue(() -> List.copyOf(timerQueues.values()));
         return timers.thenCompose(
-                        snapshot ->
-                                CompletableFuture.allOf(
-                                        snapshot.stream()
-                                                .map(
-                                                        queue ->
-                                                                queue.enqueue(
-                                                                                () ->
-                                                                                        CompletableFuture
-                                                                                                .completedFuture(
-                                                                                                        null),
-                                                                                null)
-                                                                        .toCompletableFuture())
-                                                .toArray(CompletableFuture[]::new)))
-                .thenCompose(ignored -> spotQueue.enqueueLifecycleBarrier(operation));
+                snapshot ->
+                        CompletableFuture.allOf(
+                                snapshot.stream()
+                                        .map(
+                                                queue ->
+                                                        queue.enqueue(
+                                                                        () ->
+                                                                                CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                null),
+                                                                        null)
+                                                                .toCompletableFuture())
+                                        .toArray(CompletableFuture[]::new)));
     }
 
     CompletionStage<Void> executeAcceptedSpot(
@@ -645,7 +666,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
             Supplier<CompletionStage<Void>> operation,
             java.util.function.BooleanSupplier committed) {
         CompletionStage<Void> close =
-                spotQueue.enqueueLifecycleTransition(
+                spotQueue.enqueueCloseTransition(
                         operation,
                         ignored -> CompletableFuture.completedFuture(null),
                         committed,
@@ -685,8 +706,12 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return spotQueue.admitIngress(admission);
     }
 
-    boolean tryEnqueueSpot(Supplier<CompletionStage<Void>> operation, Runnable release) {
-        return spotQueue.tryEnqueue(operation, release);
+    boolean tryEnqueueSpotLazyRecord(
+            Supplier<WireRecord> record,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release) {
+        return ZLinkSpotCloseCallAccess.tryEnqueueRelocatableLazyRecord(
+                spotQueue, record, operation, release);
     }
 
     CompletionStage<Boolean> abortRelocation(ZLinkQueuedWireRecord.Seal seal) {
@@ -781,15 +806,6 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                 () -> {
                     LinkedHashMap<String, ZLinkSerialExecutionQueue> lanes = new LinkedHashMap<>();
                     lanes.put(SPOT_LANE, spotQueue);
-                    if (sharedSpotGate) {
-                        timerQueues.entrySet().stream()
-                                .sorted(Map.Entry.comparingByKey())
-                                .forEach(
-                                        entry ->
-                                                lanes.put(
-                                                        TIMER_LANE_PREFIX + entry.getKey(),
-                                                        entry.getValue()));
-                    }
                     for (String actorId : participantActorIds) {
                         if (lanes.putIfAbsent(
                                         "actor:" + actorId,
@@ -801,6 +817,19 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                     }
                     return Collections.unmodifiableMap(lanes);
                 });
+    }
+
+    /**
+     * The turns accepted by the timer queues. A sealed Spot queue starts no further timer callback,
+     * so a completed result means that none is running.
+     */
+    CompletionStage<CompletableFuture<Void>> timerTurns() {
+        return stateLane.runNowOrQueue(
+                () ->
+                        CompletableFuture.allOf(
+                                timerQueues.values().stream()
+                                        .map(queue -> queue.awaitQuiescence().toCompletableFuture())
+                                        .toArray(CompletableFuture[]::new)));
     }
 
     private ZLinkSerialExecutionQueue timerQueue(String timerName) {

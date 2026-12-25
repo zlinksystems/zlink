@@ -1,0 +1,346 @@
+name: C++ packages check
+
+# Makes the vcpkg ports and Conan recipes from the prebuilt Framework archives of the calling run
+# and installs them on the four platforms with the commands of the documents: the quickstart, a
+# client with the connector alone and programs with their own Protobuf messages have to build and
+# run. Nothing has to be published for this. The recipes name the files the release is going to
+# publish, and both package managers find those files by hash in a local asset cache; a wrong hash
+# is not found there, and the file does not exist at its address yet.
+#
+# The artifact `cpp-recipes` holds the recipes that passed. The release publishes that file.
+on:
+  workflow_call:
+    inputs:
+      archives:
+        description: 'Name pattern of the artifacts with the four archives'
+        required: true
+        type: string
+      ref:
+        description: 'Commit, branch or tag the archives were built from'
+        required: true
+        type: string
+      release_tag:
+        description: 'Tag of the GitHub Release that gets the archives; empty in a run that does not publish'
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # Shell functions the check steps load.
+  LIB_SH: |
+    set -eo pipefail
+
+    # run <name> <what it shows> <<'BLOCK' ... BLOCK
+    # Runs the block, records result and time, and leaves the end of a failed log on the run page.
+    run() {
+      local name=$1 purpose=$2 code=0 started
+      local script="$LOGS/$name.sh" log="$LOGS/$name.log"
+      cat > "$script"
+      started=$(date +%s)
+      echo "=== $name: $purpose"
+      sed 's/^/    $ /' "$script"
+      bash -eo pipefail "$script" < /dev/null 2>&1 | tee "$log" || code=$?
+      printf '%s\t%s\t%s\t%s\n' "$name" "$code" "$(($(date +%s) - started))" "$purpose" >> "$LOGS/results.tsv"
+      if [ "$code" != 0 ]; then
+        echo "::error title=$PLATFORM $name, exit $code::$(tail -n 30 "$log" | tr -d '\r' | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+      fi
+      return "$code"
+    }
+
+    results() {
+      awk -F '\t' '{ printf "| %s | %s | %d:%02d | %s |\n", $1, ($2 == 0 ? "ok" : "**failed (" $2 ")**"), int($3 / 60), $3 % 60, $4 }' "$LOGS/results.tsv" > "$LOGS/results.md"
+      { echo "### $1"; echo; echo '| Command | Result | Time | Purpose |'; echo '|---|---|---|---|'; cat "$LOGS/results.md"; echo; } >> "$GITHUB_STEP_SUMMARY"
+      echo "::notice title=$1::$(awk -F '\t' '{ printf "%s %s %ds%%0A", $1, ($2 == 0 ? "ok" : "FAILED"), $3 }' "$LOGS/results.tsv")"
+    }
+
+jobs:
+  recipes:
+    name: Write the recipes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: ${{ inputs.archives }}
+          path: archives
+          merge-multiple: true
+
+      - name: Write the recipes and the examples repository with them
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 framework/languages/cpp/scripts/test_write_recipes.py
+          python3 scripts/tutorial/test_export_examples.py
+          python3 framework/languages/cpp/scripts/write-recipes.py archives recipes ${RELEASE_TAG:+"${RELEASE_TAG}"}
+          version="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' framework/languages/cpp/VERSION)"
+          mkdir cpp-recipes
+          recipes="cpp-recipes/zlink-framework-cpp-${version}-recipes.tar.gz"
+          tar --sort=name --owner=0 --group=0 --numeric-owner -czf "${recipes}" -C recipes .
+          python3 scripts/tutorial/export_examples.py examples HEAD --lang cpp --cpp-recipes "${recipes}"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cpp-recipes
+          path: cpp-recipes
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: cpp-examples-with-recipes
+          path: examples
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  install:
+    name: ${{ matrix.manager }} (${{ matrix.platform }})
+    needs: recipes
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        manager: [vcpkg, Conan]
+        platform: [linux-x64, linux-arm64, macos-arm64, windows-x64]
+        include:
+          # Where a build puts its programs: below Release with Visual Studio, directly elsewhere.
+          - { platform: linux-x64, runner: ubuntu-24.04 }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+          - { platform: macos-arm64, runner: macos-15 }
+          - { platform: windows-x64, runner: windows-2022, config: --config Release, bin: Release/, exe: .exe }
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      CONFIG: ${{ matrix.config }}
+      BIN: ${{ matrix.bin }}
+      EXE: ${{ matrix.exe }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The commands below run in the exported examples; the checkout is only for our test programs.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          path: zlink
+          sparse-checkout: framework/languages/cpp/tests/Zlink.Framework.PackageTests/package_managers
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: cpp-examples-with-recipes
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: ${{ inputs.archives }}
+          path: archives
+          merge-multiple: true
+
+      - name: Prepare
+        run: |
+          tools="${RUNNER_TEMP//\\//}"
+          workspace="${GITHUB_WORKSPACE//\\//}"
+          mkdir -p "$tools/logs" "$tools/assets/s"
+          printf '%s\n' "$LIB_SH" > "$tools/lib.sh"
+          # vcpkg looks an asset up by SHA512, Conan by SHA256 below s/.
+          python - "$tools/assets" archives/*-"$PLATFORM".tar.gz <<'PY'
+          import hashlib, pathlib, shutil, sys
+          cache, archive = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          content = archive.read_bytes()
+          shutil.copyfile(archive, cache / hashlib.sha512(content).hexdigest())
+          shutil.copyfile(archive, cache / "s" / hashlib.sha256(content).hexdigest())
+          PY
+          {
+            echo "TOOLS=$tools"
+            echo "LOGS=$tools/logs"
+            echo "X_VCPKG_ASSET_SOURCES=x-azurl,file://$tools/assets/"
+            echo "CHECKS=$workspace/zlink/framework/languages/cpp/tests/Zlink.Framework.PackageTests/package_managers"
+            echo "QUICKSTART=$workspace/zlink-cpp-examples/quickstart"
+          } >> "$GITHUB_ENV"
+
+      - name: Get vcpkg
+        if: matrix.manager == 'vcpkg'
+        timeout-minutes: 10
+        run: |
+          # A short folder on Windows, as the vcpkg documentation advises.
+          if [ "$PLATFORM" = windows-x64 ]; then root=C:/src/vcpkg; else root="$HOME/vcpkg"; fi
+          case "$PLATFORM" in
+            linux-*) command -v pkg-config && command -v zip && command -v unzip || { sudo apt-get update; sudo apt-get install --yes curl zip unzip tar pkg-config; } ;;
+            macos-*) command -v pkg-config || brew install pkgconf ;;
+          esac
+          git clone --quiet --depth 1 https://github.com/microsoft/vcpkg "$root"
+          git -C "$root" log -1 --format='vcpkg %H %ad'
+          if [ "$PLATFORM" = windows-x64 ]; then "$root/bootstrap-vcpkg.bat" -disableMetrics; else "$root/bootstrap-vcpkg.sh" -disableMetrics; fi
+          {
+            echo "VCPKG_ROOT=$root"
+            # vcpkg runs one job more than there are processors; the runners have little memory.
+            echo "VCPKG_MAX_CONCURRENCY=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
+            echo "TOOLCHAIN=$root/scripts/buildsystems/vcpkg.cmake"
+          } >> "$GITHUB_ENV"
+          echo "$root" >> "$GITHUB_PATH"
+
+      - name: Get Conan
+        if: matrix.manager == 'Conan'
+        timeout-minutes: 5
+        run: |
+          python -m pip install 'conan>=2,<3'
+          home="$(conan config home)"
+          mkdir -p "$home"
+          echo "core.sources:download_cache=$TOOLS/assets" >> "$home/global.conf"
+
+      # The connector comes first, so that its client is built without the framework installed.
+      - name: Install the connector and build a client with it alone
+        id: connector
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          . "$TOOLS/lib.sh"
+          cd "$QUICKSTART"
+          if [ "${{ matrix.manager }}" = vcpkg ]; then
+            run connector-install "Connector guide" <<'BLOCK'
+          vcpkg install zlink-stream-connector --overlay-ports=../packages/vcpkg
+          BLOCK
+          else
+            run connector-install "Connector guide" <<'BLOCK'
+          conan profile detect
+          conan create ../packages/conan/zlink-stream-connector --build=missing -s:a compiler.cppstd=17
+          BLOCK
+            run connector-generators "What a client's conanfile.txt would give" <<'BLOCK'
+          version=$(sed -n 's/^zlink-framework\///p' conanfile.txt)
+          conan install --requires="zlink-stream-connector/$version" -g CMakeDeps -g CMakeToolchain \
+            --build=missing -s:a compiler.cppstd=17 --output-folder="$TOOLS/connector"
+          BLOCK
+          fi
+          run connector-build "A client that links only zlink::stream_connector" <<'BLOCK'
+          cmake -S "$CHECKS/connector_client" -B "$TOOLS/connector" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN:-$TOOLS/connector/conan_toolchain.cmake}"
+          cmake --build "$TOOLS/connector" $CONFIG --parallel
+          BLOCK
+
+      - name: Install the framework
+        id: framework
+        if: ${{ !cancelled() }}
+        timeout-minutes: 55
+        run: |
+          . "$TOOLS/lib.sh"
+          cd "$QUICKSTART"
+          if [ "${{ matrix.manager }}" = vcpkg ]; then
+            run framework-install "Quickstart" <<'BLOCK'
+          vcpkg install zlink-framework --overlay-ports=../packages/vcpkg
+          BLOCK
+          else
+            run framework-install "Quickstart" <<'BLOCK'
+          conan create ../packages/conan/zlink-framework --build=missing -s:a compiler.cppstd=17
+          BLOCK
+          fi
+
+      # macOS ends a program that loads a library with a broken signature.
+      - name: Check the signatures of the installed libraries
+        if: ${{ !cancelled() && steps.framework.outcome == 'success' && runner.os == 'macOS' }}
+        timeout-minutes: 3
+        run: |
+          . "$TOOLS/lib.sh"
+          run signatures "The installation leaves the libraries as they were published" <<'BLOCK'
+          if [ -n "$VCPKG_ROOT" ]; then
+            folders="$VCPKG_ROOT/installed/arm64-osx/lib"
+          else
+            folders=$(find "$(conan config home)/p" -path '*/p/lib/libzlink*' -exec dirname {} \; | sort -u)
+          fi
+          libraries=$(find $folders -maxdepth 1 -type f -name '*.dylib')
+          [ -n "$libraries" ]
+          status=0
+          for library in $libraries; do codesign --verify --strict "$library" || status=1; done
+          exit $status
+          BLOCK
+
+      - name: Build and run the quickstart
+        if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          . "$TOOLS/lib.sh"
+          cd "$QUICKSTART"
+          if [ "${{ matrix.manager }}" = vcpkg ]; then
+            run quickstart-configure "Quickstart" <<'BLOCK'
+          cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+          BLOCK
+          else
+            run quickstart-configure "Quickstart" <<'BLOCK'
+          conan install . --build=missing -s:a compiler.cppstd=17 --output-folder=build
+          cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+          BLOCK
+          fi
+          run quickstart-build "Quickstart" <<'BLOCK'
+          cmake --build build $CONFIG --parallel
+          BLOCK
+          run quickstart-run "The programs start in their own folder and answer" <<'BLOCK'
+          python "$CHECKS/run_apps.py" --get http://127.0.0.1:5083/hello/world '"hello, world"' \
+            "build/${BIN}quickstart_server$EXE" "build/${BIN}quickstart_client$EXE"
+          BLOCK
+
+      - name: Build and run the stream and Protobuf programs
+        if: ${{ !cancelled() && steps.framework.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          . "$TOOLS/lib.sh"
+          run services-build "A stream server, and two programs with their own Protobuf messages" <<'BLOCK'
+          [ -n "$TOOLCHAIN" ] || conan install "$QUICKSTART" --build=missing -s:a compiler.cppstd=17 --output-folder="$TOOLS/services"
+          cmake -S "$CHECKS/services" -B "$TOOLS/services" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN:-$TOOLS/services/conan_toolchain.cmake}"
+          cmake --build "$TOOLS/services" $CONFIG --parallel
+          BLOCK
+          status=0
+          run protobuf-run "The Protobuf of the application beside the one inside the framework" <<'BLOCK' || status=1
+          python "$CHECKS/run_apps.py" --get http://127.0.0.1:5093/orders/7 'order=7 total=1545 lines=3' \
+            "$TOOLS/services/${BIN}order_server$EXE" "$TOOLS/services/${BIN}order_client$EXE"
+          BLOCK
+          run connector-run "The client built with the connector alone gets its reply" <<'BLOCK' || status=1
+          python "$CHECKS/run_apps.py" --then "$TOOLS/connector/${BIN}connector_client$EXE" \
+            "$TOOLS/services/${BIN}stream_server$EXE"
+          BLOCK
+          exit "$status"
+
+      # The archives hold Release libraries, which the MSVC debug runtime cannot use.
+      - name: Build and run a Debug quickstart
+        if: ${{ !cancelled() && steps.framework.outcome == 'success' && runner.os != 'Windows' }}
+        timeout-minutes: 35
+        run: |
+          . "$TOOLS/lib.sh"
+          cd "$QUICKSTART"
+          run debug-build "A Debug program with Debug packages and the Release libraries" <<'BLOCK'
+          [ -n "$TOOLCHAIN" ] || conan install . --build=missing -s:a compiler.cppstd=17 -s build_type=Debug --output-folder=build-debug
+          cmake -S . -B build-debug "-DCMAKE_TOOLCHAIN_FILE=${TOOLCHAIN:-build-debug/conan_toolchain.cmake}" -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build-debug --parallel
+          BLOCK
+          run debug-run "The programs start and answer" <<'BLOCK'
+          python "$CHECKS/run_apps.py" --get http://127.0.0.1:5083/hello/world '"hello, world"' \
+            build-debug/quickstart_server build-debug/quickstart_client
+          BLOCK
+
+      - name: Report
+        if: always()
+        run: |
+          . "$TOOLS/lib.sh"
+          if [ -d "${VCPKG_ROOT:-}/buildtrees" ]; then
+            (cd "$VCPKG_ROOT/buildtrees" && find . -name '*.log' -print0 | tar --null -czf - -T -) > "$LOGS/buildtrees-logs.tar.gz"
+          fi
+          results "${{ matrix.manager }}, $PLATFORM"
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: cpp-packages-logs-${{ matrix.manager }}-${{ matrix.platform }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 14

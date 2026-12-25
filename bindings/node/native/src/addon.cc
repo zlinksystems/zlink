@@ -5,7 +5,7 @@
 
 static napi_value init (napi_env env, napi_value exports)
 {
-    if (!init_shared_context_env (env))
+    if (!init_env_state (env))
         return NULL;
     define_core_exports (env, exports);
     return exports;

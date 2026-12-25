@@ -321,51 +321,77 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                     if (failure != null) received.close();
                     else received.requestProgress().peerAdmitted();
                 });
-        CompletionStage<Void> admitted;
-        try {
-            ParsedPacket observed = null;
-            ZLinkFlowContext.State flow = null;
-            if (host.flowCaptureEnabled()) {
-                try {
-                    observed = ZLinkSpotRuntime.parsePacket(received.parts(), true);
-                    flow = ZLinkSpotFlowFrame.fromEnvelopeHeader(observed.header());
-                } catch (systems.zlink.framework.errors.ZLinkFrameworkException invalidEnvelope) {
-                    failRouteInvalidFlow(received, invalidEnvelope);
-                    accepted.complete(null);
-                    received.close();
-                    return CompletableFuture.completedFuture(null);
-                }
-            }
-            var inboundFlow =
-                    observed != null && flow == null
-                            ? ZLinkFlowContext.create(ZLinkFlowOrigin.INBOUND)
-                            : flow;
-            admitted =
-                    enqueueRoute(
-                            received,
-                            () -> host.dispatchQueuedInstanceMessage(this, received, inboundFlow),
-                            accepted);
-            if (observed != null) {
-                try (var ignored = ZLinkFlowContext.enter(inboundFlow)) {
-                    host.traceSpotRouteFlow(
-                            systems.zlink.framework.runtime.internal.diagnostics
-                                    .ZLinkMessageFlowOutcome.RECEIVED,
-                            received.isRequest()
-                                    ? systems.zlink.framework.runtime.internal.diagnostics
-                                            .ZLinkDispatchMessageKind.REQUEST
-                                    : systems.zlink.framework.runtime.internal.diagnostics
-                                            .ZLinkDispatchMessageKind.SEND,
-                            observed.packetName(),
-                            received.requestSeq(),
-                            context.spotId());
-                }
-            }
-        } catch (RuntimeException | Error failure) {
-            accepted.completeExceptionally(failure);
-            closeRouteReceived(received);
-            throw failure;
-        }
-        return admitted.whenComplete(
+        long routeBytes =
+                ZLinkReceiveBatchBudget.bytesOf(
+                        received.parts(),
+                        received.applicationMetadataSize(),
+                        received.acceptedJournalRecordSize());
+        Supplier<CompletionStage<Void>> operation =
+                () -> {
+                    try {
+                        ParsedPacket observed = null;
+                        ZLinkFlowContext.State flow = null;
+                        if (host.flowCaptureEnabled()) {
+                            try {
+                                observed = ZLinkSpotRuntime.parsePacket(received.parts(), true);
+                                flow = ZLinkSpotFlowFrame.fromEnvelopeHeader(observed.header());
+                            } catch (
+                                    systems.zlink.framework.errors.ZLinkFrameworkException
+                                            invalidEnvelope) {
+                                failRouteInvalidFlow(received, invalidEnvelope);
+                                accepted.complete(null);
+                                received.close();
+                                return CompletableFuture.completedFuture(null);
+                            }
+                        }
+                        var inboundFlow =
+                                observed != null && flow == null
+                                        ? ZLinkFlowContext.create(ZLinkFlowOrigin.INBOUND)
+                                        : flow;
+                        CompletionStage<Void> queued =
+                                enqueueRoute(
+                                        received,
+                                        () ->
+                                                host.dispatchQueuedInstanceMessage(
+                                                        this, received, inboundFlow),
+                                        accepted);
+                        if (observed != null) {
+                            try (var ignored = ZLinkFlowContext.enter(inboundFlow)) {
+                                host.traceSpotRouteFlow(
+                                        systems.zlink.framework.runtime.internal.diagnostics
+                                                .ZLinkMessageFlowOutcome.RECEIVED,
+                                        received.isRequest()
+                                                ? systems.zlink.framework.runtime.internal
+                                                        .diagnostics.ZLinkDispatchMessageKind
+                                                        .REQUEST
+                                                : systems.zlink.framework.runtime.internal
+                                                        .diagnostics.ZLinkDispatchMessageKind.SEND,
+                                        observed.packetName(),
+                                        received.requestSeq(),
+                                        context.spotId());
+                            }
+                        }
+                        return queued;
+                    } catch (RuntimeException | Error failure) {
+                        accepted.completeExceptionally(failure);
+                        closeRouteReceived(received);
+                        throw failure;
+                    }
+                };
+        var origin =
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Origin
+                        .LOCAL;
+        // A message that came before the Spot is published is already retained, so its job does not
+        // wait (04-application-job-queue-and-backpressure §3). It also has to be in the owner queue
+        // before publication opens that queue: the first message runs first, the others follow it.
+        CompletionStage<Void> dispatched =
+                host.isPublished(this)
+                                || systems.zlink.framework.runtime.internal.dispatch
+                                        .ZLinkApplicationJobContext.hasTransferableQueuedOwnership()
+                        ? host.admitExistingOrNewApplicationJob(
+                                context, origin, routeBytes, operation)
+                        : host.admitImmediateApplicationJob(context, origin, routeBytes, operation);
+        return dispatched.whenComplete(
                 (done, failure) -> {
                     if (failure != null) {
                         accepted.completeExceptionally(failure);
@@ -464,7 +490,12 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                         failure -> {
                             Throwable cause = unwrapCompletion(failure);
                             return cause instanceof RelocatedOwnerException
-                                    ? CompletableFuture.completedFuture(false)
+                                    ? CompletableFuture.failedFuture(
+                                            systems.zlink.framework.runtime.messaging
+                                                    .ZLinkFrameworkErrorOrigin.framework(
+                                                    systems.zlink.framework.errors
+                                                            .ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                    "Spot is sealed for relocation"))
                                     : CompletableFuture.failedFuture(cause);
                         })
                 .whenComplete(
@@ -473,7 +504,9 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                     !coordinator.committed()
                                             && !ZLinkSpotCloseCoordinator.isUncertainCommit(
                                                     failure);
-                            if (coordinator.finished() || uncommitted) {
+                            if (coordinator.isDiscarded()
+                                    || coordinator.finished()
+                                    || uncommitted) {
                                 context.releaseClose(
                                         expectedAuthorityOwnerGeneration(), coordinator);
                             }
@@ -491,7 +524,10 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             Supplier<CompletionStage<Boolean>> run,
             ZLinkSpotCloseReason reason,
             long registeredOwnerGeneration) {
-        if (!hasExpectedNodeGeneration()) return CompletableFuture.completedFuture(false);
+        // An activation that ended before Ready leaves no incarnation to close
+        // (06-spot-address-messaging §7).
+        if (inStateLane(() -> authorityFence == null || resourcesClosed))
+            return CompletableFuture.completedFuture(false);
         CloseStart start =
                 inStateLane(
                         () -> {
@@ -583,9 +619,25 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                                                     }
                                                                     return null;
                                                                 }))),
-                        failure -> host.reportSpotLifecycleFailure(context.spotId(), failure));
+                        failure -> host.reportSpotLifecycleFailure(context.spotId(), failure),
+                        this::markClosingCommitted);
         coordinatorOwner.set(coordinator);
+        coordinator.setUncertainResolver(
+                failedDecision ->
+                        host.reconcileUncertainInstanceSpotClose(
+                                this, coordinator, failedDecision));
         return coordinator;
+    }
+
+    void resumeCommittedClose(ZLinkSpotCloseCoordinator coordinator) {
+        var attempt = coordinator.reserve();
+        attempt.execute(run -> enqueueClose(coordinator, run, ZLinkSpotCloseReason.EXPLICIT_CLOSE));
+    }
+
+    void releaseUncommittedCloseIfIdle(ZLinkSpotCloseCoordinator coordinator) {
+        if (clearUncommittedCloseIfIdle(coordinator)) {
+            context.releaseClose(expectedAuthorityOwnerGeneration(), coordinator);
+        }
     }
 
     CompletionStage<Void> replayMessage(

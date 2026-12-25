@@ -47,13 +47,7 @@ public final class ZLinkJavaIngressAllocationTest {
     }
 
     static void runIsolated(Class<?> mainClass) throws Exception {
-        ChildJvm.runInJvm(
-                mainClass,
-                List.of(
-                        "-XX:-UseTLAB",
-                        "-XX:-DoEscapeAnalysis",
-                        "-XX:ActiveProcessorCount=2",
-                        "-XX:FlightRecorderOptions=stackdepth=128"));
+        ChildJvm.runInAllocationJvm(mainClass);
     }
 
     public static void main(String[] args) throws Exception {

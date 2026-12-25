@@ -21,6 +21,7 @@
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/execution/serial_handler_participant.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"

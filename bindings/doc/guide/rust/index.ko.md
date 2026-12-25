@@ -18,15 +18,7 @@ Rust에서 zlink를 사용하는 방법을 실제 샘플 코드 중심으로 설
 
 ## 설치
 
-> **아직 배포하지 않았습니다.** 이 바인딩은 아직 crates.io에 없습니다. 성능 작업을 마친 뒤 배포합니다.
-> 아래 명령은 배포 뒤의 설치 방법입니다. 지금 `cargo add zlink`를 실행하지 마세요. crates.io의 `zlink` crate는 다른 프로젝트의 것입니다.
-
-`Cargo.toml`에 추가합니다.
-
-```toml
-[dependencies]
-zlink = "11.2"
-```
+> **아직 배포하지 않았습니다.** 이 바인딩은 crates.io에 없습니다. crates.io의 `zlink` crate는 다른 프로젝트의 것이므로 `cargo add zlink`를 실행하지 마세요.
 
 - **Rust 1.85** 이상 (edition 2024).
 - 네이티브 코어가 빌드 시 함께 링크됩니다.

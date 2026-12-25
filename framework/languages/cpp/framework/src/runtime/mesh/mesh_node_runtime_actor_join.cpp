@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 
 #include <chrono>
 #include <utility>

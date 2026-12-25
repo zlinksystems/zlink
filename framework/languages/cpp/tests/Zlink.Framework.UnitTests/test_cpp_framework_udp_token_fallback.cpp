@@ -4,6 +4,7 @@
 #include "runtime_metric_contract.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/streams/stream_host_service.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 
 #include <zlink/framework.hpp>
 #include <zlink/stream_connector.hpp>

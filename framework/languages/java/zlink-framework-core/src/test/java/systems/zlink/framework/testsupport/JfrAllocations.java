@@ -18,17 +18,9 @@ import java.util.function.Predicate;
 public final class JfrAllocations {
     private JfrAllocations() {}
 
-    /** Runs {@code fixture.main(args)} in a child JVM with TLAB and escape analysis disabled. */
+    /** Runs {@code fixture.main(args)} in {@link ChildJvm#runInAllocationJvm}. */
     public static void runInChild(Class<?> fixture, String... args) throws Exception {
-        ChildJvm.runInJvm(
-                fixture,
-                java.util.List.of(
-                        "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"),
-                        "-XX:-UseTLAB",
-                        "-XX:-DoEscapeAnalysis",
-                        "-XX:ActiveProcessorCount=2",
-                        "-XX:FlightRecorderOptions=stackdepth=128"),
-                args);
+        ChildJvm.runInAllocationJvm(fixture, args);
     }
 
     @FunctionalInterface

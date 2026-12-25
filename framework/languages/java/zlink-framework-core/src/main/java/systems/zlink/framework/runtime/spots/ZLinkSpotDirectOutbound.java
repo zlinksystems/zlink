@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartV
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
+import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -81,6 +82,18 @@ final class ZLinkSpotDirectOutbound {
         }
         ZLinkFlowContext.State current = ZLinkFlowContext.current();
         return current != null ? current : ZLinkFlowContext.create(ZLinkFlowOrigin.APPLICATION);
+    }
+
+    void reportEncodeFailure(
+            ZLinkDispatchMessageKind kind, String spotId, Object message, Throwable failure) {
+        flow.reportEncodeFailure(
+                ZLinkDispatchErrorSurface.SPOT_ROUTE,
+                kind,
+                ZLinkPayloadEncoding.resolvePacketName(message),
+                null,
+                spotId,
+                null,
+                failure);
     }
 
     CompletionStage<Void> submitSend(
@@ -173,7 +186,13 @@ final class ZLinkSpotDirectOutbound {
                 });
         List<Message> requestParts =
                 messages.encodeRequest(
-                        "", packetName, payload, contentType, metadata.values(), outboundFlow);
+                        "",
+                        packetName,
+                        payload,
+                        contentType,
+                        metadata.values(),
+                        outboundFlow,
+                        operations.remainingTimeout(operation.id()));
         AtomicBoolean requestPartsClosed = new AtomicBoolean();
         Runnable closeRequestParts =
                 () -> {

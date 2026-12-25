@@ -375,7 +375,9 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                             19,
                                                             System.currentTimeMillis()
                                                                     + timeout.toMillis()),
-                                                    timeout)
+                                                    timeout,
+                                                    ZLinkJavaRawMeshNodeTestAccess
+                                                            .applicationOperation())
                                             .toCompletableFuture();
                             case "instance-spot" ->
                                     ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(

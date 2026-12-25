@@ -131,11 +131,9 @@ public final class ZLinkServiceTopologyRegistry {
                             && !descriptor.equals(previous)) {
                 return AdmissionResult.STALE_DESCRIPTOR;
             }
-            if (descriptor.descriptorRevision() > previous.descriptorRevision()) {
-                if (command != ServiceWireV1.ServiceRecord.UPDATE_FIELD_NUMBER
-                        || !immutableFieldsMatch(previous, descriptor)) {
-                    return AdmissionResult.INVALID_DESCRIPTOR;
-                }
+            if (descriptor.descriptorRevision() > previous.descriptorRevision()
+                    && !immutableFieldsMatch(previous, descriptor)) {
+                return AdmissionResult.INVALID_DESCRIPTOR;
             }
         }
         peers.put(

@@ -166,9 +166,6 @@ def relocation_records() -> list[dict[str, Any]]:
                [artifact(gateway, "message_follow_relay")], {"kind": "typed-state", "assert": "single terminal outcome; no second application dispatch"}),
         record("ZW-B7", "player-actor", "bound-session", {"path": ["zone-nw", "zone-ne", "zone-nw"], "actor_id": "<ACTOR:ZW-B7>", "object_generation": "<OBJECT_GENERATION:2>", "binding_session_id": "<SESSION_ID:1>", "binding_preserved": True},
                [artifact(client, "scenario ZW-B7 passed")], {"kind": "typed-state", "assert": "same player receives ZoneChanged and ZoneState after both crossings"}),
-        record("ZW-B8", "target-player-actor", "gateway", {"target_commit": True, "command_44_dropped": True, "disconnect": "ProtocolError", "rebind_same_actor": True},
-               [artifact("raw/b8-reference/logs/client.log", "scenario ZW-B8 passed"), artifact("raw/b8-reference/logs/session-route-proxy-gateway.log", "blocked-command-44")],
-               {"kind": "typed-state", "assert": "reconnect JoinWorldRes reports target zone for same actor"}),
     ]
 
 
@@ -291,7 +288,7 @@ SET_BUILDERS = {
 SET_DESCRIPTIONS = {
     "typed-json-wire-vectors": "Canonical request, reply, push, border, Ops, maintenance, diagnostics, and Follow JSON vectors.",
     "world-state-transcript": "A1-A5/B1/B3/B4 ordered world-state and border-cache semantics.",
-    "relocation-transcript": "B2/B5/B6/B7/B8 identity, binding, Follow, cutover, and terminal boundaries.",
+    "relocation-transcript": "B2/B5/B6/B7 identity, binding, Follow, cutover, and terminal boundaries.",
     "stage-flow-event-ledger": "Normalized join, ready, restore, cutover, Follow, dispatch, and C4 failure events.",
     "store-snapshots": "Location authority, Maintenance persistence, and both negative Relocation Store assertions.",
     "ops-fanout-transcript": "C/D/E runtime observation, fanout, maintenance, admission, and persistence semantics.",
@@ -400,9 +397,8 @@ def validate_raw(root: Path) -> None:
     missing = [marker for marker in REQUIRED_MARKERS if marker not in combined]
     if missing:
         raise ValueError(f"missing full-reference markers: {missing}")
-    for marker in ("scenario ZW-G4 passed", "scenario ZW-B8 passed"):
-        if marker not in runner:
-            raise ValueError(f"missing child marker in full reference: {marker}")
+    if "scenario ZW-G4 passed" not in runner:
+        raise ValueError("missing child marker in full reference: scenario ZW-G4 passed")
 
     observed: dict[str, dict[str, Any]] = {}
     pattern = re.compile(r"packet=([^ ]+) .*preview_b64=([^\r\n]*)")
@@ -466,7 +462,6 @@ def write_package(root: Path) -> None:
         "raw_artifact_roots": [
             "raw/full-reference",
             "raw/g4-reference",
-            "raw/b8-reference",
             "raw/redis-b2-reference",
             "raw/redis-e5-reference",
             "raw/redis-pending-follow-reference",

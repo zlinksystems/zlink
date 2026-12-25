@@ -65,6 +65,29 @@ JOBS = {
         r"scripts/wire/fetch-wire\.sh$",
         r"\.github/actions/main-cache/",
     ),
+    # The two build jobs use the binding sources and no Core library.
+    "framework-node-build": (
+        r"bindings/node/",
+        r"framework/languages/node/",
+        # `npm run build` compares this package with the browser bundle.
+        r"framework/languages/unity/com\.zlink\.stream-connector\.webgl/",
+        r"framework/runtime/",
+        r"framework/wire\.lock$",
+        r"scripts/ci/framework-node-(pack-binding|http-client|pin-binding|install)\.sh$",
+        r"scripts/local-package/http-client/",
+        r"scripts/wire/fetch-wire\.sh$",
+    ),
+    "framework-dotnet-build": (
+        r"bindings/(common|dotnet)/",
+        r"framework/languages/dotnet/",
+        # Files that the test projects copy, and the license of the HTTP client package.
+        r"framework/languages/node/test/contract/fixtures/actor-saved-work-(cpp|dotnet)\.hex$",
+        r"framework/languages/cpp/http-client/LICENSE$",
+        r"framework/runtime/",
+        r"framework/wire\.lock$",
+        r"scripts/ci/framework-dotnet-solution\.sh$",
+        r"scripts/wire/fetch-wire\.sh$",
+    ),
     # format.sh adds the roots it formats.
     "framework-format": (
         # Formatter settings outside those roots.
@@ -73,6 +96,7 @@ JOBS = {
         r"framework/languages/node/package(-lock)?\.json$",
         r"framework/wire\.lock$",
         r"scripts/ci/apt-drop-microsoft-source\.sh$",
+        r"scripts/ci/select_linux_runner\.py$",
         # The scripts job checks the licenses of every change.
         r"scripts/dev/check-spdx-licenses\.sh$",
         r"scripts/wire/fetch-wire\.sh$",
@@ -97,6 +121,15 @@ JOBS = {
 # The workflow defines every job.
 EVERY_JOB = (r"\.github/workflows/pr-verify\.yml$",)
 
+# Jobs already run in full by other daily (03:00 KST) scheduled workflows on main.
+# `framework-dotnet-build` stays enabled because it compiles all four Debug/Release x
+# net8.0/net10.0 source-binding combinations, while `test-dotnet` only builds two.
+SCHEDULED_ELSEWHERE = {
+    "core": "covered by build.yml `build-linux`",
+    "framework-java": "covered by framework-release.yml `test-java` (full)",
+    "framework-node-build": "covered by framework-release.yml `test-node` (full)",
+}
+
 
 def git(*arguments):
     return subprocess.run(["git", *arguments], check=True, capture_output=True, encoding="utf-8").stdout
@@ -118,13 +151,19 @@ def first_match(job, paths):
     return next((path for path in paths if any(e.match(path) for e in expressions)), None)
 
 
-def select(base, ref, full):
+def select(base, ref, full, event=""):
     """Returns {job: (runs, reason)}."""
     def everything(reason):
         return {job: (True, reason) for job in JOBS}
 
     if full:
         return everything("the input `full` is set")
+    if event == "schedule":
+        return {
+            job: (False, reason) if (reason := SCHEDULED_ELSEWHERE.get(job))
+            else (True, "the daily scheduled run on main")
+            for job in JOBS
+        }
     if ref == MAIN_REF:
         return everything("the run is on main")
     try:
@@ -151,9 +190,10 @@ def main():
     parser.add_argument("--base", required=True, help="branch to compare with")
     parser.add_argument("--ref", required=True, help="GITHUB_REF of the run")
     parser.add_argument("--full", default="", help="'true' runs every job")
+    parser.add_argument("--event", default="", help="GITHUB_EVENT_NAME of the run")
     arguments = parser.parse_args()
 
-    selected = select(arguments.base, arguments.ref, arguments.full == "true")
+    selected = select(arguments.base, arguments.ref, arguments.full == "true", arguments.event)
     summary = ["## Selected checks", "", "| Job | Runs | Reason |", "|---|---|---|"]
     summary += [f"| {job} | {'yes' if runs else 'no'} | {reason} |" for job, (runs, reason) in selected.items()]
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:

@@ -120,6 +120,7 @@ permit을 주지 않는다.
 - **Job memory**는 handler의 시작을 기다리는 job마다 `4 KiB + payload byte 수 × 2`를 더한 값이다. Job이 owner
   queue에 들어갈 때 더하고 permit을 반환할 때 뺀다. Payload byte는 받은 record의 모든 part(header 포함)를 더한 값이다. 받은
   record가 없는 같은 host의 job은 queue가 쥔 header와 payload를 더한다. Payload 하나를 나눠 쓰는 1:N의 job도 각각 더한다.
+  [보낼 자리를 기다리는 ClientServer reply](../02-channel-transport/03-client-server-channel.ko.md#reply-wait)도 기다리는 동안 같은 식으로 더한다.
 - **상한**은 아래 값 가운데 알려진 것의 가장 작은 값의 5%이며 512 MiB를 넘지 않는다. 소수는 버리고, 0이면 1 byte로 한다. 알려진
   값이 하나도 없으면 512 MiB다. Startup에 한 번 정하고 바꾸지 않는다. 공개 설정을 따로 두지 않는다.
   - Core가 사용하는 memory limit: `CoreHwmMemoryLimitBytes`이고, 지정하지 않으면 Core가 감지한 값이다.
@@ -148,11 +149,12 @@ permit을 주지 않는다.
   다른 host로 간 relay는 그 host에서 RouteMesh로 온 job이다.
 
 **이미 memory에 있는 것에 필요한 permit은 기다리지 않는다.** 위의 조건은 record를 받기 전이나 같은 host의 호출이 job을 만들기 전에
-한 번만 본다. 그 뒤에 더 필요한 permit은 막아도 memory가 줄지 않으므로 바로 얻는다. 다음 셋이다.
+한 번만 본다. 그 뒤에 더 필요한 permit은 막아도 memory가 줄지 않으므로 바로 얻는다. 다음 넷이다.
 
 - Record나 publish 하나가 만드는 1:N job 가운데 둘째부터
 - Session이 받은 packet을 같은 host의 Actor로 relay해 만든 job
 - 보관했다가 다시 실행할 수 있게 된 durable record(이 절의 뒤)
+- Instance Spot을 만들게 한 첫 요청이 Spot이 열린 뒤 실행되는 job
 
 이 job도 대기 job의 수와 job memory에 그대로 더하고, 처음 받은 source가 STREAM·PUB/SUB·Classic fanout이면 합한 수에도 더한다. 그래서
 이 값들은 상한을 넘을 수 있다. 새 permit은 언제나 위 표의 조건만으로 정한다. 기다리지 않는 것은 permit뿐이며, Actor의 gate, FIFO와
@@ -330,6 +332,8 @@ source close와 shutdown은 waiter와 handoff permit을 정확히 한 번 정리
   처리다. 이 범위에서 지속되는 wait/capacity cycle은 우회를 정당화하는 근거가 아니라
   protocol 또는 runtime bug다. Request의 deadline 처리는 application gate와 permit 획득을
   기다리지 않는다.
+- **수신을 맡은 스레드, 루프와 lane은 송신 공간을 기다리지 않는다. 송신 공간을 기다리는 호출이 쥔 잠금도 기다리지 않는다.** 이들이
+  멈추면 상대가 보낸 것을 꺼내지 못해, 서로의 송신 공간이 나지 않는 순환이 생긴다.
 - **[Handler turn §6](02-handler-turn-and-execution-gate.ko.md#6-처리-권한-획득의-함정-구현)이
   허용하는 request를 application handler가 gate를 유지한 채 기다리는 것은 위 금지의 대상이
   아니다.** 포화로 target ingress가 지연되는 동안 그 request의 결과는
@@ -483,7 +487,9 @@ server→client outbound에는 적용하지 않는다.
 | Application job queue의 memory | host instance의 job memory([§3](#job-memory)) | cancellable shared-cap wait |
 | Application job queue의 수 | STREAM·PUB/SUB·Classic fanout의 합한 수([§3](#job-memory)) | 이 세 종류의 source만 cancellable wait |
 
-어느 경로도 별도 unbounded backlog, polling, busy-spin이나 silent replay를 만들지 않는다.
+어느 경로도 별도 unbounded backlog, polling, busy-spin이나 silent replay를 만들지 않는다. [보낼 자리를 기다리는 ClientServer
+reply](../02-channel-transport/03-client-server-channel.ko.md#reply-wait)만 예외로, 기다리는 reply가 있는 동안에 한해 정해진 간격으로 다시 낸다. 기다리는
+reply로 job memory가 상한에 닿으면 새 일을 받지 않으므로 대기열이 끝없이 커지지 않는다.
 
 ## 9. 큰 payload
 
@@ -491,7 +497,7 @@ server→client outbound에는 적용하지 않는다.
 - **받은 job의 memory는 [§3](#job-memory)의 상한이 막는다.** 큰 payload가 몰리면 수가 적어도 이 상한에 닿아
   receive를 멈춘다. 그러면 byte가 local Core queue에 쌓이고, 그 뒤는 Core HWM의 계약을 따른다.
   `MaxQueuedApplicationJobs`를 payload 크기에 맞춰 조절할 필요가 없다.
-- Job memory는 이미 받은 job만 센다. Core queue의 byte를 읽거나 Core HWM 값을 바꾸지 않는다.
+- Job memory는 이미 받은 job과 보낼 자리를 기다리는 ClientServer reply만 센다. Core queue의 byte를 읽거나 Core HWM 값을 바꾸지 않는다.
 - 단일 message 크기는 `MaxMessageSize`로 따로 제한한다. Core profile을 Framework profile에
   연결하거나 retained-credit lease를 되살리지 않는다.
 
@@ -573,7 +579,8 @@ pressure 상태 조회, socket receive-flow 절대 상태, [Runtime metric](../0
 - ClientServer DEALER-ROUTER reply는 Core single FIFO의 앞선 DATA와 HWM·PAUSED 뒤에서 늦어질 수
   있으며 configured request timeout이 먼저 끝나면 late reply가 두 번째 terminal을 만들지 않는다.
 - Framework가 retained receive, `send_ready` waiter 또는 별도 send retry를 사용하지
-  않는다.
+  않는다. 보낼 자리를 기다리는 ClientServer reply는 예외이며
+  [ClientServer §9](../02-channel-transport/03-client-server-channel.ko.md#9-검증-요구)에서 확인한다.
 
 설정의 구체적인 값은 [Framework API](../00-foundation/06-framework-api.ko.md)가, 상태와 metric 이름은
 [Runtime 상태](../06-observability/01-runtime-monitoring.ko.md)와

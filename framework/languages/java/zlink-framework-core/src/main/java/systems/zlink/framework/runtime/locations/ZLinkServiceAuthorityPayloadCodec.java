@@ -1,7 +1,6 @@
 package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -44,10 +43,6 @@ public final class ZLinkServiceAuthorityPayloadCodec {
 
         long nodeGeneration();
 
-        default Optional<ActivationRecoveryState> activationRecoveryState() {
-            return Optional.empty();
-        }
-
         default Optional<UserSpotAuthority> user() {
             return Optional.empty();
         }
@@ -81,63 +76,11 @@ public final class ZLinkServiceAuthorityPayloadCodec {
             long ownerLeaseGeneration,
             String meshName,
             RoutingId nodeRid,
-            long nodeGeneration,
-            Optional<ActivationRecoveryState> activationRecoveryState)
+            long nodeGeneration)
             implements SpotAuthority {
-        public InstanceSpotAuthority {
-            activationRecoveryState =
-                    Objects.requireNonNull(activationRecoveryState, "activationRecoveryState");
-        }
-
-        public InstanceSpotAuthority(
-                State state,
-                String stableType,
-                String spotId,
-                String ownerId,
-                long ownerLeaseGeneration,
-                String meshName,
-                RoutingId nodeRid,
-                long nodeGeneration) {
-            this(
-                    state,
-                    stableType,
-                    spotId,
-                    ownerId,
-                    ownerLeaseGeneration,
-                    meshName,
-                    nodeRid,
-                    nodeGeneration,
-                    Optional.empty());
-        }
-
         @Override
         public Optional<InstanceSpotAuthority> instance() {
             return Optional.of(this);
-        }
-    }
-
-    public record ActivationRecoveryState(
-            String reference,
-            byte[] sha256,
-            long encodedSize,
-            long inboxSequence,
-            long replayCursor) {
-        public ActivationRecoveryState {
-            byte[] digest = Objects.requireNonNull(sha256, "sha256").clone();
-            if (digest.length != 32
-                    || encodedSize < 0
-                    || encodedSize > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES
-                    || inboxSequence == 0
-                    || Long.compareUnsigned(replayCursor, inboxSequence) > 0) {
-                throw new IllegalArgumentException("invalid activation recovery state");
-            }
-            validateText16(reference);
-            sha256 = digest;
-        }
-
-        @Override
-        public byte[] sha256() {
-            return sha256.clone();
         }
     }
 
@@ -213,19 +156,12 @@ public final class ZLinkServiceAuthorityPayloadCodec {
             if (!emptyConditional32(body)) {
                 return Optional.empty();
             }
-            Optional<ActivationRecoveryState> activationRecoveryState =
-                    decodedSpot.activationRecoveryState(body, operationKind);
-            if (!body.end()) {
+            if (!emptyConditional32(body) || !body.end()) {
                 return Optional.empty();
             }
             return Optional.of(
                     decodedSpot.authority(
-                            ownerId,
-                            ownerLeaseGeneration,
-                            meshName,
-                            nodeRid,
-                            nodeGeneration,
-                            activationRecoveryState));
+                            ownerId, ownerLeaseGeneration, meshName, nodeRid, nodeGeneration));
         } catch (RuntimeException invalid) {
             return Optional.empty();
         }
@@ -288,34 +224,6 @@ public final class ZLinkServiceAuthorityPayloadCodec {
             String meshName,
             RoutingId nodeRid,
             long nodeGeneration) {
-        return encodeInstance(
-                state,
-                stableType,
-                spotId,
-                ownerId,
-                ownerLeaseGeneration,
-                meshName,
-                nodeRid,
-                nodeGeneration,
-                Optional.empty());
-    }
-
-    public byte[] encodeInstance(
-            State state,
-            String stableType,
-            String spotId,
-            String ownerId,
-            long ownerLeaseGeneration,
-            String meshName,
-            RoutingId nodeRid,
-            long nodeGeneration,
-            Optional<ActivationRecoveryState> activationRecoveryState) {
-        activationRecoveryState =
-                Objects.requireNonNull(activationRecoveryState, "activationRecoveryState");
-        if (activationRecoveryState.isPresent() && state != State.READY) {
-            throw new IllegalArgumentException(
-                    "activation recovery requires a ready instance authority");
-        }
         Writer instance = new Writer();
         instance.text8(stableType);
         instance.text8(
@@ -346,11 +254,7 @@ public final class ZLinkServiceAuthorityPayloadCodec {
         body.rid(nodeRid);
         body.nonzeroU64(nodeGeneration);
         body.conditional32(0, new byte[0]);
-        body.conditional32(
-                activationRecoveryState.isPresent() ? 1 : 0,
-                activationRecoveryState
-                        .map(ZLinkServiceAuthorityPayloadCodec::encodeActivationRecovery)
-                        .orElseGet(() -> new byte[0]));
+        body.conditional32(0, new byte[0]);
         Writer envelope = new Writer();
         envelope.raw(MAGIC);
         envelope.u8(1);
@@ -384,71 +288,13 @@ public final class ZLinkServiceAuthorityPayloadCodec {
                     instance.ownerLeaseGeneration(),
                     instance.meshName(),
                     instance.nodeRid(),
-                    instance.nodeGeneration(),
-                    instance.activationRecoveryState());
+                    instance.nodeGeneration());
         }
         throw new IllegalArgumentException("unsupported spot authority");
     }
 
     private static boolean emptyConditional32(Reader reader) {
         return reader.u8() == 0 && reader.u32() == 0;
-    }
-
-    private static void skipEmptyActivationRecovery(Reader body) {
-        int present = body.u8();
-        int length = body.u32();
-        Reader recovery = body.reader(length);
-        if (present != 0 || length != 0 || !recovery.end()) {
-            throw new IllegalArgumentException("invalid empty activation recovery");
-        }
-    }
-
-    private static Optional<ActivationRecoveryState> readInstanceActivationRecovery(
-            Reader body, State state, int operationKind) {
-        int present = body.u8();
-        int length = body.u32();
-        Reader recovery = body.reader(length);
-        if (present == 0) {
-            if (length != 0 || !recovery.end()) {
-                throw new IllegalArgumentException("invalid empty activation recovery");
-            }
-            return Optional.empty();
-        }
-        if (present != 1 || state != State.READY || operationKind != 0) {
-            throw new IllegalArgumentException("invalid activation recovery discriminator");
-        }
-        String reference = recovery.text16();
-        if (recovery.u8() != 32) {
-            throw new IllegalArgumentException("invalid activation recovery digest length");
-        }
-        byte[] sha256 = recovery.bytes(32);
-        long encodedSize = recovery.unsignedU32();
-        long inboxSequence = recovery.opaqueNonzeroU64();
-        long replayCursor = recovery.opaqueU64();
-        if (Long.compareUnsigned(replayCursor, inboxSequence) > 0) {
-            throw new IllegalArgumentException("activation recovery cursor exceeds inbox sequence");
-        }
-        if (!recovery.end()) {
-            throw new IllegalArgumentException("invalid activation recovery");
-        }
-        return Optional.of(
-                new ActivationRecoveryState(
-                        reference, sha256, encodedSize, inboxSequence, replayCursor));
-    }
-
-    private static byte[] encodeActivationRecovery(ActivationRecoveryState recovery) {
-        Writer writer = new Writer();
-        writer.text16(recovery.reference());
-        writer.u8(32);
-        writer.raw(recovery.sha256());
-        writer.u32(recovery.encodedSize());
-        writer.opaqueNonzeroU64(recovery.inboxSequence());
-        writer.opaqueU64(recovery.replayCursor());
-        return writer.bytes();
-    }
-
-    private static void validateText16(String value) {
-        Writer.bounded16(value);
     }
 
     private sealed interface DecodedSpot permits DecodedUserSpot, DecodedInstanceSpot {
@@ -458,34 +304,23 @@ public final class ZLinkServiceAuthorityPayloadCodec {
 
         String spotId();
 
-        Optional<ActivationRecoveryState> activationRecoveryState(Reader body, int operationKind);
-
         SpotAuthority authority(
                 String ownerId,
                 long ownerLeaseGeneration,
                 String meshName,
                 RoutingId nodeRid,
-                long nodeGeneration,
-                Optional<ActivationRecoveryState> activationRecoveryState);
+                long nodeGeneration);
     }
 
     private record DecodedUserSpot(State state, String stableType, String spotId)
             implements DecodedSpot {
-        @Override
-        public Optional<ActivationRecoveryState> activationRecoveryState(
-                Reader body, int operationKind) {
-            skipEmptyActivationRecovery(body);
-            return Optional.empty();
-        }
-
         @Override
         public SpotAuthority authority(
                 String ownerId,
                 long ownerLeaseGeneration,
                 String meshName,
                 RoutingId nodeRid,
-                long nodeGeneration,
-                Optional<ActivationRecoveryState> activationRecoveryState) {
+                long nodeGeneration) {
             return new UserSpotAuthority(
                     state,
                     stableType,
@@ -501,19 +336,12 @@ public final class ZLinkServiceAuthorityPayloadCodec {
     private record DecodedInstanceSpot(State state, String stableType, String spotId)
             implements DecodedSpot {
         @Override
-        public Optional<ActivationRecoveryState> activationRecoveryState(
-                Reader body, int operationKind) {
-            return readInstanceActivationRecovery(body, state, operationKind);
-        }
-
-        @Override
         public SpotAuthority authority(
                 String ownerId,
                 long ownerLeaseGeneration,
                 String meshName,
                 RoutingId nodeRid,
-                long nodeGeneration,
-                Optional<ActivationRecoveryState> activationRecoveryState) {
+                long nodeGeneration) {
             return new InstanceSpotAuthority(
                     state,
                     stableType,
@@ -522,8 +350,7 @@ public final class ZLinkServiceAuthorityPayloadCodec {
                     ownerLeaseGeneration,
                     meshName,
                     nodeRid,
-                    nodeGeneration,
-                    activationRecoveryState);
+                    nodeGeneration);
         }
     }
 
@@ -556,26 +383,9 @@ public final class ZLinkServiceAuthorityPayloadCodec {
             raw(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(value).array());
         }
 
-        void opaqueNonzeroU64(long value) {
-            if (value == 0) {
-                throw new IllegalArgumentException("authority nonzero u64 is zero");
-            }
-            opaqueU64(value);
-        }
-
-        void opaqueU64(long value) {
-            raw(ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(value).array());
-        }
-
         void text8(String value) {
             byte[] bytes = bounded(value);
             u8(bytes.length);
-            raw(bytes);
-        }
-
-        void text16(String value) {
-            byte[] bytes = bounded16(value);
-            u16(bytes.length);
             raw(bytes);
         }
 
@@ -613,16 +423,8 @@ public final class ZLinkServiceAuthorityPayloadCodec {
         }
 
         private static byte[] bounded(String value) {
-            return bounded(value, 0xff);
-        }
-
-        private static byte[] bounded16(String value) {
-            return bounded(value, 0xffff);
-        }
-
-        private static byte[] bounded(String value, int maximum) {
             byte[] bytes = Objects.requireNonNull(value, "text").getBytes(StandardCharsets.UTF_8);
-            if (bytes.length == 0 || bytes.length > maximum || value.indexOf('\0') >= 0) {
+            if (bytes.length == 0 || bytes.length > 0xff || value.indexOf('\0') >= 0) {
                 throw new IllegalArgumentException("authority text exceeds bounds");
             }
             return bytes;
@@ -693,21 +495,6 @@ public final class ZLinkServiceAuthorityPayloadCodec {
             return value;
         }
 
-        long opaqueNonzeroU64() {
-            long value = opaqueU64();
-            if (value == 0) {
-                throw new IllegalArgumentException("authority nonzero u64 is zero");
-            }
-            return value;
-        }
-
-        long opaqueU64() {
-            require(8);
-            long value = ByteBuffer.wrap(bytes, offset, 8).order(ByteOrder.BIG_ENDIAN).getLong();
-            offset += 8;
-            return value;
-        }
-
         RoutingId rid() {
             int length = u8();
             if (length == 0) {
@@ -721,10 +508,6 @@ public final class ZLinkServiceAuthorityPayloadCodec {
 
         String text8() {
             return text(u8());
-        }
-
-        String text16() {
-            return text(u16());
         }
 
         byte[] bytes(int length) {
@@ -763,11 +546,6 @@ public final class ZLinkServiceAuthorityPayloadCodec {
             Reader result = new Reader(Arrays.copyOfRange(bytes, offset, offset + length));
             offset += length;
             return result;
-        }
-
-        void skip(int length) {
-            require(length);
-            offset += length;
         }
 
         int position() {

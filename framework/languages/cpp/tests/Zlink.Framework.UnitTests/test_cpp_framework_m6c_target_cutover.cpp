@@ -9,6 +9,7 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 
 #include <algorithm>
 #include <atomic>

@@ -13,7 +13,6 @@ import systems.zlink.framework.locations.ZLinkObjectCapability;
 import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
 import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -465,7 +464,6 @@ final class ZLinkRelocationSettlementFixture {
         ZLinkFrameworkRuntime startTargetHost() throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
             options.addLocationStore(new ZLinkInMemoryLocationStore());
-            options.addRelocationStore(new InMemoryRelocationStore());
             var mesh =
                     options.addRouteMesh("shutdown-target")
                             .listen("inproc://shutdown-target-" + UUID.randomUUID());

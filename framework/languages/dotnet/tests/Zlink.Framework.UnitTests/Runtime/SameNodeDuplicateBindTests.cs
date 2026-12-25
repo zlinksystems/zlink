@@ -175,6 +175,7 @@ public sealed class SameNodeDuplicateBindTests
                     await incoming.Context.Actors.BindAsync(created.Actor)
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Rejected, failure.Kind);
+                Assert.Equal(rejection, failure.Message);
                 Assert.NotNull(current.Context.Actors.Find(created.Actor.ActorId));
                 Assert.Null(incoming.Context.Actors.Find(created.Actor.ActorId));
                 Assert.True(first.IsConnected);

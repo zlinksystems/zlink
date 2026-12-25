@@ -138,12 +138,12 @@ async function runScenario(lease, scenario, index) {
   const builder = nestjs.zlinkFramework()
     .addLocationStore(store)
     .addRelocationStore(new MemoryRelocationStore());
+  // The vector's ttlMs and fencingMarginMs cannot start a host: Location runtime §5 needs a margin
+  // of more than one second. Placement does not depend on either.
   builder.configureLocations()
     .pollingIntervalMs(10)
     .ownerLeaseRenewIntervalMs(lease.renewIntervalMs)
-    .ownerLeaseRenewTimeoutMs(lease.renewTimeoutMs)
-    .ownerLeaseTtlMs(lease.ttlMs)
-    .ownerLeaseFencingMarginMs(lease.fencingMarginMs);
+    .ownerLeaseRenewTimeoutMs(lease.renewTimeoutMs);
   for (const node of scenario.meshNodes) {
     assert.equal(node.spotRelocation, 'disabled', `${scenario.name}:${node.meshName}`);
     const server = builder.addRouteMesh(node.meshName)

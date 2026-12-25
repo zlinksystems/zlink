@@ -8,6 +8,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <algorithm>

@@ -161,7 +161,8 @@ value, and for a duplicate handler key under the same owner, the check timing an
 
 Calls the same-named methods of Java's `ZLinkSpotContext`/`ZLinkEntrySpotContext`/
 `ZLinkInstanceSpotContext` directly (returning Java's `CompletionStage`, not `suspend` — chain
-with `.await()` if needed). `relocationReady().defer()` is also identical to Java, and
+with `.await()` if needed). Inside a handler or timer callback of the same Spot, only request `close()`: calling
+`.await()` on it there makes the two wait for each other forever. `relocationReady().defer()` is also identical to Java, and
 `onRelocationReadyCompletedSuspending(...)` receives the completion. The completion rules are the
 same as the corresponding entry in
 [the Java reference's document 04](../../java/reference/04-spot-instance.en.md) (Korean-only).

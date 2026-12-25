@@ -13,6 +13,7 @@
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"

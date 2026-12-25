@@ -18,16 +18,16 @@ import java.util.concurrent.*;
 
 final class ZLinkInstanceActivationShutdownTest {
     @Test
-    void closeWaitsForAcceptedFirstMessageStoreCleanup() throws Exception {
+    void closeWaitsForAcceptedFirstHandler() throws Exception {
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "shutdown")) {
             node.setRoutingId(RoutingId.from("shutdown-node"));
             node.setBind("tcp://127.0.0.1:0");
             node.start();
             var spots = (ZLinkJavaRawSpotNode) node.spotNode();
-            var cleanupEntered = new CompletableFuture<Void>();
-            var cleanupRelease = new CompletableFuture<Void>();
-            var cleanupFinished = new CompletableFuture<Void>();
+            var handlerEntered = new CompletableFuture<Void>();
+            var handlerRelease = new CompletableFuture<Void>();
+            var handlerFinished = new CompletableFuture<Void>();
             var failure = new CompletableFuture<Throwable>();
             var route =
                     new ZLinkServiceM6BWireCodec.InstanceRouteFence(
@@ -44,7 +44,7 @@ final class ZLinkInstanceActivationShutdownTest {
                     new ZLinkInternalMeshNode.InstanceSpotActivationHandler() {
                         @Override
                         public CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
-                                ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
+                                ZLinkInstanceActivationRequest envelope,
                                 ZLinkAuthorityReadResult authority) {
                             return CompletableFuture.completedFuture(route);
                         }
@@ -68,17 +68,12 @@ final class ZLinkInstanceActivationShutdownTest {
                                                 CompletableFuture<Void> admitted) {
                                             admitted.complete(null);
                                             received.close();
-                                            return CompletableFuture.completedFuture(null);
+                                            handlerEntered.complete(null);
+                                            return handlerRelease.thenRun(
+                                                    () -> handlerFinished.complete(null));
                                         }
                                     });
                             return CompletableFuture.completedFuture(null);
-                        }
-
-                        @Override
-                        public CompletionStage<Void> completed(
-                                ZLinkServiceM6BWireCodec.InstanceSpotMessage message) {
-                            cleanupEntered.complete(null);
-                            return cleanupRelease.thenRun(() -> cleanupFinished.complete(null));
                         }
                     });
             var header =
@@ -108,12 +103,14 @@ final class ZLinkInstanceActivationShutdownTest {
                             "application/json",
                             ignored -> {},
                             failure::complete));
-            cleanupEntered.get(5, TimeUnit.SECONDS);
+            handlerEntered.get(5, TimeUnit.SECONDS);
             var terminals = spots.instanceActivationTerminals().toCompletableFuture();
-            assertFalse(terminals.isDone(), "shutdown can close before Store cleanup");
-            cleanupRelease.complete(null);
+            assertFalse(terminals.isDone(), "shutdown can close before first handler termination");
+            handlerRelease.complete(null);
             terminals.get(5, TimeUnit.SECONDS);
-            assertTrue(cleanupFinished.isDone(), "terminal completed before Store cleanup");
+            assertTrue(
+                    handlerFinished.isDone(),
+                    "terminal completed before first handler termination");
             spots.close();
             assertFalse(failure.isDone());
         }

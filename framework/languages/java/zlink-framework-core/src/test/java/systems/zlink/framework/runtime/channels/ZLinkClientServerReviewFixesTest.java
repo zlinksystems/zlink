@@ -935,6 +935,9 @@ final class ZLinkClientServerReviewFixesTest {
         AtomicInteger waitErrorCalls = new AtomicInteger(0);
         AtomicBoolean throwInReportOnce = new AtomicBoolean(true);
         AtomicBoolean waitAfterBatchReleased = new AtomicBoolean(false);
+        AtomicInteger waitCalls = new AtomicInteger();
+        AtomicInteger waitCallsAtLastDispatch = new AtomicInteger();
+        AtomicInteger drainCallsAtLastDispatch = new AtomicInteger();
         ConcurrentLinkedQueue<ZLinkBackendReceived> inbound = new ConcurrentLinkedQueue<>();
         for (int i = 0; i < 5; i++) {
             inbound.add(
@@ -955,6 +958,7 @@ final class ZLinkClientServerReviewFixesTest {
                             throw new IllegalStateException("router wait failed");
                         }
                         if (!inbound.isEmpty()) {
+                            waitCalls.incrementAndGet();
                             return true;
                         }
                         if (!waitAfterBatchReleased.get()) {
@@ -990,6 +994,8 @@ final class ZLinkClientServerReviewFixesTest {
                     event -> {},
                     (received, permit) -> {
                         dispatchedCount.incrementAndGet();
+                        waitCallsAtLastDispatch.set(waitCalls.get());
+                        drainCallsAtLastDispatch.set(monitorDrainCalls.get());
                         batchDispatched.countDown();
                         return false;
                     },
@@ -999,14 +1005,13 @@ final class ZLinkClientServerReviewFixesTest {
                         }
                     });
             assertTrue(batchDispatched.await(5, TimeUnit.SECONDS), "batch was not dispatched");
-            // Wait a tiny bit for post-batch boundary, before wait loop cycles again.
-            int drainCallsAfterBatch = monitorDrainCalls.get();
             assertEquals(5, dispatchedCount.get());
-            assertTrue(
-                    drainCallsAfterBatch <= 4,
-                    "monitor must be drained at wait/batch boundaries, not per message (got "
-                            + drainCallsAfterBatch
-                            + " calls for 5 messages)");
+            // Each batch has one wait. The loop drains after the wait and at both ends of a batch,
+            // and the last batch has not ended yet.
+            assertEquals(
+                    3 * waitCallsAtLastDispatch.get() - 1,
+                    drainCallsAtLastDispatch.get(),
+                    "monitor must be drained at wait/batch boundaries, not per message");
 
             // Now trigger repeated waitForReadable failures + throwing reportFailure callback.
             waitAfterBatchReleased.set(true);

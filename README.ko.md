@@ -118,16 +118,16 @@ service runtime도, service C ABI도 공유하지 않습니다. 공유하는 것
 | C++ | zlink framework host | vcpkg port `zlink-framework` |
 
 **Bindings — 7개 언어.** Framework 없이 Core 소켓과 전송을 직접 조합할 때
-사용합니다. 각 패키지는 플랫폼 네이티브 Core를 함께 담고 있어 이 저장소를 빌드할
-필요가 없습니다.
+사용합니다. .NET, Java, Node.js 패키지는 플랫폼 네이티브 Core를 함께 담고 있습니다.
+C++는 빌드된 Core 묶음을 따로 받습니다.
 
 | 언어 | 설치 |
 |---|---|
-| C++ | vcpkg / Conan 패키지 `zlink` |
+| C++ | [GitHub Releases](https://github.com/zlinksystems/zlink/releases)의 Core·C++ 바인딩 묶음 — [설치 순서](bindings/doc/guide/cpp/index.ko.md#설치) |
 | .NET / C# | `dotnet add package Zlink` |
 | Java, Kotlin | `systems.zlink:zlink` |
 | Node.js, JavaScript | `npm install @zlink-systems/zlink` |
-| Python, Go, Rust | 아직 배포하지 않습니다. 성능 작업을 마친 뒤 배포합니다 |
+| Python, Go, Rust | 패키지 저장소에 아직 배포하지 않았습니다 |
 
 C는 별도 Binding이 아니라 공개 Core API입니다. 각 Binding은 PAIR, PUB/SUB,
 DEALER/ROUTER, request/reply, STREAM, monitoring 샘플을 함께 제공합니다.

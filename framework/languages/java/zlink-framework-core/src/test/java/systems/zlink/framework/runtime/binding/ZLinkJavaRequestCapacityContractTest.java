@@ -137,29 +137,7 @@ final class ZLinkJavaRequestCapacityContractTest {
     void rawMeshServiceRequestUsesTheSameAdmissionDeadline(boolean admitBeforeDeadline)
             throws Exception {
         var request = new PendingRequest(SubmitResult.BACKPRESSURED);
-        var router =
-                (systems.zlink.contracts.sockets.RouterSocket)
-                        java.lang.reflect.Proxy.newProxyInstance(
-                                systems.zlink.contracts.sockets.RouterSocket.class.getClassLoader(),
-                                new Class<?>[] {systems.zlink.contracts.sockets.RouterSocket.class},
-                                (proxy, method, args) ->
-                                        switch (method.getName()) {
-                                            case "hashCode" -> System.identityHashCode(proxy);
-                                            case "equals" -> proxy == args[0];
-                                            case "setRoutingId", "close" -> null;
-                                            case "request" -> request;
-                                            default -> throw new AssertionError(method.getName());
-                                        });
-        var context =
-                (systems.zlink.contracts.core.Context)
-                        java.lang.reflect.Proxy.newProxyInstance(
-                                systems.zlink.contracts.core.Context.class.getClassLoader(),
-                                new Class<?>[] {systems.zlink.contracts.core.Context.class},
-                                (proxy, method, args) -> {
-                                    assertEquals("createRouterSocket", method.getName());
-                                    return router;
-                                });
-        try (var port = new ZLinkJavaRawServicePort(context)) {
+        try (var port = new ZLinkJavaRawServicePort(contextOf(() -> request))) {
             var caller = port.openRouter(systems.zlink.contracts.core.RoutingId.from("caller"));
             var completion =
                     port.request(
@@ -186,6 +164,102 @@ final class ZLinkJavaRequestCapacityContractTest {
             request.completeReply(List.of(lateReply));
             assertEquals(0, lateReply.size());
         }
+    }
+
+    private static systems.zlink.contracts.core.Context contextOf(
+            java.util.function.Supplier<RequestOperation> request) {
+        var router =
+                (systems.zlink.contracts.sockets.RouterSocket)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                systems.zlink.contracts.sockets.RouterSocket.class.getClassLoader(),
+                                new Class<?>[] {systems.zlink.contracts.sockets.RouterSocket.class},
+                                (proxy, method, args) ->
+                                        switch (method.getName()) {
+                                            case "hashCode" -> System.identityHashCode(proxy);
+                                            case "equals" -> proxy == args[0];
+                                            case "setRoutingId", "close" -> null;
+                                            case "request" -> request.get();
+                                            default -> throw new AssertionError(method.getName());
+                                        });
+        return (systems.zlink.contracts.core.Context)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        systems.zlink.contracts.core.Context.class.getClassLoader(),
+                        new Class<?>[] {systems.zlink.contracts.core.Context.class},
+                        (proxy, method, args) -> {
+                            assertEquals("createRouterSocket", method.getName());
+                            return router;
+                        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rawMeshServiceRequestIsCountedAsSentBeforeItIsOut(boolean backpressured) throws Exception {
+        var request =
+                new PendingRequest(backpressured ? SubmitResult.BACKPRESSURED : SubmitResult.OK);
+        var ports = new java.util.concurrent.atomic.AtomicReference<ZLinkJavaRawServicePort>();
+        var countedAtSubmit = new CompletableFuture<Boolean>();
+        var context =
+                contextOf(
+                        () -> {
+                            // The wait is asked for once: a request that is not out releases it.
+                            if (!backpressured) {
+                                countedAtSubmit.complete(waitsForSentRequests(ports.get()));
+                            }
+                            return request;
+                        });
+        try (var port = new ZLinkJavaRawServicePort(context)) {
+            ports.set(port);
+            var admission = new CompletableFuture<Void>();
+            var countedAtAdmission = admission.thenApply(ignored -> waitsForSentRequests(port));
+            var caller =
+                    ZLinkServiceOperationRegistry.<List<byte[]>>prepareOperation(
+                            java.util.UUID.randomUUID());
+            port.requestTo(
+                    port.openRouter(systems.zlink.contracts.core.RoutingId.from("caller")),
+                    systems.zlink.contracts.core.RoutingId.from("target"),
+                    List.of(new byte[] {1}),
+                    Duration.ofSeconds(5),
+                    admission,
+                    (reply, failure) -> caller.complete(reply),
+                    caller);
+            assertEquals(!backpressured, admission.isDone());
+            request.admitted.complete(null);
+            assertTrue(countedAtAdmission.get(1, TimeUnit.SECONDS));
+            if (!backpressured) assertTrue(countedAtSubmit.get(1, TimeUnit.SECONDS));
+
+            request.completeReply(List.of(Message.from(new byte[] {2})));
+            assertEquals(2, caller.get(1, TimeUnit.SECONDS).getFirst()[0]);
+            port.sentRequests.awaitAnswered().toCompletableFuture().get(1, TimeUnit.SECONDS);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rawMeshServiceRequestThatIsNotOutIsNotCountedAsSent(boolean admittedAfterItsEnd) {
+        var request = new PendingRequest(SubmitResult.BACKPRESSURED);
+        try (var port = new ZLinkJavaRawServicePort(contextOf(() -> request))) {
+            var caller =
+                    ZLinkServiceOperationRegistry.<List<byte[]>>prepareOperation(
+                            java.util.UUID.randomUUID());
+            port.requestTo(
+                    port.openRouter(systems.zlink.contracts.core.RoutingId.from("caller")),
+                    systems.zlink.contracts.core.RoutingId.from("target"),
+                    List.of(new byte[] {1}),
+                    Duration.ofSeconds(5),
+                    null,
+                    (reply, failure) -> caller.complete(reply),
+                    caller);
+            if (admittedAfterItsEnd) {
+                assertTrue(caller.cancel(false));
+                request.admitted.complete(null);
+            }
+            assertFalse(waitsForSentRequests(port));
+            request.completeReply(List.of(Message.from(new byte[] {2})));
+        }
+    }
+
+    private static boolean waitsForSentRequests(ZLinkJavaRawServicePort port) {
+        return !port.sentRequests.awaitAnswered().toCompletableFuture().isDone();
     }
 
     @Test

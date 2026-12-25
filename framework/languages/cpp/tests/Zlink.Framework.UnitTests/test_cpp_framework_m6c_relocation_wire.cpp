@@ -4,6 +4,7 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include <nlohmann/json.hpp>
 

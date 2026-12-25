@@ -139,6 +139,7 @@ final class ZLinkChannelHandlerPermitBoundaryTest {
                         jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                                 .toCompletableFuture()
                                 .join();
+                nextPermit.queued();
                 try {
                     continuation.complete(null);
                     executor.drain();

@@ -27,7 +27,6 @@ import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
@@ -129,7 +128,10 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
     private void drainRoutes() {
         ZLinkReceiveBatchBudget batch = new ZLinkReceiveBatchBudget();
         while (batch.canReceiveNext()) {
-            var permit = host.reserveApplicationJob();
+            var permit =
+                    host.reserveApplicationJob(
+                            systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobQueue.Origin.REMOTE);
             if (permit == null) {
                 return;
             }
@@ -141,11 +143,13 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                 if (received == null) {
                     return;
                 }
-                batch.record(
+                long routeBytes =
                         ZLinkReceiveBatchBudget.bytesOf(
                                 received.parts(),
                                 received.applicationMetadataSize(),
-                                received.acceptedJournalRecordSize()));
+                                received.acceptedJournalRecordSize());
+                permit.setPayloadBytes(routeBytes);
+                batch.record(routeBytes);
                 if (host.dispatchSpotRouteBridgePacket(received)) {
                     received.close();
                     continue;
@@ -169,9 +173,17 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                 (ignored, failure) -> {
                     if (failure != null) received.close();
                 });
+        long routeBytes =
+                ZLinkReceiveBatchBudget.bytesOf(
+                        received.parts(),
+                        received.applicationMetadataSize(),
+                        received.acceptedJournalRecordSize());
         CompletionStage<Void> dispatched =
-                host.admitNewApplicationJob(
+                host.admitExistingOrNewApplicationJob(
                         context,
+                        systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
+                                .Origin.LOCAL,
+                        routeBytes,
                         () -> {
                             var hostRejection = host.spotHostAdmissionFailure(context.spotId());
                             if (hostRejection != null)
@@ -290,7 +302,10 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
     private void drainSubscriptions() {
         ZLinkReceiveBatchBudget batch = new ZLinkReceiveBatchBudget();
         while (batch.canReceiveNext()) {
-            var permit = host.reserveApplicationJob();
+            var permit =
+                    host.reserveApplicationJob(
+                            systems.zlink.framework.runtime.internal.dispatch
+                                    .ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
             if (permit == null) {
                 return;
             }
@@ -302,11 +317,13 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                 if (received == null) {
                     return;
                 }
-                batch.record(
+                long subBytes =
                         ZLinkReceiveBatchBudget.bytesOf(
                                 received.parts(),
                                 received.applicationMetadataSize(),
-                                received.topic().getBytes(StandardCharsets.UTF_8).length));
+                                ZLinkReceiveBatchBudget.utf8Length(received.topic()));
+                permit.setPayloadBytes(subBytes);
+                batch.record(subBytes);
                 dispatchSpotSubscription(received);
             } finally {
                 permit.abandonReservation();

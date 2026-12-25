@@ -1,8 +1,23 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <zlink/json_profile.hpp>
 
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
 namespace
 {
+/* Stands in for a generated Protobuf message: a class with no dto_traits. The JSON profile knows
+ * nothing about Protobuf, so this is all it sees of one. */
+class protobuf_message
+{
+};
+struct protobuf_holder
+{
+    protobuf_message message;
+    std::vector<protobuf_message> messages;
+};
 struct base
 {
     int member;
@@ -81,10 +96,33 @@ template <> struct zlink::json::dto_traits<dto>
 template <> struct zlink::json::enum_traits<state>
 {
 };
+#elif CASE == 12
+template <> struct zlink::json::dto_traits<protobuf_holder>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("message", &protobuf_holder::message)};
+};
+#elif CASE == 13
+template <> struct zlink::json::dto_traits<protobuf_holder>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("messages", &protobuf_holder::messages)};
+};
 #endif
 int main ()
 {
-#if CASE < 5 || CASE == 10
+#if CASE == 12 || CASE == 13
+    return zlink::detail::json_profile::try_encode (protobuf_holder{}).has_value ();
+#elif CASE == 14
+    return zlink::detail::json_profile::try_encode (protobuf_message{}).has_value ();
+#elif CASE == 15
+    return zlink::detail::json_profile::try_encode (std::vector<protobuf_message>{}).has_value ();
+#elif CASE == 16
+    return zlink::detail::json_profile::try_encode (std::optional<protobuf_message>{}).has_value ();
+#elif CASE == 17
+    return zlink::detail::json_profile::try_encode (std::map<std::string, protobuf_message>{})
+      .has_value ();
+#elif CASE < 5 || CASE == 10
     static_assert (zlink::detail::json_profile::is_json_candidate<dto> () == (CASE != 0));
     return zlink::detail::json_profile::try_encode (dto{}).has_value ();
 #else

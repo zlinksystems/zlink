@@ -17,8 +17,8 @@ User Spot을 함께 제공하는 scale-out 게임을 다룬다. API A/B는 HTTP 
 Framework는 User Spot을 만들고 global RoomId의 current owner를 찾으며 Actor lifecycle과 stream
 binding을 관리한다. Player Actor가 다른 Play의 Room Spot으로 join하면 Actor의 application state를
 보존해 새 owner로 이동시키고, Logical Multicast로 milestone을 전달한다. 보존한 state는 source에서
-새 owner node로 직접 전송된다. Location Store는 current owner를 기록하고 Relocation Store는
-relocation 뒤 완료되는 pending request의 recovery record를 보관한다. Application은 level
+새 owner node로 직접 전송된다. Location Store는 current owner와 relocation 뒤에 끝난 request의 완료
+결과를 기록한다. Application은 level
 admission, board, turn, win/draw 판정과 actor destroy 정책을 소유한다.
 
 범위는 room creation부터 시작한다. Host와 guest가 한 판을 완료하고 observer가 Wins 100 milestone을
@@ -35,9 +35,8 @@ admission, board, turn, win/draw 판정과 actor destroy 정책을 소유한다.
 이 제외 항목은 remote Room join에 필요한 Actor relocation을 뜻하지 않는다. Player Actor와 Room
 Spot의 owner가 다르면 Framework가 join operation 안에서 Player Actor를 이동한다. 이때 Player Actor
 factory는 `PreserveStateWith`와 relocation adapter를 사용해 application state를 보존한다. Room Spot
-factory는 `DisableRelocation`을 사용한다. Play runtime에는 relocatable factory가 요구하는
-Relocation Store를 하나 등록한다. State handoff payload는 store를 경유하지 않고 source에서 target으로
-직접 전송된다. Actor와 Room Spot이 같은 node에 있으면 relocation adapter를 호출하지 않는다.
+factory는 `DisableRelocation`을 사용한다. State handoff payload는 Location Store에 저장하지 않고 source에서
+target으로 직접 전송된다. Actor와 Room Spot이 같은 node에 있으면 relocation adapter를 호출하지 않는다.
 
 수동 endpoint는 object placement를 정하는 값이 아니다. API가 특정 Play process나 NodeRid를
 선택하지 않고, Framework가 Location Store에서 RoomId current owner를 resolve한다.
@@ -83,7 +82,7 @@ RID를 security identity처럼 사용하는 경로는 허용하지 않는다.
 | 축 | TicTacToe | Bingo |
 |---|---|---|
 | client edge | API HTTP와 Play STREAM을 client가 직접 선택 | Session STREAM 하나 |
-| topology | 수동 endpoint RouteMesh와 Redis Location·Relocation Store | Location Store 기반 automatic discovery |
+| topology | 수동 endpoint RouteMesh와 Location Store | Location Store 기반 automatic discovery |
 | handler 등록 | 모든 언어가 public builder·handler registry에 직접 등록 | Managed language는 자동 등록, C++은 직접 등록 |
 | server 분리 | Play가 stream과 room을 함께 소유 | Session, API, Matchmaking과 Play 분리 |
 | event 사용 | Logical Multicast milestone | room state와 reward observer |
@@ -91,8 +90,8 @@ RID를 security identity처럼 사용하는 경로는 허용하지 않는다.
 
 ## 3. 시스템 구성과 topology
 
-기본 topology는 Client와 server component의 구조적 연결만 보여 준다. Redis Location Store와
-Relocation Store는 resource 표에서 설명하며 HTTP, stream, join과 publish의 시간 순서는 §7
+기본 topology는 Client와 server component의 구조적 연결만 보여 준다. Location Store는
+resource 표에서 설명하며 HTTP, stream, join과 publish의 시간 순서는 §7
 sequence diagram에 둔다.
 
 <iframe class="zlink-diagram" src="/common/diagrams/sample-tictactoe-topology.html" title="시스템 구성과 topology" style="width:100%;border:0"></iframe>
@@ -109,13 +108,12 @@ sequence diagram에 둔다.
 - Location Store는 RoomId와 ActorId의 current owner를 기록한다. Application은 API response에
   NodeRid, ActorRef와 private route를 넣지 않는다.
 - Player Actor가 다른 node의 Room Spot으로 join할 때 복원할 application state와 Framework payload는
-  source에서 새 owner로 직접 전송된다. Relocation Store는 relocation 뒤 완료되는 pending request의
-  recovery record만 보관하며 room state persistence나 crash failover를 제공하지 않는다.
+  source에서 새 owner로 직접 전송된다. Location Store는 room state를 보관하지 않으며 crash failover를
+  제공하지 않는다.
 
 | Resource | 책임 | 준비 |
 |---|---|---|
-| Redis Location Store | peer descriptor와 global RoomId·ActorId authority | 실행별 Redis와 location key namespace |
-| Redis Relocation Store | Player Actor relocation의 operation recovery record | 같은 Redis의 별도 relocation key namespace |
+| Location Store | peer descriptor와 global RoomId·ActorId authority | 실행별 Location 서버 container와 namespace |
 | Fake user source | access token, PlayerInfo와 Wins | Api application seed |
 | Room state | board, turn, player membership | room Spot domain |
 | Milestone topic | observer subscription과 publish target | Play Entry Spot |
@@ -131,7 +129,6 @@ sequence diagram에 둔다.
 | Entry Spot | Play별 1 | player Actor admission과 observer milestone handler | actor의 최초 logical 위치를 제공한다. |
 | Room Spot | RoomId별 1 | PlayerInfo admission, board, turn, win/draw | 게임 state의 단일 소유자다. |
 | Location Store | logical 1 | peer discovery와 global object authority | physical owner 선택을 숨긴다. |
-| Relocation Store | logical 1 | relocation 뒤 pending request recovery record 보관 | object authority를 결정하지 않는다. |
 
 Observer는 room member가 아니다. Observer의 local Entry Spot handler가 milestone topic을
 구독하고 WinMilestoneNotify를 현재 observer session에 보낸다. 별도 observer Spot type을
@@ -144,7 +141,7 @@ Observer는 room member가 아니다. Observer의 local Entry Spot handler가 mi
 | 수동 peer로 object route를 구성한다. | RouteMesh manual endpoint | automatic discovery와 구분되는 topology를 보여 준다. [Channel topology](../../spec/server/02-channel-transport/01-channel-topology.ko.md) |
 | room을 새로 만든다. | User Spot manager Create | Framework가 global RoomId를 발급하고 owner를 선택한다. [상호작용 모델 §2.1](../../spec/server/00-foundation/04-interaction-model.ko.md#2-상호작용을-시작하는-public-interface) |
 | remote room에 join한다. | global Spot·Actor message | Caller는 RoomId·ActorId를 지정하고 current owner를 Framework가 resolve한다. [Spot address messaging](../../spec/server/03-spot-actor/06-spot-address-messaging.ko.md) |
-| 다른 node의 room에 Player Actor를 join한다. | `PreserveStateWith`, Actor relocation adapter와 Relocation Store | Framework가 Actor state를 보존해 Room owner로 이동한다. [Relocation policy §5](../../spec/server/03-spot-actor/05-spot-actor-membership.ko.md#6-모든-이동-경로가-공유하는-relocation-policy), [Store 등록 §10](../../spec/server/00-foundation/06-framework-api.ko.md#13-location-store-등록) |
+| 다른 node의 room에 Player Actor를 join한다. | `PreserveStateWith`와 Actor relocation adapter | Framework가 Actor state를 보존해 Room owner로 이동한다. [Relocation policy §5](../../spec/server/03-spot-actor/05-spot-actor-membership.ko.md#6-모든-이동-경로가-공유하는-relocation-policy), [Store 등록 §10](../../spec/server/00-foundation/06-framework-api.ko.md#13-location-store-등록) |
 | client connection을 actor에 연결한다. | STREAM session binding | current session으로 server push를 보낸다. [STREAM session](../../spec/server/04-session/01-stream-session.ko.md) |
 | milestone을 여러 Play ingress에 알린다. | Logical Multicast | publisher가 subscriber node 목록을 관리하지 않는다. [상호작용 모델 §5](../../spec/server/00-foundation/04-interaction-model.ko.md#5-spot-logical-multicast) |
 | game 종료 뒤 actor를 정리한다. | public leave와 Entry Spot destroy | disconnect cleanup과 explicit destroy를 분리한다. [Spot·Actor membership §3](../../spec/server/03-spot-actor/05-spot-actor-membership.ko.md#3-entry-spot과-user-spot의-actor-membership) |
@@ -351,8 +348,8 @@ winner는 Room Spot domain rule이 결정한다. 첫 actor의 self-join notify�
 
 ### 7.1 Room 생성과 인증·입장
 
-시작 상태는 Api A/B와 Play A/B가 수동 peer readiness를 완료하고 Redis Location Store와
-Relocation Store가 준비된 상태다. Client가 `CreateGameHttpReq`를 보내면 Api가 Framework Spot manager에
+시작 상태는 Api A/B와 Play A/B가 수동 peer readiness를 완료하고 Location Store가
+준비된 상태다. Client가 `CreateGameHttpReq`를 보내면 Api가 Framework Spot manager에
 Room Spot 생성을 요청한다. Spot manager가 RoomId를 발급하고 owner를 선택한다. Api는
 `CreateGameHttpRes`로 RoomId, RequiredLevel, PlayEndpoints, PlayNodes와 GameName을 반환한다. Client가
 어떤 Play ingress를 사용해도 room owner는 바뀌지 않는다.
@@ -426,15 +423,14 @@ process가 같은 capability를 제공한다는 점도 언어별 sample에서 �
 | `HandlerRegistration` | Api·Play public builder와 Session·Spot handler registry에서 모든 handler를 직접 등록한다. | Assembly scan, annotation, attribute나 decorator discovery에 등록을 맡기지 않는다. |
 | `Server/Api/Application` | room 생성과 player authentication의 업무 결과를 조정한다. | board, turn과 room membership을 변경하지 않는다. |
 | `Server/Api/Infrastructure` | HTTP handler, User Source와 Spot Manager adapter를 연결한다. | Play endpoint를 room owner로 선택하지 않는다. |
-| `Server/Play/Domain` | board, turn, player membership, win·draw 규칙을 계산한다. | Zlink type, stream connector, Redis client를 참조하지 않는다. |
+| `Server/Play/Domain` | board, turn, player membership, win·draw 규칙을 계산한다. | Zlink type, stream connector, Location Store provider를 참조하지 않는다. |
 | `Server/Play/Application` | join, mark, leave, milestone publish의 순서를 조정한다. | HTTP lifecycle과 user source를 소유하지 않는다. |
-| `Server/Play/Infrastructure` | STREAM, Entry Spot, Player Actor, Room Spot, relocation adapter, 두 Store와 Logical Multicast를 연결한다. | raw frame, private runtime API와 별도 codec registry를 사용하지 않는다. |
+| `Server/Play/Infrastructure` | STREAM, Entry Spot, Player Actor, Room Spot, relocation adapter, Location Store와 Logical Multicast를 연결한다. | raw frame, private runtime API와 별도 codec registry를 사용하지 않는다. |
 
 Client scenario는 HTTP response에서 받은 Play endpoint로 connector를 만들고, Play endpoint를
 설정 파일에 미리 넣지 않는다. Domain은 board와 winner를 판단하고 Zlink type과 transport에
 의존하지 않는다. Infrastructure는 stream, actor, Spot, timer와 Logical Multicast adapter를
-소유한다. Player Actor relocation adapter와 Redis 접근은 Infrastructure에 두며, Redis client는
-Location Store와 Relocation Store provider 안에 둔다.
+소유한다. Player Actor relocation adapter와 Location Store provider 등록도 Infrastructure에 둔다.
 
 언어별 구현은 Api와 Play를 하나의 process module로 합치거나, board·turn state를 Client 또는 Api에
 복제하지 않는다. 같은 logical component를 한 파일에 배치할 수는 있지만 package·namespace·module
@@ -500,14 +496,14 @@ entrySpotRegistry.register(PlayerWinMilestoneHandler)
 
 ## 10. Smoke 실행
 
-1. 실행별 Docker Redis와 Location·Relocation Store가 나눠 사용할 key prefix를 준비한다.
+1. 실행별 Location 서버 container와 namespace를 준비한다.
 2. Api A/B와 Play A/B를 수동 endpoint 설정으로 시작한다.
 3. 각 process의 public readiness와 RouteMesh peer readiness를 확인한다.
 4. Client가 room을 만들고 세 connection을 인증한다. 이어서 join, 수 두기와 milestone 확인을
    실행한다. Disconnect 뒤 다시 연결해 현재 game state를 확인하고, 두 player를 각각 leave한 뒤
    destroy 결과를 확인한다.
 5. server evidence와 completion marker를 확인한다.
-6. 성공·실패 모두에서 이번 실행이 만든 Redis와 process resource를 정리한다.
+6. 성공·실패 모두에서 이번 실행이 만든 Location 서버 container와 process resource를 정리한다.
 
 ```text
 tictactoe=completed
@@ -589,10 +585,9 @@ Log 대기는 `100 ms` 간격으로 최대 `300`회 확인한다. 이 예산은 
 - automatic discovery가 아니라 수동 RouteMesh endpoint를 사용한다. 각 Play의 독립
   `tictactoe.api` channel은 Api A/B 중 하나를 선택해 authentication request를 보낸다.
 - 기본 topology가 Client와 server component 및 구조적 연결만 보여 준다.
-- Redis Location Store가 RoomId와 ActorId의 current owner를 관리한다.
+- Location Store가 RoomId와 ActorId의 current owner를 관리한다.
 - Player Actor는 `PreserveStateWith`와 relocation adapter를 사용하고, cross-node join의 복원
-  payload는 source에서 target으로 직접 전송된다. Redis Relocation Store는 relocation operation
-  recovery record를 보관한다. Room Spot은 `DisableRelocation`을 사용한다.
+  payload는 source에서 target으로 직접 전송된다. Room Spot은 `DisableRelocation`을 사용한다.
 - client는 API response의 endpoint를 사용해 host를 Play A에, guest와 observer를 Play B에 연결하며
   owner NodeRid를 받지 않는다.
 - room Spot이 level admission, board, turn, win과 draw를 단일 state owner로 판정한다.

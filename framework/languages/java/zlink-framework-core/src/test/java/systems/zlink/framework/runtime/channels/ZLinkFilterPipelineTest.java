@@ -20,6 +20,7 @@ import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 
@@ -38,11 +39,16 @@ final class ZLinkFilterPipelineTest {
     @ValueSource(strings = {"no-filter", "pass", "reject", "sync-throw", "failed-stage"})
     void retainsQueuedPermitThroughFiltersUntilHandlerEntryOrTerminalCleanup(String outcome)
             throws Exception {
+        // The first job alone (4 KiB, no payload) reaches the job memory limit. The second source
+        // reports its permit as reserved, so the snapshots below see the grant.
         var queue =
-                new ZLinkApplicationJobQueue(
+                ZLinkApplicationJobQueueTesting.withMemoryLimit(
                         ZLinkApplicationJobQueueProfile.BALANCED,
                         OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null),
+                        100,
+                        0,
+                        4096L);
         var first =
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
         ZLinkApplicationJobContext.QueuedOwnership ownership;
@@ -50,7 +56,8 @@ final class ZLinkFilterPipelineTest {
             ownership = ZLinkApplicationJobContext.transferToQueuedJob();
         }
         var queued = queue.snapshot();
-        var second = queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+        var second =
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         boolean secondInitiallyCompleted = second.isDone();
         var handler = new PermitBoundaryHandler(queue, second);
         var invocation =

@@ -4,10 +4,14 @@ package systems.zlink.httpclient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
+import systems.zlink.framework.runtime.internal.json.ZLinkProtobufMessageRefusal;
 import systems.zlink.httpclient.internal.HttpClientErrors;
 import systems.zlink.httpclient.internal.HttpClientText;
 import systems.zlink.httpclient.internal.HttpRequestSpec;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -28,7 +32,11 @@ import java.util.logging.Logger;
 public final class ZLinkHttpRequestBuilder {
     private static final Logger LOGGER = Logger.getLogger(ZLinkHttpRequestBuilder.class.getName());
 
-    private static final ObjectMapper MAPPER = JsonMapper.builder().findAndAddModules().build();
+    private static final ObjectMapper MAPPER =
+            JsonMapper.builder()
+                    .findAndAddModules()
+                    .addModule(ZLinkProtobufMessageRefusal.module())
+                    .build();
 
     private final RequestClientLease clientLease;
     private final ZLinkHttpMethod method;
@@ -86,7 +94,10 @@ public final class ZLinkHttpRequestBuilder {
         try {
             this.body = MAPPER.writeValueAsString(value);
         } catch (Exception cause) {
-            throw HttpClientErrors.protocol("HTTP request body could not be serialized", cause);
+            throw jsonFailure(
+                    "HTTP request body could not be serialized",
+                    value == null ? null : value.getClass(),
+                    cause);
         }
         headers.putIfAbsent(
                 HttpClientText.Header.CONTENT_TYPE.wire(), HttpClientText.JSON_CONTENT_TYPE);
@@ -207,9 +218,18 @@ public final class ZLinkHttpRequestBuilder {
                         T body = MAPPER.readValue(raw.body(), type);
                         return new HttpResponse<>(raw.status(), raw.headers(), body, raw.body());
                     } catch (Exception cause) {
-                        throw HttpClientErrors.protocol("HTTP response body decode failed", cause);
+                        throw jsonFailure("HTTP response body decode failed", type, cause);
                     }
                 });
+    }
+
+    private static ZLinkFrameworkException jsonFailure(
+            String message, Class<?> type, Exception cause) {
+        ZLinkJsonDiagnostic refusal =
+                cause instanceof IOException failure
+                        ? ZLinkJsonDiagnostic.fromProtobufRefusal(type, failure)
+                        : null;
+        return HttpClientErrors.protocol(refusal == null ? message : refusal.getMessage(), cause);
     }
 
     private HttpRequestSpec makeRequest(Consumer<byte[]> sink) {

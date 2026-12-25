@@ -154,7 +154,9 @@ internal sealed class ZLinkSpotNodeInitializer(
                 // the auto-connect host runs it after the heartbeat claims.
                 // A descriptor claim the Store does not confirm defers the step
                 // the same way: the auto-connect host repeats it on the next renew.
-                if (locationLifecycle is null || locationLifecycle.IsOwnerAdmissionOpen)
+                // Decision ②: owner-bound startup needs a live owner lease; decision ① stays
+                // closed until descriptor publication is confirmed.
+                if (locationLifecycle is null || locationLifecycle.HasOwnerLease)
                     try
                     {
                         await nodeRuntime.StartOwnerBoundAsync().ConfigureAwait(false);

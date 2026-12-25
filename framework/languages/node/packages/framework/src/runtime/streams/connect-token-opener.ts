@@ -26,25 +26,26 @@ interface ConnectTokenAddon {
 
 const addonFile = 'zlink_connect_token.node';
 
-function bundledPlatform(): string | undefined {
-  if (process.arch !== 'x64') return undefined;
-  if (process.platform === 'linux') return 'linux-x64';
-  if (process.platform === 'win32') return 'win-x64';
-  return undefined;
-}
+// The folder under this package's native/ for each platform it carries files for.
+const bundledPlatforms = new Map([
+  ['linux-x64', 'linux-x64'],
+  ['linux-arm64', 'linux-arm64'],
+  ['darwin-arm64', 'macos-arm64'],
+  ['win32-x64', 'win-x64']
+]);
 
 // Load order: ZLINK_UDP_NATIVE_DIR, then the addon and Core UDP issuer shipped inside this
-// package (native/lib on Linux, native/bin on Windows). Only a STREAM node that enables connect
-// token verification gets here, so a missing file never affects other uses.
+// package. Only a STREAM node that enables connect token verification gets here, so a missing
+// file never affects other uses.
 function loadAddon(): ConnectTokenAddon {
   const directories: string[] = [];
   const environmentDirectory = process.env.ZLINK_UDP_NATIVE_DIR;
   if (environmentDirectory !== undefined && environmentDirectory !== '') {
     directories.push(environmentDirectory);
   }
-  directories.push(
-    join(__dirname, '../../../native', process.platform === 'win32' ? 'bin' : 'lib')
-  );
+  const platform = `${process.platform}-${process.arch}`;
+  const bundled = bundledPlatforms.get(platform);
+  if (bundled !== undefined) directories.push(join(__dirname, '../../../native', bundled));
   const attempts: string[] = [];
   for (const directory of directories) {
     const path = resolve(directory, addonFile);
@@ -58,11 +59,10 @@ function loadAddon(): ConnectTokenAddon {
       );
     }
   }
-  const issuer = process.platform === 'win32' ? 'zlink_udp_issuer.dll' : 'libzlink_udp_issuer.so';
+  if (bundled === undefined) attempts.push('this platform has no bundled copy');
   throw new ZLinkConfigurationException(
-    `STREAM connect token verification needs ${addonFile} and ${issuer} for ` +
-      `${process.platform}-${process.arch} (bundled platforms: linux-x64, win-x64` +
-      `${bundledPlatform() === undefined ? '; this platform has no bundled copy' : ''}), ` +
+    `STREAM connect token verification needs ${addonFile} and the Core UDP issuer library for ` +
+      `${platform} (bundled platforms: ${[...bundledPlatforms.values()].join(', ')}), ` +
       `but they could not be loaded: ${attempts.join('; ')}. Set ZLINK_UDP_NATIVE_DIR to a ` +
       `directory containing both files, or turn connect token verification off.`
   );

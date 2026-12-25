@@ -43,6 +43,7 @@ final class ZLinkChannelReceiveFlowStateTest {
 
         ZLinkApplicationJobQueue.Permit permit =
                 queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+        permit.queued();
         assertEquals(List.of(ReceiveFlowState.RUNNING, ReceiveFlowState.PAUSED), serverStates);
         assertEquals(List.of(ReceiveFlowState.RUNNING, ReceiveFlowState.PAUSED), routeStates);
 

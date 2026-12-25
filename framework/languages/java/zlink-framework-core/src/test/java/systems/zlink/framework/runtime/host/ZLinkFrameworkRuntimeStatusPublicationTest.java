@@ -82,7 +82,7 @@ final class ZLinkFrameworkRuntimeStatusPublicationTest {
             var permit =
                     options.registration()
                             .applicationJobQueue()
-                            .acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .get(WAIT.toSeconds(), TimeUnit.SECONDS);
             var held = runtime.status();

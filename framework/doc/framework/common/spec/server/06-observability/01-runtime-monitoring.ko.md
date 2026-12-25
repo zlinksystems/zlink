@@ -241,7 +241,7 @@ Startup에 등록한 type별 capacity reservation, Spot 초기화가 끝나기 �
 
 **Placement의 `IsAvailable`은 host가 `serving`이고 Object Server이며 placement weight가
 양수이고, Actor 또는 Spot capacity와 activation concurrency에 모두 여유가 있으며, host가
-[Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-연결이-끊기면-이전-owner의-새-작업을-막는다)의
+[Location runtime §5](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)의
 새 작업 차단 조건에 해당하지 않을 때만 `true`다.** Activation concurrency의 현재 값과 limit은
 public status에 별도 field로 노출하지 않는다.
 
@@ -426,6 +426,7 @@ version을 정하는 caller intent인
 | `zlink.runtime.client_server.state_changed` | ClientServer local role, lifecycle 또는 ready 상태가 바뀌었다. |
 | `zlink.runtime.client_server.server_changed` | ClientServer target의 weight, ready 또는 service 상태가 바뀌었다. |
 | `zlink.runtime.client_server.wrong_channel` | Server가 다른 ChannelName의 message를 받았다. Message마다 오류 수준으로 기록한다([다른 채널의 message](../02-channel-transport/03-client-server-channel.ko.md#wrong-channel)). |
+| `zlink.runtime.client_server.reply_wait_stalled` | Reply를 60초 동안 하나도 내보내지 못한 연결을 Server가 끊었다. 끊을 때 오류 수준으로 한 번 기록한다([보낼 자리를 기다리는 reply](../02-channel-transport/03-client-server-channel.ko.md#reply-wait-stall)). |
 | `zlink.runtime.fanout.publisher_changed` | Automatic publisher의 연결 대상 또는 ready 상태가 바뀌었다. |
 | `zlink.runtime.location.store_changed` | Location Store가 ready와 degraded 사이에서 바뀌었다. |
 | `zlink.runtime.host.local_job_backlog_exceeded` | 같은 host에서 만든 job 중 host permit을 기다리는 수가 Application job queue의 effective maximum을 넘었다. |

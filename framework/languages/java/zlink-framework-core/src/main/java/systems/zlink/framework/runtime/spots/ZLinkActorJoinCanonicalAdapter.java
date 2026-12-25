@@ -207,7 +207,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                         ? attempt
                                         : current);
         if (claimed != attempt) {
-            return prepared.abort()
+            return prepared.resumeRejected()
                     .whenComplete((ignored, failure) -> prepared.metrics.complete(null, false))
                     .thenCompose(
                             ignored ->
@@ -216,46 +216,36 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                                     "canonical Actor Join source is already"
                                                             + " active")));
         }
-        return ZLinkRelocationHandOff.runToReady(
-                        lane.client(),
-                        prepared.stageRequest(),
-                        settlement ->
-                                prepared.relayCapturedIngress(lane.client(), timeout, settlement),
-                        timeout,
-                        restoreDeadline,
-                        prepared.metrics,
-                        failure -> reportStopDeadline(goal, request, failure),
-                        receipt)
-                .handle(
-                        (settlement, failure) -> {
-                            if (failure != null) {
-                                return this.<Submission>abortSource(attempt, unwrap(failure), null)
-                                        .exceptionallyCompose(
-                                                cause ->
-                                                        releaseFailedSettlement(
-                                                                attempt, unwrap(cause)));
-                            }
-                            CompletionStage<Void> cleanup =
-                                    settlement
-                                            .thenCompose(
-                                                    outcome ->
-                                                            settleSource(
-                                                                    attempt,
-                                                                    outcome,
-                                                                    lane.sourceClock()))
-                                            .exceptionallyCompose(
-                                                    cause ->
-                                                            releaseFailedSettlement(
-                                                                    attempt, unwrap(cause)));
-                            return CompletableFuture.completedFuture(
-                                    new Submission(
-                                            new ZLinkBackendActorRef(
-                                                    goal.targetNodeRid(),
-                                                    goal.sourceActor().actorId(),
-                                                    goal.sourceActor().generation()),
-                                            cleanup));
-                        })
-                .thenCompose(outcome -> outcome);
+        return ZLinkRelocationHandOff.run(
+                lane.client(),
+                request,
+                settlement -> prepared.relayCapturedIngress(lane.client(), timeout, settlement),
+                timeout,
+                restoreDeadline,
+                prepared.metrics,
+                failure -> reportStopDeadline(goal, request, failure),
+                receipt,
+                prepared::resumeRejected,
+                prepared::abort,
+                (restore, cause) ->
+                        this.<Submission>restoreSource(attempt, restore, cause, null)
+                                .exceptionallyCompose(
+                                        failure ->
+                                                releaseFailedSettlement(attempt, unwrap(failure))),
+                prepared::releaseUnsettled,
+                settlement -> settleSource(attempt, settlement.outcome(), lane.sourceClock()),
+                settled -> {
+                    CompletionStage<Void> cleanup =
+                            settled.exceptionallyCompose(
+                                    cause -> releaseFailedSettlement(attempt, unwrap(cause)));
+                    return CompletableFuture.completedFuture(
+                            new Submission(
+                                    new ZLinkBackendActorRef(
+                                            goal.targetNodeRid(),
+                                            goal.sourceActor().actorId(),
+                                            goal.sourceActor().generation()),
+                                    cleanup));
+                });
     }
 
     private void reportStopDeadline(
@@ -314,8 +304,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             //  The source Preserve fence won at the Join deadline: the Actor stays on
             //  the source and the location change missed its deadline (spec 15).
             case SOURCE_PRESERVED ->
-                    abortSource(
+                    restoreSource(
                             attempt,
+                            prepared::resumePreserved,
                             new ZLinkFrameworkException(
                                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                                     "Actor Join target commit was not confirmed before its"
@@ -377,12 +368,12 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     /** Restores the source: a failure before relay readiness or a won Preserve fence. */
-    private <T> CompletionStage<T> abortSource(
+    private <T> CompletionStage<T> restoreSource(
             SourceAttempt attempt,
+            Supplier<CompletionStage<Void>> restore,
             Throwable cause,
             ZLinkRelocationTransitionClient.Settlement settlement) {
-        return attempt.prepared()
-                .abort()
+        return restore.get()
                 .handle(
                         (ignored, abortFailure) -> {
                             if (abortFailure != null) {
@@ -639,8 +630,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 recovery.targetAuthorityOwnerGeneration()
                         == participant.sourceAuthorityOwnerGeneration(),
                 "target authority owner generation");
+        // The recorded content type names the multipart reply, not the codec of this part (§9).
         ZLinkMessage reply =
-                recovery.reply().length == 0
+                recovery.replyContentType() == null
                         ? ZLinkMessage.empty()
                         : ZLinkMessage.fromEncoded(
                                 ZLinkEncodedPayload.from(recovery.reply()),

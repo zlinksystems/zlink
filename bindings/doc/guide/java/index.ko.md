@@ -24,7 +24,7 @@ Gradle 또는 Maven으로 추가합니다. 네이티브 코어가 플랫폼별�
 
 ```groovy
 dependencies {
-    implementation 'systems.zlink:zlink:0.9.0'
+    implementation 'systems.zlink:zlink:1.34.3'
 }
 ```
 
@@ -34,12 +34,14 @@ dependencies {
 <dependency>
     <groupId>systems.zlink</groupId>
     <artifactId>zlink</artifactId>
-    <version>0.9.0</version>
+    <version>1.34.3</version>
 </dependency>
 ```
 
 - **Java 25** 이상. 라이브러리가 FFM(Foreign Function & Memory API)으로 Core를 호출하므로 실행 시 `--enable-native-access=ALL-UNNAMED`(classpath) 또는 `--enable-native-access=systems.zlink`(module path)를 준다.
 - 네이티브 별도 설치 불필요 — RID별 공유 라이브러리를 자동 로드합니다.
+- 지원 플랫폼: Linux x64·arm64, macOS arm64, Windows x64.
+- Linux에서는 glibc 2.34 이상, GCC 12 이상의 libstdc++, OpenSSL 3(`libssl.so.3`)이 필요합니다.
 
 ```java
 import systems.zlink.contracts.core.Zlink;

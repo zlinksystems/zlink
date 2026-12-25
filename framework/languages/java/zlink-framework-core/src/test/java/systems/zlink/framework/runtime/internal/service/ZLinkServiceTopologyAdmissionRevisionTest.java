@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -22,12 +23,30 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
                         3,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         false,
-                        false),
+                        true),
                 Arguments.of(
                         ServiceRecord.ADMIT_FIELD_NUMBER,
                         3,
                         ZLinkServiceNodeDescriptor.State.SERVING,
                         false,
+                        true),
+                Arguments.of(
+                        ServiceRecord.ADMIT_FIELD_NUMBER,
+                        2,
+                        ZLinkServiceNodeDescriptor.State.SERVING,
+                        false,
+                        false),
+                Arguments.of(
+                        ServiceRecord.ADMIT_FIELD_NUMBER,
+                        1,
+                        ZLinkServiceNodeDescriptor.State.SERVING,
+                        false,
+                        false),
+                Arguments.of(
+                        ServiceRecord.ADMIT_FIELD_NUMBER,
+                        3,
+                        ZLinkServiceNodeDescriptor.State.SERVING,
+                        true,
                         false),
                 Arguments.of(
                         ServiceRecord.UPDATE_FIELD_NUMBER,
@@ -69,7 +88,7 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
 
     @ParameterizedTest
     @MethodSource("revisionCases")
-    void sameLifecycleRevisionIsCommandOwned(
+    void sameLifecycleAcceptsANewerRevisionThatKeepsTheFixedFields(
             int command,
             long revision,
             ZLinkServiceNodeDescriptor.State state,
@@ -93,7 +112,28 @@ final class ZLinkServiceTopologyAdmissionRevisionTest {
             assertEquals(
                     accepted ? incoming : original,
                     registry.peer(original.nodeRoutingId()).orElseThrow().descriptor());
+            assertEquals(
+                    accepted && command == ServiceRecord.ADMIT_FIELD_NUMBER,
+                    registry.isReady(original.nodeRoutingId()));
         }
+    }
+
+    @Test
+    void anUpdateThatArrivesAfterTheAdmitWithTheSameRevisionChangesNothing() {
+        var registry =
+                new ZLinkServiceTopologyRegistry(
+                        descriptor("local", 1, ZLinkServiceNodeDescriptor.State.PREPARING, false));
+        var hello = descriptor("peer", 1, ZLinkServiceNodeDescriptor.State.PREPARING, false);
+        var newer = descriptor("peer", 2, ZLinkServiceNodeDescriptor.State.SERVING, false);
+        registry.admit(hello, "route", ServiceRecord.HELLO_FIELD_NUMBER);
+        registry.admit(newer, "route", ServiceRecord.ADMIT_FIELD_NUMBER);
+
+        assertEquals(
+                ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
+                registry.admit(newer, "route", ServiceRecord.UPDATE_FIELD_NUMBER));
+
+        assertEquals(newer, registry.peer(newer.nodeRoutingId()).orElseThrow().descriptor());
+        assertTrue(registry.isReady(newer.nodeRoutingId()));
     }
 
     @ParameterizedTest

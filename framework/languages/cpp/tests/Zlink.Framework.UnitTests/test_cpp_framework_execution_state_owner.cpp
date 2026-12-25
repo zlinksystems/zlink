@@ -10,6 +10,7 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/streams/session_serial_executor.hpp"
 #include "runtime/fanout/fanout_location_runtime.hpp"

@@ -2,7 +2,9 @@ package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.framework.runtime.streams.ZLinkReservedMetadataKey;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -21,7 +23,19 @@ final class ZLinkRelayMetadataPolicy {
     }
 
     ZLinkStreamHeader sessionToActor(ZLinkStreamHeader header) {
-        return copyWithMetadata(header, filter(header.metadata(), sessionToActorKeys));
+        // The Session already decompressed the payload that its handler relays.
+        EnumSet<ZLinkStreamHeaderFlag> flags = header.flags();
+        flags.remove(ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED);
+        return new ZLinkStreamHeader(
+                header.kind(),
+                header.codec(),
+                flags,
+                header.requestSequence(),
+                header.name(),
+                filter(header.metadata(), sessionToActorKeys),
+                header.correlationId(),
+                header.flowId(),
+                header.flowOrigin());
     }
 
     ZLinkBoundSessionSendOptions actorToSession(ZLinkBoundSessionSendOptions options) {
@@ -30,20 +44,6 @@ final class ZLinkRelayMetadataPolicy {
                 filter(options.metadata(), actorToSessionKeys),
                 options.packetName(),
                 options.codec());
-    }
-
-    private static ZLinkStreamHeader copyWithMetadata(
-            ZLinkStreamHeader header, Map<String, String> metadata) {
-        return new ZLinkStreamHeader(
-                header.kind(),
-                header.codec(),
-                header.flags(),
-                header.requestSequence(),
-                header.name(),
-                metadata,
-                header.correlationId(),
-                header.flowId(),
-                header.flowOrigin());
     }
 
     private static Map<String, String> filter(

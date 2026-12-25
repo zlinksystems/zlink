@@ -24,6 +24,8 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
@@ -33,14 +35,35 @@ import java.util.logging.Logger;
 /**
  * The single host-owned aggregate that admits ordinary inbound application jobs.
  *
- * <p>A permit starts as a receive/claim reservation, moves with the queued job, and is returned
- * immediately before the handler's first instruction. Capacity is handed directly to the oldest
- * live waiter; a new caller cannot barge ahead of an existing waiter. Local publication is posted
- * to its destination FIFO on the reservation turn, without waiting for the destination to run.
+ * <p>Every admission decision, pressure transition, job-memory charge, unpausable source count, and
+ * global FIFO wait ordering lives here:
+ *
+ * <ul>
+ *   <li><b>Pressure count</b> is the number of queued application jobs waiting for their handler to
+ *       start. Pre-reserved supply permits and waiters are excluded.
+ *   <li><b>Job memory</b> is {@code 4 KiB + payloadBytes * 2} per queued job, added when entering
+ *       the owner queue and subtracted once when the permit is returned. Its limit is 5% of the
+ *       minimum known positive Core memory limit and JVM max heap, floored, clamped to {@code [1,
+ *       512 MiB]}, defaulting to {@code 512 MiB} when neither is known. A ClientServer reply that
+ *       waits for send space adds the same charge while it waits. It is not a job, so it does not
+ *       count in the pressure count.
+ *   <li><b>Pausable sources</b> (RouteMesh ROUTER-ROUTER, ClientServer Server ROUTER, same-host
+ *       created jobs) wait only while {@code jobMemory >= jobMemoryLimitBytes}.
+ *   <li><b>Unpausable sources</b> (STREAM, PUB/SUB, Classic fanout) wait while {@code jobMemory >=
+ *       jobMemoryLimitBytes} or {@code unpausableInUse >= effectiveLimit}.
+ *   <li><b>Non-waiting permits</b> (2nd..Nth of 1:N, STREAM relay to same-host Actor, durable
+ *       record becoming runnable again) use {@link #acquireImmediate(Origin)} and still count in
+ *       queued jobs, job memory, and (when root source is unpausable) {@code unpausableInUse}.
+ *   <li><b>Wait order</b> is a single host-wide order across eligible waiters, ordered by arrival
+ *       sequence. Ineligible waiters keep their place without blocking eligible sources.
+ * </ul>
  */
 public final class ZLinkApplicationJobQueue implements AutoCloseable {
     public static final int DEFAULT_PAUSE_THRESHOLD_PERCENT = 80;
     public static final int DEFAULT_RESUME_THRESHOLD_PERCENT = 60;
+    public static final long JOB_OVERHEAD_BYTES = 4096L;
+    public static final long MAX_JOB_MEMORY_LIMIT_BYTES = 512L * 1024L * 1024L;
+    private static final int JOB_MEMORY_LIMIT_DIVISOR = 20;
     private static final int PERCENT_SCALE = 100;
     private static final String CPU_AFFINITY_FIELD = "Cpus_allowed_list:";
     private static final String UNLIMITED_CPU_QUOTA = "max";
@@ -55,9 +78,24 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     private static final Path CPU_QUOTA = Path.of("/sys/fs/cgroup/cpu/cpu.cfs_quota_us");
     private static final Path CPU_PERIOD = Path.of("/sys/fs/cgroup/cpu/cpu.cfs_period_us");
 
-    private static final long RESERVED_UNIT = 1L << 32;
-    private static final long RESERVED_TO_QUEUED_DELTA = (-1L << 32) + 1L;
-    private static final long QUEUED_MASK = 0xFFFF_FFFFL;
+    // queuedState packing:
+    // - Lower 24 bits: queuedApplicationJobs (up to 16,777,215)
+    // - Upper 40 bits: jobMemoryBytes / 2 (up to 2 TiB - 2 B; charge is always even)
+    // Waiting sources add >= 4 KiB per job and stop at the 512 MiB cap (~131K jobs below the cap),
+    // so 24-bit count and 40-bit half-bytes leave ample headroom without overflow.
+    private static final int QUEUED_COUNT_BITS = 24;
+    private static final long QUEUED_COUNT_MASK = (1L << QUEUED_COUNT_BITS) - 1L;
+    private static final long MAX_QUEUED_HALF_BYTES = (1L << (64 - QUEUED_COUNT_BITS)) - 1L;
+    private static final long DEFAULT_CHARGE_HALF_BYTES_LONG = JOB_OVERHEAD_BYTES >>> 1;
+    private static final int DEFAULT_CHARGE_HALF_BYTES = (int) DEFAULT_CHARGE_HALF_BYTES_LONG;
+    private static final long MAX_UNSIGNED_INT = 0xFFFF_FFFFL;
+
+    // unpausableSplit packing:
+    // - Upper 32 bits: pre-reserved supply permits for UNPAUSABLE sources
+    // - Lower 32 bits: queued jobs whose root source is UNPAUSABLE
+    private static final long UNPAUSABLE_RESERVED_UNIT = 1L << 32;
+    private static final long UNPAUSABLE_RESERVED_TO_QUEUED_DELTA = (-1L << 32) + 1L;
+    private static final long UNPAUSABLE_QUEUED_MASK = 0xFFFF_FFFFL;
 
     private final Object lock = new Object();
     private final ZLinkApplicationJobQueueProfile configuredProfile;
@@ -70,13 +108,17 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     private final long resumePermitCount;
     private final LongSupplier nanoTime;
     private final ZLinkApplicationJobReceiveFlowController receiveFlow;
-    private final ArrayDeque<Waiter> waiters = new ArrayDeque<>();
-    // Upper 32 bits: reservedSupplyPermits; lower 32 bits: queuedApplicationJobs.
-    private final java.util.concurrent.atomic.AtomicLong permitSplit =
-            new java.util.concurrent.atomic.AtomicLong();
-    // Dekker flag: true whenever close, waiters, or PAUSED pressure requires release() slow path.
+    private final ArrayDeque<Waiter> pausableWaiters = new ArrayDeque<>();
+    private final ArrayDeque<Waiter> unpausableWaiters = new ArrayDeque<>();
+    private final AtomicLong queuedState = new AtomicLong();
+    private final AtomicLong unpausableSplit = new AtomicLong();
+    private final AtomicLong peakPermitsInUse = new AtomicLong();
+    private final AtomicLong peakJobMemoryBytes = new AtomicLong();
+    private volatile long jobMemoryLimitBytes;
+    private boolean jobMemoryLimitConfigured;
+    // Dekker flag: true whenever close, any waiter, or PAUSED pressure requires slow path.
     private volatile boolean slowReleaseRequired;
-    private long peakPermitsInUse;
+    private long nextWaiterSequence;
     private long localWaiters;
     private boolean localBacklogLogged;
     private volatile ZLinkTelemetryOwner.Host telemetryHost;
@@ -104,7 +146,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 processorCandidates,
                 DEFAULT_PAUSE_THRESHOLD_PERCENT,
                 DEFAULT_RESUME_THRESHOLD_PERCENT,
-                System::nanoTime);
+                System::nanoTime,
+                resolveJobMemoryLimitBytes(OptionalLong.empty(), Runtime.getRuntime().maxMemory()));
     }
 
     public ZLinkApplicationJobQueue(
@@ -119,7 +162,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 processorCandidates,
                 pauseThresholdPercent,
                 resumeThresholdPercent,
-                System::nanoTime);
+                System::nanoTime,
+                resolveJobMemoryLimitBytes(OptionalLong.empty(), Runtime.getRuntime().maxMemory()));
     }
 
     ZLinkApplicationJobQueue(
@@ -133,7 +177,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 processorCandidates,
                 DEFAULT_PAUSE_THRESHOLD_PERCENT,
                 DEFAULT_RESUME_THRESHOLD_PERCENT,
-                nanoTime);
+                nanoTime,
+                resolveJobMemoryLimitBytes(OptionalLong.empty(), Runtime.getRuntime().maxMemory()));
     }
 
     ZLinkApplicationJobQueue(
@@ -143,8 +188,29 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             int pauseThresholdPercent,
             int resumeThresholdPercent,
             LongSupplier nanoTime) {
+        this(
+                profile,
+                manualMax,
+                processorCandidates,
+                pauseThresholdPercent,
+                resumeThresholdPercent,
+                nanoTime,
+                resolveJobMemoryLimitBytes(OptionalLong.empty(), Runtime.getRuntime().maxMemory()));
+    }
+
+    ZLinkApplicationJobQueue(
+            ZLinkApplicationJobQueueProfile profile,
+            OptionalLong manualMax,
+            ProcessorCandidates processorCandidates,
+            int pauseThresholdPercent,
+            int resumeThresholdPercent,
+            LongSupplier nanoTime,
+            long jobMemoryLimitBytes) {
         ResolvedCapacity capacity = resolveCapacity(profile, manualMax, processorCandidates);
         validateThresholds(pauseThresholdPercent, resumeThresholdPercent);
+        if (jobMemoryLimitBytes < 1L) {
+            throw new IllegalArgumentException("jobMemoryLimitBytes must be positive");
+        }
         this.configuredProfile = capacity.configuredProfile();
         this.configuredManualMax = capacity.configuredManualMax();
         this.configuredPauseThresholdPercent = pauseThresholdPercent;
@@ -156,7 +222,91 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         this.resumePermitCount =
                 floorPercent(this.effectiveLimit, this.configuredResumeThresholdPercent);
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
+        this.jobMemoryLimitBytes = jobMemoryLimitBytes;
         this.receiveFlow = new ZLinkApplicationJobReceiveFlowController(this);
+    }
+
+    /**
+     * Fixes the host job-memory limit once at startup from Core's resolved memory limit and {@link
+     * Runtime#maxMemory()}. Subsequent calls are ignored.
+     */
+    public void configureJobMemoryLimitOnce(OptionalLong coreMemoryLimitBytes) {
+        long resolved =
+                resolveJobMemoryLimitBytes(coreMemoryLimitBytes, Runtime.getRuntime().maxMemory());
+        synchronized (lock) {
+            if (jobMemoryLimitConfigured) {
+                return;
+            }
+            jobMemoryLimitConfigured = true;
+            jobMemoryLimitBytes = resolved;
+        }
+    }
+
+    public static long resolveJobMemoryLimitBytes(
+            OptionalLong coreMemoryLimitBytes, long jvmMaxMemoryBytes) {
+        long core =
+                coreMemoryLimitBytes != null
+                                && coreMemoryLimitBytes.isPresent()
+                                && coreMemoryLimitBytes.getAsLong() > 0L
+                        ? coreMemoryLimitBytes.getAsLong()
+                        : 0L;
+        long jvm =
+                jvmMaxMemoryBytes > 0L && jvmMaxMemoryBytes != Long.MAX_VALUE
+                        ? jvmMaxMemoryBytes
+                        : 0L;
+        long knownMin;
+        if (core > 0L && jvm > 0L) {
+            knownMin = Math.min(core, jvm);
+        } else if (core > 0L) {
+            knownMin = core;
+        } else if (jvm > 0L) {
+            knownMin = jvm;
+        } else {
+            return MAX_JOB_MEMORY_LIMIT_BYTES;
+        }
+        long fivePercent = knownMin / JOB_MEMORY_LIMIT_DIVISOR;
+        if (fivePercent <= 0L) {
+            return 1L;
+        }
+        return Math.min(fivePercent, MAX_JOB_MEMORY_LIMIT_BYTES);
+    }
+
+    public static long jobMemoryBytesForPayload(long payloadBytes) {
+        if (payloadBytes < 0L) {
+            throw new IllegalArgumentException("payloadBytes must not be negative");
+        }
+        long doubled = payloadBytes > Long.MAX_VALUE / 2L ? Long.MAX_VALUE : payloadBytes * 2L;
+        return JOB_OVERHEAD_BYTES > Long.MAX_VALUE - doubled
+                ? Long.MAX_VALUE
+                : JOB_OVERHEAD_BYTES + doubled;
+    }
+
+    public long jobMemoryLimitBytes() {
+        return jobMemoryLimitBytes;
+    }
+
+    public long jobMemoryBytes() {
+        return jobMemoryBytes(queuedState.get());
+    }
+
+    public long peakJobMemoryBytes() {
+        return peakJobMemoryBytes.get();
+    }
+
+    public long queuedApplicationJobs() {
+        return queuedCount(queuedState.get());
+    }
+
+    public long unpausableInUse() {
+        return unpausableInUse(unpausableSplit.get());
+    }
+
+    public long unpausableReserved() {
+        return unpausableSplit.get() >>> 32;
+    }
+
+    public long unpausableQueued() {
+        return unpausableSplit.get() & UNPAUSABLE_QUEUED_MASK;
     }
 
     public void bindTelemetryHost(ZLinkTelemetryOwner.Host host) {
@@ -168,44 +318,87 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     public enum Origin {
+        /** Pausable remote ingress (RouteMesh ROUTER-ROUTER, ClientServer Server ROUTER). */
         REMOTE,
-        LOCAL
+        /** Same-host created job (local node/spot/actor send, request, publish first target). */
+        LOCAL,
+        /** Unpausable ingress (STREAM, PUB/SUB, Classic fanout). */
+        UNPAUSABLE
     }
 
     public CompletionStage<Permit> acquire(Origin origin) {
         Objects.requireNonNull(origin, "origin");
-        PressureSnapshot transition = null;
-        Permit permit = null;
-        Grant grant = null;
+        Permit fast = reserveAvailable(origin);
+        if (fast != null) {
+            return CompletableFuture.completedFuture(fast);
+        }
+        Grant firstGrant = null;
+        ArrayList<Grant> extraGrants = null;
         CompletionStage<Permit> result = null;
+        Permit immediate = null;
         long warning = 0;
         synchronized (lock) {
             if (closed) {
                 return CompletableFuture.failedFuture(
                         new CancellationException("Application Job Queue is closed"));
             }
-            if (reserveFreeUnderLock()) {
-                permit = new Permit(this);
-                transition = evaluatePressureUnderLock();
-            } else {
-                Waiter waiter = new Waiter(this, null, nanoTime.getAsLong(), metricsEpoch, origin);
-                waiters.addLast(waiter);
-                capacityWaitCount = saturatingIncrement(capacityWaitCount);
-                warning = updateLocalWaitersUnderLock(origin, 1);
-                slowReleaseRequired = true;
-                VarHandle.fullFence();
-                if (permitsInUse(permitSplit.get()) < effectiveLimit) {
-                    grant = grantOldestUnderLock();
-                    transition = evaluatePressureUnderLock();
-                }
-                updateSlowReleaseFlagUnderLock();
+            if (peekOldestEligibleWaiterUnderLock() == null) {
+                immediate = tryReserveUnderLock(origin);
+            }
+            if (immediate == null) {
+                Waiter waiter =
+                        new Waiter(
+                                this,
+                                null,
+                                nanoTime.getAsLong(),
+                                metricsEpoch,
+                                origin,
+                                nextWaiterSequence++);
+                GrantPair granted = registerWaiterUnderLock(waiter);
+                if (waiter.waiting()) warning = beginWaitUnderLock(waiter);
+                firstGrant = granted.first();
+                extraGrants = granted.extra();
                 result = waiter.future;
             }
         }
-        notifyPressureTransition(transition);
-        finishGrant(grant);
+        deliverGrants(firstGrant, extraGrants);
         if (warning != 0) logLocalBacklog(warning);
-        return result != null ? result : CompletableFuture.completedFuture(permit);
+        return result != null ? result : CompletableFuture.completedFuture(immediate);
+    }
+
+    /**
+     * Acquires a permit immediately without waiting on job memory or unpausable count. Used only
+     * for already-in-memory work: 2nd..Nth jobs of 1:N fanout, STREAM relay to a same-host Actor,
+     * and durable records becoming runnable again. Still counts in queued jobs, job memory, and
+     * (when {@code origin == Origin.UNPAUSABLE}) {@code unpausableInUse}.
+     */
+    public Permit acquireImmediate(Origin origin) {
+        Objects.requireNonNull(origin, "origin");
+        if (!slowReleaseRequired) {
+            boolean unpausable = origin == Origin.UNPAUSABLE;
+            if (unpausable) {
+                long after = unpausableSplit.addAndGet(UNPAUSABLE_RESERVED_UNIT);
+                updateMax(peakPermitsInUse, queuedCount(queuedState.get()) + (after >>> 32));
+            }
+            if (!slowReleaseRequired) {
+                return new Permit(this, unpausable);
+            }
+            if (unpausable) {
+                synchronized (lock) {
+                    if (closed) {
+                        unpausableSplit.addAndGet(-UNPAUSABLE_RESERVED_UNIT);
+                        throw new CancellationException("Application Job Queue is closed");
+                    }
+                    return new Permit(this, true);
+                }
+            }
+        }
+        synchronized (lock) {
+            if (closed) {
+                throw new CancellationException("Application Job Queue is closed");
+            }
+            return reserveUnboundedUnderLock(origin);
+        }
     }
 
     /**
@@ -217,10 +410,22 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             Origin origin,
             Function<Runnable, CompletionStage<Void>> post,
             Function<Permit, CompletionStage<T>> publication) {
+        return acquireAndPublish(origin, 0L, post, publication);
+    }
+
+    public <T> CompletionStage<T> acquireAndPublish(
+            Origin origin,
+            long payloadBytes,
+            Function<Runnable, CompletionStage<Void>> post,
+            Function<Permit, CompletionStage<T>> publication) {
         Objects.requireNonNull(post, "post");
         Objects.requireNonNull(publication, "publication");
+        if (payloadBytes < 0L) {
+            throw new IllegalArgumentException("payloadBytes must not be negative");
+        }
         return acquire(
                 origin,
+                payloadBytes,
                 post,
                 acquisition -> {
                     CompletableFuture<T> completion =
@@ -246,6 +451,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                     acquisition
                             .thenCompose(
                                     permit -> {
+                                        permit.setPayloadBytes(payloadBytes);
                                         var published = publication.apply(permit);
                                         completion.whenComplete(
                                                 (value, failure) -> {
@@ -267,40 +473,31 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
 
     private <T> T acquire(
             Origin origin,
+            long payloadBytes,
             Function<Runnable, CompletionStage<Void>> post,
             Function<WaitFuture, T> registration) {
         Objects.requireNonNull(origin, "origin");
         T result;
-        PressureSnapshot transition;
-        Grant grant;
+        GrantPair granted = GrantPair.EMPTY;
         long warning = 0;
         synchronized (lock) {
-            Waiter waiter = new Waiter(this, post, nanoTime.getAsLong(), metricsEpoch, origin);
+            Waiter waiter =
+                    new Waiter(
+                            this,
+                            post,
+                            nanoTime.getAsLong(),
+                            metricsEpoch,
+                            origin,
+                            nextWaiterSequence++);
             result = registration.apply(waiter.future);
             if (closed) {
                 waiter.future.cancelFromQueue();
                 return result;
             }
-            boolean waiting = !admitsNowUnderLock();
-            waiters.addLast(waiter);
-            if (waiting) {
-                capacityWaitCount = saturatingIncrement(capacityWaitCount);
-                warning = updateLocalWaitersUnderLock(origin, 1);
-                slowReleaseRequired = true;
-                VarHandle.fullFence();
-                grant =
-                        permitsInUse(permitSplit.get()) < effectiveLimit
-                                ? grantOldestUnderLock()
-                                : null;
-            } else {
-                waiter.durationRecorded = true;
-                grant = grantOldestUnderLock();
-            }
-            transition = evaluatePressureUnderLock();
-            updateSlowReleaseFlagUnderLock();
+            granted = registerWaiterUnderLock(waiter);
+            if (waiter.waiting()) warning = beginWaitUnderLock(waiter);
         }
-        notifyPressureTransition(transition);
-        finishGrant(grant);
+        deliverGrants(granted.first(), granted.extra());
         if (warning != 0) logLocalBacklog(warning);
         return result;
     }
@@ -308,16 +505,16 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     /**
      * Reserves one permit for a receive owner without holding its thread while it waits.
      *
-     * <p>Returns the permit when capacity is free now. Otherwise the owner joins the same FIFO as
-     * {@link #acquire()}, this method returns {@code null}, and the owner ends its current turn.
-     * The grant runs {@code resume} with the permit on {@code executor}. The owner keeps the
-     * acquisition until that task starts, so close can return a grant even when shutdown drops the
-     * queued task. Queue close ends the receive turn.
+     * <p>Returns the permit when capacity is free now. Otherwise the owner joins the host FIFO,
+     * this method returns {@code null}, and the owner ends its current turn. The grant runs {@code
+     * resume} with the permit on {@code executor}. The owner keeps the acquisition until that task
+     * starts, so close can return a grant even when shutdown drops the queued task. Queue close
+     * ends the receive turn.
      */
     public Permit acquireOrResume(
             Executor executor,
             Consumer<Permit> resume,
-            java.util.concurrent.atomic.AtomicReference<CompletableFuture<Permit>> pending,
+            AtomicReference<CompletableFuture<Permit>> pending,
             Origin origin) {
         Objects.requireNonNull(executor, "executor");
         Objects.requireNonNull(resume, "resume");
@@ -354,81 +551,49 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     /**
-     * Reserves one permit when capacity is free now and no older waiter exists; otherwise returns
-     * {@code null} without joining the FIFO.
+     * Reserves one permit when capacity is free now and no older eligible waiter exists; otherwise
+     * returns {@code null} without joining the FIFO. Uses a lock-free fast path when no waiter is
+     * registered, queue is open, and pressure is RUNNING.
      */
-    private Permit reserveAvailable(Origin origin) {
+    public Permit reserveAvailable(Origin origin) {
         Objects.requireNonNull(origin, "origin");
-        Permit permit;
-        PressureSnapshot transition;
+        if (!slowReleaseRequired && jobMemoryBytes(queuedState.get()) < jobMemoryLimitBytes) {
+            if (origin != Origin.UNPAUSABLE) {
+                return new Permit(this, false);
+            }
+            while (true) {
+                long cur = unpausableSplit.get();
+                if (unpausableInUse(cur) >= effectiveLimit) {
+                    return null;
+                }
+                long next = cur + UNPAUSABLE_RESERVED_UNIT;
+                if (unpausableSplit.compareAndSet(cur, next)) {
+                    if (!slowReleaseRequired) {
+                        updateMax(peakPermitsInUse, queuedCount(queuedState.get()) + (next >>> 32));
+                        return new Permit(this, true);
+                    }
+                    // Raced with close/waiter registration: undo and re-check under lock.
+                    GrantPair granted;
+                    synchronized (lock) {
+                        unpausableSplit.addAndGet(-UNPAUSABLE_RESERVED_UNIT);
+                        granted = grantEligibleUnderLock();
+                        updateSlowReleaseFlagUnderLock();
+                    }
+                    deliverGrants(granted.first(), granted.extra());
+                    break;
+                }
+            }
+        }
         synchronized (lock) {
-            if (!reserveFreeUnderLock()) {
+            if (closed || peekOldestEligibleWaiterUnderLock() != null) {
                 return null;
             }
-            permit = new Permit(this);
-            transition = evaluatePressureUnderLock();
-        }
-        notifyPressureTransition(transition);
-        return permit;
-    }
-
-    /**
-     * Extends one receive rotation's budget (spec 08 §4.1 I1): reserves, in one lock, up to {@code
-     * maximum} further permits that are free now without crossing an older waiter. The owner turns
-     * each into a permit with {@link #takeRotationPermit()} and returns the rest with {@link
-     * #abandonRotationBudget(int)}.
-     */
-    public int reserveRotationBudget(int maximum) {
-        int reserved = 0;
-        PressureSnapshot transition = null;
-        synchronized (lock) {
-            while (reserved < maximum && reserveFreeUnderLock()) {
-                reserved++;
-            }
-            if (reserved > 0) {
-                transition = evaluatePressureUnderLock();
-            }
-        }
-        notifyPressureTransition(transition);
-        return reserved;
-    }
-
-    /** One permit of a budget already counted by {@link #reserveRotationBudget(int)}. */
-    public Permit takeRotationPermit() {
-        return new Permit(this);
-    }
-
-    /** Returns the unused part of a rotation budget in one lock. */
-    public void abandonRotationBudget(int unused) {
-        if (unused <= 0) {
-            return;
-        }
-        ArrayList<Grant> grants = null;
-        PressureSnapshot transition;
-        synchronized (lock) {
-            permitSplit.addAndGet(-((long) unused << 32));
-            // As many grants as releases, the same as one release per unused permit.
-            Grant grant;
-            for (int granted = 0;
-                    granted < unused
-                            && !closed
-                            && permitsInUse(permitSplit.get()) < effectiveLimit
-                            && (grant = grantOldestUnderLock()) != null;
-                    granted++) {
-                if (grants == null) grants = new ArrayList<>();
-                grants.add(grant);
-            }
-            transition = evaluatePressureUnderLock();
-        }
-        notifyPressureTransition(transition);
-        if (grants != null) {
-            grants.forEach(ZLinkApplicationJobQueue::finishGrant);
+            return tryReserveUnderLock(origin);
         }
     }
 
     /** Returns an unconsumed receive grant and cancels its FIFO wait when the owner closes. */
-    public static void cancelPendingAcquire(
-            java.util.concurrent.atomic.AtomicReference<CompletableFuture<Permit>> pending) {
+    public static void cancelPendingAcquire(AtomicReference<CompletableFuture<Permit>> pending) {
         CompletableFuture<Permit> waiting = pending.getAndSet(null);
         if (waiting != null) {
             waiting.thenAccept(
@@ -461,36 +626,14 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         }
     }
 
-    /**
-     * Claims one receive-owner batch. The first permit observes the normal FIFO wait; the same
-     * owner then takes only capacity that is immediately available without crossing an older
-     * waiter.
-     */
-    public List<Permit> acquireBatchBlocking(Origin origin, int maximum)
-            throws InterruptedException {
-        if (maximum < 1) {
-            throw new IllegalArgumentException("maximum must be positive");
-        }
-        ArrayList<Permit> permits = new ArrayList<>(maximum);
-        permits.add(acquireBlocking(origin));
-        PressureSnapshot transition = null;
-        synchronized (lock) {
-            while (permits.size() < maximum && reserveFreeUnderLock()) {
-                permits.add(new Permit(this));
-            }
-            if (permits.size() > 1) {
-                transition = evaluatePressureUnderLock();
-            }
-        }
-        notifyPressureTransition(transition);
-        return List.copyOf(permits);
-    }
-
     public Snapshot snapshot() {
         synchronized (lock) {
-            long split = permitSplit.get();
-            long reserved = split >>> 32;
-            long queued = split & QUEUED_MASK;
+            long state = queuedState.get();
+            long queued = queuedCount(state);
+            long reserved = unpausableSplit.get() >>> 32;
+            long waiting =
+                    pausableWaiters.stream().filter(Waiter::waiting).count()
+                            + unpausableWaiters.stream().filter(Waiter::waiting).count();
             return new Snapshot(
                     configuredProfile,
                     configuredManualMax,
@@ -503,10 +646,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                     reserved,
                     queued,
                     reserved + queued,
-                    peakPermitsInUse,
+                    peakPermitsInUse.get(),
                     pressureState,
                     currentPauseDurationUnderLock(),
-                    waiters.stream().filter(Waiter::waiting).count(),
+                    waiting,
                     capacityWaitCount,
                     Duration.ofNanos(capacityWaitDurationNanos));
         }
@@ -515,7 +658,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     public void resetMetrics() {
         synchronized (lock) {
             metricsEpoch = saturatingIncrement(metricsEpoch);
-            peakPermitsInUse = permitsInUse(permitSplit.get());
+            long state = queuedState.get();
+            long currentInUse = queuedCount(state) + (unpausableSplit.get() >>> 32);
+            peakPermitsInUse.set(currentInUse);
+            peakJobMemoryBytes.set(jobMemoryBytes(state));
             capacityWaitCount = 0;
             capacityWaitDurationNanos = 0;
             pausedTransitionCount = 0;
@@ -543,16 +689,21 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             // linearization point as queue close. This only sets close flags;
             // each socket owner joins its registration before native close.
             receiveFlow.beginClose();
-            while (!waiters.isEmpty()) {
-                Waiter waiter = waiters.removeFirst();
-                if (waiter.state != WaiterState.CANCELLED) {
-                    waiter.state = WaiterState.CANCELLED;
-                    recordWaitDurationUnderLock(waiter);
-                    cancelled.add(waiter);
-                }
-            }
+            drainCancelledOnClose(pausableWaiters, cancelled);
+            drainCancelledOnClose(unpausableWaiters, cancelled);
         }
         cancelled.forEach(waiter -> waiter.future.cancelFromQueue());
+    }
+
+    private void drainCancelledOnClose(ArrayDeque<Waiter> queue, List<Waiter> cancelled) {
+        while (!queue.isEmpty()) {
+            Waiter waiter = queue.removeFirst();
+            if (waiter.state != WaiterState.CANCELLED) {
+                waiter.state = WaiterState.CANCELLED;
+                recordWaitDurationUnderLock(waiter);
+                cancelled.add(waiter);
+            }
+        }
     }
 
     public static ResolvedCapacity resolveCapacity(
@@ -622,25 +773,55 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         publishPressureMetrics();
     }
 
-    private static long permitsInUse(long split) {
-        return (split >>> 32) + (split & QUEUED_MASK);
+    private static long queuedCount(long state) {
+        return state & QUEUED_COUNT_MASK;
+    }
+
+    private static long jobMemoryBytes(long state) {
+        return (state >>> QUEUED_COUNT_BITS) << 1;
+    }
+
+    private static long unpausableInUse(long split) {
+        return (split >>> 32) + (split & UNPAUSABLE_QUEUED_MASK);
+    }
+
+    private static long jobMemoryHalfBytesForPayload(long payloadBytes) {
+        if (payloadBytes < 0L) {
+            throw new IllegalArgumentException("payloadBytes must not be negative");
+        }
+        long maxSingle = Math.min(MAX_QUEUED_HALF_BYTES, MAX_UNSIGNED_INT);
+        if (payloadBytes > maxSingle - DEFAULT_CHARGE_HALF_BYTES_LONG) {
+            return maxSingle;
+        }
+        return DEFAULT_CHARGE_HALF_BYTES_LONG + payloadBytes;
+    }
+
+    private static void updateMax(AtomicLong peak, long candidate) {
+        long current = peak.get();
+        while (candidate > current) {
+            if (peak.compareAndSet(current, candidate)) {
+                return;
+            }
+            current = peak.get();
+        }
     }
 
     private void updateSlowReleaseFlagUnderLock() {
         slowReleaseRequired =
                 closed
-                        || !waiters.isEmpty()
+                        || !pausableWaiters.isEmpty()
+                        || !unpausableWaiters.isEmpty()
                         || pressureState != ZLinkApplicationJobQueuePressureState.RUNNING;
     }
 
     private PressureSnapshot evaluatePressureUnderLock() {
-        long inUse = permitsInUse(permitSplit.get());
+        long queued = queuedCount(queuedState.get());
         ZLinkApplicationJobQueuePressureState next = pressureState;
         if (pressureState == ZLinkApplicationJobQueuePressureState.RUNNING
-                && inUse >= pausePermitCount) {
+                && queued >= pausePermitCount) {
             next = ZLinkApplicationJobQueuePressureState.PAUSED;
         } else if (pressureState == ZLinkApplicationJobQueuePressureState.PAUSED
-                && inUse <= resumePermitCount) {
+                && queued <= resumePermitCount) {
             next = ZLinkApplicationJobQueuePressureState.RUNNING;
         }
         if (next == pressureState) {
@@ -650,7 +831,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         if (next == ZLinkApplicationJobQueuePressureState.PAUSED) {
             slowReleaseRequired = true;
             VarHandle.fullFence();
-            if (permitsInUse(permitSplit.get()) <= resumePermitCount) {
+            if (queuedCount(queuedState.get()) <= resumePermitCount) {
                 updateSlowReleaseFlagUnderLock();
                 return null;
             }
@@ -754,120 +935,281 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     /**
-     * The one admission decision for a caller that does not wait: the queue is open, no older
-     * waiter exists and capacity is free now. Every immediate path (acquire, receive reservation,
-     * rotation budget, batch claim) and the FIFO join's wait decision use it.
+     * Single host-wide waiter selection order (spec 04 §3): returns the oldest waiting source whose
+     * own admission condition is currently satisfied, without removing it. Ineligible waiters keep
+     * their place and do not block eligible sources.
      */
-    private boolean admitsNowUnderLock() {
-        return !closed && waiters.isEmpty() && permitsInUse(permitSplit.get()) < effectiveLimit;
-    }
-
-    /** Counts one reservation when {@link #admitsNowUnderLock()} admits it. */
-    private boolean reserveFreeUnderLock() {
-        if (!admitsNowUnderLock()) {
-            return false;
+    private Waiter peekOldestEligibleWaiterUnderLock() {
+        if (closed || jobMemoryBytes(queuedState.get()) >= jobMemoryLimitBytes) {
+            return null;
         }
-        countReservationUnderLock();
-        return true;
-    }
-
-    /** Reserves one permit for a waiter the FIFO already chose. */
-    private Permit reserveUnderLock() {
-        if (permitsInUse(permitSplit.get()) >= effectiveLimit) {
-            throw new IllegalStateException("Application Job Queue oversubscribed");
+        while (!pausableWaiters.isEmpty() && !pausableWaiters.peekFirst().waiting()) {
+            pausableWaiters.removeFirst();
         }
-        countReservationUnderLock();
-        return new Permit(this);
+        Waiter pausable = pausableWaiters.peekFirst();
+        Waiter unpausable = null;
+        if (unpausableInUse(unpausableSplit.get()) < effectiveLimit) {
+            while (!unpausableWaiters.isEmpty() && !unpausableWaiters.peekFirst().waiting()) {
+                unpausableWaiters.removeFirst();
+            }
+            unpausable = unpausableWaiters.peekFirst();
+        }
+        if (pausable == null) {
+            return unpausable;
+        }
+        if (unpausable == null) {
+            return pausable;
+        }
+        return pausable.arrivalSequence < unpausable.arrivalSequence ? pausable : unpausable;
     }
 
-    private void countReservationUnderLock() {
-        long afterSplit = permitSplit.addAndGet(RESERVED_UNIT);
-        peakPermitsInUse = Math.max(peakPermitsInUse, permitsInUse(afterSplit));
+    /**
+     * Single check-and-reserve under {@code lock}. Returns a new {@link Permit} if the queue is
+     * open and {@code origin}'s admission condition holds, or {@code null} otherwise without
+     * throwing. For {@link Origin#UNPAUSABLE}, the combined count is raised via CAS so it never
+     * exceeds {@code effectiveLimit}.
+     */
+    private Permit tryReserveUnderLock(Origin origin) {
+        if (closed || jobMemoryBytes(queuedState.get()) >= jobMemoryLimitBytes) {
+            return null;
+        }
+        if (origin != Origin.UNPAUSABLE) {
+            return new Permit(this, false);
+        }
+        while (true) {
+            long cur = unpausableSplit.get();
+            if (unpausableInUse(cur) >= effectiveLimit) {
+                return null;
+            }
+            long next = cur + UNPAUSABLE_RESERVED_UNIT;
+            if (unpausableSplit.compareAndSet(cur, next)) {
+                updateMax(peakPermitsInUse, queuedCount(queuedState.get()) + (next >>> 32));
+                return new Permit(this, true);
+            }
+        }
     }
 
-    private void queued(Permit permit) {
+    /**
+     * The only way into the wait order. A waiter that stays in it raised the flag before the last
+     * look at capacity: a release that read {@code false} returned its capacity before that look,
+     * so the waiter is granted here, and any later release grants it. A waiter that capacity
+     * already covers never raises the flag, so releases do not wait for its post.
+     */
+    private GrantPair registerWaiterUnderLock(Waiter waiter) {
+        if (waiter.origin == Origin.UNPAUSABLE) {
+            unpausableWaiters.addLast(waiter);
+        } else {
+            pausableWaiters.addLast(waiter);
+        }
+        if (!slowReleaseRequired) {
+            // No other waiter exists, so this look grants this waiter or nothing.
+            GrantPair granted = grantEligibleUnderLock();
+            if (!waiter.waiting()) return granted;
+        }
+        slowReleaseRequired = true;
+        VarHandle.fullFence();
+        GrantPair granted = grantEligibleUnderLock();
+        updateSlowReleaseFlagUnderLock();
+        return granted;
+    }
+
+    /** Counts a waiter that registration did not grant. Returns the backlog size to warn about. */
+    private long beginWaitUnderLock(Waiter waiter) {
+        waiter.waitCounted = true;
+        capacityWaitCount = saturatingIncrement(capacityWaitCount);
+        return updateLocalWaitersUnderLock(waiter.origin, 1);
+    }
+
+    private Permit reserveUnboundedUnderLock(Origin origin) {
+        boolean unpausable = origin == Origin.UNPAUSABLE;
+        if (unpausable) {
+            long after = unpausableSplit.addAndGet(UNPAUSABLE_RESERVED_UNIT);
+            updateMax(peakPermitsInUse, queuedCount(queuedState.get()) + (after >>> 32));
+        }
+        return new Permit(this, unpausable);
+    }
+
+    private void queued(Permit permit, long payloadBytes, boolean overridePayload) {
+        long halfBytes =
+                overridePayload
+                        ? jobMemoryHalfBytesForPayload(payloadBytes)
+                        : Integer.toUnsignedLong(permit.chargeHalfBytes);
         if (!permit.beginQueueTransition()) {
             return;
         }
-        permitSplit.addAndGet(RESERVED_TO_QUEUED_DELTA);
+        if (overridePayload) {
+            permit.chargeHalfBytes = (int) halfBytes;
+        }
+        boolean unpausable = permit.isUnpausable();
+        if (unpausable) {
+            unpausableSplit.addAndGet(UNPAUSABLE_RESERVED_TO_QUEUED_DELTA);
+        }
+        long delta = (halfBytes << QUEUED_COUNT_BITS) + 1L;
+        long after = queuedState.addAndGet(delta);
+        long before = after - delta;
         permit.completeQueueTransition();
+
+        long afterQueued = queuedCount(after);
+        long beforeQueued = queuedCount(before);
+        updateMax(peakJobMemoryBytes, jobMemoryBytes(after));
+        long reserved = unpausableSplit.get() >>> 32;
+        updateMax(peakPermitsInUse, afterQueued + reserved);
+
+        if (beforeQueued < pausePermitCount && afterQueued >= pausePermitCount) {
+            PressureSnapshot transition;
+            synchronized (lock) {
+                transition = evaluatePressureUnderLock();
+            }
+            notifyPressureTransition(transition);
+        }
+    }
+
+    /**
+     * Adds the job memory of one ClientServer reply that waits for send space. It never waits and
+     * never refuses: the handler already ran, and only new receives stop at the limit.
+     */
+    public void chargeWaitingReply(long payloadBytes) {
+        long after =
+                queuedState.addAndGet(
+                        jobMemoryHalfBytesForPayload(payloadBytes) << QUEUED_COUNT_BITS);
+        updateMax(peakJobMemoryBytes, jobMemoryBytes(after));
+    }
+
+    /** Returns the charge of {@link #chargeWaitingReply} and grants the sources it kept waiting. */
+    public void releaseWaitingReply(long payloadBytes) {
+        queuedState.addAndGet(-(jobMemoryHalfBytesForPayload(payloadBytes) << QUEUED_COUNT_BITS));
+        if (!slowReleaseRequired) {
+            return;
+        }
+        GrantPair granted;
+        synchronized (lock) {
+            granted = closed ? GrantPair.EMPTY : grantEligibleUnderLock();
+            updateSlowReleaseFlagUnderLock();
+        }
+        deliverGrants(granted.first(), granted.extra());
     }
 
     private void release(Permit permit) {
-        PermitState previous = permit.claimRelease();
-        if (previous == PermitState.RELEASED) {
+        int previousState = permit.claimRelease();
+        if (previousState == Permit.STATE_RELEASED) {
             return;
         }
-        long delta = previous == PermitState.RESERVED ? -RESERVED_UNIT : -1L;
+        boolean unpausable = permit.isUnpausable();
+        if (previousState == Permit.STATE_RESERVED) {
+            if (!unpausable) {
+                return;
+            }
+            boolean alreadySubtracted = false;
+            if (!slowReleaseRequired) {
+                unpausableSplit.addAndGet(-UNPAUSABLE_RESERVED_UNIT);
+                if (!slowReleaseRequired) {
+                    return;
+                }
+                alreadySubtracted = true;
+            }
+            GrantPair granted;
+            synchronized (lock) {
+                if (!alreadySubtracted) {
+                    unpausableSplit.addAndGet(-UNPAUSABLE_RESERVED_UNIT);
+                }
+                granted = closed ? GrantPair.EMPTY : grantEligibleUnderLock();
+                updateSlowReleaseFlagUnderLock();
+            }
+            deliverGrants(granted.first(), granted.extra());
+            return;
+        }
+        long halfBytes = Integer.toUnsignedLong(permit.chargeHalfBytes);
+        long stateDelta = -((halfBytes << QUEUED_COUNT_BITS) + 1L);
         boolean alreadySubtracted = false;
         if (!slowReleaseRequired) {
-            permitSplit.addAndGet(delta);
+            if (unpausable) {
+                unpausableSplit.addAndGet(-1L);
+            }
+            queuedState.addAndGet(stateDelta);
             if (!slowReleaseRequired) {
                 return;
             }
             alreadySubtracted = true;
         }
-        Grant firstGrant = null;
-        ArrayList<Grant> extraGrants = null;
+        GrantPair granted;
         PressureSnapshot transition;
         synchronized (lock) {
             if (!alreadySubtracted) {
-                permitSplit.addAndGet(delta);
-            }
-            Grant grant;
-            while (!closed
-                    && permitsInUse(permitSplit.get()) < effectiveLimit
-                    && (grant = grantOldestUnderLock()) != null) {
-                if (firstGrant == null) {
-                    firstGrant = grant;
-                } else {
-                    if (extraGrants == null) extraGrants = new ArrayList<>();
-                    extraGrants.add(grant);
+                if (unpausable) {
+                    unpausableSplit.addAndGet(-1L);
                 }
+                queuedState.addAndGet(stateDelta);
             }
+            granted = closed ? GrantPair.EMPTY : grantEligibleUnderLock();
             transition = evaluatePressureUnderLock();
             updateSlowReleaseFlagUnderLock();
         }
         notifyPressureTransition(transition);
-        finishGrant(firstGrant);
-        if (extraGrants != null) {
-            extraGrants.forEach(ZLinkApplicationJobQueue::finishGrant);
-        }
+        deliverGrants(granted.first(), granted.extra());
     }
 
     private void abandonReservation(Permit permit) {
-        if (permit.state != PermitState.RESERVED) {
-            // RESERVED is only ever left, so a transferred or released permit needs no lock.
+        if ((permit.stateAndFlags & Permit.STATE_MASK) != Permit.STATE_RESERVED) {
             return;
         }
-        Grant grant;
-        PressureSnapshot transition;
-        synchronized (lock) {
-            if (!permit.claimAbandon()) {
+        if (!permit.isUnpausable()) {
+            permit.claimAbandon();
+            return;
+        }
+        if (!permit.claimAbandon()) {
+            return;
+        }
+        boolean alreadySubtracted = false;
+        if (!slowReleaseRequired) {
+            unpausableSplit.addAndGet(-UNPAUSABLE_RESERVED_UNIT);
+            if (!slowReleaseRequired) {
                 return;
             }
-            permitSplit.addAndGet(-RESERVED_UNIT);
-            grant = closed ? null : grantOldestUnderLock();
-            transition = evaluatePressureUnderLock();
+            alreadySubtracted = true;
         }
-        notifyPressureTransition(transition);
-        finishGrant(grant);
+        GrantPair granted;
+        synchronized (lock) {
+            if (!alreadySubtracted) {
+                unpausableSplit.addAndGet(-UNPAUSABLE_RESERVED_UNIT);
+            }
+            granted = closed ? GrantPair.EMPTY : grantEligibleUnderLock();
+            updateSlowReleaseFlagUnderLock();
+        }
+        deliverGrants(granted.first(), granted.extra());
     }
 
-    private Grant grantOldestUnderLock() {
-        while (!waiters.isEmpty()) {
-            Waiter waiter = waiters.removeFirst();
+    private GrantPair grantEligibleUnderLock() {
+        Grant first = null;
+        ArrayList<Grant> extra = null;
+        while (!closed) {
+            Waiter waiter = peekOldestEligibleWaiterUnderLock();
+            if (waiter == null) {
+                break;
+            }
             if (waiter.state != WaiterState.WAITING) {
+                if (waiter.origin == Origin.UNPAUSABLE) {
+                    unpausableWaiters.removeFirst();
+                } else {
+                    pausableWaiters.removeFirst();
+                }
                 continue;
+            }
+            Permit permit = tryReserveUnderLock(waiter.origin);
+            if (permit == null) {
+                break;
+            }
+            if (waiter.origin == Origin.UNPAUSABLE) {
+                unpausableWaiters.removeFirst();
+            } else {
+                pausableWaiters.removeFirst();
             }
             waiter.state = WaiterState.GRANTED;
             recordWaitDurationUnderLock(waiter);
-            Permit permit = reserveUnderLock();
             waiter.permit = permit;
             Grant grant = new Grant(waiter, permit);
             if (waiter.post != null) {
-                // Only post here. The destination FIFO runs publication after
-                // this reservation turn, in the same order as the grants.
+                // Only post here. The destination FIFO runs publication after this reservation
+                // turn, in the same order as the grants.
                 try {
                     waiter.post
                             .apply(() -> deliverGrant(grant))
@@ -882,15 +1224,26 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                     permit.abandonReservation();
                     waiter.future.completeExceptionally(stopped);
                 }
+            } else {
+                if (first == null) {
+                    first = grant;
+                } else {
+                    if (extra == null) extra = new ArrayList<>();
+                    extra.add(grant);
+                }
             }
-            return grant;
         }
-        return null;
+        return first == null ? GrantPair.EMPTY : new GrantPair(first, extra);
     }
 
-    private static void finishGrant(Grant grant) {
-        if (grant != null && grant.waiter.post == null) {
-            deliverGrant(grant);
+    private static void deliverGrants(Grant first, ArrayList<Grant> extra) {
+        if (first != null) {
+            deliverGrant(first);
+        }
+        if (extra != null) {
+            for (int i = 0; i < extra.size(); i++) {
+                deliverGrant(extra.get(i));
+            }
         }
     }
 
@@ -905,7 +1258,11 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         synchronized (lock) {
             if (waiter.state == WaiterState.WAITING) {
                 waiter.state = WaiterState.CANCELLED;
-                waiters.remove(waiter);
+                if (waiter.origin == Origin.UNPAUSABLE) {
+                    unpausableWaiters.remove(waiter);
+                } else {
+                    pausableWaiters.remove(waiter);
+                }
                 recordWaitDurationUnderLock(waiter);
             } else if (waiter.state == WaiterState.GRANTED) {
                 waiter.state = WaiterState.CANCELLED;
@@ -941,10 +1298,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     private void recordWaitDurationUnderLock(Waiter waiter) {
-        if (waiter.durationRecorded) {
+        if (!waiter.waitCounted) {
             return;
         }
-        waiter.durationRecorded = true;
+        waiter.waitCounted = false;
         updateLocalWaitersUnderLock(waiter.origin, -1);
         if (waiter.metricsEpoch != metricsEpoch) {
             return;
@@ -1110,60 +1467,115 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
             Duration cumulativePauseDuration) {}
 
     public static final class Permit implements AutoCloseable {
+        private static final int STATE_MASK = 0x3;
+        private static final int STATE_RESERVED = 0;
+        private static final int STATE_QUEUING = 1;
+        private static final int STATE_QUEUED = 2;
+        private static final int STATE_RELEASED = 3;
+        private static final int FLAG_UNPAUSABLE = 1 << 2;
+
         private static final VarHandle STATE;
 
         static {
             try {
                 STATE =
                         MethodHandles.lookup()
-                                .findVarHandle(Permit.class, "state", PermitState.class);
+                                .findVarHandle(Permit.class, "stateAndFlags", int.class);
             } catch (ReflectiveOperationException failure) {
                 throw new ExceptionInInitializerError(failure);
             }
         }
 
         private final ZLinkApplicationJobQueue owner;
-        private volatile PermitState state = PermitState.RESERVED;
+        private volatile int stateAndFlags;
+        // Unsigned half-bytes (charge = 2 * chargeHalfBytes); 2048 means 4 KiB overhead + 0
+        // payload.
+        private int chargeHalfBytes = DEFAULT_CHARGE_HALF_BYTES;
 
-        private Permit(ZLinkApplicationJobQueue owner) {
+        private Permit(ZLinkApplicationJobQueue owner, boolean unpausable) {
             this.owner = owner;
+            this.stateAndFlags = unpausable ? FLAG_UNPAUSABLE : STATE_RESERVED;
         }
 
         ZLinkApplicationJobQueue owner() {
             return owner;
         }
 
+        boolean isUnpausable() {
+            return (stateAndFlags & FLAG_UNPAUSABLE) != 0;
+        }
+
+        long payloadBytes() {
+            long half = Integer.toUnsignedLong(chargeHalfBytes);
+            return half <= DEFAULT_CHARGE_HALF_BYTES_LONG
+                    ? 0L
+                    : half - DEFAULT_CHARGE_HALF_BYTES_LONG;
+        }
+
+        /** Records already-known payload bytes before the job enters its owner queue. */
+        public void setPayloadBytes(long payloadBytes) {
+            if ((stateAndFlags & STATE_MASK) == STATE_RESERVED) {
+                chargeHalfBytes = (int) jobMemoryHalfBytesForPayload(payloadBytes);
+            }
+        }
+
         private boolean beginQueueTransition() {
-            return STATE.compareAndSet(this, PermitState.RESERVED, PermitState.QUEUING);
+            while (true) {
+                int current = stateAndFlags;
+                if ((current & STATE_MASK) != STATE_RESERVED) {
+                    return false;
+                }
+                int next = (current & ~STATE_MASK) | STATE_QUEUING;
+                if (STATE.compareAndSet(this, current, next)) {
+                    return true;
+                }
+            }
         }
 
         private void completeQueueTransition() {
-            STATE.setRelease(this, PermitState.QUEUED);
+            int next = (stateAndFlags & ~STATE_MASK) | STATE_QUEUED;
+            STATE.setRelease(this, next);
         }
 
         private boolean claimAbandon() {
-            return STATE.compareAndSet(this, PermitState.RESERVED, PermitState.RELEASED);
+            while (true) {
+                int current = stateAndFlags;
+                if ((current & STATE_MASK) != STATE_RESERVED) {
+                    return false;
+                }
+                int next = (current & ~STATE_MASK) | STATE_RELEASED;
+                if (STATE.compareAndSet(this, current, next)) {
+                    return true;
+                }
+            }
         }
 
-        private PermitState claimRelease() {
+        private int claimRelease() {
             while (true) {
-                PermitState current = state;
-                if (current == PermitState.RELEASED) {
-                    return PermitState.RELEASED;
+                int current = stateAndFlags;
+                int state = current & STATE_MASK;
+                if (state == STATE_RELEASED) {
+                    return STATE_RELEASED;
                 }
-                if (current == PermitState.QUEUING) {
+                if (state == STATE_QUEUING) {
                     Thread.onSpinWait();
                     continue;
                 }
-                if (STATE.compareAndSet(this, current, PermitState.RELEASED)) {
-                    return current;
+                int next = (current & ~STATE_MASK) | STATE_RELEASED;
+                if (STATE.compareAndSet(this, current, next)) {
+                    return state;
                 }
             }
         }
 
         /** Transfers this receive reservation to one queued application job. */
         public void queued() {
-            owner.queued(this);
+            owner.queued(this, 0L, false);
+        }
+
+        /** Transfers this receive reservation with the given payload byte count. */
+        public void queued(long payloadBytes) {
+            owner.queued(this, payloadBytes, true);
         }
 
         /** Returns capacity immediately before the handler's first instruction. */
@@ -1185,13 +1597,6 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         }
     }
 
-    private enum PermitState {
-        RESERVED,
-        QUEUING,
-        QUEUED,
-        RELEASED
-    }
-
     private enum WaiterState {
         WAITING,
         GRANTED,
@@ -1200,21 +1605,24 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
 
     private static final class Waiter {
         private final Origin origin;
+        private final long arrivalSequence;
         private final long startedAtNanos;
         private final long metricsEpoch;
         private final WaitFuture future;
         private final Function<Runnable, CompletionStage<Void>> post;
         private WaiterState state = WaiterState.WAITING;
         private Permit permit;
-        private boolean durationRecorded;
+        private boolean waitCounted;
 
         private Waiter(
                 ZLinkApplicationJobQueue owner,
                 Function<Runnable, CompletionStage<Void>> post,
                 long startedAtNanos,
                 long metricsEpoch,
-                Origin origin) {
+                Origin origin,
+                long arrivalSequence) {
             this.origin = origin;
+            this.arrivalSequence = arrivalSequence;
             this.post = post;
             this.startedAtNanos = startedAtNanos;
             this.metricsEpoch = metricsEpoch;
@@ -1250,4 +1658,8 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     private record Grant(Waiter waiter, Permit permit) {}
+
+    private record GrantPair(Grant first, ArrayList<Grant> extra) {
+        private static final GrantPair EMPTY = new GrantPair(null, null);
+    }
 }

@@ -380,3 +380,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_tests_properties(test_connector_unreal_fifo PROPERTIES
     LABELS "contract;connector-contract;framework-contract" TIMEOUT 15)
 endif()
+
+# Set by the Framework project, which defines the function.
+if(ZLINK_FRAMEWORK_CPP_BATCH_KB GREATER 0)
+  zlink_framework_cpp_batch_targets()
+endif()

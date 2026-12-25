@@ -6,8 +6,6 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 
-import java.time.Duration;
-
 final class RuntimeTestSupport {
     private RuntimeTestSupport() {}
 
@@ -26,7 +24,6 @@ final class RuntimeTestSupport {
             DefaultZLinkFrameworkOptions options,
             ZLinkBackendAdapterProvider backendFactory,
             ZLinkFrameworkRuntimeTestAccess.Construction construction) {
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         ZLinkFrameworkRuntime runtime =
                 construction == null
                         ? startFramework(options, backendFactory)

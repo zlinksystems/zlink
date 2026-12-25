@@ -10,6 +10,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>

@@ -1,10 +1,10 @@
-# Node.js Location·Relocation provider 언어별 interface
+# Node.js Location Store provider 언어별 interface
 
 [Node.js 공개 interface 목차](README.ko.md) ·
 [Location Runtime](../../../05-location-relocation/01-location-runtime.ko.md) ·
-[Redis Location Store](../../../05-location-relocation/02-location-store-redis.ko.md)
+[Location Store SPI](../../../05-location-relocation/02-location-store.ko.md)
 
-이 문서는 외부 provider가 구현하는 최소 public SPI와 공식 Redis extension의 public declaration을
+이 문서는 외부 provider가 구현하는 최소 public SPI와 공식 etcd extension의 public declaration을
 고정한다. Authority, owner lease, reservation, capacity, aggregate와 relocation state machine은
 Framework가 opaque record로 encoding한다. Provider는 해당 domain type이나 처리 단계를 알지 않는다.
 
@@ -147,7 +147,7 @@ buffer로 재사용하지 않는다. Provider는 반환한 `Uint8Array`를 Promi
 
 `write(...)`는 모든 condition을 먼저 검사하고 모두 참일 때만 모든 mutation을 하나의 atomic
 commit으로 적용한다. 조건 하나라도 거짓이면 mutation과 version 증가는 모두 0이고 `conflict`를
-반환한다. Condition 종류와 수용 공간 counter 연산(`sumAtMost`·`add`), `corrupt` 결과의 의미는 [Location Store §4](../../../05-location-relocation/02-location-store-redis.ko.md#4-conditional-atomic-batch)·[§4.1](../../../05-location-relocation/02-location-store-redis.ko.md#41-수용-공간-counter)이 정한다. Conflict 결과에 domain state나
+반환한다. Condition 종류와 수용 공간 counter 연산(`sumAtMost`·`add`), `corrupt` 결과의 의미는 [Location Store §4](../../../05-location-relocation/02-location-store.ko.md#4-conditional-atomic-batch)·[§4.1](../../../05-location-relocation/02-location-store.ko.md#41-수용-공간-counter)이 정한다. Conflict 결과에 domain state나
 current value를 싣지 않으며 Framework가 필요한 key를 직접 read한다.
 
 한 write request는 condition과 mutation을 합쳐 최대 2,048개의 unique key와 최대 4 MiB의 encoded
@@ -159,128 +159,19 @@ UTF-8 `0..1024` bytes이고 limit은 `1..1000`이다. 첫 page가 만든 snapsho
 버린 뒤 첫 page부터 다시 읽는다. 한 page는 encoded 4 MiB에 도달하면 limit보다 적은 item을 반환할
 수 있다.
 
-## 2. Relocation Store
+## 2. 등록과 수명
 
-```ts
-declare const zlinkBlobReferenceBrand: unique symbol;
-
-export interface ZLinkBlobReference {
- readonly value: string;
- readonly [zlinkBlobReferenceBrand]: true;
-}
-
-export type ZLinkBlobPutResult =
- | {
- readonly kind: 'stored' | 'alreadyStored';
- readonly expiresAt: Date;
- readonly storeNow: Date;
- }
- | { readonly kind: 'conflict'; readonly storeNow: Date };
-
-export type ZLinkBlobReadResult =
- | { readonly kind: 'missing'; readonly storeNow: Date }
- | {
- readonly kind: 'found';
- readonly bytes: Uint8Array;
- readonly expiresAt: Date;
- readonly storeNow: Date;
- };
-
-export type ZLinkBlobRenewResult =
- | { readonly kind: 'missing'; readonly storeNow: Date }
- | {
- readonly kind: 'renewed';
- readonly expiresAt: Date;
- readonly storeNow: Date;
- };
-
-export interface ZLinkRelocationStore {
- put(
- reference: ZLinkBlobReference,
- payload: Uint8Array,
- retentionMs: number,
- signal?: AbortSignal
- ): Promise<ZLinkBlobPutResult>;
-
- read(
- reference: ZLinkBlobReference,
- signal?: AbortSignal
- ): Promise<ZLinkBlobReadResult>;
-
- renew(
- reference: ZLinkBlobReference,
- retentionMs: number,
- signal?: AbortSignal
- ): Promise<ZLinkBlobRenewResult>;
-
- // Reference가 없어도 성공하는 idempotent operation이다.
- delete(
- reference: ZLinkBlobReference,
- signal?: AbortSignal
- ): Promise<void>;
-
- dispose?(): void | Promise<void>;
-}
-```
-
-Reference와 put 재시도의 의미는 [Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.ko.md#3-reference와-저장-크기)가 정한다.
-Node.js는 두 결과를 `alreadyStored`와 `conflict`로 표현한다. `retentionMs`는 양의 safe integer여야 한다.
-
-Data chunk 하나는 application bytes 기준 최대 64 MiB이고, provider가 받는 encoded blob 상한은
-[Relocation Store Redis §3](../../../05-location-relocation/03-relocation-store-redis.ko.md#3-reference와-저장-크기)이 소유한다. Actor·Spot relocation의 state·queue·timer handoff payload는 이 Store를
-지나지 않는다 — Framework는 source memory의 payload를 chunk로 나눠 source–target ordered mesh
-연결로 직접 전송한다. Store에 남는 정상 실행 책임은 Instance Spot cold activation의 최초
-message·생성 정보 기록과, relocation 뒤 완료되는 pending request의 reply payload·terminal 결과
-기록이다. Checksum과 record encoding은 Framework가 소유하며 provider는 payload를 해석하지 않는다.
-
-## 3. 등록과 수명
-
-Application은 기존 `addLocationStore(...)`와 `addRelocationStore(...)`로 두 capability를 각각 한 번
-등록한다. 같은 의미의 `use*` method나 Redis 전용 등록 helper는 제공하지 않는다. 등록이 성공하면
+Application은 `addLocationStore(...)`로 Store를 한 번
+등록한다. 같은 의미의 `use*` method나 특정 provider 전용 등록 helper는 제공하지 않는다. 등록이 성공하면
 Store instance의 수명은 Framework가 인수한다. Framework는 dependent runtime과 진행 중인 operation을
-먼저 종료한 뒤 Store의 `dispose()`가 있으면 정확히 한 번 호출한다. 두 Store가 connection을 공유하면
-각 Store의 dispose 뒤 connection을 닫을지는 provider가 reference count나 외부 ownership으로 관리한다.
+먼저 종료한 뒤 Store의 `dispose()`가 있으면 정확히 한 번 호출한다. Store가 쓰는
+connection을 언제 닫는지는 provider가 관리한다.
 
 호출 전에 `AbortSignal`이 중단되면 provider는 I/O와 commit을 시작하지 않는다. 호출을 시작한 뒤
 중단되거나 transport 오류가 발생하면 commit 여부가 불확실할 수 있다. Framework는 Location Store의
-직접 read와 version 또는 Relocation Store의 Framework-issued reference로 결과를 재조정한다.
+직접 read와 version으로 결과를 재조정한다.
 
-## 4. Redis extension
-
-```ts
-export interface ZLinkRedisLocationOptions {
- readonly url?: string;
- readonly client?: RedisClientType;
- readonly clientOptions?: RedisClientOptions;
- readonly keyPrefix: string;
- readonly operationTimeoutMs?: number;    // 기본 5000
-}
-
-export interface ZLinkRedisRelocationOptions {
- readonly url?: string;
- readonly client?: RedisClientType;
- readonly clientOptions?: RedisClientOptions;
- readonly keyPrefix: string;
- readonly operationTimeoutMs?: number;    // 기본 5000
-}
-
-export class ZLinkRedisLocationStore implements ZLinkLocationStore {
- constructor(options: ZLinkRedisLocationOptions);
- dispose(): Promise<void>;
-}
-
-export class ZLinkRedisRelocationStore implements ZLinkRelocationStore {
- constructor(options: ZLinkRedisRelocationOptions);
- dispose(): Promise<void>;
-}
-```
-
-공식 Redis package가 공개하는 provider 표면은 options 두 개와 Store 구현 class 두 개다. Redis key
-layout, Lua script, private record encoding, retry와 connection lease는 implementation detail이다. 두
-Store는 같은 Redis deployment와 client를 공유하거나 물리적으로 분리할 수 있다. 같은 deployment를
-사용해도 서로 다른 `keyPrefix`를 사용하며 cross-store transaction은 요구하지 않는다.
-
-## 5. etcd extension
+## 3. etcd extension
 
 ```ts
 export interface ZLinkEtcdClientIdentity {
@@ -313,48 +204,18 @@ export class ZLinkEtcdLocationStore implements ZLinkLocationStore {
 ```
 
 이 선언은 `@zlink-systems/framework-locations-etcd` package root가 내보낸다. 공개하는 provider 표면은
-options와 Location Store 구현 class 하나이며 Relocation Store는 제공하지 않는다. 각 option의 뜻과 조건은
+options와 Location Store 구현 class 하나다. 각 option의 뜻과 조건은
 [공통 option](../../../05-location-relocation/07-location-store-etcd.ko.md#11-공개-option)이 정하고, constructor는 그 조건에 어긋나면 etcd에 접속하기 전에
-`TypeError` 또는 `RangeError`를 던진다. 같은 package가 Store 관리 도구 명령을 제공하며 그 형태는
-[공통 스펙 §4.4](../../../05-location-relocation/07-location-store-etcd.ko.md#44-store-관리-도구-명령)가 정한다. 관리 도구의 갱신 engine은 package
-root에서 내보내지 않는다. 나머지 동작은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
+`TypeError` 또는 `RangeError`를 던진다. 저장소의 초기화, 시각 갱신과 만료 record의 정리는 Location 서버가 한다. 나머지 동작은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다.
 
-## 6. PostgreSQL extension
+## 4. 공개하지 않는 타입
 
-```ts
-export interface ZLinkPostgresqlLocationOptions {
- readonly connectionString: string;       // postgresql:// URI
- readonly schema?: string;                // 기본 "zlink"
- readonly namespace: string;
- readonly operationTimeoutMs?: number;    // 기본 5000
-}
-
-export class ZLinkPostgresqlLocationStore implements ZLinkLocationStore {
- constructor(options: ZLinkPostgresqlLocationOptions);
- dispose(): Promise<void>;
-}
-
-export class ZLinkPostgresqlRelocationStore implements ZLinkRelocationStore {
- constructor(options: ZLinkPostgresqlLocationOptions);
- dispose(): Promise<void>;
-}
-```
-
-이 선언은 `@zlink-systems/framework-locations-postgresql` package root가 내보낸다. 공개하는 provider 표면은
-options와 Location Store·Relocation Store 구현 class 하나씩이며, 두 Store는 같은 options를 받아 각각 등록한다.
-각 option의 뜻과 조건은 [공통 option](../../../05-location-relocation/08-location-store-postgresql.ko.md#12-공개-option)이 정하고, `connectionString`은 `pg` driver가
-해석하는 `postgresql://` URI(keyword/value 형식은 받지 않는다), `operationTimeoutMs`는 공통 option `operationTimeout`의 millisecond 값이며 양의 safe integer여야 한다.
-constructor는 그 조건에 어긋나면 database에 접속하기 전에 `TypeError` 또는 `RangeError`를 던진다. 나머지
-동작은 [공식 PostgreSQL provider](../../../05-location-relocation/08-location-store-postgresql.ko.md)가 소유한다.
-
-## 7. 공개하지 않는 타입
-
-다음 타입과 operation은 Framework private record 또는 Redis implementation detail이다.
+다음 타입과 operation은 Framework private record 또는 provider의 implementation detail이다.
 
 - Authority·owner lease·reservation·capacity·fence·aggregate DTO
 - `reserve`, `commit`, `abort`, `prepareAggregate` 같은 domain operation
 - relocation phase·manifest·participant DTO와 provider-generated relocation reference
-- raw Redis command adapter, script와 key codec
+- 저장소의 raw command adapter와 key codec
 - Spot·Actor 전용 Store와 capability별 Store interface
 
 Application이 사용하는 location 운영 query는

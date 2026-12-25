@@ -77,6 +77,12 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN:
+        required: false
+
+permissions:
+  contents: read
 
 env:
   DOTNET_NOLOGO: true
@@ -102,10 +108,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-runner:
+    name: Select Linux runner
+    if: ${{ !inputs.skip_tests }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      reason: ${{ steps.select.outputs.reason }}
+    steps:
+      - name: Checkout runner selector script
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Choose Linux runner
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
+          ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_LINUX_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_LINUX_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SINGLE_WORKER: ${{ inputs.single_worker && 'true' || 'false' }}
+        run: python3 scripts/ci/select_linux_runner.py
+
   prepare-dotnet-binding:
     if: ${{ !inputs.skip_tests }}
     name: prepare-dotnet-binding
-    runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    needs: select-runner
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner) }}
     outputs:
       binding_version: ${{ steps.versions.outputs.binding_version }}
       artifact_name: ${{ steps.versions.outputs.artifact_name }}
@@ -135,11 +174,12 @@ jobs:
   framework-dotnet:
     if: ${{ !inputs.skip_tests }}
     name: ${{ matrix.target.name }} / ${{ matrix.build.name }}
-    # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
-    # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
-    # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+    # select-runner defaults linux-x64 to ubuntu-24.04 and routes to an overflow runner only when
+    # queued runs meet the threshold and an eligible runner is online and idle (never on PRs/forks).
+    # ZLINK_WINDOWS_RUNNER moves win-x64; arm64 and macOS stay hosted.
+    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && needs.select-runner.outputs.runner && fromJSON(needs.select-runner.outputs.runner)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
     needs:
+      - select-runner
       - prepare-dotnet-binding
     strategy:
       fail-fast: false
@@ -208,7 +248,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/framework-dotnet-core-runtime.sh "${{ matrix.target.core_platform }}"
 
-      # The binding package carries native files for these two RIDs only.
+      # The binding package of this workflow carries native files for these two RIDs only;
+      # release-dotnet.yml runs the same script with the complete package on every RID.
       - name: Run apps published from the binding package
         if: ${{ matrix.build.configuration == 'Release' && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64') }}
         shell: bash
@@ -416,8 +457,9 @@ jobs:
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}
     name: dotnet-release-gate
-    runs-on: ${{ inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.skip_tests && 'ubuntu-24.04' || (needs.select-runner.outputs.runner && fromJSON(needs.select-runner.outputs.runner)) || 'ubuntu-24.04' }}
     needs:
+      - select-runner
       - framework-dotnet
     steps:
       - name: Confirm unchanged language

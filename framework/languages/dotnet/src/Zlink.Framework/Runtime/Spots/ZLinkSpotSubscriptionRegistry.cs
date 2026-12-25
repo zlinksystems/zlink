@@ -237,20 +237,25 @@ internal sealed class ZLinkSpotSubscriptionRegistry
         CancellationToken cancellationToken
     )
     {
-        if (message.Parts.Count == 0)
-            return;
-
         ZLinkEnvelopeHeader header;
         try
         {
+            if (message.Parts.Count == 0)
+                throw ZLinkEnvelopeCodec.MissingHeader();
             header = ZLinkEnvelopeCodec.DecodeHeader(
                 message.Parts,
                 dispatchErrors.Flow.CaptureEnabled
             );
             ZLinkEnvelopeCodec.ValidateDispatchHeader(header);
+            if (message.Parts.Count != 2)
+                throw new ZLinkEnvelopeProtocolException(
+                    header,
+                    $"Logical Multicast requires 2 payload parts but received {message.Parts.Count}."
+                );
         }
-        catch (ZLinkEnvelopeProtocolException)
+        catch (ZLinkEnvelopeProtocolException protocolError)
         {
+            ReportProtocolError(message, dispatchErrors, protocolError);
             return;
         }
         using var currentFlow = ZLinkFlowContext.Enter(
@@ -272,7 +277,7 @@ internal sealed class ZLinkSpotSubscriptionRegistry
             message.ChannelName,
             header.MessageName!,
             header.ContentType,
-            metadata: null,
+            metadata: message.Metadata,
             header.CorrelationId,
             message.Topic,
             header.Source,
@@ -286,7 +291,43 @@ internal sealed class ZLinkSpotSubscriptionRegistry
                 continue;
 
             var body = ZLinkEnvelopeCodec.DecodeBody(message.Parts, descriptor.MessageType, codecs);
+            ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit();
             await dispatchAsync(descriptor, body, context, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private static void ReportProtocolError(
+        ZLinkBackendSubscribeMessage message,
+        ZLinkDispatchErrorReporter dispatchErrors,
+        ZLinkEnvelopeProtocolException protocolError
+    )
+    {
+        if (!dispatchErrors.Enabled)
+            return;
+
+        // Keep whatever flow the invalid frame carried in readable form,
+        // but never fabricate a fresh id for its failure record (spec 27 §7).
+        var header = protocolError.Header;
+        var validFlow = ZLinkEnvelopeCodec.ValidFlow(header);
+        using var invalidFlow = ZLinkFlowContext.Enter(
+            validFlow.FlowId,
+            validFlow.FlowOrigin,
+            dispatchErrors.Flow.CaptureEnabled,
+            ZLinkFlowOrigin.Inbound,
+            createIfAbsent: false
+        );
+        dispatchErrors.Report(
+            new ZLinkDispatchFailure(
+                ZLinkDispatchErrorSurface.SpotSubscription,
+                ZLinkDispatchMessageKind.Publish,
+                ZLinkDispatchErrorReason.InvalidFrame,
+                ZLinkDispatchErrorAction.Drop,
+                header.MessageName,
+                message.ChannelName,
+                message.Topic,
+                CorrelationId: header.CorrelationId,
+                Exception: protocolError
+            )
+        );
     }
 }

@@ -435,6 +435,508 @@ public sealed class ContractSurfaceCoverage
         Assert.NotEqual(Constructor(literal), Constructor(changed));
     }
 
+    // Temporary #624 allowlist: spec (#931) landed before .NET code removes
+    // Relocation Store / PostgreSQL / Redis providers.
+    // Remove each entry as its #624 implementation lands.
+    private static readonly HashSet<(
+        string QualifiedOwner,
+        DeclarationKind Kind,
+        string Signature
+    )> PendingIssue624DocumentedMembers = [];
+
+    private static readonly HashSet<string> PendingIssue624RemovedTypes = new(
+        StringComparer.Ordinal
+    )
+    {
+        "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
+        "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
+        "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+        "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
+        "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
+        "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationOptions",
+        "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.AlreadyStored",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Conflict",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Stored",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Found",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Missing",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Missing",
+        "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Renewed",
+    };
+
+    private static readonly HashSet<(
+        string QualifiedOwner,
+        DeclarationKind Kind,
+        string Signature
+    )> PendingIssue624RemovedDeclarations =
+    [
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.String ConnectionString{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.String Namespace{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.String Schema{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.TimeSpan OperationTimeout{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions",
+            DeclarationKind.Type,
+            "sealed class ZLinkPostgresqlLocationOptions"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
+            DeclarationKind.Constructor,
+            "ZLinkPostgresqlLocationStore(System.Private.CoreLib::System.Action<Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions>configure)"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
+            DeclarationKind.Constructor,
+            "ZLinkPostgresqlLocationStore(Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions options)"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DisposeAsync()"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
+            DeclarationKind.Type,
+            "sealed class ZLinkPostgresqlLocationStore"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore",
+            DeclarationKind.Type,
+            "sealed class ZLinkPostgresqlLocationStore:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkLocationStore,System.Private.CoreLib::System.IAsyncDisposable"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+            DeclarationKind.Constructor,
+            "ZLinkPostgresqlRelocationStore(System.Private.CoreLib::System.Action<Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions>configure)"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+            DeclarationKind.Constructor,
+            "ZLinkPostgresqlRelocationStore(Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions options)"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DeleteAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DisposeAsync()"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobPutResult>PutAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.ReadOnlyMemory<System.Byte>payload,System.Private.CoreLib::System.TimeSpan retention,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobReadResult>ReadAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobRenewResult>RenewAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.TimeSpan retention,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Locations.Postgresql::Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore",
+            DeclarationKind.Type,
+            "sealed class ZLinkPostgresqlRelocationStore:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore,System.Private.CoreLib::System.IAsyncDisposable"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
+            DeclarationKind.Member,
+            "StackExchange.Redis::StackExchange.Redis.ConfigurationOptions ConfigurationOptions{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.String ConnectionString{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.String KeyPrefix{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.TimeSpan OperationTimeout{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions",
+            DeclarationKind.Type,
+            "sealed class ZLinkRedisLocationOptions"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
+            DeclarationKind.Constructor,
+            "ZLinkRedisLocationStore(System.Private.CoreLib::System.Action<Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions>configure)"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
+            DeclarationKind.Constructor,
+            "ZLinkRedisLocationStore(Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationOptions options)"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DisposeAsync()"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
+            DeclarationKind.Type,
+            "sealed class ZLinkRedisLocationStore"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisLocationStore",
+            DeclarationKind.Type,
+            "sealed class ZLinkRedisLocationStore:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkLocationStore,System.Private.CoreLib::System.IAsyncDisposable"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationOptions",
+            DeclarationKind.Member,
+            "StackExchange.Redis::StackExchange.Redis.ConfigurationOptions ConfigurationOptions{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.String ConnectionString{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.String KeyPrefix{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.TimeSpan OperationTimeout{get;set;}"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationOptions",
+            DeclarationKind.Type,
+            "sealed class ZLinkRedisRelocationOptions"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+            DeclarationKind.Constructor,
+            "ZLinkRedisRelocationStore(System.Private.CoreLib::System.Action<Zlink.Framework.Locations.Redis.ZLinkRedisRelocationOptions>configure)"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+            DeclarationKind.Constructor,
+            "ZLinkRedisRelocationStore(Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationOptions options)"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DeleteAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DisposeAsync()"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobPutResult>PutAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.ReadOnlyMemory<System.Byte>payload,System.Private.CoreLib::System.TimeSpan retention,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobReadResult>ReadAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobRenewResult>RenewAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.TimeSpan retention,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Locations.Redis::Zlink.Framework.Locations.Redis.ZLinkRedisRelocationStore",
+            DeclarationKind.Type,
+            "sealed class ZLinkRedisRelocationStore:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore,System.Private.CoreLib::System.IAsyncDisposable"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask DeleteAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobPutResult>PutAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.ReadOnlyMemory<System.Byte>payload,System.Private.CoreLib::System.TimeSpan retention,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobReadResult>ReadAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobRenewResult>RenewAsync(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference reference,System.Private.CoreLib::System.TimeSpan retention,System.Private.CoreLib::System.Threading.CancellationToken cancellationToken=default)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore",
+            DeclarationKind.Type,
+            "interface IZLinkRelocationStore"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult",
+            DeclarationKind.Constructor,
+            "ZLinkBlobPutResult()"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult",
+            DeclarationKind.Type,
+            "abstract record ZLinkBlobPutResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.AlreadyStored",
+            DeclarationKind.Constructor,
+            "AlreadyStored(System.Private.CoreLib::System.DateTimeOffset ExpiresAt,System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.AlreadyStored",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset ExpiresAt{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.AlreadyStored",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset StoreNow{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.AlreadyStored",
+            DeclarationKind.Member,
+            "System.Void Deconstruct(out System.Private.CoreLib::System.DateTimeOffset ExpiresAt,out System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.AlreadyStored",
+            DeclarationKind.Type,
+            "sealed record AlreadyStored:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Conflict",
+            DeclarationKind.Constructor,
+            "Conflict(System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Conflict",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset StoreNow{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Conflict",
+            DeclarationKind.Member,
+            "System.Void Deconstruct(out System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Conflict",
+            DeclarationKind.Type,
+            "sealed record Conflict:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Stored",
+            DeclarationKind.Constructor,
+            "Stored(System.Private.CoreLib::System.DateTimeOffset ExpiresAt,System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Stored",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset ExpiresAt{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Stored",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset StoreNow{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Stored",
+            DeclarationKind.Member,
+            "System.Void Deconstruct(out System.Private.CoreLib::System.DateTimeOffset ExpiresAt,out System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult.Stored",
+            DeclarationKind.Type,
+            "sealed record Stored:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobPutResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult",
+            DeclarationKind.Constructor,
+            "ZLinkBlobReadResult()"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult",
+            DeclarationKind.Type,
+            "abstract record ZLinkBlobReadResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Found",
+            DeclarationKind.Constructor,
+            "Found(System.Private.CoreLib::System.ReadOnlyMemory<System.Byte>Bytes,System.Private.CoreLib::System.DateTimeOffset ExpiresAt,System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Found",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset ExpiresAt{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Found",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset StoreNow{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Found",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.ReadOnlyMemory<System.Byte>Bytes{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Found",
+            DeclarationKind.Member,
+            "System.Void Deconstruct(out System.Private.CoreLib::System.ReadOnlyMemory<System.Byte>Bytes,out System.Private.CoreLib::System.DateTimeOffset ExpiresAt,out System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Found",
+            DeclarationKind.Type,
+            "sealed record Found:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Missing",
+            DeclarationKind.Constructor,
+            "Missing(System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Missing",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset StoreNow{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Missing",
+            DeclarationKind.Member,
+            "System.Void Deconstruct(out System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult.Missing",
+            DeclarationKind.Type,
+            "sealed record Missing:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReadResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference",
+            DeclarationKind.Constructor,
+            "ZLinkBlobReference(System.Private.CoreLib::System.String Value)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.String Value{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference",
+            DeclarationKind.Member,
+            "System.Void Deconstruct(out System.Private.CoreLib::System.String Value)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobReference",
+            DeclarationKind.Type,
+            "readonly record struct ZLinkBlobReference"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult",
+            DeclarationKind.Constructor,
+            "ZLinkBlobRenewResult()"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult",
+            DeclarationKind.Type,
+            "abstract record ZLinkBlobRenewResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Missing",
+            DeclarationKind.Constructor,
+            "Missing(System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Missing",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset StoreNow{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Missing",
+            DeclarationKind.Member,
+            "System.Void Deconstruct(out System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Missing",
+            DeclarationKind.Type,
+            "sealed record Missing:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Renewed",
+            DeclarationKind.Constructor,
+            "Renewed(System.Private.CoreLib::System.DateTimeOffset ExpiresAt,System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Renewed",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset ExpiresAt{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Renewed",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.DateTimeOffset StoreNow{get;init;}"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Renewed",
+            DeclarationKind.Member,
+            "System.Void Deconstruct(out System.Private.CoreLib::System.DateTimeOffset ExpiresAt,out System.Private.CoreLib::System.DateTimeOffset StoreNow)"
+        ),
+        (
+            "Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult.Renewed",
+            DeclarationKind.Type,
+            "sealed record Renewed:Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.ZLinkBlobRenewResult"
+        ),
+        (
+            "Zlink.Framework::Zlink.Framework.Contracts.Configuration.IZLinkFrameworkOptions",
+            DeclarationKind.Member,
+            "System.Private.CoreLib::System.Void AddRelocationStore(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore store)"
+        ),
+    ];
+
+    private static bool IsPendingIssue624DocumentedMember(ContractDeclaration declaration) =>
+        PendingIssue624DocumentedMembers.Contains(
+            (declaration.QualifiedOwner, declaration.Kind, declaration.Signature)
+        );
+
+    private static bool IsPendingIssue624RemovedDeclaration(ContractDeclaration declaration) =>
+        PendingIssue624RemovedDeclarations.Contains(
+            (declaration.QualifiedOwner, declaration.Kind, declaration.Signature)
+        );
+
     [Fact]
     public void DotNetExactInterfaceDeclarations_Match_Source_And_Package_Exports()
     {
@@ -496,8 +998,11 @@ public sealed class ContractSurfaceCoverage
                 StringComparer.Ordinal
             );
 
-        var missingFromSource = declarations
+        var rawMissingFromSource = declarations
             .Where(declaration => !ContainsDeclaration(sourceByKey, declaration))
+            .ToArray();
+        var missingFromSource = rawMissingFromSource
+            .Where(declaration => !IsPendingIssue624DocumentedMember(declaration))
             .Select(declaration =>
             {
                 var candidates = sourceByKey.TryGetValue(
@@ -516,7 +1021,7 @@ public sealed class ContractSurfaceCoverage
             })
             .Order(StringComparer.Ordinal)
             .ToArray();
-        var extraFromSource = sourceDeclarations
+        var rawExtraFromSource = sourceDeclarations
             .Where(declaration => !ContainsDeclaration(documentedByKey, declaration))
             .Where(declaration =>
                 declaration.Kind != DeclarationKind.Type
@@ -525,15 +1030,42 @@ public sealed class ContractSurfaceCoverage
             .Where(declaration =>
                 !IsCoveredByDocumentedInterface(declaration, documentedByKey, sourceAssemblies)
             )
+            .ToArray();
+        var extraFromSource = rawExtraFromSource
+            .Where(declaration => !IsPendingIssue624RemovedDeclaration(declaration))
             .Select(static declaration => declaration.ToString())
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        var matchedPendingDocumented = rawMissingFromSource
+            .Select(static declaration =>
+                (declaration.QualifiedOwner, declaration.Kind, declaration.Signature)
+            )
+            .ToHashSet();
+        var stalePendingDocumented = PendingIssue624DocumentedMembers
+            .Where(entry => !matchedPendingDocumented.Contains(entry))
+            .Select(static entry => $"{entry.QualifiedOwner}:{entry.Kind}:{entry.Signature}")
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        var matchedPendingRemovedDeclarations = rawExtraFromSource
+            .Select(static declaration =>
+                (declaration.QualifiedOwner, declaration.Kind, declaration.Signature)
+            )
+            .ToHashSet();
+        var stalePendingRemovedDeclarations = PendingIssue624RemovedDeclarations
+            .Where(entry => !matchedPendingRemovedDeclarations.Contains(entry))
+            .Select(static entry => $"{entry.QualifiedOwner}:{entry.Kind}:{entry.Signature}")
             .Order(StringComparer.Ordinal)
             .ToArray();
 
         Assert.True(
-            missingFromSource.Length == 0 && extraFromSource.Length == 0,
+            missingFromSource.Length == 0
+                && extraFromSource.Length == 0
+                && stalePendingDocumented.Length == 0
+                && stalePendingRemovedDeclarations.Length == 0,
             "Exact interface declarations differ from source/package contract. "
                 + $"Missing: {string.Join(", ", missingFromSource)}; "
-                + $"Undocumented source declarations: {string.Join(", ", extraFromSource)}"
+                + $"Undocumented source declarations: {string.Join(", ", extraFromSource)}; "
+                + $"Stale #624 allowlist entries: {string.Join(", ", stalePendingDocumented.Concat(stalePendingRemovedDeclarations))}"
         );
 
         AssertRecordProjectionExports(
@@ -835,18 +1367,28 @@ public sealed class ContractSurfaceCoverage
             .Where(static declaration => declaration.Kind == DeclarationKind.Type)
             .Select(static declaration => declaration.QualifiedOwner)
             .ToHashSet(StringComparer.Ordinal);
-        var missingOwners = packageTypes
+        var rawMissingOwners = packageTypes
             .Where(type => serverAssemblyNames.Contains(type.AssemblyName))
             .Where(type => !documentedTypeOwners.Contains(type.Identity))
             .Select(static type => type.Identity)
+            .ToHashSet(StringComparer.Ordinal);
+        var missingOwners = rawMissingOwners
+            .Where(identity => !PendingIssue624RemovedTypes.Contains(identity))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        var stalePendingOwnerTypes = PendingIssue624RemovedTypes
+            .Where(identity => !rawMissingOwners.Contains(identity))
             .Order(StringComparer.Ordinal)
             .ToArray();
 
         Assert.True(
-            duplicateOwners.Length == 0 && missingOwners.Length == 0,
+            duplicateOwners.Length == 0
+                && missingOwners.Length == 0
+                && stalePendingOwnerTypes.Length == 0,
             "Exact interface exported types must have one document owner. "
                 + $"Duplicate owners: {string.Join("; ", duplicateOwners)}; "
-                + $"Missing owners: {string.Join(", ", missingOwners)}"
+                + $"Missing owners: {string.Join(", ", missingOwners)}; "
+                + $"Stale #624 allowlist types: {string.Join(", ", stalePendingOwnerTypes)}"
         );
     }
 

@@ -1390,7 +1390,6 @@ final class EntrySpotActorDispatchTests {
 
     private static ZLinkFrameworkRuntime startRuntime(TestBackend backend, boolean protobuf) {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.setDefaultRequestTimeout(Duration.ofSeconds(1));
         options.addHandlersFromPackageOf(EntrySpotActorDispatchTests.class);
         if (protobuf) {

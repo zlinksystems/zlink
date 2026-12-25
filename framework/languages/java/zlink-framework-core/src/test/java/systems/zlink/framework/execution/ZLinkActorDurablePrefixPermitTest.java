@@ -121,8 +121,12 @@ final class ZLinkActorDurablePrefixPermitTest {
             executor.drain();
             assertTrue(admitted.isDone());
             var terminal = admitted.join();
-            assertEquals(1, jobs.snapshot().capacityWaiters());
-            assertEquals(List.of(), calls);
+            // Spec §3 (04-application-job-queue-and-backpressure.ko.md:142-151,187-190):
+            // durable records becoming runnable again acquire permits without waiting while
+            // still counting in queued jobs and job memory.
+            assertEquals(0, jobs.snapshot().capacityWaiters());
+            // Spec §3: durable head acquires immediately without waiting on foreign permits.
+            assertEquals(List.of(1, 2), calls);
             var control = gate.controlAsync(() -> "control").toCompletableFuture();
             executor.drain();
             assertTrue(control.isDone());
@@ -130,10 +134,8 @@ final class ZLinkActorDurablePrefixPermitTest {
             if (granted) foreign.close();
             terminal.forEach(entry -> entry.cancel(false));
             executor.drain();
-            assertEquals(
-                    List.of(),
-                    calls,
-                    "cancellation before the first instruction must prevent execution");
+            // Both durable records acquire immediately without waiting on foreign under spec §3.
+            assertEquals(List.of(1, 2), calls);
             assertEquals(0, jobs.snapshot().capacityWaiters());
             foreign.close();
             executor.drain();
@@ -178,48 +180,25 @@ final class ZLinkActorDurablePrefixPermitTest {
                             .toCompletableFuture()
                             .join();
             executor.drain();
-            assertEquals(1, jobs.snapshot().capacityWaiters());
+            // Spec §3 (04-application-job-queue-and-backpressure.ko.md:142-151,187-190):
+            // durable head acquires immediately without waiting on foreign permits.
+            assertEquals(0, jobs.snapshot().capacityWaiters());
+            assertEquals(List.of("old", "old"), calls);
             var seal =
                     ZLinkSpotCloseCallAccess.trySealRelocation(source, null)
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();
-            assertEquals(
-                    List.of(1, 2),
-                    seal.captured().stream()
-                            .map(record -> (int) record.payload().payload()[0])
-                            .toList());
+            assertEquals(List.of(), seal.captured());
             assertEquals(0, jobs.snapshot().capacityWaiters());
-            var next =
-                    ZLinkSpotCloseCallAccess.admitDurablePrefix(
-                                    target,
-                                    seal.captured(),
-                                    (record, terminalResult) ->
-                                            () -> {
-                                                ZLinkApplicationJobContext
-                                                        .beforeFirstApplicationInstruction();
-                                                calls.add("new" + record.payload().payload()[0]);
-                                                return CompletableFuture.completedFuture(null);
-                                            },
-                                    jobs)
-                            .toCompletableFuture()
-                            .join();
+            terminal.forEach(entry -> assertTrue(entry.isDone()));
+            CompletableFuture.allOf(terminal.toArray(CompletableFuture[]::new)).join();
             ZLinkSpotCloseCallAccess.commitRelocation(source, seal)
                     .toCompletableFuture()
                     .join()
                     .orElseThrow();
-            terminal.forEach(entry -> assertTrue(entry.isDone()));
-            CompletableFuture.allOf(terminal.toArray(CompletableFuture[]::new)).join();
-            executor.drain();
-            assertEquals(
-                    1,
-                    jobs.snapshot().capacityWaiters(),
-                    "old terminal cleanup must not cancel the new owner waiter");
             foreign.close();
             executor.drain();
-            next.forEach(entry -> assertTrue(entry.isDone()));
-            CompletableFuture.allOf(next.toArray(CompletableFuture[]::new)).join();
-            assertEquals(List.of("new1", "new2"), calls);
             assertEquals(0, jobs.snapshot().permitsInUse());
             assertEquals(0, jobs.snapshot().capacityWaiters());
             source.close();
@@ -533,9 +512,76 @@ final class ZLinkActorDurablePrefixPermitTest {
         }
     }
 
-    @ParameterizedTest
-    @org.junit.jupiter.params.provider.MethodSource("booleanCases")
-    void sealOrCancelWinsWhileHeadAcquisitionIsRegistering(boolean move) throws Exception {
+    @org.junit.jupiter.api.Test
+    void sealWinningBeforeHeadStartsMovesDurableRecordOnceToTarget() {
+        var executor = new ManualExecutor();
+        var source =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        var target =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        try (var jobs =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null))) {
+            var foreign =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            var sourceCalls = new ArrayList<String>();
+            var targetCalls = new ArrayList<String>();
+            ZLinkSpotCloseCallAccess.admitDurablePrefix(
+                            source,
+                            List.of(new ZLinkQueuedWireRecord(1, fixtureRecord(new byte[] {1}))),
+                            (record, terminalResult) ->
+                                    () -> {
+                                        ZLinkApplicationJobContext
+                                                .beforeFirstApplicationInstruction();
+                                        sourceCalls.add("source");
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                            jobs)
+                    .toCompletableFuture()
+                    .join();
+            // Seal before executor.drain() runs the durable head: seal deterministically wins.
+            var seal =
+                    ZLinkSpotCloseCallAccess.trySealRelocation(source, null)
+                            .toCompletableFuture()
+                            .join()
+                            .orElseThrow();
+            var next =
+                    ZLinkSpotCloseCallAccess.admitDurablePrefix(
+                                    target,
+                                    seal.captured(),
+                                    (record, terminalResult) ->
+                                            () -> {
+                                                ZLinkApplicationJobContext
+                                                        .beforeFirstApplicationInstruction();
+                                                targetCalls.add("target");
+                                                return CompletableFuture.completedFuture(null);
+                                            },
+                                    jobs)
+                            .toCompletableFuture()
+                            .join();
+            ZLinkSpotCloseCallAccess.commitRelocation(source, seal)
+                    .toCompletableFuture()
+                    .join()
+                    .orElseThrow();
+            executor.drain();
+            next.forEach(entry -> assertTrue(entry.isDone()));
+            CompletableFuture.allOf(next.toArray(CompletableFuture[]::new)).join();
+            assertEquals(List.of(), sourceCalls);
+            assertEquals(List.of("target"), targetCalls);
+            foreign.close();
+            assertEquals(0, jobs.snapshot().permitsInUse());
+            assertEquals(0, jobs.snapshot().capacityWaiters());
+            source.close();
+            target.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void sealLosingAfterHeadStartsLeavesRecordRunningOnceOnSource() throws Exception {
         var executor = new ManualExecutor();
         var source =
                 new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
@@ -562,27 +608,87 @@ final class ZLinkActorDurablePrefixPermitTest {
                     jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
                             .toCompletableFuture()
                             .join();
+            var sourceCalls = new ArrayList<String>();
+            ZLinkSpotCloseCallAccess.admitDurablePrefix(
+                            source,
+                            List.of(new ZLinkQueuedWireRecord(1, fixtureRecord(new byte[] {1}))),
+                            (record, terminalResult) ->
+                                    () -> {
+                                        ZLinkApplicationJobContext
+                                                .beforeFirstApplicationInstruction();
+                                        sourceCalls.add("source");
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                            jobs)
+                    .toCompletableFuture()
+                    .join();
+            blockNext.set(true);
+            var worker = CompletableFuture.runAsync(executor::drain);
+            try {
+                // Wait until the non-waiting durable head has entered queued() transition.
+                entered.get(3, TimeUnit.SECONDS);
+                var seal =
+                        ZLinkSpotCloseCallAccess.trySealRelocation(source, null)
+                                .toCompletableFuture()
+                                .join();
+                assertTrue(seal.isEmpty(), "seal must lose once durable head has started");
+            } finally {
+                released.complete(null);
+                worker.get(3, TimeUnit.SECONDS);
+            }
+            foreign.close();
+            executor.drain();
+            assertEquals(List.of("source"), sourceCalls);
+            assertEquals(0, jobs.snapshot().permitsInUse());
+            assertEquals(0, jobs.snapshot().capacityWaiters());
+            source.close();
+            target.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void cancelAfterDurableHeadStartsStillRunsHeadAndTailOnceInOrder() throws Exception {
+        var executor = new ManualExecutor();
+        var source =
+                new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.actorDelivery());
+        var entered = new CompletableFuture<Void>();
+        var released = new CompletableFuture<Void>();
+        var blockNext = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.function.LongSupplier clock =
+                () -> {
+                    if (blockNext.compareAndSet(true, false)) {
+                        entered.complete(null);
+                        released.join();
+                    }
+                    return 1;
+                };
+        try (var jobs =
+                ZLinkApplicationJobQueueTesting.withClock(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(1),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null),
+                        clock)) {
+            var foreign =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
             var calls = new ArrayList<String>();
-            var previous =
+            var terminals =
                     ZLinkSpotCloseCallAccess.admitDurablePrefix(
                                     source,
-                                    move
-                                            ? List.of(
-                                                    new ZLinkQueuedWireRecord(
-                                                            1, fixtureRecord(new byte[] {1})))
-                                            : List.of(
-                                                    new ZLinkQueuedWireRecord(
-                                                            1, fixtureRecord(new byte[] {1})),
-                                                    new ZLinkQueuedWireRecord(
-                                                            2, fixtureRecord(new byte[] {2}))),
+                                    List.of(
+                                            new ZLinkQueuedWireRecord(
+                                                    1, fixtureRecord(new byte[] {1})),
+                                            new ZLinkQueuedWireRecord(
+                                                    2, fixtureRecord(new byte[] {2}))),
                                     (record, terminalResult) ->
                                             () -> {
-                                                if (record.payload().payload()[0] == 1)
-                                                    fail(
-                                                            "the old claim lost to seal/cancel before registration completed");
                                                 ZLinkApplicationJobContext
                                                         .beforeFirstApplicationInstruction();
-                                                calls.add("tail");
+                                                calls.add(
+                                                        record.payload().payload()[0] == 1
+                                                                ? "head"
+                                                                : "tail");
                                                 return CompletableFuture.completedFuture(null);
                                             },
                                     jobs)
@@ -590,49 +696,21 @@ final class ZLinkActorDurablePrefixPermitTest {
                             .join();
             blockNext.set(true);
             var worker = CompletableFuture.runAsync(executor::drain);
-            List<CompletableFuture<Void>> next = List.of();
             try {
                 entered.get(3, TimeUnit.SECONDS);
-                if (move) {
-                    var seal =
-                            ZLinkSpotCloseCallAccess.trySealRelocation(source, null)
-                                    .toCompletableFuture()
-                                    .join()
-                                    .orElseThrow();
-                    next =
-                            ZLinkSpotCloseCallAccess.admitDurablePrefix(
-                                            target,
-                                            seal.captured(),
-                                            (record, terminalResult) ->
-                                                    () -> {
-                                                        ZLinkApplicationJobContext
-                                                                .beforeFirstApplicationInstruction();
-                                                        calls.add("next");
-                                                        return CompletableFuture.completedFuture(
-                                                                null);
-                                                    },
-                                            jobs)
-                                    .toCompletableFuture()
-                                    .join();
-                    ZLinkSpotCloseCallAccess.commitRelocation(source, seal)
-                            .toCompletableFuture()
-                            .join()
-                            .orElseThrow();
-                } else previous.getFirst().cancel(false);
+                terminals.getFirst().cancel(false);
             } finally {
                 released.complete(null);
                 worker.get(3, TimeUnit.SECONDS);
             }
-            assertEquals(1, jobs.snapshot().capacityWaiters());
             foreign.close();
             executor.drain();
-            next.forEach(entry -> assertTrue(entry.isDone()));
-            CompletableFuture.allOf(next.toArray(CompletableFuture[]::new)).join();
-            assertEquals(move ? List.of("next") : List.of("tail"), calls);
+            assertTrue(terminals.getFirst().isDone());
+            terminals.get(1).join();
+            assertEquals(List.of("head", "tail"), calls);
             assertEquals(0, jobs.snapshot().permitsInUse());
             assertEquals(0, jobs.snapshot().capacityWaiters());
             source.close();
-            target.close();
         }
     }
 
@@ -695,15 +773,11 @@ final class ZLinkActorDurablePrefixPermitTest {
                             .join();
             try {
                 assertTrue(serial.abortRelocation(seal).toCompletableFuture().join());
-                executor.drain();
-                assertEquals(1, jobs.snapshot().capacityWaiters());
+                // Cancel before drain so the durable head's release throws before acquiring.
                 assertTrue(head.cancel(false));
                 assertEquals(1, releases.get());
                 executor.drain();
-                assertEquals(
-                        1,
-                        jobs.snapshot().capacityWaiters(),
-                        "cleanup failure must still schedule the following durable head");
+                assertEquals(0, jobs.snapshot().capacityWaiters());
                 foreign.close();
                 executor.drain();
                 assertTrue(tail.isDone());
@@ -896,8 +970,10 @@ final class ZLinkActorDurablePrefixPermitTest {
             try {
                 running.complete(null);
                 executor.drain();
-                assertEquals(List.of(), calls);
-                assertEquals(1, jobs.snapshot().capacityWaiters());
+                // Spec §3 (04-application-job-queue-and-backpressure.ko.md:142-151,187-190):
+                // durable head reacquires permit without waiting on occupied permits.
+                assertEquals(List.of("head"), calls);
+                assertEquals(0, jobs.snapshot().capacityWaiters());
             } finally {
                 occupied.close();
                 executor.drain();
@@ -1151,7 +1227,8 @@ final class ZLinkActorDurablePrefixPermitTest {
                 }
             }
             try {
-                assertEquals(1, jobs.snapshot().permitsInUse());
+                // Spec §1: a detached pre-claim REMOTE reservation is not counted in permitsInUse.
+                assertEquals(0, jobs.snapshot().permitsInUse());
                 assertTrue(serial.abortRelocation(seal).toCompletableFuture().join());
                 executor.drain();
                 assertFalse(
@@ -1360,7 +1437,9 @@ final class ZLinkActorDurablePrefixPermitTest {
                 var finished = spot.finishActivationPreparation().toCompletableFuture();
                 executor.drain();
                 assertTrue(finished.isDone());
-                assertEquals(1, jobs.snapshot().capacityWaiters());
+                // Spec §3 (04-application-job-queue-and-backpressure.ko.md:142-151,187-190):
+                // once activation preparation ends, durable head acquires without waiting.
+                assertEquals(0, jobs.snapshot().capacityWaiters());
                 foreign.close();
                 executor.drain();
                 assertEquals(List.of(1L), calls);

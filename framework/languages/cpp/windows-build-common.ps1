@@ -54,6 +54,37 @@ function Get-ZlinkStableBuildToken {
     }
 }
 
+# Ninja takes cl, link, INCLUDE and LIB from the environment. An ordinary PowerShell has none of
+# them and a Developer PowerShell targets x86 by default, so load the x64 environment of Visual
+# Studio 2022, which also brings ninja.exe, unless this shell already has an x64 one.
+function Import-ZlinkMsvcEnvironment {
+    if ($env:VSCMD_ARG_TGT_ARCH -eq "x64") {
+        return
+    }
+    $VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
+    if (-not (Test-Path -LiteralPath $VsWhere)) {
+        throw "vswhere.exe was not found at $VsWhere. Install Visual Studio 2022 with the C++ workload."
+    }
+    $VisualStudio = & $VsWhere -latest -products * -version "[17.0,18.0)" `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $VisualStudio) {
+        throw "Visual Studio 2022 with the C++ tools was not found."
+    }
+    $VcVars = Join-Path $VisualStudio "VC/Auxiliary/Build/vcvars64.bat"
+    $Variables = & cmd.exe /d /s /c "`"$VcVars`" >nul && set"
+    if ($LASTEXITCODE -ne 0) {
+        throw "$VcVars failed with exit code $LASTEXITCODE."
+    }
+    foreach ($Variable in $Variables) {
+        $Name, $Value = $Variable -split "=", 2
+        # It points VCPKG_ROOT at the vcpkg inside Visual Studio. Keep the caller's choice: these
+        # variables stay in the shell, so the next run would configure with another toolchain.
+        if ($Name -ne "VCPKG_ROOT") {
+            Set-Item -LiteralPath "env:$Name" -Value $Value
+        }
+    }
+}
+
 function Get-ZlinkCppWindowsSampleTargets {
     param([string[]]$Sample = @())
 
@@ -98,8 +129,7 @@ function Get-ZlinkCppWindowsSampleTargets {
             "sample_cpp_framework_zoneworld_zone_node",
             "sample_cpp_framework_zoneworld_gateway",
             "sample_cpp_framework_zoneworld_ops",
-            "sample_cpp_framework_zoneworld_client",
-            "sample_cpp_framework_zoneworld_session_route_proxy"
+            "sample_cpp_framework_zoneworld_client"
         )
     }
 

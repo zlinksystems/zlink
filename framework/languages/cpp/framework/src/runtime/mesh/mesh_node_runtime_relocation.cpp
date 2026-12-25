@@ -6,6 +6,7 @@
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/messaging/request_deadline.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/utils/relocation_id_generator.hpp"
 
 #include <algorithm>
@@ -435,12 +436,11 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
     co_return result;
 }
 
-task_t<result_t<bool>>
-mesh_node_runtime_t::destroy_application_actor (actor_ref_t actor,
-                                                std::string expected_store_version)
+task_t<result_t<bool>> mesh_node_runtime_t::destroy_application_actor (
+  actor_ref_t actor, std::string expected_store_version, bool authority_closing)
 {
     co_return co_await spot_node_runtime_t (_state->spot_state)
-      .destroy_actor (actor, std::nullopt, std::move (expected_store_version));
+      .destroy_actor (actor, std::nullopt, std::move (expected_store_version), authority_closing);
 }
 
 task_t<runtime::stateful::aggregate_relocation_result_t>

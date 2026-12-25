@@ -34,7 +34,7 @@ test('Shutdown awaits Draining publication then runs callbacks and cleanup witho
     }
   });
   host.executionState = new ZLinkFrameworkExecutionState({
-    getCoreHwmBudgetSnapshot() { return undefined; },
+    getCoreHwmBudgetSnapshot() { return { resolvedMemoryLimitBytes: 0n }; },
     async dispose() { events.push('stop'); }
   });
 
@@ -79,7 +79,7 @@ for (const failure of ['publication-false', 'publication-throw', 'owner-cleanup'
       async drainForShutdown() {}
     });
     host.executionState = new ZLinkFrameworkExecutionState({
-      getCoreHwmBudgetSnapshot() { return undefined; },
+      getCoreHwmBudgetSnapshot() { return { resolvedMemoryLimitBytes: 0n }; },
       async dispose() { stops++; }
     });
     const operation = failure === 'owner-cleanup' ? 'cleanupOwnerForDrain' : 'publishHostDraining';

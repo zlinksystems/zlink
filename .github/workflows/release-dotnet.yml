@@ -36,8 +36,8 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  # Whether this run publishes. A job `if` cannot read env: publish-framework-dotnet takes the value from
-  # the job that built the packages, and check-mirror-access, which waits for no job, repeats the
+  # Whether this run publishes. A job `if` cannot read env: the two publishing jobs take the value from
+  # the job that built their packages, and check-mirror-access, which waits for no job, repeats the
   # condition. If the two ever differ, nothing is published.
   PUBLISH_REGISTRY: ${{ github.event_name == 'push' || inputs.publish_registry || false }}
   # The projects in framework/languages/dotnet/src that a framework release publishes.
@@ -104,121 +104,93 @@ jobs:
           echo "core_version=${core_version}" >> "${GITHUB_OUTPUT}"
           echo "core_tag=core/v${core_version}" >> "${GITHUB_OUTPUT}"
 
+      # Zlink.csproj owns the list of platforms.
+      - name: Read the platforms of the package
+        id: platforms
+        run: |
+          matrix="$(python3 bindings/dotnet/scripts/native_package.py matrix)"
+          echo "matrix=${matrix}" | tee -a "${GITHUB_OUTPUT}"
+
     outputs:
       version: ${{ steps.versions.outputs.version }}
       core_version: ${{ steps.versions.outputs.core_version }}
       core_tag: ${{ steps.versions.outputs.core_tag }}
+      platforms: ${{ steps.platforms.outputs.matrix }}
 
-  prepare-dotnet-windows-native:
-    name: Prepare .NET Windows native runtime
-    runs-on: windows-2022
+  # Core and the UDP client come from the Core release; the UDP issuer is built on each platform.
+  prepare-dotnet-native:
+    name: Prepare the .NET native files (${{ matrix.rid }})
     needs: resolve-dotnet-binding
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve-dotnet-binding.outputs.platforms) }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Fetch the verified Windows x64 Core release
-        shell: pwsh
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Set up MSVC
+        if: matrix.platform == 'windows-x64'
+        uses: ./.github/actions/msvc-env
+        with:
+          arch: x64
+
+      - name: Install Ninja
+        if: matrix.platform != 'windows-x64'
+        shell: bash
         run: |
-          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
-            -Version "${{ needs.resolve-dotnet-binding.outputs.core_version }}" `
-            -Platform windows-x64 `
-            -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") |
-              Select-Object -Last 1).Trim()
-          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
-            throw "Core release prefix was not created: $corePrefix"
-          }
+          if [ "${RUNNER_OS}" = macOS ]; then
+            command -v ninja || brew install ninja
+          else
+            bash scripts/ci/apt-drop-microsoft-source.sh
+            sudo apt-get update
+            sudo apt-get install --yes ninja-build
+          fi
 
-          # zlink.dll needs the OpenSSL and MSVC runtime DLLs the Core archive ships
-          # beside it; the package carries all of bin/*.dll (as the Node prebuild does).
-          $coreBin = Join-Path $corePrefix "bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $coreBin "zlink.dll") -PathType Leaf)) {
-            throw "Core release is missing bin\zlink.dll under $corePrefix"
-          }
-          $nativeRoot = Join-Path $env:RUNNER_TEMP "dotnet-win-x64-native"
-          New-Item -ItemType Directory -Force -Path $nativeRoot | Out-Null
-          Get-ChildItem -LiteralPath $coreBin -Filter *.dll -File | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $nativeRoot $_.Name)
-            Write-Host "native: $($_.Name) ($($_.Length) bytes)"
-          }
+      - name: Build and check the UDP issuer
+        id: udp-issuer
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: ${{ matrix.platform }}
 
-      # Static OpenSSL (x64-windows-static-md: static libs, dynamic CRT) keeps
-      # zlink_udp_issuer.dll free of libcrypto/libssl imports, so it cannot collide
-      # with the OpenSSL DLLs the Core archive ships in the same runtimes folder.
-      - name: Build and check the UDP issuer (Windows x64)
-        shell: pwsh
+      - name: Collect the native files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUER_PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
+          CORE_PLATFORM: ${{ matrix.platform }}
+          PACKAGE_RID: ${{ matrix.rid }}
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
-          $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
-          cmake -S core/udp -B $build `
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
-          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
-          cmake --build $build --config Release --target zlink_udp_issuer
-          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
-          $issuerRoot = Join-Path $env:RUNNER_TEMP "dotnet-win-x64-udp-issuer"
-          New-Item -ItemType Directory -Force -Path $issuerRoot | Out-Null
-          Copy-Item -LiteralPath (Join-Path $build "Release\zlink_udp_issuer.dll") -Destination $issuerRoot
-
-          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
-            Select-Object -First 1
-          $imports = & $dumpbin.FullName /dependents (Join-Path $issuerRoot "zlink_udp_issuer.dll")
-          $imports | Write-Host
-          if ($imports -match 'libcrypto|libssl') {
-            throw "zlink_udp_issuer.dll must not import OpenSSL DLLs"
-          }
-
-          # Load the issuer from a folder laid out like runtimes/win-x64/native and call it once.
-          $probe = Join-Path $env:RUNNER_TEMP "dotnet-win-x64-probe"
-          New-Item -ItemType Directory -Force -Path $probe | Out-Null
-          Copy-Item (Join-Path $env:RUNNER_TEMP "dotnet-win-x64-native\*.dll") $probe
-          Copy-Item (Join-Path $issuerRoot "zlink_udp_issuer.dll") $probe
-          Add-Type -TypeDefinition @"
-          using System;
-          using System.Runtime.InteropServices;
-          public static class IssuerProbe {
-              [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
-              static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
-              [DllImport("kernel32")]
-              static extern IntPtr GetProcAddress(IntPtr module, string name);
-              [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-              delegate uint AbiVersion();
-              public static uint Run(string dll) {
-                  IntPtr h = LoadLibraryEx(dll, IntPtr.Zero, 0x8);
-                  if (h == IntPtr.Zero) throw new Exception("LoadLibrary failed: " + Marshal.GetLastWin32Error());
-                  IntPtr f = GetProcAddress(h, "zlink_udp_issuer_abi_version");
-                  if (f == IntPtr.Zero) throw new Exception("zlink_udp_issuer_abi_version not exported");
-                  return ((AbiVersion)Marshal.GetDelegateForFunctionPointer(f, typeof(AbiVersion)))();
-              }
-          }
-          "@
-          Write-Host "issuer abi version: $([IssuerProbe]::Run((Join-Path $probe 'zlink_udp_issuer.dll')))"
+          runner_temp="${RUNNER_TEMP}"
+          if command -v cygpath >/dev/null 2>&1; then
+            runner_temp="$(cygpath -u "${runner_temp}")"
+          fi
+          core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
+            --platform "${CORE_PLATFORM}" --cache-dir "${runner_temp}/zlink-core")"
+          python bindings/dotnet/scripts/native_package.py stage \
+            "${PACKAGE_RID}" "${core_prefix}" "${ISSUER_PREFIX}" "${runner_temp}/dotnet-native"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: binding-dotnet-windows-udp-issuer-${{ needs.resolve-dotnet-binding.outputs.version }}
-          path: ${{ runner.temp }}/dotnet-win-x64-udp-issuer
+          name: binding-dotnet-native-${{ matrix.rid }}
+          # Holds the one folder of this platform; build-dotnet-binding merges the folders.
+          path: ${{ runner.temp }}/dotnet-native
           if-no-files-found: error
 
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: binding-dotnet-windows-native-${{ needs.resolve-dotnet-binding.outputs.version }}
-          path: ${{ runner.temp }}/dotnet-win-x64-native
-          if-no-files-found: error
-
-  release-dotnet:
-    # nuget.org's zlink-dotnet-release Trusted Publishing policy is bound to this
-    # workflow file name, so both the binding and the framework .NET packages
-    # are pushed from here (one job each).
-    name: Build and publish .NET binding
+  # Packs once; check-dotnet-binding runs this package and publish-dotnet-binding pushes it.
+  build-dotnet-binding:
+    name: Build the .NET binding
     runs-on: ubuntu-24.04
-    needs: [resolve-dotnet-binding, prepare-dotnet-windows-native]
-    if: needs.resolve-dotnet-binding.result == 'success' && needs.prepare-dotnet-windows-native.result == 'success'
-    permissions:
-      contents: read
-      id-token: write
+    needs: [resolve-dotnet-binding, prepare-dotnet-native]
+    outputs:
+      publish_registry: ${{ env.PUBLISH_REGISTRY }}
     steps:
       - uses: actions/checkout@v5
 
@@ -262,28 +234,12 @@ jobs:
             --cache-dir "${ZLINK_CORE_CACHE_DIR}")
           echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
 
-      - name: Download Windows x64 native runtime
-        uses: actions/download-artifact@v6
+      - name: Download the native files of every platform
+        uses: actions/download-artifact@v7
         with:
-          name: binding-dotnet-windows-native-${{ needs.resolve-dotnet-binding.outputs.version }}
-          path: ${{ runner.temp }}/dotnet-win-x64-native
-
-      - name: Download Windows x64 UDP issuer
-        uses: actions/download-artifact@v6
-        with:
-          name: binding-dotnet-windows-udp-issuer-${{ needs.resolve-dotnet-binding.outputs.version }}
-          path: ${{ runner.temp }}/dotnet-win-x64-udp-issuer
-
-      - name: Build the UDP issuer (Linux x64)
-        shell: bash
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
-          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
-          cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
-          test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
+          pattern: binding-dotnet-native-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/dotnet-native
 
       - uses: actions/setup-dotnet@v5
         with:
@@ -300,26 +256,15 @@ jobs:
           mkdir -p dist/dotnet
           dotnet pack bindings/dotnet/src/Zlink/Zlink.csproj -c Release \
             -p:PackageOutputPath="${GITHUB_WORKSPACE}/dist/dotnet" \
-            -p:ZLinkLinuxX64NativeRoot="${{ steps.dotnet-core.outputs.prefix }}/lib" \
-            -p:ZLinkWindowsX64NativeRoot="${{ runner.temp }}/dotnet-win-x64-native" \
-            -p:ZLinkLinuxX64UdpIssuerRoot="${RUNNER_TEMP}/udp-issuer-build" \
-            -p:ZLinkWindowsX64UdpIssuerRoot="${{ runner.temp }}/dotnet-win-x64-udp-issuer" \
-            -p:ZLinkLinuxX64UdpClientRoot="${{ steps.dotnet-core.outputs.prefix }}/lib" \
-            -p:ZLinkWindowsX64UdpClientRoot="${{ runner.temp }}/dotnet-win-x64-native" \
+            -p:ZLinkNativeRoot="${RUNNER_TEMP}/dotnet-native" \
             -p:ZLinkCoreVersion="${{ needs.resolve-dotnet-binding.outputs.core_version }}" \
             -p:ZLinkCoreProvenancePath="${{ steps.dotnet-core.outputs.prefix }}/share/zlink/core-package-provenance.json"
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/libcrypto-3-x64.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/linux-x64/native/libzlink_udp_issuer.so'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink_udp_issuer.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/linux-x64/native/libzlink_udp_client.so'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink_udp_client.dll'
+
+      - name: Check the native files of every platform in the package
+        run: |
+          python3 bindings/dotnet/scripts/native_package.py check \
+            "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            "${{ steps.dotnet-core.outputs.prefix }}/share/zlink/release-checksums.txt"
 
       - uses: actions/upload-artifact@v6
         with:
@@ -329,15 +274,62 @@ jobs:
             dist/dotnet/*.snupkg
           if-no-files-found: error
 
+  # Installs the package from a folder outside the checkout and runs an app with it on every platform.
+  check-dotnet-binding:
+    name: Run the unpublished .NET binding (${{ matrix.rid }})
+    needs: [resolve-dotnet-binding, build-dotnet-binding]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve-dotnet-binding.outputs.platforms) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-dotnet-${{ needs.resolve-dotnet-binding.outputs.version }}
+          path: dist/dotnet
+
+      - name: Install the package and run an app with it
+        shell: bash
+        run: |
+          bash bindings/dotnet/tests/run_publish_tests.sh \
+            "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg"
+
+  # No status function in the `if`: the implicit success() then requires every job in `needs`,
+  # and a skipped one (a framework release) also holds the publication back.
+  publish-dotnet-binding:
+    # nuget.org's zlink-dotnet-release Trusted Publishing policy is bound to this
+    # workflow file name, so both the binding and the framework .NET packages
+    # are pushed from here (one job each).
+    if: needs.build-dotnet-binding.outputs.publish_registry == 'true'
+    name: Publish .NET binding
+    runs-on: ubuntu-24.04
+    needs: [resolve-dotnet-binding, prepare-dotnet-native, build-dotnet-binding, check-dotnet-binding]
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-dotnet-${{ needs.resolve-dotnet-binding.outputs.version }}
+          path: dist/dotnet
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+
       - name: Log in to NuGet with trusted publishing
         id: login
-        if: env.PUBLISH_REGISTRY == 'true'
         uses: NuGet/login@v1
         with:
           user: zlink
 
       - name: Publish packages to nuget.org
-        if: env.PUBLISH_REGISTRY == 'true'
         shell: bash
         run: |
           # Push the package without its adjacent symbols first; nuget.org accepts
@@ -375,7 +367,12 @@ jobs:
   test-dotnet:
     if: github.event_name == 'schedule' || (github.event_name == 'push' && (startsWith(github.ref_name, 'framework-dotnet/v') || startsWith(github.ref_name, 'framework/v'))) || (github.event_name == 'workflow_dispatch' && inputs.target == 'framework')
     name: Test the .NET framework
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-dotnet.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       full: true
       concurrency_key: release-dotnet-${{ github.run_id }}
@@ -410,7 +407,6 @@ jobs:
           $version = (Select-String -LiteralPath "VERSION" -Pattern "^LIBZLINK_VERSION=(.+)$").Matches.Groups[1].Value
           $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 -Version $version -Platform windows-x64 `
             -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") | Select-Object -Last 1).Trim()
-          $env:ZLinkWindowsX64UdpClientRoot = Join-Path $corePrefix "bin"
           .\scripts\local-package\dotnet\build-windows.ps1 -CorePrefix $corePrefix
 
       - name: Upload the Windows .NET binding of this commit
@@ -539,8 +535,6 @@ jobs:
           windows_root="${RUNNER_TEMP}/dotnet-windows-binding"
           unzip -q "${windows_root}/Zlink.${binding_version}.nupkg" 'runtimes/win-x64/native/*' -d "${windows_root}"
           ZLinkWindowsX64NativeRoot="${windows_root}/runtimes/win-x64/native" \
-            ZLinkWindowsX64UdpClientRoot="${windows_root}/runtimes/win-x64/native" \
-            ZLinkLinuxX64UdpClientRoot="${core_prefix}/lib" \
             bash scripts/local-package/dotnet/build-wsl.sh --core-prefix "${core_prefix}"
           # NuGet fails on a local source that does not exist yet.
           mkdir -p dist/framework-dotnet
@@ -629,11 +623,10 @@ jobs:
         run: |
           binding_version=$(sed -n 's/^ZLINK_BINDING_VERSION=//p' bindings/dotnet/VERSION)
           package=".artifacts/wsl/nuget/Zlink.${binding_version}.nupkg"
-          listing="$(unzip -Z1 "${package}")"
-          for entry in linux-x64/native/libzlink.so.0 linux-x64/native/libzlink_udp_client.so \
-            win-x64/native/zlink.dll win-x64/native/libcrypto-3-x64.dll win-x64/native/zlink_udp_client.dll; do
-            grep -Fx "runtimes/${entry}" <<<"${listing}"
-          done
+          core_prefix="$(bash scripts/local-package/core/fetch-release.sh \
+            --platform linux-x64 --cache-dir "${RUNNER_TEMP}/zlink-core")"
+          python3 bindings/dotnet/scripts/native_package.py check "${package}" \
+            "${core_prefix}/share/zlink/release-checksums.txt" --local linux-x64 win-x64
           cp "${package}" dist/framework-dotnet/
 
       - uses: actions/upload-artifact@v6
@@ -731,28 +724,120 @@ jobs:
 
   wait-tutorial-dotnet:
     if: needs.publish-framework-dotnet.result == 'success'
-    name: Wait for the published .NET framework package
+    name: Wait for the published .NET framework packages
     runs-on: ubuntu-24.04
-    needs: publish-framework-dotnet
+    needs: [build-framework-dotnet, publish-framework-dotnet]
     steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-dotnet-${{ needs.build-framework-dotnet.outputs.version }}
+          path: dist/framework-dotnet
+
       - name: Wait for the NuGet flatcontainer (external propagation, not a publish retry)
-        env:
-          REQUESTED_VERSION: ${{ inputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          version="${REQUESTED_VERSION:-${GITHUB_REF_NAME##*/v}}"
-          url="https://api.nuget.org/v3-flatcontainer/zlink.framework/${version}/zlink.framework.nuspec"
-          for attempt in $(seq 1 60); do
-            if curl -sfL -o /dev/null "${url}"; then
-              echo "Zlink.Framework ${version} is available on nuget.org"
-              exit 0
-            fi
-            echo "attempt ${attempt}: ${url} is not indexed yet; waiting 30s"
-            [ "${attempt}" -lt 60 ] && sleep 30
-          done
-          echo "::error::Zlink.Framework ${version} is not indexed on nuget.org after 30 minutes" >&2
-          exit 1
+          python3 - <<'PYEOF'
+          import glob
+          import http.client
+          import json
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          import zipfile
+
+          nupkgs = sorted(glob.glob("dist/framework-dotnet/*.nupkg"))
+          if not nupkgs:
+            print("::error::No .nupkg files found in dist/framework-dotnet", file=sys.stderr)
+            sys.exit(1)
+
+          packages = []
+          for path in nupkgs:
+            with zipfile.ZipFile(path) as zf:
+              nuspecs = [n for n in zf.namelist() if n.endswith(".nuspec") and "/" not in n]
+              if len(nuspecs) != 1:
+                print(f"::error::Expected 1 root .nuspec in {path}, found {nuspecs}", file=sys.stderr)
+                sys.exit(1)
+              root = ET.fromstring(zf.read(nuspecs[0]))
+              ns = {"n": root.tag.split("}")[0].strip("{")} if "}" in root.tag else {}
+              pkg_id = (root.findtext(".//n:id", namespaces=ns) if ns else root.findtext(".//id")) or ""
+              pkg_ver = (root.findtext(".//n:version", namespaces=ns) if ns else root.findtext(".//version")) or ""
+              pkg_id = pkg_id.strip()
+              pkg_ver = pkg_ver.strip()
+              if not pkg_id or not pkg_ver:
+                print(f"::error::Missing id/version in {path}", file=sys.stderr)
+                sys.exit(1)
+              packages.append((pkg_id, pkg_ver))
+
+          print("Waiting for NuGet indexing of:", ", ".join(f"{i} {v}" for i, v in packages))
+
+          deadline = time.monotonic() + 1800.0
+
+          def is_indexed(pkg_id: str, pkg_ver: str) -> bool:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+              return False
+            id_low = pkg_id.lower()
+            ver_low = pkg_ver.lower()
+            nuspec_url = f"https://api.nuget.org/v3-flatcontainer/{id_low}/{ver_low}/{id_low}.nuspec"
+            index_url = f"https://api.nuget.org/v3-flatcontainer/{id_low}/index.json"
+            try:
+              with urllib.request.urlopen(nuspec_url, timeout=min(15.0, remaining)) as resp:
+                if resp.status != 200:
+                  return False
+              remaining = deadline - time.monotonic()
+              if remaining <= 0:
+                return False
+              with urllib.request.urlopen(index_url, timeout=min(15.0, remaining)) as resp:
+                if resp.status != 200:
+                  return False
+                chunks = []
+                while True:
+                  if time.monotonic() >= deadline:
+                    return False
+                  chunk = resp.read(65536)
+                  if not chunk:
+                    break
+                  chunks.append(chunk)
+                if time.monotonic() >= deadline:
+                  return False
+                versions = json.loads(b"".join(chunks).decode("utf-8")).get("versions", [])
+                return any(str(v).lower() == ver_low for v in versions) and time.monotonic() < deadline
+            except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError):
+              return False
+
+          pending = list(packages)
+          attempt = 0
+          while pending:
+            attempt += 1
+            next_pending = []
+            for idx, (pkg_id, pkg_ver) in enumerate(pending):
+              if time.monotonic() >= deadline:
+                next_pending.extend(pending[idx:])
+                break
+              if not is_indexed(pkg_id, pkg_ver):
+                next_pending.append((pkg_id, pkg_ver))
+            pending = next_pending
+            if not pending and time.monotonic() < deadline:
+              print(f"All {len(packages)} .NET framework packages are indexed on nuget.org")
+              sys.exit(0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+              break
+            sleep_sec = min(30.0, remaining)
+            missing = ", ".join(f"{i} {v}" for i, v in pending)
+            print(f"attempt {attempt}: still waiting for {missing}; waiting {sleep_sec:.0f}s")
+            time.sleep(sleep_sec)
+
+          if pending:
+            missing = ", ".join(f"{i} {v}" for i, v in pending)
+            print(f"::error::Packages not indexed on nuget.org after 30 minutes: {missing}", file=sys.stderr)
+          else:
+            print("::error::NuGet indexing verification exceeded 30-minute deadline", file=sys.stderr)
+          sys.exit(1)
+          PYEOF
 
   tutorial-dotnet:
     if: needs.wait-tutorial-dotnet.result == 'success'
@@ -781,8 +866,10 @@ jobs:
     runs-on: ubuntu-24.04
     needs:
       - resolve-dotnet-binding
-      - prepare-dotnet-windows-native
-      - release-dotnet
+      - prepare-dotnet-native
+      - build-dotnet-binding
+      - check-dotnet-binding
+      - publish-dotnet-binding
       - check-mirror-access
       - test-dotnet
       - build-framework-dotnet-windows-binding

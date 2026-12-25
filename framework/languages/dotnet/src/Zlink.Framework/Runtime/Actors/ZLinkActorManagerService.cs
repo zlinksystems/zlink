@@ -143,7 +143,9 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         CancellationToken cancellationToken
     )
     {
-        using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
+        using var operation = (
+            await runtime.AdmitOperationAsync(allowDuringRelocation: true).ConfigureAwait(false)
+        ).Enter();
         cancellationToken.ThrowIfCancellationRequested();
         var store = runtime.Registration.Locations.ResolveStore();
         if (store is null)
@@ -201,15 +203,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             source is not null
             && authority.NodeRid == source.Node.RoutingId
             && authority.NodeGeneration == source.Node.MeshStatus().LifecycleGeneration;
-        if (closing || !ownedHere)
+        if (closing)
         {
-            var ownerLive = true;
+            var release = !ownedHere;
             try
             {
-                ownerLive = await HasLiveOwnerAsync(snapshot, cancellationToken)
-                    .ConfigureAwait(false);
-                // Location runtime §6.1: this call releases the Closing record of an ended owner.
-                if (closing && !ownerLive)
+                if (ownedHere)
+                    release = !await HasLiveOwnerAsync(snapshot, cancellationToken)
+                        .ConfigureAwait(false);
+                // Location runtime §6.1: the release reads the owner lease from the Store itself
+                // and leaves the record of a live owner unchanged.
+                if (release)
                     await store
                         .ReleaseEndedReservationAsync(
                             authorityKey,
@@ -218,20 +222,23 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         )
                         .ConfigureAwait(false);
             }
-            catch (Exception failure) when (closing && !cancellationToken.IsCancellationRequested)
+            catch (Exception failure) when (!cancellationToken.IsCancellationRequested)
             {
                 // A Closing record is an accepted destroy, whatever happens to its release.
                 runtime.ErrorSink.ReportRuntimeTaskException("actor-closing-release", failure);
             }
-            if (closing && (!ownedHere || !ownerLive))
+            if (release)
                 return true;
-            if (!ownerLive)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actor.ActorId}' owner lease is not live.",
-                    ZLinkRetryAdvice.RetryAfterStateChange
-                );
         }
+        else if (
+            !ownedHere
+            && !await HasLiveOwnerAsync(snapshot, cancellationToken).ConfigureAwait(false)
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{actor.ActorId}' owner lease is not live.",
+                ZLinkRetryAdvice.RetryAfterStateChange
+            );
 
         // MeshName and NodeRid in ActorRef are route snapshots. Exact destroy
         // fences the logical incarnation by ActorId + ObjectGeneration and
@@ -378,7 +385,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             );
         var selectedMesh =
             source.Registration.SpotMeshChannelName ?? source.Registration.SpotNodeName;
-        var encoded = createRequest.Encode(runtime.Registration.Codecs);
+        var encoded = createRequest.EncodeOutbound(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.SpotActor,
+                ZLinkDispatchMessageKind.ActorRequest,
+                MeshName: selectedMesh,
+                ActorId: actorId,
+                MessageType: createRequest.DeclaredType
+            ),
+            runtime.Registration.Codecs
+        );
         var applicationPayload = ZLinkApplicationPayloadEnvelopeCodec.Encode(
             ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
             encoded.ContentType,
@@ -390,7 +407,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             ?? throw new ZLinkConfigurationException(
                 "Actor creation requires the live MeshNode resolver."
             );
-        var excluded = new HashSet<(RoutingId Rid, ulong Generation)>();
+        var excluded = new ZLinkPlacementExclusions();
         var joinRetryAttempt = 0;
         while (true)
         {
@@ -464,14 +481,14 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     deadlineToken
                 )
                 .ConfigureAwait(false);
-            if (
-                reserve
-                is ZLinkObjectReserveResult.PlacementCapacityExhausted
-                    or ZLinkObjectReserveResult.Conflict
-                    (ZLinkAuthorityReadResult.Missing)
-            )
+            if (reserve is ZLinkObjectReserveResult.PlacementCapacityExhausted)
             {
-                excluded.Add((target.Rid, target.LifecycleGeneration));
+                excluded.ExcludeNode(target);
+                continue;
+            }
+            if (reserve is ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Missing))
+            {
+                excluded.ExcludeRecord(target);
                 continue;
             }
             if (reserve is ZLinkObjectReserveResult.TypeMismatch)
@@ -613,7 +630,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             //  The target cannot host this creation in the host run generation
             //  the requester selected (Location runtime §7): exclude it and
             //  choose another candidate before the deadline.
-            excluded.Add((target.Rid, target.LifecycleGeneration));
+            excluded.ExcludeNode(target);
         }
     }
 

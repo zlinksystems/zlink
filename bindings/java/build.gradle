@@ -6,7 +6,7 @@ plugins {
 }
 
 group = 'systems.zlink'
-version = '1.34.0'
+version = '1.34.3'
 description = 'zlink Java bindings — high-performance async messaging library'
 
 java {
@@ -89,19 +89,17 @@ def coreSource = System.getenv('ZLINK_CORE_SOURCE') ?: 'release'
 if (!['release', 'local'].contains(coreSource)) {
     throw new GradleException('ZLINK_CORE_SOURCE must be release or local')
 }
-def configuredCorePackagePrefix = System.getenv('ZLINK_CORE_PACKAGE_PREFIX')
+// The Core packages that the JAR carries. A development build names one; the release build names one
+// for every release platform. The package metadata describes the first.
+def corePackagePrefixes = (System.getenv('ZLINK_CORE_PACKAGE_PREFIX') ?: '')
+    .split(File.pathSeparator).findAll { !it.trim().isEmpty() }.collect { new File(it) }
 def configuredCorePackageSummary = System.getenv('ZLINK_CORE_PACKAGE_SUMMARY')
-def approvedCorePackage = configuredCorePackageSummary != null
+def approvedCorePackages = configuredCorePackageSummary != null
     && !configuredCorePackageSummary.trim().isEmpty()
-    ? new groovy.json.JsonSlurper().parseText(configuredCorePackageSummary)
-    : null
-def corePackagePrefix = configuredCorePackagePrefix != null
-    && !configuredCorePackagePrefix.trim().isEmpty()
-    ? new File(configuredCorePackagePrefix).absoluteFile
-    : null
+    ? [new groovy.json.JsonSlurper().parseText(configuredCorePackageSummary)].flatten()
+    : []
 def configuredCoreIncludeDir = System.getenv('ZLINK_CORE_INCLUDE_DIR')
 def configuredCoreLibDir = System.getenv('ZLINK_CORE_LIB_DIR')
-def configuredWindowsNativeJar = System.getenv('ZLINK_WINDOWS_NATIVE_JAR')
 def coreIncludeDir = coreSource == 'local' && configuredCoreIncludeDir != null
     && !configuredCoreIncludeDir.trim().isEmpty()
     ? new File(configuredCoreIncludeDir).absoluteFile
@@ -110,27 +108,43 @@ def coreLinkDir = coreSource == 'local' && configuredCoreLibDir != null
     && !configuredCoreLibDir.trim().isEmpty()
     ? new File(configuredCoreLibDir).absoluteFile
     : null
-def windowsNativeJar = configuredWindowsNativeJar != null
-    && !configuredWindowsNativeJar.trim().isEmpty()
-    ? new File(configuredWindowsNativeJar).absoluteFile
-    : null
 def generatedNativeResourcesDir = layout.buildDirectory.dir(
     'generated/zlink-native-resources/main')
-def linuxNativeOutputDir = layout.buildDirectory.dir(
-    'generated/zlink-native-resources/main/native/linux-x86_64')
-def windowsNativeOutputDir = layout.buildDirectory.dir(
-    'generated/zlink-native-resources/main/native/windows-x86_64')
-def windowsCorePackage = coreSource == 'release' && corePackagePrefix != null
-    && new File(corePackagePrefix, 'bin/zlink.dll').isFile()
+
+// What a Core package holds on each operating system. LibraryLoader loads the runtime; what it needs
+// in its own folder is named in dependencies.list. The names of the folders are LibraryLoader's.
+def coreLayouts = [
+    [os: 'windows', runtime: 'zlink.dll', dependencies: /(?!zlink\.dll$).+\.dll/,
+        machine: { image -> image.getShort(image.getInt(0x3c) + 4) & 0xffff }],
+    [os: 'darwin', runtime: 'libzlink.dylib', dependencies: /(?!libzlink).+\.dylib/,
+        machine: { image -> image.getInt(4) }],
+    [os: 'linux', runtime: 'libzlink.so', soname: 'libzlink.so.0',
+        machine: { image -> image.getShort(18) & 0xffff }],
+]
+// The machine numbers of PE, Mach-O and ELF files.
+def coreArchitectures = [
+    0x8664: 'x86_64', 0xaa64: 'aarch64',
+    0x01000007: 'x86_64', 0x0100000c: 'aarch64',
+    0x3e: 'x86_64', 0xb7: 'aarch64',
+]
+def coreLayoutOf = { File libraries ->
+    coreLayouts.find { new File(libraries, it.runtime).isFile() }
+}
+def coreLibrariesOf = { File prefix ->
+    ['bin', 'lib'].collect { new File(prefix, it) }.find { coreLayoutOf(it) != null }
+}
+def describedCoreLayout = corePackagePrefixes.isEmpty() || coreSource == 'local'
+    ? null : coreLayoutOf(coreLibrariesOf(corePackagePrefixes[0]) ?: corePackagePrefixes[0])
+def coreSoname = describedCoreLayout == null
+    ? 'libzlink.so.0' : describedCoreLayout.soname ?: describedCoreLayout.runtime
 
 ['apiElements', 'runtimeElements'].each { configurationName ->
     configurations.named(configurationName) {
         attributes {
-            attribute(Attribute.of('systems.zlink.core.version', String), '1.34.0')
-            attribute(Attribute.of('systems.zlink.core.soname', String),
-                windowsCorePackage ? 'zlink.dll' : 'libzlink.so.0')
+            attribute(Attribute.of('systems.zlink.core.version', String), '1.34.3')
+            attribute(Attribute.of('systems.zlink.core.soname', String), coreSoname)
             attribute(Attribute.of('systems.zlink.core.provenance-sha256', String),
-                approvedCorePackage?.provenanceSha256 ?: 'unverified')
+                approvedCorePackages[0]?.provenanceSha256 ?: 'unverified')
             attribute(Attribute.of('systems.zlink.core.abi-major', Integer), 0)
         }
     }
@@ -159,8 +173,6 @@ dependencies {
 
 tasks.register('prepareZlinkNativeResources') {
     def generatedRoot = generatedNativeResourcesDir.get().asFile
-    def linuxOutputDir = linuxNativeOutputDir.get().asFile
-    def windowsOutputDir = windowsNativeOutputDir.get().asFile
     if (coreSource == 'local') {
         if (coreIncludeDir != null) {
             inputs.dir(coreIncludeDir)
@@ -168,139 +180,115 @@ tasks.register('prepareZlinkNativeResources') {
         if (coreLinkDir != null) {
             inputs.dir(coreLinkDir)
         }
-    } else if (corePackagePrefix != null) {
-        inputs.dir(new File(corePackagePrefix, 'include'))
-        inputs.dir(new File(corePackagePrefix, windowsCorePackage ? 'bin' : 'lib'))
-        inputs.file(new File(corePackagePrefix,
-            'share/zlink/core-package-provenance.json'))
-    }
-    if (windowsNativeJar != null) {
-        inputs.file(windowsNativeJar)
+    } else {
+        corePackagePrefixes.each { prefix ->
+            inputs.dir(new File(prefix, 'include'))
+            inputs.dir(coreLibrariesOf(prefix) ?: new File(prefix, 'lib'))
+            inputs.file(new File(prefix, 'share/zlink/core-package-provenance.json'))
+        }
     }
     outputs.dir(generatedRoot)
     doLast {
         project.delete(new File(generatedRoot, 'native'))
         project.delete(new File(generatedRoot,
             'META-INF/zlink/core-package-provenance.json'))
+        def sha256 = { File file ->
+            java.security.MessageDigest.getInstance('SHA-256')
+                .digest(file.bytes).encodeHex().toString()
+        }
+        // Puts one Core into the folder that LibraryLoader reads on its platform and returns the
+        // files that it copied.
+        def carryCore = { File libraries ->
+            def layout = coreLayoutOf(libraries)
+            def runtime = new File(libraries, layout.runtime)
+            def architecture = coreArchitectures[layout.machine(java.nio.ByteBuffer
+                .wrap(runtime.bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN))]
+            if (architecture == null) {
+                throw new GradleException("Unknown processor architecture: ${runtime}")
+            }
+            def output = new File(generatedRoot, "native/${layout.os}-${architecture}")
+            if (output.exists()) {
+                throw new GradleException("More than one Core package for ${output.name}")
+            }
+            def dependencies = libraries.listFiles()
+                .findAll { it.isFile() && layout.dependencies && it.name ==~ layout.dependencies }
+                .sort { left, right -> left.name <=> right.name }
+            def carried = [runtime] + dependencies
+            if (layout.soname && new File(libraries, layout.soname).isFile()) {
+                carried += new File(libraries, layout.soname)
+            }
+            copy {
+                from carried
+                into output
+            }
+            if (!dependencies.isEmpty()) {
+                new File(output, 'dependencies.list').text =
+                    dependencies.collect { it.name }.join('\n') + '\n'
+            }
+            return carried
+        }
         if (coreSource == 'local') {
             if (coreIncludeDir == null || !coreIncludeDir.isAbsolute()
                 || coreLinkDir == null || !coreLinkDir.isAbsolute()) {
                 throw new GradleException(
                     'ZLINK_CORE_SOURCE=local requires absolute ZLINK_CORE_INCLUDE_DIR and ZLINK_CORE_LIB_DIR; source bindings/tools/local_core_runtime.sh first')
             }
-            def runtime = new File(coreLinkDir, 'libzlink.so')
-            def sonameRuntime = new File(coreLinkDir, 'libzlink.so.0')
             if (!new File(coreIncludeDir, 'zlink.h').isFile()
-                || !runtime.isFile()) {
+                || coreLayoutOf(coreLinkDir) == null) {
                 throw new GradleException(
                     'Local Core is incomplete; build core/build before the Java binding')
             }
-            linuxOutputDir.mkdirs()
-            copy {
-                from runtime
-                into linuxOutputDir
-                rename { 'libzlink.so' }
-            }
-            if (sonameRuntime.isFile()) {
-                copy {
-                    from sonameRuntime
-                    into linuxOutputDir
-                    rename { 'libzlink.so.0' }
-                }
-            }
-        } else if (corePackagePrefix == null || !corePackagePrefix.isAbsolute()) {
+            carryCore(coreLinkDir)
+        } else if (corePackagePrefixes.isEmpty() || corePackagePrefixes.any { !it.isAbsolute() }) {
             throw new GradleException(
-                'ZLINK_CORE_PACKAGE_PREFIX must name an absolute Core 1.34.0 install prefix')
+                'ZLINK_CORE_PACKAGE_PREFIX must name an absolute Core 1.34.3 install prefix')
         } else {
-            def includeDir = new File(corePackagePrefix, 'include')
-            def runtimeDir = new File(corePackagePrefix,
-                windowsCorePackage ? 'bin' : 'lib')
-            def runtime = new File(runtimeDir,
-                windowsCorePackage ? 'zlink.dll' : 'libzlink.so')
-            def sonameRuntime = new File(runtimeDir, 'libzlink.so.0')
-            def manifest = new File(corePackagePrefix,
-                'share/zlink/core-package-provenance.json')
-            if (!new File(includeDir, 'zlink.h').isFile()
-                || new File(includeDir, 'zlink/service').exists()
-                || !runtime.isFile() || (!windowsCorePackage && !sonameRuntime.isFile())
-                || !manifest.isFile()) {
-                throw new GradleException(
-                    'Core package is incomplete or contains the removed service surface')
-            }
-            def metadata = new groovy.json.JsonSlurper().parse(manifest)
             def publishingPackage = gradle.taskGraph.allTasks.any {
                 it.name.startsWith('publish')
             }
-            if (publishingPackage && approvedCorePackage == null) {
-                throw new GradleException(
-                    'ZLINK_CORE_PACKAGE_SUMMARY must identify the verified Core package')
-            }
-            def manifestSha256 = java.security.MessageDigest.getInstance('SHA-256')
-                .digest(manifest.bytes).encodeHex().toString()
-            def runtimeSha256 = java.security.MessageDigest.getInstance('SHA-256')
-                .digest(runtime.bytes).encodeHex().toString()
-            def expectedSoname = windowsCorePackage ? 'zlink.dll' : 'libzlink.so.0'
-            if (metadata.version != '1.34.0') {
-                throw new GradleException('Core package must report version 1.34.0')
-            }
-            def approved = approvedCorePackage
-            if (approved != null && (approved.version != '1.34.0'
-                || approved.prefix != corePackagePrefix.canonicalPath
-                || approved.provenanceSha256 != manifestSha256
-                || approved.runtime.sha256 != runtimeSha256
-                || approved.runtime.soname != expectedSoname
-                || metadata.abiMajor != 0)) {
-                throw new GradleException(
-                    'Core package no longer matches its approved exact provenance')
-            }
-            if (windowsCorePackage) {
-                def dlls = fileTree(runtimeDir) { include '*.dll' }.files
-                    .sort { left, right -> left.name <=> right.name }
-                if (!dlls.any { it.name == 'zlink.dll' }) {
-                    throw new GradleException('Windows Core package is missing zlink.dll')
+            corePackagePrefixes.collect { it.canonicalFile }.each { prefix ->
+                def includeDir = new File(prefix, 'include')
+                def libraries = coreLibrariesOf(prefix)
+                def soname = libraries == null ? null : coreLayoutOf(libraries).soname
+                def manifest = new File(prefix, 'share/zlink/core-package-provenance.json')
+                if (!new File(includeDir, 'zlink.h').isFile()
+                    || new File(includeDir, 'zlink/service').exists()
+                    || libraries == null || !manifest.isFile()
+                    || (soname && !new File(libraries, soname).isFile())) {
+                    throw new GradleException(
+                        "Core package is incomplete or contains the removed service surface: ${prefix}")
                 }
-                windowsOutputDir.mkdirs()
-                copy {
-                    from dlls
-                    into windowsOutputDir
+                def metadata = new groovy.json.JsonSlurper().parse(manifest)
+                if (metadata.version != '1.34.3') {
+                    throw new GradleException('Core package must report version 1.34.3')
                 }
-                new File(windowsOutputDir, 'dependencies.list').text = dlls
-                    .findAll { it.name != 'zlink.dll' }
-                    .collect { it.name }
-                    .join('\n') + '\n'
-            } else {
-                linuxOutputDir.mkdirs()
-                copy {
-                    from runtime
-                    into linuxOutputDir
-                    rename { 'libzlink.so' }
+                def approved = approvedCorePackages.find { it.prefix == prefix.path }
+                if (approved == null && (publishingPackage || !approvedCorePackages.isEmpty())) {
+                    throw new GradleException(
+                        "ZLINK_CORE_PACKAGE_SUMMARY must identify the verified Core package: ${prefix}")
                 }
-                copy {
-                    from sonameRuntime
-                    into linuxOutputDir
-                    rename { 'libzlink.so.0' }
+                def carried = carryCore(libraries)
+                if (approved != null && (approved.version != '1.34.3'
+                    || approved.provenanceSha256 != sha256(manifest)
+                    || approved.runtime.sha256 != sha256(carried[0])
+                    || (soname && approved.runtime.soname != soname)
+                    || metadata.abiMajor != 0)) {
+                    throw new GradleException(
+                        "Core package no longer matches its approved exact provenance: ${prefix}")
+                }
+                // The provenance lists files, not the links to them.
+                def recorded = metadata.files.collectEntries { [it.path, it.sha256] }
+                carried.each { file ->
+                    def path = prefix.toPath().relativize(file.canonicalFile.toPath())
+                        .toString().replace(File.separator, '/')
+                    if (recorded[path] != sha256(file)) {
+                        throw new GradleException("${file} differs from its Core provenance")
+                    }
                 }
             }
             copy {
-                from manifest
+                from new File(corePackagePrefixes[0], 'share/zlink/core-package-provenance.json')
                 into new File(generatedRoot, 'META-INF/zlink')
-            }
-        }
-
-        if (windowsNativeJar != null) {
-            if (!windowsNativeJar.isFile()) {
-                throw new GradleException(
-                    "ZLINK_WINDOWS_NATIVE_JAR does not exist: ${windowsNativeJar}")
-            }
-            copy {
-                from zipTree(windowsNativeJar)
-                include 'native/windows-x86_64/**'
-                into generatedRoot
-            }
-            if (!new File(windowsOutputDir, 'zlink.dll').isFile()
-                || !new File(windowsOutputDir, 'dependencies.list').isFile()) {
-                throw new GradleException(
-                    'Windows native jar is missing zlink.dll or dependencies.list')
             }
         }
     }
@@ -391,12 +379,11 @@ publishing {
                 name = 'zlink'
                 description = project.description
                 properties = [
-                    'zlink.core.version': '1.34.0',
-                    'zlink.core.soname': windowsCorePackage
-                        ? 'zlink.dll' : 'libzlink.so.0',
+                    'zlink.core.version': '1.34.3',
+                    'zlink.core.soname': coreSoname,
                     'zlink.core.abi-major': '0',
                     'zlink.core.provenance-sha256':
-                        approvedCorePackage?.provenanceSha256 ?: 'unverified',
+                        approvedCorePackages[0]?.provenanceSha256 ?: 'unverified',
                 ]
             }
         }

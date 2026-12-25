@@ -1,26 +1,26 @@
 package systems.zlink.samples.tictactoe.server.configuration;
 
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 
-import java.time.Duration;
+import java.util.List;
 
 public final class SampleLocationStore {
     private SampleLocationStore() {}
 
-    public static ZLinkRedisLocationStore create(PlaySettings settings) {
-        return create(settings.redisEndpoint(), settings.redisKeyPrefix());
+    public static ZLinkEtcdLocationStore create(PlaySettings settings) {
+        return create(settings.locationEndpoint(), settings.locationNamespace());
     }
 
-    public static ZLinkRedisLocationStore create(ApiSettings settings) {
-        return create(settings.redisEndpoint(), settings.redisKeyPrefix());
+    public static ZLinkEtcdLocationStore create(ApiSettings settings) {
+        return create(settings.locationEndpoint(), settings.locationNamespace());
     }
 
-    private static ZLinkRedisLocationStore create(String redisEndpoint, String redisKeyPrefix) {
-        return new ZLinkRedisLocationStore(
-                new ZLinkRedisLocationOptions()
-                        .setConnectionString(redisEndpoint)
-                        .setKeyPrefix(redisKeyPrefix + "locations:")
-                        .setCommandTimeout(Duration.ofMillis(500)));
+    private static ZLinkEtcdLocationStore create(
+            String locationEndpoint, String locationNamespace) {
+        return new ZLinkEtcdLocationStore(
+                new ZLinkEtcdLocationOptions()
+                        .setEndpoints(List.of(locationEndpoint))
+                        .setNamespace(locationNamespace));
     }
 }

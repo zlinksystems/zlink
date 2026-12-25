@@ -136,7 +136,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
     }
 
     @Test
-    void instanceConstructorTimerDoesNotRunBeforeFactoryReturnsAndRecoveryCompletes()
+    void instanceConstructorTimerDoesNotRunBeforeFactoryReturnsAndReadyIsPublished()
             throws Exception {
         ConstructorTimerSpot.entered = new CompletableFuture<>();
         ConstructorTimerSpot.release = new CompletableFuture<>();
@@ -146,7 +146,6 @@ final class ZLinkRelocatedTimerLifecycleTest {
         var options = configured.options();
         var locationStore = new ZLinkInMemoryLocationStore();
         options.addLocationStore(locationStore);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh("mesh")
                 .listen("inproc://instance-constructor-" + UUID.randomUUID())
                 .objects()
@@ -393,7 +392,6 @@ final class ZLinkRelocatedTimerLifecycleTest {
         var configured = controlledOptions();
         var options = configured.options();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh("mesh")
                 .listen("inproc://timer-ready-" + UUID.randomUUID())
                 .objects()
@@ -503,31 +501,114 @@ final class ZLinkRelocatedTimerLifecycleTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void readyCommitPrecedesDispatchEvenWhenTheFirstCallerCancels(boolean cancel) throws Exception {
+        ReadyTimerInstance.reset(false, false);
+        var configured = controlledOptions();
+        var options = configured.options();
+        var locations = new ZLinkInMemoryLocationStore();
+        options.addLocationStore(locations);
+        options.addRouteMesh("mesh")
+                .listen("inproc://instance-before-ready-" + UUID.randomUUID())
+                .objects()
+                .server()
+                .addInstanceSpotFactory(
+                        "ready-instance",
+                        ReadyTimerInstance.class,
+                        factory -> factory.disableRelocation());
+        var original =
+                new systems.zlink.framework.runtime.internal.locations
+                        .ZLinkProviderLocationRepository(locations);
+        var commit = new CompletableFuture<Void>();
+        var publish = new CompletableFuture<Void>();
+        var repository =
+                interceptingRepository(
+                        original,
+                        (method, invoke) -> {
+                            if (method.equals("commit")) {
+                                commit.complete(null);
+                                return publish.thenCompose(ignored -> invoke.get());
+                            }
+                            return invoke.get();
+                        });
+        try (var controlled =
+                new ControlledTimerRuntime(options, configured.serial(), repository)) {
+            String spotId = "ready-instance-" + UUID.randomUUID();
+            java.util.function.Function<
+                            String,
+                            systems.zlink.framework.channels.ZLinkRequestStage<InstanceReply>>
+                    submit =
+                            label ->
+                                    controlled
+                                            .framework
+                                            .route()
+                                            .requestToSpot(spotId, new InstanceProbe(label))
+                                            .instanceSpot("ready-instance")
+                                            .inMesh("mesh")
+                                            .timeout(Duration.ofSeconds(5))
+                                            .submit(InstanceReply.class);
+            var first = submit.apply("first").toCompletableFuture();
+            try {
+                var spot =
+                        ReadyTimerInstance.initialized.get(
+                                3, java.util.concurrent.TimeUnit.SECONDS);
+                // Only the target arrival fixes the order, so the third request waits for it.
+                var submitted = submit.apply("second");
+                submitted
+                        .admitted()
+                        .toCompletableFuture()
+                        .get(3, java.util.concurrent.TimeUnit.SECONDS);
+                var second = submitted.toCompletableFuture();
+                ReadyTimerInstance.initializeRelease.complete(null);
+                commit.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                if (cancel) assertTrue(first.cancel(false));
+                var third = submit.apply("third").toCompletableFuture();
+                assertFalse(ReadyTimerInstance.handlerStarted.isDone());
+                assertTrue(spot.entered.isEmpty());
+                assertFalse(second.isDone());
+                assertFalse(third.isDone());
+                publish.complete(null);
+                ReadyTimerInstance.handlerStarted.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(java.util.List.of("first"), spot.entered);
+                assertFalse(second.isDone());
+                assertFalse(third.isDone());
+                ReadyTimerInstance.handlerRelease.complete(null);
+                if (!cancel)
+                    assertEquals(
+                            new InstanceReply("first"),
+                            first.get(3, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(
+                        new InstanceReply("second"),
+                        second.get(3, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(
+                        new InstanceReply("third"),
+                        third.get(3, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(java.util.List.of("first", "second", "third"), spot.entered);
+            } finally {
+                ReadyTimerInstance.initializeRelease.complete(null);
+                publish.complete(null);
+                ReadyTimerInstance.handlerRelease.complete(null);
+            }
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
         "false,false,none",
         "false,true,none",
         "true,false,none",
         "true,true,none",
-        "false,true,cursor",
-        "false,true,pointer",
         "false,true,initialize",
         "false,true,admission"
     })
     @SuppressWarnings("unchecked")
-    void coldInstanceKeepsTimerAndCloseBehindFirstTerminalAndDurableRecovery(
+    void coldInstanceKeepsTimerAndCloseBehindFirstTerminal(
             boolean handlerFails, boolean requestClose, String failedTransition) throws Exception {
-        ReadyTimerInstance.initialized = new CompletableFuture<>();
-        ReadyTimerInstance.initializeRelease = new CompletableFuture<>();
-        ReadyTimerInstance.handlerStarted = new CompletableFuture<>();
-        ReadyTimerInstance.handlerRelease = new CompletableFuture<>();
-        ReadyTimerInstance.tickStarted = new CompletableFuture<>();
-        ReadyTimerInstance.handlerFails = handlerFails;
-        ReadyTimerInstance.requestClose = requestClose;
+        ReadyTimerInstance.reset(handlerFails, requestClose);
         var configured = controlledOptions();
         var options = configured.options();
         var locationStore = new ZLinkInMemoryLocationStore();
         options.addLocationStore(locationStore);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addRouteMesh("mesh")
@@ -539,89 +620,12 @@ final class ZLinkRelocatedTimerLifecycleTest {
                         ReadyTimerInstance.class,
                         factory -> factory.disableRelocation());
         String spotId = "ready-instance-" + UUID.randomUUID();
-        var cursorEntered = new CompletableFuture<Void>();
-        var cursorRelease = new CompletableFuture<Void>();
-        var pointerEntered = new CompletableFuture<Void>();
-        var pointerRelease = new CompletableFuture<Void>();
-        var recoveryFailure = new IllegalStateException("recovery " + failedTransition + " failed");
+        var initializationFailure =
+                new IllegalStateException("initialization " + failedTransition + " failed");
         var original =
                 new systems.zlink.framework.runtime.internal.locations
                         .ZLinkProviderLocationRepository(locationStore);
-        var observed =
-                (systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository)
-                        java.lang.reflect.Proxy.newProxyInstance(
-                                original.getClass().getClassLoader(),
-                                new Class<?>[] {
-                                    systems.zlink.framework.runtime.internal.locations
-                                            .ZLinkLocationRepository.class
-                                },
-                                (proxy, method, arguments) -> {
-                                    CompletableFuture<Void> hold = null;
-                                    String transition = "none";
-                                    if (method.getName().equals("compareExchange")
-                                            && systems.zlink.framework.runtime.locations
-                                                    .ZLinkAuthorityKeyCodec.spot(spotId)
-                                                    .equals(arguments[0])
-                                            && arguments[2]
-                                                    instanceof
-                                                    systems.zlink.framework.runtime.internal
-                                                                    .locations.ZLinkAuthorityPut
-                                                            put) {
-                                        var authority =
-                                                new systems.zlink.framework.runtime.locations
-                                                                .ZLinkServiceAuthorityPayloadCodec()
-                                                        .decode(put.payload())
-                                                        .orElseThrow();
-                                        if (authority.state()
-                                                == systems.zlink.framework.runtime.locations
-                                                        .ZLinkServiceAuthorityPayloadCodec.State
-                                                        .READY) {
-                                            if (authority.activationRecoveryState().isPresent()) {
-                                                var pointer =
-                                                        authority
-                                                                .activationRecoveryState()
-                                                                .orElseThrow();
-                                                if (pointer.replayCursor()
-                                                        == pointer.inboxSequence()) {
-                                                    cursorEntered.complete(null);
-                                                    hold = cursorRelease;
-                                                    transition = "cursor";
-                                                }
-                                            } else {
-                                                pointerEntered.complete(null);
-                                                hold = pointerRelease;
-                                                transition = "pointer";
-                                            }
-                                        }
-                                    }
-                                    java.util.function.Supplier<CompletionStage<Object>> apply =
-                                            () -> {
-                                                try {
-                                                    return (CompletionStage<Object>)
-                                                            method.invoke(original, arguments);
-                                                } catch (
-                                                        java.lang.reflect.InvocationTargetException
-                                                                failure) {
-                                                    return CompletableFuture.failedFuture(
-                                                            failure.getCause());
-                                                } catch (IllegalAccessException failure) {
-                                                    return CompletableFuture.failedFuture(failure);
-                                                }
-                                            };
-                                    boolean failWrite =
-                                            !failedTransition.equals("none")
-                                                    && failedTransition.equals(transition);
-                                    return hold == null
-                                            ? apply.get()
-                                            : hold.thenCompose(
-                                                    ignored ->
-                                                            failWrite
-                                                                    ? CompletableFuture
-                                                                            .failedFuture(
-                                                                                    recoveryFailure)
-                                                                    : apply.get());
-                                });
-        try (var controlled = new ControlledTimerRuntime(options, configured.serial(), observed)) {
+        try (var controlled = new ControlledTimerRuntime(options, configured.serial(), original)) {
             var host = controlled.host;
             var first =
                     controlled
@@ -646,7 +650,8 @@ final class ZLinkRelocatedTimerLifecycleTest {
                 if (requestClose) assertFalse(spot.closeRequested.toCompletableFuture().isDone());
                 if (failedTransition.equals("initialize") || failedTransition.equals("admission")) {
                     if (failedTransition.equals("initialize")) {
-                        ReadyTimerInstance.initializeRelease.completeExceptionally(recoveryFailure);
+                        ReadyTimerInstance.initializeRelease.completeExceptionally(
+                                initializationFailure);
                     } else {
                         controlled.markDraining();
                         ReadyTimerInstance.initializeRelease.complete(null);
@@ -654,88 +659,20 @@ final class ZLinkRelocatedTimerLifecycleTest {
                     assertThrows(
                             java.util.concurrent.ExecutionException.class,
                             () -> first.get(3, java.util.concurrent.TimeUnit.SECONDS));
-                    if (failedTransition.equals("initialize")) {
-                        assertFalse(
-                                spot.closeRequested
-                                        .toCompletableFuture()
-                                        .get(3, java.util.concurrent.TimeUnit.SECONDS));
-                    } else {
-                        var failure =
-                                assertThrows(
-                                        java.util.concurrent.ExecutionException.class,
-                                        () ->
-                                                spot.closeRequested
-                                                        .toCompletableFuture()
-                                                        .get(
-                                                                3,
-                                                                java.util.concurrent.TimeUnit
-                                                                        .SECONDS));
-                        assertEquals(
-                                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                                assertInstanceOf(ZLinkFrameworkException.class, rootCause(failure))
-                                        .kind());
-                    }
+                    assertFalse(
+                            spot.closeRequested
+                                    .toCompletableFuture()
+                                    .get(3, java.util.concurrent.TimeUnit.SECONDS));
                     assertFalse(ReadyTimerInstance.handlerStarted.isDone());
-                    assertFalse(cursorEntered.isDone());
-                    assertFalse(pointerEntered.isDone());
                     assertEquals(0, spot.ticks);
                     return;
                 }
                 ReadyTimerInstance.initializeRelease.complete(null);
                 ReadyTimerInstance.handlerStarted.get(3, java.util.concurrent.TimeUnit.SECONDS);
-                assertEquals(
-                        0,
-                        spot.ticks,
-                        "only the first durable record may enter before recovery completion");
+                assertEquals(0, spot.ticks, "timer must wait for the first handler");
                 if (requestClose) assertFalse(spot.closeRequested.toCompletableFuture().isDone());
                 ReadyTimerInstance.handlerRelease.complete(null);
-                cursorEntered.get(3, java.util.concurrent.TimeUnit.SECONDS);
-                assertEquals(0, spot.ticks);
-                if (requestClose) assertFalse(spot.closeRequested.toCompletableFuture().isDone());
-                cursorRelease.complete(null);
-                if (!failedTransition.equals("cursor")) {
-                    pointerEntered.get(3, java.util.concurrent.TimeUnit.SECONDS);
-                    assertEquals(
-                            0,
-                            spot.ticks,
-                            "durable cursor alone must not finish the recovery owner");
-                    if (requestClose)
-                        assertFalse(spot.closeRequested.toCompletableFuture().isDone());
-                    pointerRelease.complete(null);
-                }
-                if (!failedTransition.equals("none")) {
-                    var failedClose =
-                            assertThrows(
-                                    java.util.concurrent.ExecutionException.class,
-                                    () ->
-                                            spot.closeRequested
-                                                    .toCompletableFuture()
-                                                    .get(3, java.util.concurrent.TimeUnit.SECONDS));
-                    assertSame(recoveryFailure, rootCause(failedClose));
-                    assertEquals(0, spot.ticks);
-                    var snapshot =
-                            assertInstanceOf(
-                                    systems.zlink.framework.runtime.internal.locations
-                                            .ZLinkAuthoritySnapshot.class,
-                                    original.read(
-                                                    systems.zlink.framework.runtime.locations
-                                                            .ZLinkAuthorityKeyCodec.spot(spotId),
-                                                    () -> false)
-                                            .toCompletableFuture()
-                                            .get(3, java.util.concurrent.TimeUnit.SECONDS));
-                    var authority =
-                            new systems.zlink.framework.runtime.locations
-                                            .ZLinkServiceAuthorityPayloadCodec()
-                                    .decode(snapshot.payload())
-                                    .orElseThrow();
-                    assertEquals(
-                            systems.zlink.framework.runtime.locations
-                                    .ZLinkServiceAuthorityPayloadCodec.State.READY,
-                            authority.state());
-                    assertTrue(
-                            authority.activationRecoveryState().isPresent(),
-                            "failed recovery must not move authority to Closing");
-                } else if (requestClose) {
+                if (requestClose) {
                     assertTrue(
                             spot.closeRequested
                                     .toCompletableFuture()
@@ -761,15 +698,412 @@ final class ZLinkRelocatedTimerLifecycleTest {
             } finally {
                 ReadyTimerInstance.initializeRelease.complete(null);
                 ReadyTimerInstance.handlerRelease.complete(null);
-                cursorRelease.complete(null);
-                pointerRelease.complete(null);
                 first.handle((ignored, failure) -> null)
                         .get(3, java.util.concurrent.TimeUnit.SECONDS);
             }
         }
     }
 
-    public record InstanceProbe() {}
+    @Test
+    void uncommittedActivationIsInvisibleAndCommitFailureSkipsOnClosing() throws Exception {
+        ReadyTimerInstance.reset(false, false);
+        var configured = controlledOptions();
+        var options = configured.options();
+        var locations = new ZLinkInMemoryLocationStore();
+        options.addLocationStore(locations);
+        options.addRouteMesh("mesh")
+                .listen("inproc://instance-uncommitted-" + UUID.randomUUID())
+                .objects()
+                .server()
+                .addInstanceSpotFactory(
+                        "ready-instance",
+                        ReadyTimerInstance.class,
+                        factory -> factory.disableRelocation());
+        var original =
+                new systems.zlink.framework.runtime.internal.locations
+                        .ZLinkProviderLocationRepository(locations);
+        var commitEntered = new CompletableFuture<Void>();
+        var commitRelease = new CompletableFuture<Void>();
+        var repository =
+                interceptingRepository(
+                        original,
+                        (method, invoke) -> {
+                            if (method.equals("commit")) {
+                                commitEntered.complete(null);
+                                return commitRelease.thenCompose(ignored -> invoke.get());
+                            }
+                            return invoke.get();
+                        });
+        try (var controlled =
+                new ControlledTimerRuntime(options, configured.serial(), repository)) {
+            String spotId = "ready-instance-" + UUID.randomUUID();
+            var first =
+                    controlled
+                            .framework
+                            .route()
+                            .requestToSpot(spotId, new InstanceProbe("first"))
+                            .instanceSpot("ready-instance")
+                            .inMesh("mesh")
+                            .timeout(Duration.ofSeconds(5))
+                            .submit(InstanceReply.class)
+                            .toCompletableFuture();
+            try {
+                var spot =
+                        ReadyTimerInstance.initialized.get(
+                                3, java.util.concurrent.TimeUnit.SECONDS);
+                ReadyTimerInstance.initializeRelease.complete(null);
+                commitEntered.get(3, java.util.concurrent.TimeUnit.SECONDS);
+
+                // Must not be visible in active count or activation map (used by move candidates
+                // and shutdown notifyClosing) while Ready commit has not succeeded.
+                assertEquals(
+                        0,
+                        controlled.host.activeInstanceSpotCount(),
+                        "uncommitted Instance Spot must not be counted as active");
+                assertTrue(
+                        controlled.host.instanceSpotActivations.isEmpty(),
+                        "uncommitted Instance Spot must not be registered before Ready commit");
+
+                var closing =
+                        controlled
+                                .host
+                                .notifyClosing(java.time.Instant.now().plusSeconds(5))
+                                .toCompletableFuture();
+                commitRelease.completeExceptionally(new IllegalStateException("commit failed"));
+                assertThrows(
+                        java.util.concurrent.ExecutionException.class,
+                        () -> first.get(3, java.util.concurrent.TimeUnit.SECONDS));
+                closing.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(
+                        0,
+                        spot.closingCalls.get(),
+                        "OnClosing must not be called for a Spot whose Ready commit failed");
+                assertEquals(0, controlled.host.activeInstanceSpotCount());
+            } finally {
+                ReadyTimerInstance.initializeRelease.complete(null);
+                commitRelease.completeExceptionally(new IllegalStateException("cleanup"));
+                ReadyTimerInstance.handlerRelease.complete(null);
+            }
+        }
+    }
+
+    @Test
+    void closeRequestedDuringInitializeSucceedsEvenWhenHostDrainsAfterReady() throws Exception {
+        ReadyTimerInstance.reset(false, true);
+        var configured = controlledOptions();
+        var options = configured.options();
+        var locations = new ZLinkInMemoryLocationStore();
+        options.addLocationStore(locations);
+        options.addRouteMesh("mesh")
+                .listen("inproc://instance-close-drain-" + UUID.randomUUID())
+                .objects()
+                .server()
+                .addInstanceSpotFactory(
+                        "ready-instance",
+                        ReadyTimerInstance.class,
+                        factory -> factory.disableRelocation());
+        var original =
+                new systems.zlink.framework.runtime.internal.locations
+                        .ZLinkProviderLocationRepository(locations);
+        try (var controlled = new ControlledTimerRuntime(options, configured.serial(), original)) {
+            String spotId = "ready-instance-" + UUID.randomUUID();
+            var first =
+                    controlled
+                            .framework
+                            .route()
+                            .requestToSpot(spotId, new InstanceProbe("first"))
+                            .instanceSpot("ready-instance")
+                            .inMesh("mesh")
+                            .timeout(Duration.ofSeconds(5))
+                            .submit(InstanceReply.class)
+                            .toCompletableFuture();
+            try {
+                var spot =
+                        ReadyTimerInstance.initialized.get(
+                                3, java.util.concurrent.TimeUnit.SECONDS);
+                spot.closeRequested = spot.context().close();
+                ReadyTimerInstance.initializeRelease.complete(null);
+                ReadyTimerInstance.handlerStarted.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                // Host enters draining AFTER Ready while the first handler is running.
+                controlled.markDraining();
+                assertFalse(spot.closeRequested.toCompletableFuture().isDone());
+                ReadyTimerInstance.handlerRelease.complete(null);
+                assertTrue(
+                        spot.closeRequested
+                                .toCompletableFuture()
+                                .get(3, java.util.concurrent.TimeUnit.SECONDS),
+                        "Close queued before Ready must follow normal Close completion rules even"
+                                + " when host drains after Ready");
+                assertEquals(
+                        new InstanceReply("first"),
+                        first.get(3, java.util.concurrent.TimeUnit.SECONDS));
+            } finally {
+                ReadyTimerInstance.initializeRelease.complete(null);
+                ReadyTimerInstance.handlerRelease.complete(null);
+            }
+        }
+    }
+
+    @Test
+    void deadlineBeforeCommitSubmissionFailsAndSkipsCommit() throws Exception {
+        runDeadlineRace(false);
+    }
+
+    @Test
+    void deadlineAfterCommitSubmissionKeepsSpotOpenAndRunsJoinedMessages() throws Exception {
+        runDeadlineRace(true);
+    }
+
+    private void runDeadlineRace(boolean expireAfterCommitSubmission) throws Exception {
+        ReadyTimerInstance.reset(false, false);
+        var configured = controlledOptions();
+        var options = configured.options();
+        var locations = new ZLinkInMemoryLocationStore();
+        options.addLocationStore(locations);
+        options.addRouteMesh("mesh")
+                .listen("inproc://instance-deadline-race-" + UUID.randomUUID())
+                .objects()
+                .server()
+                .addInstanceSpotFactory(
+                        "ready-instance",
+                        ReadyTimerInstance.class,
+                        factory -> factory.disableRelocation());
+        var nowMs = new java.util.concurrent.atomic.AtomicLong(1_000_000L);
+        var clock =
+                new java.time.Clock() {
+                    @Override
+                    public java.time.ZoneId getZone() {
+                        return java.time.ZoneOffset.UTC;
+                    }
+
+                    @Override
+                    public java.time.Clock withZone(java.time.ZoneId zone) {
+                        return this;
+                    }
+
+                    @Override
+                    public java.time.Instant instant() {
+                        return java.time.Instant.ofEpochMilli(nowMs.get());
+                    }
+
+                    @Override
+                    public long millis() {
+                        return nowMs.get();
+                    }
+                };
+        var original =
+                new systems.zlink.framework.runtime.internal.locations
+                        .ZLinkProviderLocationRepository(locations);
+        var commitEntered = new CompletableFuture<Void>();
+        var commitRelease = new CompletableFuture<Void>();
+        var abortDone = new CompletableFuture<Void>();
+        var commitCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var abortCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var repository =
+                interceptingRepository(
+                        original,
+                        (method, invoke) -> {
+                            if (method.equals("commit")) {
+                                commitCalls.incrementAndGet();
+                                commitEntered.complete(null);
+                                return commitRelease.thenCompose(ignored -> invoke.get());
+                            }
+                            if (method.equals("abort")) {
+                                abortCalls.incrementAndGet();
+                                return invoke.get()
+                                        .whenComplete((v, e) -> abortDone.complete(null));
+                            }
+                            return invoke.get();
+                        });
+        var deadlineTasks = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        try (var controlled =
+                new ControlledTimerRuntime(
+                        options,
+                        configured.serial(),
+                        repository,
+                        clock,
+                        new CapturingDeadlineScheduler(deadlineTasks))) {
+            String spotId = "ready-instance-" + UUID.randomUUID();
+            long deadlineMs = nowMs.get() + 5_000L;
+            var meshNode =
+                    ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(controlled.host).get("mesh");
+            var descriptor =
+                    original.listMeshNodes(
+                                    "mesh",
+                                    new systems.zlink.framework.locations.ZLinkPageRequest(
+                                            10, null))
+                            .toCompletableFuture()
+                            .get(3, java.util.concurrent.TimeUnit.SECONDS)
+                            .items()
+                            .get(0);
+            var serializer =
+                    new systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer();
+            java.util.function.BiFunction<String, Long, CompletableFuture<Throwable>> sendCold =
+                    (label, dl) -> {
+                        var failed = new CompletableFuture<Throwable>();
+                        var header =
+                                new systems.zlink.framework.runtime.internal.service
+                                        .ZLinkServiceM6BWireCodec.InstanceSpotMessage(
+                                        new systems.zlink.framework.runtime.internal.service
+                                                .ZLinkServiceM6BWireCodec.InstanceColdActivation(
+                                                descriptor.rid(),
+                                                descriptor.lifecycleGeneration(),
+                                                spotId,
+                                                "mesh",
+                                                "ready-instance",
+                                                "1",
+                                                dl),
+                                        true,
+                                        1,
+                                        systems.zlink.contracts.core.RoutingId.from(
+                                                "source-" + label),
+                                        null,
+                                        false,
+                                        1,
+                                        System.nanoTime(),
+                                        null);
+                        var envHeader =
+                                systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope
+                                        .encodeHeaderBytes(
+                                                new systems.zlink.framework.runtime.messaging
+                                                        .ZLinkChannelEnvelope.Header(
+                                                        systems.zlink.framework.runtime.messaging
+                                                                .ZLinkChannelEnvelope.KIND_COMMAND,
+                                                        "",
+                                                        InstanceNote.class.getSimpleName(),
+                                                        "application/json",
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        null,
+                                                        java.util.Map.of(),
+                                                        null,
+                                                        null));
+                        systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess
+                                .enqueueRemoteInstanceSpot(
+                                        meshNode,
+                                        systems.zlink.contracts.core.RoutingId.from(
+                                                "source-" + label),
+                                        header,
+                                        zlink.framework.service.v1.ServiceWireV1.MetadataFrame
+                                                .getDefaultInstance(),
+                                        java.util.List.of(
+                                                systems.zlink.contracts.messaging.Message.from(
+                                                        envHeader),
+                                                serializer.serializeOwned(new InstanceNote(label))),
+                                        "application/json",
+                                        reply ->
+                                                reply.forEach(
+                                                        systems.zlink.contracts.messaging.Message
+                                                                ::close),
+                                        failed::complete);
+                        return failed;
+                    };
+            var firstFailure = sendCold.apply("first", deadlineMs);
+            try {
+                var spot =
+                        ReadyTimerInstance.initialized.get(
+                                3, java.util.concurrent.TimeUnit.SECONDS);
+                // The deadline is armed while initialization still holds back the Ready record.
+                var timeoutTask = deadlineTasks.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+                assertNotNull(timeoutTask);
+                if (!expireAfterCommitSubmission) {
+                    // Fire the activation deadline BEFORE store.commit is submitted.
+                    nowMs.set(deadlineMs + 100L);
+                    timeoutTask.run();
+                    ReadyTimerInstance.initializeRelease.complete(null);
+                    commitRelease.complete(null);
+                    Throwable cause = firstFailure.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                    while (cause instanceof java.util.concurrent.CompletionException
+                            || cause instanceof java.util.concurrent.ExecutionException) {
+                        cause = cause.getCause();
+                    }
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            assertInstanceOf(ZLinkFrameworkException.class, cause).kind());
+                    CompletableFuture.anyOf(commitEntered, abortDone)
+                            .get(3, java.util.concurrent.TimeUnit.SECONDS);
+                    assertEquals(
+                            0, commitCalls.get(), "commit must not be submitted after deadline");
+                    abortDone.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                    assertEquals(0, controlled.host.activeInstanceSpotCount());
+                    return;
+                }
+                // Let store.commit be submitted, then fire deadline while commit is in flight.
+                ReadyTimerInstance.initializeRelease.complete(null);
+                commitEntered.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                var joinedFailure = sendCold.apply("joined", deadlineMs + 60_000L);
+                nowMs.set(deadlineMs + 100L);
+                timeoutTask.run();
+                commitRelease.complete(null);
+                ReadyTimerInstance.handlerStarted.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                ReadyTimerInstance.handlerRelease.complete(null);
+                ReadyTimerInstance.joinedEntered.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                assertFalse(
+                        firstFailure.isDone(),
+                        "deadline after commit submission must not fail activation");
+                assertFalse(
+                        joinedFailure.isDone(),
+                        "joined message must not fail when commit submission won");
+                assertEquals(1, controlled.host.activeInstanceSpotCount());
+                assertEquals(0, abortCalls.get());
+                // A later message reaches the same Spot instead of activating another one.
+                var laterFailure = sendCold.apply("later", deadlineMs + 60_000L);
+                spot.laterEntered.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                assertFalse(laterFailure.isDone());
+                assertEquals(java.util.List.of("first", "joined", "later"), spot.entered);
+            } finally {
+                ReadyTimerInstance.initializeRelease.complete(null);
+                commitRelease.complete(null);
+                ReadyTimerInstance.handlerRelease.complete(null);
+            }
+        }
+    }
+
+    /** Routes every repository call through {@code calls} as its name and the original call. */
+    private static systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository
+            interceptingRepository(
+                    systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository
+                            original,
+                    java.util.function.BiFunction<
+                                    String,
+                                    java.util.function.Supplier<CompletionStage<?>>,
+                                    CompletionStage<?>>
+                            calls) {
+        return (systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        original.getClass().getClassLoader(),
+                        new Class<?>[] {
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkLocationRepository.class
+                        },
+                        (proxy, method, arguments) ->
+                                calls.apply(
+                                        method.getName(),
+                                        () -> {
+                                            try {
+                                                return (CompletionStage<?>)
+                                                        method.invoke(original, arguments);
+                                            } catch (
+                                                    java.lang.reflect.InvocationTargetException
+                                                            failure) {
+                                                return CompletableFuture.failedFuture(
+                                                        failure.getCause());
+                                            } catch (IllegalAccessException failure) {
+                                                return CompletableFuture.failedFuture(failure);
+                                            }
+                                        }));
+    }
+
+    public record InstanceProbe(String label) {
+        public InstanceProbe() {
+            this("first");
+        }
+    }
+
+    public record InstanceNote(String label) {}
 
     public record InstanceReply(String value) {}
 
@@ -780,11 +1114,36 @@ final class ZLinkRelocatedTimerLifecycleTest {
         static CompletableFuture<Void> handlerStarted;
         static CompletableFuture<Void> handlerRelease;
         static CompletableFuture<Void> tickStarted;
+        static CompletableFuture<Void> joinedEntered;
         static boolean handlerFails;
         static boolean requestClose;
+
+        static void reset(boolean fails, boolean closes) {
+            initialized = new CompletableFuture<>();
+            initializeRelease = new CompletableFuture<>();
+            handlerStarted = new CompletableFuture<>();
+            handlerRelease = new CompletableFuture<>();
+            tickStarted = new CompletableFuture<>();
+            joinedEntered = new CompletableFuture<>();
+            handlerFails = fails;
+            requestClose = closes;
+        }
+
         final systems.zlink.framework.spots.ZLinkInstanceSpotContext context;
         CompletionStage<Boolean> closeRequested;
         int ticks;
+
+        final CompletableFuture<Void> laterEntered = new CompletableFuture<>();
+        final java.util.List<String> entered = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final java.util.concurrent.atomic.AtomicInteger closingCalls =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public CompletionStage<Void> onClosing(
+                systems.zlink.framework.spots.ZLinkSpotClosingContext closing) {
+            closingCalls.incrementAndGet();
+            return CompletableFuture.completedFuture(null);
+        }
 
         public ReadyTimerInstance(systems.zlink.framework.spots.ZLinkInstanceSpotContext context) {
             this.context = context;
@@ -798,6 +1157,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         @Override
         public void configure() {
             context.handlers().addPacket(InstanceProbeHandler.class);
+            context.handlers().addPacket(InstanceNoteHandler.class);
         }
 
         @Override
@@ -820,6 +1180,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         @Override
         public CompletionStage<InstanceReply> handle(
                 ReadyTimerInstance spot, InstanceProbe request) {
+            spot.entered.add(request.label());
             ReadyTimerInstance.handlerStarted.complete(null);
             return ReadyTimerInstance.handlerRelease.thenCompose(
                     ignored ->
@@ -827,7 +1188,20 @@ final class ZLinkRelocatedTimerLifecycleTest {
                                     ? CompletableFuture.failedFuture(
                                             new IllegalStateException("first handler failed"))
                                     : CompletableFuture.completedFuture(
-                                            new InstanceReply("first")));
+                                            new InstanceReply(request.label())));
+        }
+    }
+
+    public static final class InstanceNoteHandler
+            implements systems.zlink.framework.spots.ZLinkSpotPacketHandler<
+                    ReadyTimerInstance, InstanceNote> {
+        @Override
+        public CompletionStage<Void> handle(ReadyTimerInstance spot, InstanceNote note) {
+            spot.entered.add(note.label());
+            if ("joined".equals(note.label())) ReadyTimerInstance.joinedEntered.complete(null);
+            if ("later".equals(note.label())) spot.laterEntered.complete(null);
+            ReadyTimerInstance.handlerStarted.complete(null);
+            return ReadyTimerInstance.handlerRelease;
         }
     }
 
@@ -916,8 +1290,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
         final systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime framework;
         final ZLinkSpotRuntime host;
         final ZLinkSpotLifecycle lifecycle;
-        final ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler =
-                new ZLinkRelocatedTimerRebindTest.ManualScheduler();
+        final ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler;
         final DirectExecutor serial;
 
         ControlledTimerRuntime(DefaultZLinkFrameworkOptions options, DirectExecutor serial)
@@ -931,13 +1304,31 @@ final class ZLinkRelocatedTimerLifecycleTest {
                 systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository
                         locationStore)
                 throws Exception {
+            this(
+                    options,
+                    serial,
+                    locationStore,
+                    null,
+                    new ZLinkRelocatedTimerRebindTest.ManualScheduler());
+        }
+
+        ControlledTimerRuntime(
+                DefaultZLinkFrameworkOptions options,
+                DirectExecutor serial,
+                systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository
+                        locationStore,
+                java.time.Clock activationClock,
+                ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler)
+                throws Exception {
             this.serial = serial;
+            this.scheduler = scheduler;
             var construction =
                     new ZLinkFrameworkRuntimeTestAccess.Construction()
                             .spotTimerExecutor(scheduler)
                             .spotHandlerExecutor(serial)
                             .spotTimerStateLaneFactory(() -> new ZLinkStateLane(serial));
-            if (locationStore != null) construction.spotLocationStore(locationStore);
+            if (locationStore != null) construction.hostLocationStore(locationStore);
+            if (activationClock != null) construction.spotActivationClock(activationClock);
             framework =
                     ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                             options,
@@ -965,6 +1356,66 @@ final class ZLinkRelocatedTimerLifecycleTest {
                 scheduler.close();
                 serial.close();
             }
+        }
+    }
+
+    private static final class CapturingDeadlineScheduler
+            extends ZLinkRelocatedTimerRebindTest.ManualScheduler {
+        private final java.util.concurrent.LinkedBlockingQueue<Runnable> deadlineTasks;
+
+        CapturingDeadlineScheduler(
+                java.util.concurrent.LinkedBlockingQueue<Runnable> deadlineTasks) {
+            this.deadlineTasks = deadlineTasks;
+        }
+
+        @Override
+        public java.util.concurrent.ScheduledFuture<?> schedule(
+                Runnable command, long delay, java.util.concurrent.TimeUnit unit) {
+            if (unit == java.util.concurrent.TimeUnit.MILLISECONDS) {
+                var task = new java.util.concurrent.FutureTask<Void>(command, null);
+                deadlineTasks.add(task);
+                return new java.util.concurrent.ScheduledFuture<Void>() {
+                    @Override
+                    public long getDelay(java.util.concurrent.TimeUnit u) {
+                        return u.convert(delay, unit);
+                    }
+
+                    @Override
+                    public int compareTo(java.util.concurrent.Delayed other) {
+                        return Long.compare(delay, other.getDelay(unit));
+                    }
+
+                    @Override
+                    public boolean cancel(boolean mayInterruptIfRunning) {
+                        return task.cancel(mayInterruptIfRunning);
+                    }
+
+                    @Override
+                    public boolean isCancelled() {
+                        return task.isCancelled();
+                    }
+
+                    @Override
+                    public boolean isDone() {
+                        return task.isDone();
+                    }
+
+                    @Override
+                    public Void get()
+                            throws InterruptedException, java.util.concurrent.ExecutionException {
+                        return task.get();
+                    }
+
+                    @Override
+                    public Void get(long timeout, java.util.concurrent.TimeUnit u)
+                            throws InterruptedException,
+                                    java.util.concurrent.ExecutionException,
+                                    java.util.concurrent.TimeoutException {
+                        return task.get(timeout, u);
+                    }
+                };
+            }
+            return super.schedule(command, delay, unit);
         }
     }
 

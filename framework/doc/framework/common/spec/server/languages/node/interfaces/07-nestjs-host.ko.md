@@ -156,7 +156,7 @@ export interface ZLinkNestFrameworkAdditionalOptions {
 export interface ZLinkLocationOptions {
     ownerLeaseRenewIntervalMs(value: number): this;
     ownerLeaseTtlMs(value: number): this;
-    storeOutageRetention(value: boolean): this;
+    ownerIsolationTimeoutMs(value: number): this;
     pollingIntervalMs(value: number): this;
     storeFailureGraceMs(value: number): this;
     ownerLeaseFencingMarginMs(value: number): this;
@@ -177,7 +177,6 @@ export interface ZLinkNestFrameworkOptionsBuilder {
     configureDispatch(): ZLinkDispatchOptionsBuilder;
     configureInboundDispatch(): ZLinkInboundDispatchOptions;
     addLocationStore(store: ZLinkLocationStore): this;
-    addRelocationStore(store: ZLinkRelocationStore): this;
     setApplicationVersion(version: bigint): this;
     setMaintenanceWave(waveId: string): this;
     setActorTransferTimeout(timeoutMs: number): this;
@@ -216,9 +215,9 @@ export type ZLinkNestProviderDiscoveryRoot = string | {
 };
 ```
 
-`ownerLeaseTtlMs` 기본값은 30초다(`30000` ms). `storeOutageRetention`은 startup-only bool option이며 기본값은 `false`다.
-보존 활성 조건·`false`의 admission 한도·domain 동일 설정 요구는
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)을 따른다.
+`ownerLeaseTtlMs` 기본값은 30초다(`30000` ms). `ownerIsolationTimeoutMs`는 Location Store에 닿지 못하고 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간이다.
+Startup에만 정하며, 지정하지 않으면 owner lease TTL에 30초를 더한 값이다. 허용 범위와 같은 namespace의 host들이 맞춰야 하는 조건은
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)가 정한다.
 
 `disableImplicitHandlerAutoRegistration()`은 이 builder가 만드는 module에서 Nest provider metadata와
 role root를 scan해 handler를 자동 등록하는 동작을 끈다. 기본값은 자동 등록이다. 이 method를 호출해도
@@ -433,7 +432,7 @@ Application listener의 `maxMessageSize` 기본값은 `16_777_216` bytes다.
 NestJS builder도 Entry Spot 구현 type과 그 Entry Spot이 받는 Actor stable type(`actorType`)만 등록하며, `actorType`의 의미는 [기본 builder](01-foundation-configuration.ko.md)와 같다. Entry Spot의 `SpotId`는 Framework가
 `<prefix>-entry-<lowercase-canonical-uuid-v4>` 형식으로 발급하며 caller 지정 identity option은 없다.
 
-`addRelocationStore(...)`는 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)). Location Store의 누락과 중복은 socket bind 전에
+Location Store의 누락과 중복은 socket bind 전에
 configuration error다.
 
 `sessionRelocationSealTimeoutMs(value)`는 startup-only 양수 finite millisecond 값이고 기본값은

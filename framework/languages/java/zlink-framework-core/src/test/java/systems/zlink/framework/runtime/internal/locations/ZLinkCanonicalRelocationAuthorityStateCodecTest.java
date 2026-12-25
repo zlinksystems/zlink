@@ -29,6 +29,32 @@ import java.util.zip.CRC32C;
 
 final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
     @Test
+    void aRelocationCannotCarryAnInstanceCreationPointer() {
+        byte[] original = authorityPayload();
+        int checksumOffset = original.length - Integer.BYTES;
+        int pointer = checksumOffset - 5;
+        assertArrayEquals(
+                new byte[5], java.util.Arrays.copyOfRange(original, pointer, checksumOffset));
+        byte[] invalid = original.clone();
+        invalid[pointer] = 1;
+        java.util.zip.CRC32C crc = new java.util.zip.CRC32C();
+        crc.update(invalid, 0, checksumOffset);
+        java.nio.ByteBuffer.wrap(invalid).putInt(checksumOffset, (int) crc.getValue());
+        var initial =
+                request(
+                        new UUID(0, 9),
+                        7,
+                        List.of(
+                                participant(
+                                        ZLinkAuthorityGenerationTransition.NEW_OWNER, original)));
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        ZLinkLegacyRelocationAuthorityFixture.publish(
+                                invalid, initial, ZLinkAuthorityGenerationTransition.NEW_OWNER));
+    }
+
+    @Test
     void preserveRequiresTheApplicationPayloadToMatchTheTargetFence() {
         var request =
                 request(

@@ -14,6 +14,7 @@
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "app_framework_assembly_internal.hpp"
 #include "app_runtime_status.hpp"
 #include <algorithm>

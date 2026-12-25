@@ -10,7 +10,7 @@ test('ingress terminal releases a permit held at handler entry by its queue owne
     () => true
   );
   const permit = queue.acquireOrResume(assert.fail, assert.fail, undefined, 'remote');
-  const owner = ApplicationIngressRecordOwner.create(queue, permit, { close() {} });
+  const owner = ApplicationIngressRecordOwner.create(queue, permit, { close() {} }, 0);
   const job = owner.takeInitial('application');
   job.releaseBeforeHandler();
   assert.equal(queue.snapshot().permitsInUse, 1n);
@@ -109,20 +109,20 @@ test('rotation accounting preserves exact INT32_MAX capacity and bigint snapshot
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: BigInt(count) }, () => 1n)
   );
-  assert.equal(queue.tryReserveCount(count), count);
+  assert.equal(queue.tryReserveCount(count, 'unpausable'), count);
   assert.equal(queue.snapshot().reservedSupplyPermits, BigInt(count));
-  assert.equal(queue.snapshot().pressureState, 'paused');
-  assert.equal(queue.tryReserveCount(64), undefined);
-  queue.markQueued();
+  assert.equal(queue.snapshot().pressureState, 'running');
+  assert.equal(queue.tryReserveCount(64, 'unpausable'), undefined);
+  queue.markQueued('unpausable', 0);
   assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
-  queue.release('queued');
-  queue.release('reserved');
+  queue.releaseQueued('unpausable', 0);
+  queue.releaseReserved('unpausable', 1);
   assert.equal(queue.snapshot().permitsInUse, BigInt(count) - 2n);
   assert.equal(queue.snapshot().peakPermitsInUse, BigInt(count));
   queue.resetMetrics();
   assert.equal(queue.snapshot().peakPermitsInUse, BigInt(count) - 2n);
-  assert.equal(queue.tryReserveCount(64), 2);
-  queue.releaseUnusedReceiveRotation(count);
+  assert.equal(queue.tryReserveCount(64, 'unpausable'), 2);
+  queue.releaseReserved('unpausable', count);
   assert.equal(queue.snapshot().permitsInUse, 0n);
 });
 
@@ -242,7 +242,7 @@ test('receive rotation returns capacity at handler entry and retains storage thr
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 4n }, () => 1n)
   );
-  const rotation = queue.createReceiveRotation(3, 'remote');
+  const rotation = queue.createReceiveRotation(3, 'unpausable');
   rotation.reserve();
   assert.equal(queue.snapshot().reservedSupplyPermits, 3n);
   const permit = rotation.take();
@@ -251,7 +251,7 @@ test('receive rotation returns capacity at handler entry and retains storage thr
     close() {
       closed++;
     }
-  });
+  }, 0);
   const job = owner.takeInitial('application');
   job.releaseBeforeHandler();
   assert.equal(queue.snapshot().permitsInUse, 2n);
@@ -332,7 +332,7 @@ test('ordinary ingress transfers its existing permit and payload without operati
     undefined,
     'remote'
   );
-  const owner = ApplicationIngressRecordOwner.create(queue, permit, record);
+  const owner = ApplicationIngressRecordOwner.create(queue, permit, record, 0);
   let promises = 0;
   const hook = createHook({
     init(_id, type) {

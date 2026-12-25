@@ -104,11 +104,25 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
             ?? throw new InvalidOperationException(
                 "Session actor relay requires runtime dispatch state."
             );
+        // The Session already decompressed the payload that its handler relays.
+        var relayHeader = header.Flags.HasFlag(ZlinkStreamHeaderFlags.PayloadCompressed)
+            ? header with
+            {
+                Flags = header.Flags & ~ZlinkStreamHeaderFlags.PayloadCompressed,
+            }
+            : header;
 
         try
         {
             await ActorCoordinator
-                .RelayToActorAsync(actor, header, payload, ReplyActorRawAsync, cancellationToken)
+                .RelayToActorAsync(
+                    actor,
+                    relayHeader,
+                    payload,
+                    // The reply is claimed with the header of the dispatch itself.
+                    (_, reply, token) => ReplyActorRawAsync(header, reply, token),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }

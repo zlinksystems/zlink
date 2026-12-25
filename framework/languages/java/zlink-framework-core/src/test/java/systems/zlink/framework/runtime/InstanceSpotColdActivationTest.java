@@ -18,8 +18,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.*;
@@ -83,7 +82,6 @@ final class InstanceSpotColdActivationTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh("cold-test")
                 .listen("inproc://" + spotId)
                 .objects()
@@ -102,7 +100,7 @@ final class InstanceSpotColdActivationTest {
                         ZLinkHandlerActivator.reflection(),
                         null,
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                .spotLocationStore(gate.repository)
+                                .hostLocationStore(gate.repository)
                                 .spotOperationAuthorityStore(gate.repository))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
@@ -251,8 +249,8 @@ final class InstanceSpotColdActivationTest {
     }
 
     @Test
-    void recoveryDeadlineBeforeInitializationIsTimedOut() throws Exception {
-        checkActivationDeadline(DeadlinePhase.RECOVERY);
+    void placementDeadlineBeforeInitializationIsTimedOut() throws Exception {
+        checkActivationDeadline(DeadlinePhase.PLACEMENT);
     }
 
     @Test
@@ -267,7 +265,7 @@ final class InstanceSpotColdActivationTest {
 
     private enum DeadlinePhase {
         INITIALIZATION,
-        RECOVERY,
+        PLACEMENT,
         VALIDATOR,
         CALLER_CANCELLATION
     }
@@ -284,7 +282,6 @@ final class InstanceSpotColdActivationTest {
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh("cold-test")
                 .listen("inproc://init-deadline-" + UUID.randomUUID())
                 .setDefaultRequestTimeout(activationTimeout)
@@ -332,8 +329,8 @@ final class InstanceSpotColdActivationTest {
                                                 .get(5, TimeUnit.SECONDS));
                 try {
                     var envelope =
-                            phase == DeadlinePhase.RECOVERY
-                                    ? store.recoveryEntered.get(5, TimeUnit.SECONDS)
+                            phase == DeadlinePhase.PLACEMENT
+                                    ? store.placementEntered.get(5, TimeUnit.SECONDS)
                                     : store.validatorEntered.get(5, TimeUnit.SECONDS);
                     assertEquals(
                             clock.millis() + activationTimeout.toMillis(),
@@ -349,7 +346,7 @@ final class InstanceSpotColdActivationTest {
                     }
                     long terminalUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
                     store.resume.complete(null);
-                    if (phase == DeadlinePhase.INITIALIZATION || phase == DeadlinePhase.RECOVERY) {
+                    if (phase == DeadlinePhase.INITIALIZATION || phase == DeadlinePhase.PLACEMENT) {
                         // The activation owner records this result before telemetry delivery.
                         while (probe.count("zlink.instance_spot.activations") == 0) {
                             assertTrue(
@@ -466,20 +463,20 @@ final class InstanceSpotColdActivationTest {
         }
     }
 
-    /** Holds recovery at the existing provider boundary. */
+    /** Holds placement at the descriptor scan. */
     private static final class ActivationDeadlineStore
             implements systems.zlink.framework.locationprovider.ZLinkLocationStore {
         private final ZLinkInMemoryLocationStore delegate = new ZLinkInMemoryLocationStore();
         private final String authorityKey;
         private final DeadlinePhase phase;
-        private final java.util.concurrent.atomic.AtomicBoolean recoveryHeld =
+        private final java.util.concurrent.atomic.AtomicBoolean placementHeld =
                 new java.util.concurrent.atomic.AtomicBoolean();
-        private final CompletableFuture<ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope>
-                validatorEntered = new CompletableFuture<>();
-        private final CompletableFuture<ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope>
-                recoveryEntered = new CompletableFuture<>();
+        private final CompletableFuture<ZLinkInstanceActivationRequest> validatorEntered =
+                new CompletableFuture<>();
+        private final CompletableFuture<ZLinkInstanceActivationRequest> placementEntered =
+                new CompletableFuture<>();
         private final CompletableFuture<Void> resume = new CompletableFuture<>();
-        private volatile ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope;
+        private volatile ZLinkInstanceActivationRequest envelope;
 
         ActivationDeadlineStore(String spotId, DeadlinePhase phase) {
             authorityKey = "authority\0spot\0" + spotId;
@@ -513,13 +510,13 @@ final class InstanceSpotColdActivationTest {
                 systems.zlink.framework.locationprovider.ZLinkStoreScanRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
             var result = delegate.scan(request, cancellation);
-            if (phase == DeadlinePhase.RECOVERY
+            if (phase == DeadlinePhase.PLACEMENT
                     && envelope != null
                     && request.prefix().equals("mesh-node\0cold-test\0")
-                    && recoveryHeld.compareAndSet(false, true)) {
+                    && placementHeld.compareAndSet(false, true)) {
                 return result.thenCompose(
                         page -> {
-                            recoveryEntered.complete(envelope);
+                            placementEntered.complete(envelope);
                             return resume.thenApply(ignored -> page);
                         });
             }
@@ -593,14 +590,13 @@ final class InstanceSpotColdActivationTest {
         echoHandled = new CompletableFuture<>();
         echoRelease = new CompletableFuture<>();
         var store = new ZLinkInMemoryLocationStore();
-        var recovery = new InMemoryRelocationStore();
         var targetOptions = new DefaultZLinkFrameworkOptions();
         targetOptions.configureLocations().setPollingInterval(Duration.ofMillis(20));
         targetOptions
                 .configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         targetOptions.addLocationStore(store);
-        targetOptions.addRelocationStore(recovery);
+
         targetOptions
                 .addRouteMesh("cold-test")
                 .listen("tcp://127.0.0.1:0")
@@ -615,7 +611,7 @@ final class InstanceSpotColdActivationTest {
                 .configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         sourceOptions.addLocationStore(store);
-        sourceOptions.addRelocationStore(recovery);
+
         sourceOptions.addRouteMesh("cold-test").listen("tcp://127.0.0.1:0").objects().client();
         var sourceRepository = new ZLinkProviderLocationRepository(store);
         var observer =
@@ -642,7 +638,7 @@ final class InstanceSpotColdActivationTest {
                                         .ZLinkHandlerActivator.reflection(),
                                 null,
                                 new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                        .spotLocationStore(observer))) {
+                                        .hostLocationStore(observer))) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(target)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
@@ -690,6 +686,9 @@ final class InstanceSpotColdActivationTest {
                                                 .ZLinkApplicationJobQueue.Origin.REMOTE)
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS)) {
+                    // One queued job at the job memory limit stops the source from receiving.
+                    permit.setPayloadBytes(applicationJobQueue.jobMemoryLimitBytes());
+                    permit.queued();
                     assertEquals(
                             1, applicationJobQueue.snapshot().effectiveMaxQueuedApplicationJobs());
                     assertEquals(1, applicationJobQueue.snapshot().permitsInUse());
@@ -709,19 +708,16 @@ final class InstanceSpotColdActivationTest {
     }
 
     @Test
-    void targetCreatesFromDurableEnvelopeAndRetainsRootUntilFirstHandlerCompletes()
-            throws Exception {
+    void firstMessageRunsOnceAndLeavesNoPendingCreation() throws Exception {
         handled = new AtomicInteger();
         entered = new CompletableFuture<>();
         release = new CompletableFuture<>();
         initialized = new AtomicInteger();
         var store = new ZLinkInMemoryLocationStore();
-        var recovery = new InMemoryRelocationStore();
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
-        options.addRelocationStore(recovery);
         options.addRouteMesh("cold-test")
                 .listen("inproc://cold-" + UUID.randomUUID())
                 .objects()
@@ -729,7 +725,6 @@ final class InstanceSpotColdActivationTest {
                 .addInstanceSpotFactory(
                         "cold", Instance.class, factory -> factory.disableRelocation());
         String spotId = "cold-" + UUID.randomUUID();
-        String rootReference;
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
@@ -754,224 +749,18 @@ final class InstanceSpotColdActivationTest {
                         new ZLinkServiceAuthorityPayloadCodec()
                                 .decode(snapshot.payload())
                                 .orElseThrow();
-                var pointer = authority.activationRecoveryState().orElseThrow();
-                rootReference = pointer.reference();
-                assertEquals(1, pointer.inboxSequence());
-                assertEquals(0, pointer.replayCursor());
-                var found =
-                        assertInstanceOf(
-                                ZLinkRelocationFound.class,
-                                recovery.get(pointer.reference(), () -> false)
-                                        .toCompletableFuture()
-                                        .get(5, TimeUnit.SECONDS));
-                var envelope = new ZLinkInstanceActivationRecoveryCodec().decode(found.payload());
-                assertEquals(spotId, envelope.targetSpotId());
-                assertTrue(envelope.operationHigh() != 0 || envelope.operationLow() != 0);
-                assertTrue(envelope.deadlineUnixMs() > 0);
+                assertEquals(ZLinkServiceAuthorityPayloadCodec.State.READY, authority.state());
+                assertTrue(snapshot.pendingCreation().isEmpty());
+                assertArrayEquals(
+                        new byte[5],
+                        java.util.Arrays.copyOfRange(
+                                snapshot.payload(),
+                                snapshot.payload().length - 9,
+                                snapshot.payload().length - 4));
                 assertEquals(1, initialized.get());
-                assertEquals(
-                        1,
-                        handled.get(),
-                        "the first record must execute once while its handler is pending");
+                assertEquals(1, handled.get(), "the first record must execute exactly once");
             } finally {
                 release.complete(null);
-            }
-            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            ZLinkAuthoritySnapshot after;
-            do {
-                after =
-                        assertInstanceOf(
-                                ZLinkAuthoritySnapshot.class,
-                                new ZLinkProviderLocationRepository(store)
-                                        .read(ZLinkAuthorityKeyCodec.spot(spotId), () -> false)
-                                        .toCompletableFuture()
-                                        .get(5, TimeUnit.SECONDS));
-                if (new ZLinkServiceAuthorityPayloadCodec()
-                        .decode(after.payload())
-                        .orElseThrow()
-                        .activationRecoveryState()
-                        .isEmpty()) break;
-                assertTrue(
-                        System.nanoTime() < until,
-                        "handler completion must release the recovery pointer");
-                Thread.sleep(10);
-            } while (true);
-            assertTrue(
-                    new ZLinkServiceAuthorityPayloadCodec()
-                            .decode(after.payload())
-                            .orElseThrow()
-                            .activationRecoveryState()
-                            .isEmpty());
-            assertEquals(1, handled.get());
-            while (recovery.get(rootReference, () -> false)
-                            .toCompletableFuture()
-                            .get(5, TimeUnit.SECONDS)
-                    instanceof ZLinkRelocationFound) {
-                assertTrue(
-                        System.nanoTime() < until,
-                        "pointer release must delete the activation root");
-                Thread.sleep(10);
-            }
-        }
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    void readyLocalRequestSurvivesRecoveryRootDeletionAfterAuthorityRead() throws Exception {
-        initialized = new AtomicInteger();
-        echoHandled = new CompletableFuture<>();
-        echoRelease = new CompletableFuture<>();
-        var recovery = new InMemoryRelocationStore();
-        var options = new DefaultZLinkFrameworkOptions();
-        options.configureDispatch()
-                .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
-        var locationStore = new ZLinkInMemoryLocationStore();
-        options.addLocationStore(locationStore);
-        options.addRelocationStore(recovery);
-        options.addRouteMesh("cold-test")
-                .listen("inproc://ready-race-" + UUID.randomUUID())
-                .objects()
-                .server()
-                .addInstanceSpotFactory(
-                        "cold", Instance.class, factory -> factory.disableRelocation());
-        var captured = new CompletableFuture<ZLinkAuthoritySnapshot>();
-        var returnRead = new CompletableFuture<Void>();
-        String spotId = "ready-race-" + UUID.randomUUID();
-        var original = new ZLinkProviderLocationRepository(locationStore);
-        var hold = new java.util.concurrent.atomic.AtomicBoolean(false);
-        var observer =
-                (ZLinkLocationRepository)
-                        java.lang.reflect.Proxy.newProxyInstance(
-                                ZLinkLocationRepository.class.getClassLoader(),
-                                new Class<?>[] {ZLinkLocationRepository.class},
-                                (proxy, method, arguments) -> {
-                                    Object result;
-                                    try {
-                                        result = method.invoke(original, arguments);
-                                    } catch (java.lang.reflect.InvocationTargetException failure) {
-                                        throw failure.getCause();
-                                    }
-                                    if (method.getName().equals("read")
-                                            && arguments[0].equals(
-                                                    ZLinkAuthorityKeyCodec.spot(spotId))
-                                            && hold.compareAndSet(true, false)) {
-                                        return ((CompletionStage<ZLinkAuthorityReadResult>) result)
-                                                .thenCompose(
-                                                        read -> {
-                                                            captured.complete(
-                                                                    assertInstanceOf(
-                                                                            ZLinkAuthoritySnapshot
-                                                                                    .class,
-                                                                            read));
-                                                            return returnRead.thenApply(
-                                                                    ignored -> read);
-                                                        });
-                                    }
-                                    return result;
-                                });
-        try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
-                        options,
-                        new ZLinkJavaBackendAdapterFactory(),
-                        systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
-                                .reflection(),
-                        null,
-                        new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                .spotOperationAuthorityStore(observer)
-                                .spotLocationStore(observer))) {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
-            var first =
-                    runtime.route()
-                            .requestToSpot(spotId, new Echo("first"))
-                            .instanceSpot("cold")
-                            .timeout(Duration.ofSeconds(5))
-                            .submit(Echo.class)
-                            .toCompletableFuture();
-            echoHandled.get(5, TimeUnit.SECONDS);
-            var host =
-                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
-                            runtime);
-            var snapshot =
-                    assertInstanceOf(
-                            ZLinkAuthoritySnapshot.class,
-                            original.read(ZLinkAuthorityKeyCodec.spot(spotId), () -> false)
-                                    .toCompletableFuture()
-                                    .get(5, TimeUnit.SECONDS));
-            var pointer =
-                    new ZLinkServiceAuthorityPayloadCodec()
-                            .decode(snapshot.payload())
-                            .orElseThrow()
-                            .activationRecoveryState()
-                            .orElseThrow();
-            var root =
-                    assertInstanceOf(
-                            ZLinkRelocationFound.class,
-                            recovery.get(pointer.reference(), () -> false)
-                                    .toCompletableFuture()
-                                    .get(5, TimeUnit.SECONDS));
-            var envelope = new ZLinkInstanceActivationRecoveryCodec().decode(root.payload());
-            hold.set(true);
-            var nodes = ZLinkSpotRuntimeTestAccess.routeMeshNodesByName(host);
-            var node = nodes.get("cold-test");
-            var parts =
-                    systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
-                            .decodeFrameworkMultipart(
-                                    ZLinkRouteMeshApplicationWire.application(
-                                            envelope.payloadDescriptor(),
-                                            envelope.payload().asReadOnlyByteBuffer()));
-            try {
-                var second =
-                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
-                                        node,
-                                        new systems.zlink.framework.runtime.internal.service
-                                                .ZLinkServiceM6BWireCodec.InstanceColdActivation(
-                                                envelope.targetNodeRid(),
-                                                envelope.targetNodeGeneration(),
-                                                spotId,
-                                                "cold-test",
-                                                "cold",
-                                                envelope.descriptorVersion(),
-                                                envelope.deadlineUnixMs()),
-                                        "cold",
-                                        null,
-                                        envelope.metadata(),
-                                        parts,
-                                        Duration.ofSeconds(5),
-                                        null)
-                                .toCompletableFuture();
-                var held = captured.get(5, TimeUnit.SECONDS);
-                assertTrue(
-                        new ZLinkServiceAuthorityPayloadCodec()
-                                .decode(held.payload())
-                                .orElseThrow()
-                                .activationRecoveryState()
-                                .isPresent());
-                echoRelease.complete(null);
-                assertEquals(new Echo("first"), first.get(5, TimeUnit.SECONDS));
-                long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (recovery.get(pointer.reference(), () -> false)
-                                .toCompletableFuture()
-                                .get(5, TimeUnit.SECONDS)
-                        instanceof ZLinkRelocationFound) {
-                    assertTrue(
-                            System.nanoTime() < until,
-                            "first terminal must delete the recovery root");
-                    Thread.sleep(10);
-                }
-                returnRead.complete(null);
-                var replies = second.get(5, TimeUnit.SECONDS);
-                try {
-                    assertEquals("{\"value\":\"first\"}", replies.getLast().toUtf8String());
-                } finally {
-                    replies.forEach(systems.zlink.contracts.messaging.Message::close);
-                }
-                assertEquals(1, initialized.get());
-            } finally {
-                echoRelease.complete(null);
-                returnRead.complete(null);
-                parts.forEach(systems.zlink.contracts.messaging.Message::close);
             }
         }
     }

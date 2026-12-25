@@ -28,8 +28,10 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         StringComparer.Ordinal
     );
     private long _nextPlacementSelection;
+    private long _lastMeshRead;
 
-    private sealed record MeshObservation(IReadOnlyList<ZLinkMeshNodeDescriptor> Nodes)
+    // Read is the start order of the Store read that produced the observation.
+    private sealed record MeshObservation(long Read, IReadOnlyList<ZLinkMeshNodeDescriptor> Nodes)
     {
         internal TaskCompletionSource Changed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -72,6 +74,23 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         _options = options ?? new ZLinkLocationOptions();
         _time = timeProvider ?? leaseTracker.TimeProvider;
         _liveRows = new ZLinkLiveLocationRows(leaseTracker);
+        if (_runtime is not null)
+        {
+            _leaseTracker.BindStoreTimeObserver(_runtime.ExecutionRight.HasStoreTimeReached);
+            _runtime.StoreReplaced += OnStoreReplaced;
+        }
+    }
+
+    private void OnStoreReplaced()
+    {
+        _leaseTracker.ForgetStore();
+        _ = _lane.RunAsync(() =>
+        {
+            _spotRoutes.Clear();
+            _actorRoutes.Clear();
+            _spotRouteReads.Clear();
+            _meshObservations.Clear();
+        });
     }
 
     public async ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
@@ -79,9 +98,9 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         CancellationToken cancellationToken = default
     )
     {
-        var previous = await _lane
-            .RunAsync(() => _meshObservations.GetValueOrDefault(meshName))
-            .ConfigureAwait(false);
+        var read = Interlocked.Increment(ref _lastMeshRead);
+        var scannedStoreEpoch = _runtime?.ExecutionRight.CurrentStoreEpoch ?? 0;
+        var scannedStoreId = _runtime?.ExecutionRight.CurrentStoreId;
         var rows = await ZLinkLocationStoreRead
             .ExecuteAsync(
                 _health,
@@ -93,6 +112,9 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"autoconnect_store_snapshot mesh={meshName} raw_rows={rows.Count} raw_rids={string.Join(',', rows.Select(static row => row.Rid.ToString()))}"
         );
+        // Location runtime §5.1 rule 3: judge other object hosts from the unfiltered descriptor list.
+        if (_runtime is not null)
+            _runtime.ReportMeshNodesListed(meshName, rows, scannedStoreEpoch, scannedStoreId);
 
         var live = await _liveRows
             .FilterAsync(
@@ -109,10 +131,16 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             .RunAsync(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(previous, _meshObservations.GetValueOrDefault(meshName)))
+                if (
+                    _runtime is not null
+                    && _runtime.ExecutionRight.CurrentStoreEpoch != scannedStoreEpoch
+                )
                     return;
-                _meshObservations[meshName] = new MeshObservation(live);
-                previous?.Changed.TrySetResult();
+                var current = _meshObservations.GetValueOrDefault(meshName);
+                if (current?.Read > read)
+                    return;
+                _meshObservations[meshName] = new MeshObservation(read, live);
+                current?.Changed.TrySetResult();
             })
             .ConfigureAwait(false);
         return live;
@@ -123,7 +151,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         ZLinkPlacementObjectKind kind,
         string stableType,
         IZLinkBackendSpotNode source,
-        IReadOnlySet<(RoutingId Rid, ulong Generation)> excluded,
+        ZLinkPlacementExclusions excluded,
         CancellationToken cancellationToken
     )
     {
@@ -137,9 +165,9 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             var candidates =
                 observation
                     ?.Nodes.Where(candidate =>
-                        !excluded.Contains((candidate.Rid, candidate.LifecycleGeneration))
+                        !excluded.Contains(candidate)
                         && HasPlacementCapacity(candidate, kind, stableType)
-                        && _leaseTracker.HasObservedAdmissionLease(
+                        && _leaseTracker.IsObservedTokenUnexpired(
                             new ZLinkLocationOwnerToken(
                                 candidate.OwnerId,
                                 candidate.LeaseGeneration
@@ -362,11 +390,11 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             if (IsClosingSpot(authority))
             {
                 await InvalidateSpotRouteAsync(key).ConfigureAwait(false);
-                var admission = _leaseTracker.GetAdmissionLifetime(
+                var live = _leaseTracker.IsTokenLive(
                     lease!,
                     new ZLinkLocationOwnerToken(row.OwnerId, row.LeaseGeneration)
                 );
-                return admission is null
+                return !live
                     ? (null, ZLinkLocationResolutionKind.KnownUnavailable, snapshot)
                     : (row, ZLinkLocationResolutionKind.Closing, snapshot);
             }
@@ -508,7 +536,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         ZLinkResolvedActorLocation? Row,
         bool LiveRowPresent,
         ZLinkLocationResolutionKind Kind,
-        (ZLinkAuthoritySnapshot Snapshot, long MeasuredAt, TimeSpan Lifetime)? Admission
+        (ZLinkAuthoritySnapshot Snapshot, DateTimeOffset OwnerLeaseExpiresAt)? Admission
     )> ResolveActorAuthorityAsync(
         ZLinkActorLocationKey key,
         ZLinkAuthorityReadResult authority,
@@ -698,13 +726,10 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             if (!routes.TryGetValue(key, out var route))
                 return (false, (TRow?)null);
 
-            var cacheAge = _time.GetElapsedTime(route.StoredAt);
-            var ownerLeaseAge = _leaseTracker.TimeProvider.GetElapsedTime(
-                route.OwnerLeaseLifetimeMeasuredAt
-            );
+            // Location runtime §7.3: drop on confirmed Store expiry or recovery generation change.
+            // An aged entry stays usable while the Store is unreachable and refreshes once it returns.
             if (
-                cacheAge >= route.MaxAge
-                || ownerLeaseAge >= route.OwnerLeaseLifetime
+                _leaseTracker.HasStoreTimeReached(route.OwnerLeaseExpiresAt)
                 || (
                     _health is not null
                     && route.StoreRecoveryGeneration != _health.RecoveryGeneration
@@ -715,14 +740,22 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 return (false, (TRow?)null);
             }
 
+            var cacheAge = _time.GetElapsedTime(route.StoredAt);
+            if (cacheAge >= route.MaxAge)
+            {
+                if (_runtime is not null && !_runtime.IsStoreReachable)
+                    return (true, route.Row);
+                routes.Remove(key);
+                return (false, (TRow?)null);
+            }
+
             return (true, route.Row);
         });
     }
 
     private (
         ZLinkAuthoritySnapshot Snapshot,
-        long MeasuredAt,
-        TimeSpan Lifetime
+        DateTimeOffset OwnerLeaseExpiresAt
     )? GetReadyRouteAdmission(
         ZLinkAuthorityReadResult authority,
         ZLinkOwnerLeaseTracker.Snapshot lease
@@ -731,12 +764,11 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         if (authority is not ZLinkAuthorityReadResult.Found found)
             return null;
 
-        var admission = _leaseTracker.GetAdmissionLifetime(
+        return _leaseTracker.IsTokenLive(
             lease,
             new ZLinkLocationOwnerToken(found.Snapshot.OwnerId, found.Snapshot.OwnerLeaseGeneration)
-        );
-        return admission is { } leaseLifetime
-            ? (found.Snapshot, leaseLifetime.MeasuredAt, leaseLifetime.Lifetime)
+        )
+            ? (found.Snapshot, lease.LeaseExpiresAt)
             : null;
     }
 
@@ -744,7 +776,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         Dictionary<TKey, CachedRoute<TRow>> routes,
         TKey key,
         TRow row,
-        (ZLinkAuthoritySnapshot Snapshot, long MeasuredAt, TimeSpan Lifetime) admission,
+        (ZLinkAuthoritySnapshot Snapshot, DateTimeOffset OwnerLeaseExpiresAt) admission,
         SpotRouteRead? read = null
     )
         where TKey : notnull
@@ -754,7 +786,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         if (maxAge <= TimeSpan.Zero)
             return;
 
-        var (snapshot, measuredAt, lifetime) = admission;
+        var (snapshot, ownerLeaseExpiresAt) = admission;
         var route = new CachedRoute<TRow>(
             row,
             snapshot.StoreVersion,
@@ -763,8 +795,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             snapshot.OwnerLeaseGeneration,
             _time.GetTimestamp(),
             maxAge,
-            measuredAt,
-            lifetime,
+            ownerLeaseExpiresAt,
             _health?.RecoveryGeneration ?? 0
         );
         await _lane
@@ -1144,8 +1175,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         long OwnerLeaseGeneration,
         long StoredAt,
         TimeSpan MaxAge,
-        long OwnerLeaseLifetimeMeasuredAt,
-        TimeSpan OwnerLeaseLifetime,
+        DateTimeOffset OwnerLeaseExpiresAt,
         long StoreRecoveryGeneration
     )
         where TRow : class;

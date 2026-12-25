@@ -11,6 +11,8 @@
 #include "runtime/mesh/mesh_record_dispatcher.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 
 #include <utility>
 

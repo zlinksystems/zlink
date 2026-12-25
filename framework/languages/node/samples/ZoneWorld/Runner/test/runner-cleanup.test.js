@@ -49,7 +49,7 @@ function descendants(root, observed) {
   }
 }
 
-for (const mode of ['normal', 'sigterm', 'sigterm-b8']) {
+for (const mode of ['normal', 'sigterm']) {
   test(`ZoneWorld reaps its preview tree and removes run directories after ${mode}`, {
     skip: process.platform !== 'linux', timeout: 600_000
   }, async (t) => {
@@ -135,14 +135,8 @@ for (const mode of ['normal', 'sigterm', 'sigterm-b8']) {
           return false;
         }
       });
-      const b8Ready = mode === 'sigterm-b8' && runDirs.size >= 2
-        // f9906673b2 replaced the Python session-route proxy with
-        // Support/session-route-block-proxy.mjs, which is what the B8 lane spawns. Waiting
-        // on the old name meant this lane never reached its SIGTERM and the runner was
-        // allowed to finish normally instead.
-        && [...observed.values()].some((entry) => /session-route-block-proxy\.mjs/.test(entry.command));
-      if (!terminated && (b8Ready
-        || mode === 'sigterm' && previewPids.size > 0 && esbuildPids.size > 0 && previewReady)) {
+      if (!terminated
+        && mode === 'sigterm' && previewPids.size > 0 && esbuildPids.size > 0 && previewReady) {
         terminated = true;
         runner.kill('SIGTERM');
       }
@@ -158,12 +152,10 @@ for (const mode of ['normal', 'sigterm', 'sigterm-b8']) {
       return current && current.start === previous.start;
     });
     assert.deepEqual(remaining, [], `Owned processes remain; see ${logPath}`);
-    assert.ok(runDirs.size >= 2, 'The full sample and isolated B8 run must both be observed');
+    assert.ok(runDirs.size >= 1, 'The run directory must be observed');
     assert.deepEqual([...runDirs].filter((dir) => fs.existsSync(dir)), [], 'Run directories remain');
-    if (mode !== 'sigterm-b8') {
-      assert.ok(previewPids.size > 0, 'The sample must actually start Vite preview');
-      assert.ok(esbuildPids.size > 0, 'The sample must actually start the esbuild service');
-    }
+    assert.ok(previewPids.size > 0, 'The sample must actually start Vite preview');
+    assert.ok(esbuildPids.size > 0, 'The sample must actually start the esbuild service');
     assert.deepEqual(result, { code: mode === 'normal' ? 0 : 143, signal: null }, `See ${logPath}`);
     if (mode === 'normal') assert.match(fs.readFileSync(logPath, 'utf8'), /PASS ZoneWorld/);
     else assert.ok(terminated, 'SIGTERM must interrupt the selected stage');

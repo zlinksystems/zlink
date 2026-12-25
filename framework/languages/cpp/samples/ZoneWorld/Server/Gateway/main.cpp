@@ -265,8 +265,6 @@ int main (int argc, char **argv)
       .set_key_prefix (configuration.redis_key_prefix + "relocation:");
     auto mesh = options.add_route_mesh (names_t::mesh);
     mesh.set_automatic_routing_id_prefix ("gw");
-    if (configuration.mesh_advertise_host)
-        mesh.set_advertise_host (*configuration.mesh_advertise_host);
     mesh.channel (names_t::zone_channel).client ();
     mesh.listen (configuration.mesh_endpoint);
     mesh.objects ().client ();

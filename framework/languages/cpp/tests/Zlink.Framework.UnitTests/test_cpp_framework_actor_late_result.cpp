@@ -10,6 +10,7 @@
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/execution/serial_application_record.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 
 #include <gtest/gtest.h>

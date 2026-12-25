@@ -6,21 +6,33 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("release-result.py")
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
-spec = importlib.util.spec_from_file_location("release_result", SCRIPT)
-release = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(release)
 
-NODE_BUILD = ["build-node-udp-issuer-windows", "test-node", "build-node", "examples-node"]
+
+def load(script):
+    spec = importlib.util.spec_from_file_location(script.stem.replace("-", "_"), script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+release = load(SCRIPT)
+native = load(Path(__file__).with_name("framework-node-native-check.py"))
+
+NODE_BUILD = ["build-node-native", "test-node", "build-node", "check-node-native", "examples-node"]
 NODE = [*NODE_BUILD, "publish-node", "wait-tutorial-node", "tutorial-node", "mirror-node"]
 DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet-windows-binding", "build-framework-dotnet",
                 "examples-dotnet"]
-CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]
+BINDING_BUILD = ["resolve-dotnet-binding", "prepare-dotnet-native", "build-dotnet-binding", "check-dotnet-binding"]
+BINDING = [*BINDING_BUILD, "publish-dotnet-binding"]
+CPP_BUILD = ["test-cpp", "source-scan-cpp", "source-cpp", "prebuilt-cpp"]
+CPP_ALL_PLATFORMS = ["examples-cpp", "packages-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
 
@@ -77,16 +89,16 @@ class RulesTest(unittest.TestCase):
                     problems("framework-release", jobs - {f"publish-{language}"}, language, tag_push=False))
 
     def test_tag_only_jobs_are_needed_only_on_a_tag_push(self):
-        run = ["resolve", "check-mirror-access", *CPP_BUILD, "publish-cpp"]
+        run = ["resolve", "check-mirror-access", *CPP_BUILD, *CPP_ALL_PLATFORMS, "publish-cpp"]
         self.assertEqual([], problems("framework-release", run, "cpp", tag_push=False))
         self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
                          problems("framework-release", run, "cpp"))
 
     def test_the_tests_and_examples_are_needed_even_without_a_publication(self):
-        for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD]),
+        for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD, *CPP_ALL_PLATFORMS]),
                                         ("framework-release", "node", ["resolve", *NODE_BUILD]),
                                         ("release-dotnet", "framework", DOTNET_BUILD)):
-            for job in (job for job in build if job.startswith(("test-", "examples-"))):
+            for job in (job for job in build if job.startswith(("test-", "examples-", "packages-"))):
                 with self.subTest(job):
                     run = [other for other in build if other != job]
                     found = problems(workflow, run, target, publishing=False, tag_push=False)
@@ -95,8 +107,8 @@ class RulesTest(unittest.TestCase):
                     self.assertEqual([f"{job}: failure"], problems(
                         workflow, run, target, publishing=False, tag_push=False, **{job: "failure"}))
 
-    def test_only_the_examples_may_be_skipped_when_one_cpp_platform_is_built(self):
-        run = ["resolve", *CPP_BUILD[:-1]]
+    def test_only_what_needs_every_platform_may_be_skipped_when_one_cpp_platform_is_built(self):
+        run = ["resolve", *CPP_BUILD]
         self.assertEqual([], problems("framework-release", run, "cpp", publishing=False, tag_push=False,
                                       cpp_single_platform=True))
         self.assertEqual(["test-cpp: skipped, but this release needs it (cpp, every run)"],
@@ -104,13 +116,23 @@ class RulesTest(unittest.TestCase):
                                   tag_push=False, cpp_single_platform=True))
 
     def test_the_dotnet_binding_and_framework_releases_need_their_own_jobs(self):
-        binding = ["resolve-dotnet-binding", "prepare-dotnet-windows-native", "release-dotnet"]
-        framework = release.JOBS["release-dotnet"].keys() - set(binding)
-        self.assertEqual([], problems("release-dotnet", binding, "binding"))
+        framework = release.JOBS["release-dotnet"].keys() - set(BINDING)
+        self.assertEqual([], problems("release-dotnet", BINDING, "binding"))
         self.assertEqual([], problems("release-dotnet", framework, "framework"))
         self.assertEqual(
             ["check-mirror-access: skipped, but this release needs it (framework, publishing runs)"],
             problems("release-dotnet", framework - {"check-mirror-access"}, "framework"))
+
+    def test_the_dotnet_binding_is_published_only_by_a_publishing_run(self):
+        self.assertEqual([], problems("release-dotnet", BINDING_BUILD, "binding", publishing=False, tag_push=False))
+        self.assertEqual(
+            ["publish-dotnet-binding: skipped, but this release needs it (binding, publishing runs)"],
+            problems("release-dotnet", BINDING_BUILD, "binding"))
+        for job in BINDING_BUILD:
+            with self.subTest(job):
+                run = [other for other in BINDING_BUILD if other != job]
+                self.assertEqual([f"{job}: skipped, but this release needs it (binding, every run)"],
+                                 problems("release-dotnet", run, "binding", publishing=False, tag_push=False))
 
     def test_the_dotnet_framework_is_published_only_by_a_publishing_run(self):
         self.assertEqual([], problems("release-dotnet", DOTNET_BUILD, "framework",
@@ -145,15 +167,15 @@ class CommandTest(unittest.TestCase):
             return result.returncode, result.stdout, summary.read_text(encoding="utf-8")
 
     def test_exit_code_error_lines_and_summary(self):
-        run = ["resolve-dotnet-binding", "prepare-dotnet-windows-native", "release-dotnet"]
-        code, output, summary = self.run_script(run)
+        code, output, summary = self.run_script(BINDING)
         self.assertEqual((0, False), (code, "::error::" in output))
-        self.assertIn("| release-dotnet | success | yes | ok |", summary)
+        self.assertIn("| publish-dotnet-binding | success | yes | ok |", summary)
 
-        code, output, summary = self.run_script(run[:-1])
+        code, output, summary = self.run_script(BINDING_BUILD)
         self.assertEqual(1, code)
-        self.assertIn("::error::release-dotnet: skipped, but this release needs it (binding, every run)\n", output)
-        self.assertIn("| release-dotnet | skipped | yes | **problem** |", summary)
+        self.assertIn("::error::publish-dotnet-binding: skipped, but this release needs it (binding, publishing runs)\n",
+                      output)
+        self.assertIn("| publish-dotnet-binding | skipped | yes | **problem** |", summary)
 
 
 class WorkflowTest(unittest.TestCase):
@@ -164,13 +186,20 @@ class WorkflowTest(unittest.TestCase):
 
     def test_a_publication_waits_for_the_build_the_tests_the_examples_and_the_mirror_check(self):
         for workflow, publish, gates in (
-                ("framework-release", "publish-cpp", ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
-                ("framework-release", "publish-node", ["test-node", "build-node", "examples-node"]),
-                ("release-dotnet", "publish-framework-dotnet", DOTNET_BUILD)):
+                ("framework-release", "publish-cpp",
+                 ["check-mirror-access", "test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]),
+                ("framework-release", "publish-node",
+                 ["check-mirror-access", "test-node", "build-node", "check-node-native",
+                  "examples-node"]),
+                ("framework-release", "publish-java",
+                 ["check-mirror-access", "test-java", "build-java", "check-java-native", "examples-java"]),
+                ("release-dotnet", "publish-framework-dotnet", ["check-mirror-access", *DOTNET_BUILD]),
+                # The binding has no examples repository to write to.
+                ("release-dotnet", "publish-dotnet-binding", BINDING_BUILD)):
             with self.subTest(publish):
                 body = self.job_bodies(workflow)[publish]
                 needs = re.search(r"^    needs: \[(.+)\]$", body, re.M).group(1).split(", ")
-                self.assertLessEqual({"check-mirror-access", *gates}, set(needs))
+                self.assertLessEqual(set(gates), set(needs))
                 # A status function would replace the implicit success() that reads those needs.
                 condition = re.search(r"^    if:(.*(?:\n      .*)*)", body, re.M).group(1)
                 self.assertNotRegex(condition, r"(always|failure|cancelled|success)\(")
@@ -220,6 +249,7 @@ class WorkflowTest(unittest.TestCase):
                 "Add the Node binding of this commit to the examples packages": False,
                 "Materialize the published Java binding": True,
                 "Build the Java binding of this commit": False,
+                "Add the Java binding of this commit to the packages": False,
             },
             "release-dotnet": {
                 "Download the published .NET binding": True,
@@ -242,7 +272,14 @@ class WorkflowTest(unittest.TestCase):
                     condition = re.search(r"^        if: (.+)$", step, re.M).group(1)
                     value = {"framework-release": "needs.resolve.outputs.publish_registry",
                              "release-dotnet": "env.PUBLISH_REGISTRY"}[workflow]
-                    self.assertEqual(condition, f"{value} {'==' if published else '!='} 'true'")
+                    # The steps of one platform in a job of every platform name it first.
+                    self.assertEqual(condition.removeprefix("runner.os == 'Windows' && "),
+                                     f"{value} {'==' if published else '!='} 'true'")
+
+    def test_only_the_job_that_publishes_the_location_server_may_write_packages(self):
+        bodies = self.job_bodies("location-server-release")
+        self.assertEqual(["publish"], [job for job, body in bodies.items() if "packages: write" in body])
+        self.assertIn("    if: inputs.publish_registry\n    needs: [resolve, test]\n", bodies["publish"])
 
     def test_a_given_ref_decides_which_examples_run(self):
         # The daily build calls this workflow with a commit, and the event is then "schedule" too.
@@ -250,6 +287,36 @@ class WorkflowTest(unittest.TestCase):
         conditions = re.findall(r"^ +if (.*EVENT_NAME.*); then$", text, re.M)
         self.assertEqual(conditions, ['[ -z "${INPUT_REF}" ] && [ "${EVENT_NAME}" = "schedule" ]',
                                       '[ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]'])
+
+    def test_daily_schedule_batches_only_windows_cpp_tests_and_releases_stay_unbatched(self):
+        test_cpp = self.job_bodies("framework-release")["test-cpp"]
+        self.assertIn("windows_batch_kb: ${{ github.event_name == 'schedule' && 256 || 0 }}", test_cpp)
+
+
+class NodeNativeFilesTest(unittest.TestCase):
+    def test_the_package_holds_the_files_of_every_platform_exactly_once(self):
+        files = sorted(native.expected())
+        self.assertEqual(8, len(files))
+        self.assertEqual([], native.problems([*files, "package.json", "native/connect-token/connect_token.c"]))
+        for file in files:
+            with self.subTest(file):
+                self.assertEqual([f"{file}: found 0, expected 1"],
+                                 native.problems(name for name in files if name != file))
+                self.assertEqual([f"{file}: found 2, expected 1"], native.problems([*files, file]))
+        self.assertEqual(["native/lib/zlink_connect_token.node: found 1, expected 0"],
+                         native.problems([*files, "native/lib/zlink_connect_token.node"]))
+
+    def test_a_folder_and_a_tarball_are_read_alike(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "package"
+            for file in native.expected():
+                (package / file).parent.mkdir(parents=True, exist_ok=True)
+                (package / file).write_bytes(b"x")
+            tarball = Path(folder) / "package.tgz"
+            with tarfile.open(tarball, "w:gz") as archive:
+                archive.add(package, "package")
+            for source in (package, tarball):
+                self.assertEqual(sorted(native.expected()), sorted(native.listed(source)))
 
 
 if __name__ == "__main__":

@@ -96,7 +96,7 @@ test('mesh host admission retains only its one per-record callback', async (t) =
       domain: framework.ReadyDomain.Application,
       sourceNodeRid: 'source',
       parts: encodeChannelEnvelopeParts(1, mesh, 'Ping', { bytes: 'x'.repeat(1024) }).map(
-        (data) => ({ data: () => data, close() {} })
+        (data) => ({ data: () => Buffer.from(data), close() {} })
       ),
       reply() {
         replies++;

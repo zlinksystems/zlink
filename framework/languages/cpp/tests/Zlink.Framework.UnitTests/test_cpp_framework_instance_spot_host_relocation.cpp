@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <system_error>
 #include <thread>
 
@@ -37,6 +38,85 @@ namespace wire = fw::runtime::protocol;
 namespace messaging = fw::runtime::messaging;
 using namespace framework_instance_spot_host_relocation_fixture;
 using namespace std::chrono_literals;
+
+// The state of the source as observer's RouteMesh status reports it. A source that relocates or has
+// relocated takes no new work, which leaves the observer's own mesh ready.
+std::optional<fw::peer_state_t> source_state_in_ready_mesh (fw::app_t &observer)
+{
+    EXPECT_EQ (observer.runtime_state (), fw::framework_runtime_state_t::serving);
+    auto services = observer.advanced ().services ().build_provider ();
+    const auto status = services.get_required<fw::route_mesh_runtime_t> ().snapshot (mesh_name);
+    EXPECT_TRUE (status->is_ready);
+    const auto peer = std::ranges::find (status->peers, zlink::routing_id_t::from (source_rid),
+                                         [] (const auto &entry) { return entry.node_rid; });
+    return peer == status->peers.end () ? std::nullopt : std::optional{peer->state};
+}
+
+TEST_F (InstanceSpotHostRelocation, RelocatingSourceKeepsTheTargetMeshReady)
+{
+    auto restoring_started = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto continue_restore = std::make_shared<fw::task_completion_source_t<void>> ();
+    restoring = [restoring_started, continue_restore] () -> fw::task_t<void> {
+        restoring_started->complete (fw::result_t<void>::success ());
+        co_await continue_restore->task ();
+    };
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+
+    const auto moving = source.app.relocate (
+      {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    fw::test::scope_exit_t release ([continue_restore] {
+        if (!continue_restore->task ().await_ready ())
+            continue_restore->complete (fw::result_t<void>::success ());
+    });
+    ASSERT_TRUE (observe ([&] { return restoring_started->task ().await_ready (); }));
+    ASSERT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::relocating);
+
+    const auto source_id = zlink::routing_id_t::from (source_rid);
+    const auto runtime =
+      fw::detail::spot_node_runtime_t::from (target.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    const auto native = runtime->native_node ();
+    ASSERT_TRUE (native);
+    const auto peer = native->transport ().topology ().peer (source_id.to_bytes ());
+    EXPECT_TRUE (peer && peer->ready);
+    // The target reads the source's new location record at its next refresh.
+    EXPECT_TRUE (observe (
+      [&] { return source_state_in_ready_mesh (target.app) == fw::peer_state_t::draining; }));
+
+    release.run ();
+    const auto moved = moving.result ();
+    ASSERT_TRUE (moved);
+    ASSERT_EQ (moved.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (moved.value ().reason);
+}
+
+TEST_F (InstanceSpotHostRelocation, RelocatedSourceIsDrainingToANewHostWhoseMeshIsReady)
+{
+    ASSERT_NO_FATAL_FAILURE (start_source ());
+    ASSERT_NO_FATAL_FAILURE (start_target ());
+    ASSERT_NO_FATAL_FAILURE (relocate ());
+    ASSERT_EQ (source.app.runtime_state (), fw::framework_runtime_state_t::relocated);
+    host_t observer;
+    configure (observer, "instance-observer");
+    ASSERT_TRUE (observer.start ());
+
+    const auto runtime =
+      fw::detail::spot_node_runtime_t::from (observer.app.advanced ().zlink (), mesh_name);
+    ASSERT_TRUE (runtime);
+    const auto native = runtime->native_node ();
+    ASSERT_TRUE (native);
+    const auto source_bytes = zlink::routing_id_t::from (source_rid).to_bytes ();
+    const auto target_bytes = zlink::routing_id_t::from (target_rid).to_bytes ();
+    const auto &topology = native->transport ().topology ();
+    EXPECT_TRUE (observe ([&] {
+        const auto source_peer = topology.peer (source_bytes);
+        const auto target_peer = topology.peer (target_bytes);
+        return source_peer && source_peer->ready && target_peer && target_peer->ready;
+    }));
+    EXPECT_EQ (source_state_in_ready_mesh (observer.app),
+               std::optional{fw::peer_state_t::draining});
+}
 
 TEST_F (InstanceSpotHostRelocation, RequestsTheRestoredReadyInstance)
 {

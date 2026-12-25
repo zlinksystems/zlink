@@ -9,7 +9,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.InstanceActivationObserverBackend;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -18,7 +17,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.spots.ZLinkInstanceSpotCallRuntime;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
@@ -125,7 +124,8 @@ final class InstanceSpotPlacementDeadlineTest {
     private static final class Fixture implements AutoCloseable {
         final ZLinkPlacementDiscoveryTest.Fixture placement =
                 new ZLinkPlacementDiscoveryTest.Fixture(ZLinkPlacementObjectKind.INSTANCE_SPOT);
-        final CompletableFuture<RecoveryEnvelope> received = new CompletableFuture<>();
+        final CompletableFuture<ZLinkInstanceActivationRequest> received =
+                new CompletableFuture<>();
         final CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> page =
                 new CompletableFuture<>();
         final ZLinkFrameworkRuntime runtime;
@@ -135,7 +135,6 @@ final class InstanceSpotPlacementDeadlineTest {
         Fixture() throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
             options.addLocationStore(new ZLinkInMemoryLocationStore());
-            options.addRelocationStore(new InMemoryRelocationStore());
             options.addRouteMesh(MESH)
                     .listen("inproc://placement-deadline-" + UUID.randomUUID())
                     .setDefaultRequestTimeout(TIMEOUT)

@@ -1,0 +1,28 @@
+{
+  "include": [
+    {
+      "folder": "linux-x64",
+      "issuer": "libzlink_udp_issuer.so",
+      "platform": "linux-x64",
+      "runner": "ubuntu-24.04"
+    },
+    {
+      "folder": "linux-arm64",
+      "issuer": "libzlink_udp_issuer.so",
+      "platform": "linux-arm64",
+      "runner": "ubuntu-24.04-arm"
+    },
+    {
+      "folder": "macos-arm64",
+      "issuer": "libzlink_udp_issuer.dylib",
+      "platform": "macos-arm64",
+      "runner": "macos-15"
+    },
+    {
+      "folder": "win-x64",
+      "issuer": "zlink_udp_issuer.dll",
+      "platform": "windows-x64",
+      "runner": "windows-2022"
+    }
+  ]
+}

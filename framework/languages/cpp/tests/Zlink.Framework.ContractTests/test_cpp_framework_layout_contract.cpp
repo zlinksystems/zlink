@@ -908,8 +908,7 @@ bool runner_generated_config_files_are_private_and_cleaned (const std::filesyste
 
 /* The downloaded samples archive runs with the sample's own toolchain, Docker
  * for Redis and nothing else (#655). No runner may reach for Python or Node:
- * port selection and role configuration are Bash/PowerShell, and the ZoneWorld
- * ZW-B8 fault proxy is a C++ program built with the sample. */
+ * port selection and role configuration are Bash/PowerShell. */
 bool sample_runners_need_no_other_runtime (const std::filesystem::path &root)
 {
     bool ok = true;

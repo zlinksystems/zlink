@@ -1195,6 +1195,24 @@ class relocation_user_spot_t final : public fw::spot_t<relocation_actor_t>
           user_spot_probe_req_t::packet_name);
         _context.handlers ().add_actor_request<&relocation_user_spot_t::begin_entry_join> (
           begin_entry_spot_join_req_t::packet_name);
+        if (const auto topic = option ("publish-topic"); !topic.empty ()) {
+            _context.handlers ().add_subscribe<&relocation_user_spot_t::published> (
+              require ("mesh-name"), topic);
+            _context.handlers ().add_handler<&relocation_user_spot_t::publish_marker> ();
+        }
+    }
+
+    void published (const fw::publish_message_context_t &context,
+                    const test_host_published_event_t &event)
+    {
+        const auto metadata = context.metadata.find ("spot-publish-key");
+        user_spot_event ("spot-publish-received|" + event.value
+                         + "|metadata=" + (metadata ? std::string (*metadata) : "missing"));
+    }
+
+    void publish_marker (const test_host_profile_send_t &message)
+    {
+        user_spot_event ("spot-publish-marker|" + message.value);
     }
 
     fw::task_t<fw::spot_create_response_t> on_create (const fw::message_t &request) override
@@ -1905,7 +1923,16 @@ class user_spot_source_service_t final : public fw::hosted_service_t
         auto &runtime_options = services.get_required<fw::route_mesh_runtime_options_t> ();
         auto *location =
           g_outage_store ? &services.get_required<runtime::location_runtime_t> () : nullptr;
+        auto &publisher = services.get_required<fw::spot_publisher_client_t> ();
+        auto &routes = services.get_required<fw::route_client_t> ();
         write_ready ();
+        if (const auto topic = option ("publish-topic"); !topic.empty ()) {
+            _worker = std::thread ([this, topic, &sink, &mesh_runtime, &publisher, &routes] {
+                if (wait_for_peer (sink, mesh_runtime) && wait_for_file (sink, _start_file))
+                    publish_to_spots (sink, publisher, routes, topic);
+            });
+            co_return;
+        }
         _worker = std::thread ([this, &services, &sink, &actor_manager, &actors, &mesh_runtime,
                                 &runtime_options, location] {
             run (services, sink, actor_manager, actors, mesh_runtime, runtime_options, location);
@@ -1922,6 +1949,48 @@ class user_spot_source_service_t final : public fw::hosted_service_t
     }
 
   private:
+    bool wait_for_peer (event_sink_t &sink, fw::route_mesh_runtime_t &mesh_runtime)
+    {
+        const auto discovery_deadline =
+          std::chrono::steady_clock::now () + std::chrono::seconds (60);
+        while (mesh_runtime.snapshot (_mesh_name)->ready_peer_count == 0) {
+            if (_stopping.load ()) {
+                return false;
+            }
+            if (std::chrono::steady_clock::now () >= discovery_deadline) {
+                sink.append ("user-spot-source-peer-ready|ready=false|reason=discovery-timeout");
+                return false;
+            }
+            std::this_thread::sleep_for (std::chrono::milliseconds (100));
+        }
+        sink.append ("user-spot-source-peer-ready|ready=true");
+        return true;
+    }
+
+    /* Each round is one publish and one Spot send to the subscribing Spot. A
+     * later marker that arrives without the publish proves the publish was lost. */
+    void publish_to_spots (event_sink_t &sink,
+                           const fw::spot_publisher_client_t &publisher,
+                           fw::route_client_t &routes,
+                           const std::string &topic)
+    {
+        for (int round = 1; round <= 3 && !_stopping.load (); ++round) {
+            const auto value = std::to_string (round);
+            const auto published =
+              publisher.publish (_mesh_name, topic, test_host_published_event_t{value})
+                .metadata ("spot-publish-key", "spot-publish-value")
+                .async ()
+                .result ();
+            sink.append ("spot-publish-sent|" + value + "|"
+                         + (published ? "ok" : published.error ()->what ()));
+            std::this_thread::sleep_for (std::chrono::milliseconds (200));
+            const auto marked =
+              routes.send_to_spot (_spot_id, test_host_profile_send_t{value}).async ().result ();
+            sink.append ("spot-publish-marker-sent|" + value + "|"
+                         + (marked ? "ok" : marked.error ()->what ()));
+        }
+    }
+
     void run (fw::service_provider_t &services,
               event_sink_t &sink,
               fw::actor_manager_t &actor_manager,
@@ -1930,19 +1999,8 @@ class user_spot_source_service_t final : public fw::hosted_service_t
               fw::route_mesh_runtime_options_t &runtime_options,
               runtime::location_runtime_t *location)
     {
-        const auto discovery_deadline =
-          std::chrono::steady_clock::now () + std::chrono::seconds (60);
-        while (mesh_runtime.snapshot (_mesh_name)->ready_peer_count == 0) {
-            if (_stopping.load ()) {
-                return;
-            }
-            if (std::chrono::steady_clock::now () >= discovery_deadline) {
-                sink.append ("user-spot-source-peer-ready|ready=false|reason=discovery-timeout");
-                return;
-            }
-            std::this_thread::sleep_for (std::chrono::milliseconds (100));
-        }
-        sink.append ("user-spot-source-peer-ready|ready=true");
+        if (!wait_for_peer (sink, mesh_runtime))
+            return;
 
         /* Reciprocal barrier: the harness touches this file once BOTH sides
          * have observed the peer, matching the Node and Java sources. */

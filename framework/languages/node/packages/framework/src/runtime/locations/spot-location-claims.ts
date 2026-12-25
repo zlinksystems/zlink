@@ -165,7 +165,7 @@ export class ZLinkSpotLocationClaims {
     const decoded = decodeServiceInstanceAuthorityPayload(
       serviceRelocationAuthorityApplicationPayload(current.payload)
     );
-    if (decoded?.state !== 'ready' || decoded.activationRecovery !== undefined) {
+    if (decoded?.state !== 'ready') {
       return undefined;
     }
     const result = await writes.write(key, current.storeVersion, {

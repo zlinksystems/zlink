@@ -1722,8 +1722,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 || seal == null
                 || seal.consumed()
                 || !seal.completion().isDone()
-                || !sealMatchesRoute(seal.seal(), command)
-                || observed.bindingGeneration() != command.session().bindingGeneration()) {
+                || !sealMatchesRoute(seal.seal(), command)) {
             return CompletableFuture.completedFuture(null);
         }
         RelocationRouteUpdate update;

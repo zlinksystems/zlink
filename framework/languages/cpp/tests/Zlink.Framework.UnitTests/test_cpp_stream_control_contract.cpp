@@ -16,6 +16,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/channels/channel_runtime.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/loopback_tcp_endpoint.hpp"

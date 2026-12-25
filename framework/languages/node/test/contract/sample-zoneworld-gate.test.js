@@ -9,6 +9,13 @@ function read(relativePath) {
   return fs.readFileSync(path.join(nodeRoot, relativePath), 'utf8');
 }
 
+function sourceBetween(source, begin, end) {
+  const start = source.indexOf(begin);
+  const stop = source.indexOf(end, start);
+  assert.ok(start >= 0 && stop > start, `'${begin}' ... '${end}' was not found.`);
+  return source.slice(start, stop);
+}
+
 test('ZoneWorld Node sample contains the language server and headless scenario client', () => {
   assert.ok(fs.existsSync(path.join(nodeRoot, 'samples/ZoneWorld/package.json')));
   assert.ok(fs.existsSync(path.join(nodeRoot, 'samples/ZoneWorld/Server/Gateway/main.ts')));
@@ -82,7 +89,6 @@ test('ZoneWorld runner proves the canonical scenario with generated routing iden
   assert.ok(botTransferProof >= 0, 'ZW-F2 must wait for an Ops-discovered cross-owner bot transition.');
   assert.ok(botTransferProof < botClientStart, 'ZW-F2 must be proven before the F scenario client connects.');
   assert.match(runner, /assertGeneratedRoutingIds\(layout\.pair\.sourceOwnerNodeRid, layout\.pair\.targetOwnerNodeRid\)/);
-  assert.match(runner, /await ctx\.start\('target-after-failure'/);
   assert.doesNotMatch(runner, /WaitingForSlot|listRoutingIdSlots|slot=|routing allocation/);
   assert.match(
     zoneSpot,
@@ -135,17 +141,38 @@ test('ZoneWorld replacements start empty and prove on-demand creation after the 
 
   assert.match(
     runner,
-    /target-after-failure'[\s\S]*?allowEmptyZoneSet:\s*true[\s\S]*?waitForExactLogLine\([\s\S]*?'target-after-failure',[\s\S]*?topology=ready node=\$\{targetNode\.nodeId\} zones=/
+    /async function startReplacement\([\s\S]*?allowEmptyZoneSet:\s*true[\s\S]*?await ctx\.start\(name,[\s\S]*?waitForExactLogLine\(ctx, name, `topology=ready node=\$\{nodeId\} zones=`\)/
+  );
+  assert.equal((runner.match(/allowEmptyZoneSet/g) ?? []).length, 1);
+  assert.match(runner, /specialClientConfig\([\s\S]*?'G4',[\s\S]*?targetNode\.nodeId/);
+  assert.match(runner, /specialClientConfig\([\s\S]*?'G3',[\s\S]*?targetNode\.nodeId/);
+  // The stop signals are fixed by the ZoneWorld README: abrupt for G4 and E5, graceful for G3.
+  assert.match(
+    runner,
+    /ctx\.stop\(targetNode\.nodeId, 'SIGKILL'\);[\s\S]*?const crashReplacementRid = await startReplacement\([^)]*'target-after-failure'\);[\s\S]*?'G4'\),\s*targetNode\.nodeId,\s*crashReplacementRid/
   );
   assert.match(
     runner,
-    /target-after-maintenance'[\s\S]*?allowEmptyZoneSet:\s*true[\s\S]*?waitForExactLogLine\([\s\S]*?'target-after-maintenance',[\s\S]*?topology=ready node=\$\{targetNode\.nodeId\} zones=/
+    /scenario ZW-E5 restore armed'\);\s*await ctx\.stop\('target-after-failure', 'SIGKILL'\);\s*await maintenanceRestore\.waitFor\('scenario ZW-E5 replacement waiting'\);\s*await startReplacement\([^)]*'target-after-maintenance'\);/
   );
-  assert.match(runner, /specialClientConfig\([\s\S]*?'G4',[\s\S]*?targetNode\.nodeId/);
-  assert.match(runner, /specialClientConfig\([\s\S]*?'G3',[\s\S]*?targetNode\.nodeId/);
-  assert.match(runner, /assertFreshReplacementProof\([\s\S]*?layout\.pair\.targetOwnerNodeRid/);
-  assert.match(runner, /assertFreshReplacementProof\([\s\S]*?crashProof\.nodeRid/);
-  assert.match(runner, /stopAndWaitForLocationLease\([\s\S]*?'target-after-failure',[\s\S]*?'SIGTERM'/);
+  assert.match(
+    runner,
+    /await ctx\.stop\('target-after-maintenance', 'SIGTERM'\);\s*const normalReplacementRid = await startReplacement\([^)]*'target-after-stop'\);[\s\S]*?'G3'\),\s*targetNode\.nodeId,\s*normalReplacementRid/
+  );
+  // The mesh is degraded while a crashed node's owner lease lasts (Runtime monitoring 5), and create
+  // waits for a placement target itself (MeshNode 5.2), so no node start waits for the whole mesh.
+  const afterCrash = sourceBetween(
+    runner,
+    "await ctx.stop(targetNode.nodeId, 'SIGKILL');",
+    'assertCompleteVerdicts(verdicts);'
+  );
+  const restart = sourceBetween(runner, 'async function startReplacement(', 'function collectVerdicts(');
+  assert.doesNotMatch(afterCrash + restart, /mesh status/);
+  assert.match(
+    zoneNodeMain,
+    /if \(node\.allowEmptyZoneSet === true\) \{\s*await waitForEmptyZoneSet\(state, node\.nodeId\);\s*\} else \{\s*await ensureZones\(/
+  );
+  assert.doesNotMatch(zoneNodeMain, /ZLINK_ROUTE_MESH_RUNTIME\b|ZLinkRouteMeshRuntime\b/);
   assert.doesNotMatch(runner, /runRoutingProbes|recordVerdict\(verdicts, 'ZW-G[34]'\);\s*ctx\.signal/);
 
   assert.match(
@@ -169,6 +196,51 @@ test('ZoneWorld replacements start empty and prove on-demand creation after the 
     runner,
     /const zoneNodeCapacities = new Map\(\[\['zone-node-1', 1\], \['zone-node-2', 3\]\]\);[\s\S]*?zoneCapacity: zoneNodeCapacities\.get\(nodeId\) \?\? 0/
   );
+});
+
+test('ZoneWorld accepts a replacement only with the RID of its new process', async () => {
+  const runner = read('samples/ZoneWorld/Runner/sample-runner.mjs');
+  const ridOf = (digit) => `zn-${digit.repeat(8)}-0000-4000-8000-000000000000`;
+  const [source, earlier, crashed, replacement] = ['1', '2', '3', '4'].map(ridOf);
+  const line = (nodeId, rid) => `node status received node=${nodeId} rid=${rid}\n`;
+
+  let log =
+    line('zone-node-1', source) + line('zone-node-2', earlier) + line('zone-node-2', crashed);
+  // Each read of the Ops log sees one more step of what the processes write.
+  const steps = [
+    log,
+    // A late report of each earlier process, then another node.
+    (log += line('zone-node-2', crashed)),
+    (log += line('zone-node-2', earlier)),
+    (log += line('zone-node-1', source)),
+    // The report of the new process is only partly written.
+    log + line('zone-node-2', replacement).slice(0, -10),
+    log + line('zone-node-2', replacement).slice(0, -1),
+    log + line('zone-node-2', replacement)
+  ];
+  const { startReplacement } = new Function(
+    'fs', 'path', 'delay', 'zoneNodeConfig', 'waitForExactLogLine',
+    `${sourceBetween(runner, 'async function startReplacement(', 'function collectVerdicts(')}
+    return { startReplacement };`
+  )(
+    { readFileSync: () => (steps.length > 1 ? steps.shift() : steps[0]) },
+    path,
+    async () => {},
+    async () => ({ path: 'replacement.json' }),
+    async () => {}
+  );
+  const context = { logDir: '.', start: async () => {} };
+  assert.equal(await startReplacement(context, {}, 'zone-node-2', 'replacement'), replacement);
+
+  const { assertFreshReplacementProof } = new Function(
+    `${sourceBetween(runner, 'function assertFreshReplacementProof(', 'function assertZoneLayout(')}
+    return { assertFreshReplacementProof };`
+  )();
+  const proof = (nodeRid) => ({ nodeId: 'zone-node-2', nodeRid, objectGeneration: '1' });
+  assert.doesNotThrow(() =>
+    assertFreshReplacementProof([proof(source), proof(replacement)], 'zone-node-2', replacement));
+  assert.throws(() =>
+    assertFreshReplacementProof([proof(source), proof(crashed)], 'zone-node-2', replacement));
 });
 
 test('ZoneWorld applies the Node sample configuration policy without environment settings', () => {

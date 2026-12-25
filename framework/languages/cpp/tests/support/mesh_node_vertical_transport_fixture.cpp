@@ -3,6 +3,7 @@
 
 #include "runtime_failure_fixture.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/Contracts/Core/context.hpp>
 #include <utility>
 

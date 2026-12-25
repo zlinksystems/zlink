@@ -1,19 +1,24 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-#include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/location_key_codec.hpp"
 #include "runtime/locations/legacy_location_rows.hpp"
+#include "runtime/locations/location_repository_values.hpp"
 #include "runtime/execution/state_lane.hpp"
 
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace zlink::framework::runtime
 {
+
+class location_runtime_t;
 
 class location_lifecycle_t
 {
@@ -121,12 +126,6 @@ class location_lifecycle_t
     bool owns_actor (actor_location_key_t key) const
     {
         return _state->lane.run ([&] { return _state->actors.contains (actor_key (key)); }).get ();
-    }
-
-    std::optional<location_owner_token_t> current_owner_token () const
-    {
-        return _location_runtime != nullptr ? _location_runtime->current_owner_token ()
-                                            : std::nullopt;
     }
 
     task_t<spot_claim_result_t> claim_spot (spot_location_t spot)

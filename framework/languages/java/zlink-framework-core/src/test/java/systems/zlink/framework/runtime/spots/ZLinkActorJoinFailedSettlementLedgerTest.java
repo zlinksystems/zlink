@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
@@ -22,7 +23,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -51,11 +51,13 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -80,20 +82,55 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
 
     @Test
     void failedSettlementReleasesTheSourceLedgerWithoutFurtherStoreCalls() throws Exception {
-        assertFailedSettlementReleasesSourceLedger(false);
+        assertSettlement(false, false, false, StageOutcome.READY);
     }
 
     @Test
     void failedSettlementReleasesWaitersAfterPreparationLaneCloses() throws Exception {
-        assertFailedSettlementReleasesSourceLedger(true);
+        assertSettlement(true, false, false, StageOutcome.READY);
     }
 
-    private static void assertFailedSettlementReleasesSourceLedger(boolean closeLane)
+    /** Host relocation §14: an undecided unit frees its retained work, even without its record. */
+    @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void failedSettlementFreesWorkWhoseRecordCannotBeRead() throws Exception {
+        assertSettlement(false, true, false, StageOutcome.READY);
+    }
+
+    /** Relocation §4.4: the won Preserve fence resumes the source without another Store answer. */
+    @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void preservedSourceResumesItsWorkWithoutTheStore() throws Exception {
+        assertSettlement(false, false, true, StageOutcome.READY);
+    }
+
+    @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void explicitFailureResumesSourceWithoutTheStore() throws Exception {
+        assertSettlement(false, false, false, StageOutcome.REJECTED);
+    }
+
+    @Test
+    @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void unansweredPrepareKeepsTheSourceSealedWithoutTheStore() throws Exception {
+        assertSettlement(false, false, false, StageOutcome.UNANSWERED);
+    }
+
+    private enum StageOutcome {
+        READY,
+        REJECTED,
+        UNANSWERED
+    }
+
+    private static void assertSettlement(
+            boolean closeLane,
+            boolean unreadableRecord,
+            boolean preserved,
+            StageOutcome stageOutcome)
             throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
-        var targetOptions = options(TARGET_RID, "inproc://ledger-target", locations, relocations);
-        var sourceOptions = options(SOURCE_RID, "inproc://ledger-source", locations, relocations);
+        var targetOptions = options(TARGET_RID, "inproc://ledger-target", locations);
+        var sourceOptions = options(SOURCE_RID, "inproc://ledger-source", locations);
         try (ZLinkFrameworkRuntime targetHost =
                         ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
                 ZLinkFrameworkRuntime sourceHost =
@@ -119,7 +156,8 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
 
             var repository = new ZLinkProviderLocationRepository(locations);
             var storeCalls = new AtomicInteger();
-            ZLinkLocationRepository observed = counting(repository, storeCalls);
+            var storeLost = new AtomicBoolean();
+            ZLinkLocationRepository observed = counting(repository, storeCalls, storeLost);
             var coordinator = new ZLinkAggregateRelocationCoordinator(observed);
             ZLinkMeshNodeDescriptor sourceDescriptor = descriptor(repository, SOURCE_RID);
             ZLinkMeshNodeDescriptor targetDescriptor = descriptor(repository, TARGET_RID);
@@ -155,12 +193,62 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                             new ZLinkSessionRelocationPeerClient(node),
                             TIMEOUT);
             var settlement = new CompletableFuture<ZLinkRelocationTransitionClient.Settlement>();
+            var lane =
+                    sourceSpots
+                            .actorSessions()
+                            .actorRelocationLaneAsync(ACTOR_ID)
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            var runs = new AtomicInteger();
+            var released = new AtomicInteger();
+            var held = new AtomicReference<CompletionStage<Void>>();
+            var secondHeld = new AtomicReference<CompletionStage<Void>>();
+            var order = new java.util.ArrayList<String>();
+            Runnable holdWork =
+                    () ->
+                            held.set(
+                                    lane.enqueueMessage(
+                                            "held",
+                                            ignored -> true,
+                                            () -> {
+                                                if (unreadableRecord)
+                                                    throw new IllegalStateException(
+                                                            "the held record cannot be read");
+                                                return new byte[] {1};
+                                            },
+                                            () -> {
+                                                runs.incrementAndGet();
+                                                order.add("first");
+                                                return CompletableFuture.completedFuture(null);
+                                            },
+                                            released::incrementAndGet,
+                                            null));
             var join = new ZLinkActorJoinCanonicalAdapter(sourceActors, sourceSpots);
             join.register(
                     SOURCE_RID,
                     node,
                     builder,
-                    new HeldSettlement(settlement),
+                    new HeldSettlement(
+                            settlement,
+                            () -> {
+                                holdWork.run();
+                                if (stageOutcome == StageOutcome.REJECTED) {
+                                    secondHeld.set(
+                                            lane.enqueueMessage(
+                                                    "second",
+                                                    ignored -> true,
+                                                    () -> new byte[] {2},
+                                                    () -> {
+                                                        order.add("second");
+                                                        return CompletableFuture.completedFuture(
+                                                                null);
+                                                    },
+                                                    () -> {},
+                                                    null));
+                                }
+                                if (stageOutcome != StageOutcome.READY) storeLost.set(true);
+                            },
+                            stageOutcome),
                     java.time.InstantSource.system());
 
             ZLinkActor actor = sourceActors.localActor(ACTOR_ID).orElseThrow();
@@ -184,6 +272,49 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                             new byte[0],
                             "application/x-zlink-multipart",
                             true);
+
+            if (stageOutcome != StageOutcome.READY) {
+                try {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () ->
+                                            join.relocate(goal, TIMEOUT)
+                                                    .toCompletableFuture()
+                                                    .get(WAIT_SECONDS, TimeUnit.SECONDS));
+                    if (stageOutcome == StageOutcome.UNANSWERED) {
+                        assertInstanceOf(
+                                java.util.concurrent.TimeoutException.class, failure.getCause());
+                        assertFalse(
+                                lane.steady(), "the Aborted record precedes source restoration");
+                        assertFalse(held.get().toCompletableFuture().isDone());
+                        assertEquals(0, runs.get());
+                    } else {
+                        var cause =
+                                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+                        assertEquals(ZLinkFrameworkException.class, cause.getClass());
+                        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, cause.kind());
+                        assertEquals("target rejected relocation", cause.getMessage());
+                        assertTrue(lane.steady(), "the owner keeps an open queue");
+                        held.get().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                        secondHeld.get().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                        assertEquals(1, runs.get(), "each message runs once on its owner");
+                        assertEquals(List.of("first", "second"), order);
+                        assertEquals(0, join.sourceAttemptCountForTest());
+                    }
+                } finally {
+                    var seal =
+                            lane.relocationPreparationSeal()
+                                    .toCompletableFuture()
+                                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+                    if (seal.isPresent()) {
+                        lane.abortRelocation(seal.orElseThrow())
+                                .toCompletableFuture()
+                                .get(WAIT_SECONDS, TimeUnit.SECONDS);
+                    }
+                }
+                return;
+            }
 
             var submission =
                     join.relocate(goal, TIMEOUT)
@@ -225,6 +356,23 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                         .get(WAIT_SECONDS, TimeUnit.SECONDS);
             }
 
+            assertFalse(held.get().toCompletableFuture().isDone(), "the seal holds the work");
+            if (preserved) {
+                storeLost.set(true);
+                settlement.complete(ZLinkRelocationTransitionClient.Settlement.SOURCE_PRESERVED);
+                assertThrows(
+                        ExecutionException.class,
+                        () ->
+                                submission
+                                        .sourceCleanup()
+                                        .toCompletableFuture()
+                                        .get(WAIT_SECONDS, TimeUnit.SECONDS));
+                assertTrue(lane.steady(), "the owner keeps an open queue");
+                held.get().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(1, runs.get(), "each message runs once on its owner");
+                return;
+            }
+
             int callsAtFailure = storeCalls.get();
             var settlementFailure =
                     new ZLinkFrameworkException(
@@ -252,7 +400,13 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                                     "ActorLeft");
                         }
                     });
-            assertTrue(submission.sourceCleanup().toCompletableFuture().isCompletedExceptionally());
+            assertThrows(
+                    ExecutionException.class,
+                    () ->
+                            submission
+                                    .sourceCleanup()
+                                    .toCompletableFuture()
+                                    .get(WAIT_SECONDS, TimeUnit.SECONDS));
 
             assertEquals(0, join.sourceAttemptCountForTest(), "the ledger entry is removed");
             var again = join.awaitSourceCleanup(ACTOR_ID, sourceRef.generation());
@@ -261,11 +415,18 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                             && !again.toCompletableFuture().isCompletedExceptionally(),
                     "a later waiter for the same Actor returns immediately");
             assertEquals(callsAtFailure, storeCalls.get(), "no Store call after the failure");
+            assertTrue(
+                    lane.awaitQuiescence().toCompletableFuture().isDone(),
+                    "an undecided source keeps no accepted work");
+            assertEquals(1, released.get(), "the held message resource is freed once");
+            assertEquals(0, runs.get(), "an undecided source runs no accepted work");
         }
     }
 
     private record HeldSettlement(
-            CompletableFuture<ZLinkRelocationTransitionClient.Settlement> settlement)
+            CompletableFuture<ZLinkRelocationTransitionClient.Settlement> settlement,
+            Runnable whileSealed,
+            StageOutcome stageOutcome)
             implements ZLinkRelocationTransitionClient {
         @Override
         public CompletionStage<Void> stage(
@@ -273,6 +434,19 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
                 ZLinkSpotRetireControl.StageRequest request,
                 Duration timeout,
                 Instant deadline) {
+            whileSealed.run();
+            if (stageOutcome == StageOutcome.UNANSWERED) {
+                return CompletableFuture.failedFuture(
+                        new java.util.concurrent.TimeoutException(
+                                "prepare reply deadline elapsed"));
+            }
+            if (stageOutcome == StageOutcome.REJECTED) {
+                return CompletableFuture.failedFuture(
+                        new ZLinkRelocationHandOff.ExplicitFailure(
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                        "target rejected relocation")));
+            }
             return CompletableFuture.completedFuture(null);
         }
 
@@ -323,13 +497,16 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
     }
 
     private static ZLinkLocationRepository counting(
-            ZLinkLocationRepository delegate, AtomicInteger calls) {
+            ZLinkLocationRepository delegate, AtomicInteger calls, AtomicBoolean lost) {
         return (ZLinkLocationRepository)
                 Proxy.newProxyInstance(
                         ZLinkLocationRepository.class.getClassLoader(),
                         new Class<?>[] {ZLinkLocationRepository.class},
                         (proxy, method, arguments) -> {
                             calls.incrementAndGet();
+                            if (lost.get())
+                                return CompletableFuture.failedFuture(
+                                        new IllegalStateException("store is unreachable"));
                             try {
                                 return method.invoke(delegate, arguments);
                             } catch (InvocationTargetException failure) {
@@ -352,14 +529,9 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid,
-            String endpoint,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations) {
+            RoutingId rid, String endpoint, ZLinkInMemoryLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         options.registration().locations().options().setRouteCacheMaxAge(Duration.ZERO);
         var mesh = options.addRouteMesh(MESH).setRoutingId(rid).listen(endpoint);
         mesh.channelName(MESH).server();

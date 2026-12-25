@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.eventing.PollEventFlags;
+import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.TopicMessage;
 import systems.zlink.contracts.sockets.PubSocket;
@@ -119,6 +121,31 @@ final class ZLinkFanoutNoDropTest {
     }
 
     @Test
+    void anEventLargerThanTheReceiveHwmArrivesAfterAnUnreadOne() throws Exception {
+        try (Scenario scenario = Scenario.start(true, true, SEND_TIMEOUT, "tcp://127.0.0.1:0")) {
+            String unread = payload(0);
+            String large = "large-" + "x".repeat(24 * (int) HWM_BYTES);
+            String last = payload(1);
+
+            // No warm-up event follows this one, so the next readable event is the unread one.
+            scenario.publish("ready");
+            assertReceives(scenario.fast, "ready");
+            assertReceives(scenario.slow, "ready");
+            scenario.publish(unread);
+            assertReceives(scenario.fast, unread);
+            // The slow subscriber holds an unread event when the large one arrives.
+            awaitReadable(scenario.slow);
+            scenario.publish(large);
+            assertReceives(scenario.fast, large);
+
+            assertReceives(scenario.slow, unread);
+            assertReceives(scenario.slow, large);
+            scenario.publish(last);
+            assertReceives(scenario.slow, last);
+        }
+    }
+
+    @Test
     void d_noDropWithoutPublisherRoleFailsStartupValidation() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addFanoutChannel(CHANNEL).setNoDrop(true).connect("inproc://subscriber-only");
@@ -188,6 +215,20 @@ final class ZLinkFanoutNoDropTest {
 
     private static String payload(int index) {
         return "record-" + index + "-" + "x".repeat(1_024);
+    }
+
+    /** Skips the warm-up events, which can still be on their way over tcp. */
+    private static void assertReceives(SubSocket subscriber, String payload)
+            throws InterruptedException {
+        byte[] expected = new ZLinkJsonMessageSerializer().serialize(payload).bytes();
+        assertArrayEquals(expected, receiveMatching(subscriber, expected, RECEIVE_TIMEOUT));
+    }
+
+    private static void awaitReadable(SubSocket subscriber) {
+        try (var poller = Zlink.createPoller()) {
+            poller.add(subscriber, 0, PollEventFlags.POLLIN);
+            assertEquals(1, poller.wait(new PollEvents(1), RECEIVE_TIMEOUT));
+        }
     }
 
     private static byte[] receive(SubSocket subscriber, Duration timeout)
@@ -262,6 +303,16 @@ final class ZLinkFanoutNoDropTest {
 
         private static Scenario start(boolean configureNoDrop, boolean noDrop, Duration sendTimeout)
                 throws Exception {
+            return start(
+                    configureNoDrop,
+                    noDrop,
+                    sendTimeout,
+                    "inproc://fanout-nodrop-" + System.nanoTime());
+        }
+
+        private static Scenario start(
+                boolean configureNoDrop, boolean noDrop, Duration sendTimeout, String bindEndpoint)
+                throws Exception {
             LowHwmBackendProvider backend = new LowHwmBackendProvider();
             DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
             FanoutChannelBuilder channel =
@@ -269,9 +320,9 @@ final class ZLinkFanoutNoDropTest {
             if (configureNoDrop) {
                 channel.setNoDrop(noDrop);
             }
-            String endpoint = "inproc://fanout-nodrop-" + System.nanoTime();
-            channel.enablePublisher(endpoint);
+            channel.enablePublisher(bindEndpoint);
             ZLinkFrameworkRuntime runtime = ZLinkFrameworkRuntimeTestAccess.start(options, backend);
+            String endpoint = backend.publisher().options().lastEndpoint();
             SubSocket slow = null;
             SubSocket fast = null;
             try {

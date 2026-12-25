@@ -42,7 +42,6 @@ public interface ZLinkFrameworkOptions {
  void addHandlersFromPackageOf(Class<?> markerType);
  ZLinkMetadataPolicyBuilder configureMetadata();
  void addLocationStore(ZLinkLocationStore store);
- void addRelocationStore(ZLinkRelocationStore store);
  void setApplicationVersion(long version);
  void setMaintenanceWave(String waveId);
  ZLinkLocationOptions configureLocations();
@@ -96,8 +95,8 @@ public interface ZLinkLocationOptions {
  void setOwnerLeaseRenewInterval(Duration value);
  Duration ownerLeaseTtl();
  void setOwnerLeaseTtl(Duration value);
- boolean storeOutageRetention();
- void setStoreOutageRetention(boolean value);
+ Optional<Duration> ownerIsolationTimeout();
+ void setOwnerIsolationTimeout(Duration value);
  Duration pollingInterval();
  void setPollingInterval(Duration value);
  Duration storeFailureGrace();
@@ -254,9 +253,9 @@ public interface FanoutChannelBuilder {
 }
 ```
 
-`ownerLeaseTtl` 기본값은 30초다. `storeOutageRetention`은 startup-only bool option이며 기본값은 `false`다.
-보존 활성 조건·`false`의 admission 한도·domain 동일 설정 요구는
-[Location runtime §5.1](../../../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)을 따른다.
+`ownerLeaseTtl` 기본값은 30초다. `ownerIsolationTimeout`은 Location Store에 닿지 못하고 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간이다.
+Startup에만 정하며, 지정하지 않으면 owner lease TTL에 30초를 더한 값이다. 허용 범위와 같은 namespace의 host들이 맞춰야 하는 조건은
+[Location runtime §5](../../../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)가 정한다.
 
 `configureInboundDispatch()`가 반환하는 `ZLinkInboundDispatchOptions`의 `coreHwmMemoryLimitBytes`,
 `coreHwmBudgetBytes`, `coreHwmProfile`은 Core에 전달한다. Core와 job queue profile은 기본값
@@ -343,9 +342,8 @@ active owner와 충돌하면 새 UUID로 다시 시도하지 않고 즉시 confi
 
 Location provider는 `ZLinkLocationStore`를 통해 Framework의 opaque record read, version 조건부 atomic
 batch와 bounded snapshot scan을 제공한다. 별도 domain별 Store instance를 host에 등록하지 않는다.
-`ZLinkRelocationStore` 등록은 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)).
 Location Store가 없거나 중복 등록되면 socket bind 전에 startup
-configuration error다. Redis 전용 registration helper는
+configuration error다. 특정 provider 전용 registration helper는
 제공하지 않는다.
 
 `ApplicationVersion`은 `0..Long.MAX_VALUE` 범위의 배포 순번이다. 음수는 startup validation에서 거부한다.
@@ -597,7 +595,6 @@ public interface systems.zlink.framework.configuration.ZLinkFrameworkOptions {
  public abstract systems.zlink.framework.configuration.ZLinkCodecRegistryBuilder codecs();
  public abstract void addHandlersFromPackageOf(java.lang.Class<?>);
  public abstract systems.zlink.framework.configuration.ZLinkMetadataPolicyBuilder configureMetadata();
- public abstract void addRelocationStore(systems.zlink.framework.locations.ZLinkRelocationStore);
  public abstract void setApplicationVersion(long);
  public abstract void setMaintenanceWave(java.lang.String);
  public abstract systems.zlink.framework.configuration.ZLinkMeshNodeBuilder addRouteMesh(java.lang.String);
@@ -620,8 +617,8 @@ public interface systems.zlink.framework.locations.ZLinkLocationOptions {
  public abstract void setOwnerLeaseRenewInterval(java.time.Duration);
  public abstract java.time.Duration ownerLeaseTtl();
  public abstract void setOwnerLeaseTtl(java.time.Duration);
- public abstract boolean storeOutageRetention();
- public abstract void setStoreOutageRetention(boolean);
+ public abstract java.util.Optional<java.time.Duration> ownerIsolationTimeout();
+ public abstract void setOwnerIsolationTimeout(java.time.Duration);
  public abstract java.time.Duration pollingInterval();
  public abstract void setPollingInterval(java.time.Duration);
  public abstract java.time.Duration storeFailureGrace();

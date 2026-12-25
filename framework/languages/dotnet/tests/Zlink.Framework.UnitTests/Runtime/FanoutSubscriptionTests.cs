@@ -246,6 +246,81 @@ public sealed class FanoutSubscriptionTests
     }
 
     [Fact]
+    public async Task Subscriber_ReceivesEventOverReceiveHwm_AndLaterEvents_InOrder()
+    {
+        // Only the subscriber host gets a small HWM budget. The large event exceeds the receive
+        // HWM of its connection but stays below the default send HWM of the publisher.
+        const int subscriberHwmBudget = 128 * 1024;
+        string[] events =
+        [
+            "first",
+            "before-1",
+            "before-2",
+            "before-3",
+            new string('x', 2 * subscriberHwmBudget),
+            "after-1",
+            "after-2",
+            "after-3",
+        ];
+        var time = new ControllableTimeProvider();
+        var store = new ZLinkInMemoryProviderLocationStore(time);
+        var gate = new FanoutFilterGate();
+        var probe = new FanoutSubscriptionProbe(events[^1]);
+        using var publisher = CreateStoreHost(
+            store,
+            time,
+            static options => options.AddFanoutChannel("events").EnablePublisher().SetNoDrop()
+        );
+        using var subscriber = CreateStoreHost(
+            store,
+            time,
+            static options =>
+            {
+                var inbound = options.ConfigureInboundDispatch();
+                inbound.CoreHwmBudgetBytes = subscriberHwmBudget;
+                // The held event keeps the only permit, so later events stay in the socket.
+                inbound.MaxQueuedApplicationJobs = 1;
+                options.UseFilter<FanoutGateFilter>();
+                options
+                    .AddFanoutChannel("events")
+                    .EnableSubscriber()
+                    .AddHandler<FanoutSubscriptionHandler, FanoutSubscriptionEvent>();
+            },
+            services => services.AddSingleton(gate).AddSingleton(probe)
+        );
+        await publisher.StartAsync();
+        await subscriber.StartAsync();
+        try
+        {
+            await WaitUntilReadyAsync(subscriber, time);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var client = publisher.Services.GetRequiredService<IZLinkFanoutClient>();
+            await client.Publish("events", new FanoutSubscriptionEvent(events[0])).Async();
+            await gate.Held.Task.WaitAsync(timeout.Token);
+            foreach (var value in events[1..])
+                await client.Publish("events", new FanoutSubscriptionEvent(value)).Async();
+
+            // Bytes of an unfinished message show that the large event reached the full queue.
+            var runtime = subscriber.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            while (runtime.Status.Capacity.CoreHwm.ProvisionalAccountedBytes == 0)
+                await Task.Delay(TimeSpan.FromMilliseconds(20), timeout.Token);
+
+            gate.Release.TrySetResult();
+            await Task.WhenAny(
+                probe.TerminalReceived.Task,
+                Task.Delay(Timeout.InfiniteTimeSpan, timeout.Token)
+            );
+            Assert.Equal(events, probe.Values);
+        }
+        finally
+        {
+            gate.Release.TrySetResult();
+            await subscriber.StopAsync();
+            await publisher.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task RestrictedSubscriber_BecomesReadyWithoutApplicationEvents()
     {
         var probe = new FanoutSubscriptionProbe("unused");
@@ -419,6 +494,46 @@ public sealed class FanoutSubscriptionTests
             fanout.AddHandler<FanoutSubscriptionHandler, FanoutSubscriptionEvent>();
         });
         return builder.Build();
+    }
+
+    private static IHost CreateStoreHost(
+        ZLinkInMemoryProviderLocationStore store,
+        TimeProvider time,
+        Action<IZLinkFrameworkOptions> configure,
+        Action<IServiceCollection>? configureServices = null
+    )
+    {
+        var builder = Host.CreateApplicationBuilder();
+        configureServices?.Invoke(builder.Services);
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.UseTestTimeProvider(time);
+            options.AddLocationStore(store);
+            configure(options);
+        });
+        return builder.Build();
+    }
+
+    private sealed class FanoutFilterGate
+    {
+        public TaskCompletionSource Held { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class FanoutGateFilter(FanoutFilterGate gate) : IZLinkHandlerFilter
+    {
+        public async ValueTask InvokeAsync(
+            IZLinkHandlerFilterContext context,
+            ZLinkHandlerFilterNext next,
+            CancellationToken cancellationToken
+        )
+        {
+            gate.Held.TrySetResult();
+            await gate.Release.Task;
+            await next();
+        }
     }
 
     // The first beacon that a publisher sends after the subscription reached it makes the

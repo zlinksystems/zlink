@@ -4,6 +4,7 @@
 #include "api/socket/socket_request_reply_internal.hpp"
 
 #include <ctype.h>
+#include <memory>
 #include <new>
 #include <string>
 
@@ -184,6 +185,15 @@ int zlink::socket_base_t::bind (const char *endpoint_uri_)
     socket_public_api_scope_t admission (lifecycle_coordinator ());
     if (!admission.acquired ())
         return -1;
+    std::vector<socket_base_t *> progress_peers;
+    const int rc = bind_internal (endpoint_uri_, &progress_peers);
+    progress_inproc_peers (&progress_peers);
+    return rc;
+}
+
+int zlink::socket_base_t::bind_internal (
+  const char *endpoint_uri_, std::vector<socket_base_t *> *progress_peers_)
+{
     socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
 
     if (unlikely (_ctx_terminated)) {
@@ -208,7 +218,7 @@ int zlink::socket_base_t::bind (const char *endpoint_uri_)
     }
 
     if (protocol == protocol_name::inproc)
-        return bind_inproc_endpoint (endpoint_uri_);
+        return bind_inproc_endpoint (endpoint_uri_, progress_peers_);
 
     io_thread_t *io_thread = choose_io_thread (options.affinity);
     if (!io_thread) {
@@ -403,6 +413,16 @@ int zlink::socket_base_t::connect_internal (const char *endpoint_uri_,
 
             bool connected_inproc_now = false;
             if (!peer.socket) {
+                // Record this endpoint's own auto-HWM policies before parking
+                // so the binder only records its own side when accepting.
+                if (lane == transport_lane_application) {
+                    get_ctx ()->record_auto_hwm_endpoint_policy (
+                      make_auto_hwm_queue_policy (
+                        new_pipes[0]->out_physical_queue (), true));
+                    get_ctx ()->record_auto_hwm_endpoint_policy (
+                      make_auto_hwm_queue_policy (
+                        new_pipes[0]->in_physical_queue (), false));
+                }
                 // The Completion lane carries only ZMP reply/error/flow
                 // records. A synthetic ROUTER identity frame has no
                 // completion owner and is therefore a protocol error, while
@@ -476,12 +496,8 @@ int zlink::socket_base_t::connect_internal (const char *endpoint_uri_,
                 }
                 if (lane_index == 0)
                     peer_seqnum_reserved = false;
-                // send_bind() transfers paired pipe admission to the peer's
-                // mailbox. Its attach path publishes pair readiness after
-                // both lanes are validated and Router RID adoption completes;
-                // reading the peer-owned RID here would race that admission.
-                if (!paired_transport)
-                    peer.socket->emit_inproc_connection_ready (new_pipes[1]);
+                // send_bind() transfers pipe admission and readiness reporting
+                // to the peer's mailbox owner.
                 connected_inproc_now = true;
             }
 
@@ -549,7 +565,6 @@ int zlink::socket_base_t::materialize_inproc_completion_lane (
   const std::string &endpoint_uri_,
   uint64_t pair_id_,
   uint64_t pair_generation_,
-  bool bind_side_direct_,
   const std::shared_ptr<connection_attempt_result_t> &attempt_)
 {
     if (!bind_socket_ || pair_id_ == 0 || pair_generation_ == 0
@@ -604,20 +619,8 @@ int zlink::socket_base_t::materialize_inproc_completion_lane (
       reinterpret_cast<const unsigned char *> (&connect_instance),
       sizeof (connect_instance));
 
-    bool bind_sent = false;
-    if (bind_side_direct_) {
-        command_t cmd;
-        cmd.type = command_t::bind;
-        cmd.args.bind.pipe = new_pipes[1];
-        if (new_pipes[1]->retain_lifetime_ref ()) {
-            bind_socket_->inc_seqnum ();
-            bind_socket_->process_command (cmd);
-            bind_sent = true;
-        }
-    } else {
-        bind_sent = new_pipes[0]->send_bind (
-          bind_socket_, new_pipes[1], true);
-    }
+    const bool bind_sent =
+      new_pipes[0]->send_bind (bind_socket_, new_pipes[1], true);
 
     if (!bind_sent) {
         new_pipes[0]->terminate (false);
@@ -628,9 +631,150 @@ int zlink::socket_base_t::materialize_inproc_completion_lane (
 
     attach_pipe (new_pipes[0], false, true, true);
     emit_inproc_connection_ready (new_pipes[0]);
-    bind_socket_->emit_inproc_connection_ready (new_pipes[1]);
     endpoint_runtime ().inprocs.emplace (endpoint_uri_.c_str (), new_pipes[0], attempt_);
     return 0;
+}
+
+void zlink::socket_base_t::accept_pending_inproc_connection (
+  socket_base_t *connector_,
+  const options_t &connect_options_,
+  const options_t &bind_options_,
+  pipe_t *connect_pipe_,
+  pipe_t *bind_pipe_,
+  std::vector<socket_base_t *> *progress_peers_)
+{
+    const uint64_t pair_id = connect_pipe_->get_transport_pair_id ();
+    const uint64_t pair_generation =
+      connect_pipe_->get_transport_pair_generation ();
+    const bool paired = pair_id != 0;
+    const bool completion =
+      paired && connect_pipe_->get_transport_lane () == transport_lane_completion;
+    const unsigned char lane_count =
+      paired ? zmp_control::expected_transport_lane_count (
+                 connect_options_.type, bind_options_.type)
+             : 0;
+    if (paired)
+        zlink_assert (lane_count != 0);
+
+    pipe_t *completion_pipes[2] = {NULL, NULL};
+    if (!completion && lane_count == 2u) {
+        const std::string endpoint_uri =
+          bind_pipe_->get_endpoint_pair ().identifier ();
+        object_t *parents[2] = {connector_, this};
+        const uint64_t hwms[2] = {0, 0};
+        const bool conflates[2] = {false, false};
+        pipepair_options_t pipe_options;
+        pipe_options.lane = transport_lane_completion;
+        if (pipepair (parents, completion_pipes, hwms, conflates, pipe_options)
+            != 0) {
+            connect_pipe_->release_lifetime_ref ();
+            send_inproc_connected (connector_);
+            bind_pipe_->terminate (false);
+            attach_pipe (bind_pipe_);
+            return;
+        }
+        completion_pipes[0]->set_transport_pair (
+          transport_lane_completion, pair_id, pair_generation);
+        completion_pipes[1]->set_transport_pair (
+          transport_lane_completion, pair_id, pair_generation);
+        completion_pipes[0]->set_locally_initiated (true);
+        endpoint_uri_pair_t connect_endpoint_pair =
+          make_unconnected_connect_endpoint_pair (endpoint_uri);
+        endpoint_uri_pair_t bind_endpoint_pair =
+          make_unconnected_bind_endpoint_pair (endpoint_uri);
+        bind_endpoint_pair.connection_id =
+          connect_endpoint_pair.connection_id.load ();
+        completion_pipes[0]->set_endpoint_pair (
+          ZLINK_MOVE (connect_endpoint_pair));
+        completion_pipes[1]->set_endpoint_pair (
+          ZLINK_MOVE (bind_endpoint_pair));
+    }
+
+    const inproc_peer_t connect_peer (connector_, connect_options_);
+    const inproc_peer_t bind_peer (this, bind_options_);
+
+    if (!completion && !bind_options_.recv_routing_id) {
+        msg_t msg;
+        const bool ok = bind_pipe_->read (&msg);
+        zlink_assert (ok);
+        const int rc = msg.close ();
+        errno_assert (rc == 0);
+    }
+
+    bind_pipe_->set_inproc_peer (connect_peer, bind_options_.type, lane_count);
+    // Publish the binder's inbound limit before queuing acceptance so the
+    // connector observes it on its next write even before processing the command.
+    connect_pipe_->set_max_message_bytes (bind_peer.max_message_bytes);
+    if (!completion) {
+        ctx_t *const ctx = get_ctx ();
+        ctx->record_auto_hwm_endpoint_policy (
+          make_auto_hwm_queue_policy (bind_pipe_->in_physical_queue (), false));
+        ctx->record_auto_hwm_endpoint_policy (
+          make_auto_hwm_queue_policy (bind_pipe_->out_physical_queue (), true));
+    }
+
+    if (!completion && connect_peer.receives_routing_id)
+        send_routing_id (bind_pipe_, bind_options_);
+
+    // Queue connector acceptance before attaching here so any rejection
+    // termination edge follows acceptance in the connector's mailbox.
+    if (progress_peers_ && connector_->try_inc_mailbox_ref ())
+        progress_peers_->push_back (connector_);
+    inproc_accepted_t *const accepted = new (std::nothrow) inproc_accepted_t{
+      connect_pipe_, completion_pipes[0], lane_count, bind_peer};
+    alloc_assert (accepted);
+    send_inproc_accepted (connector_, accepted);
+
+    if (completion_pipes[1]) {
+        completion_pipes[1]->set_inproc_peer (
+          connect_peer, bind_options_.type, lane_count);
+        attach_pipe (completion_pipes[1]);
+        emit_inproc_connection_ready (completion_pipes[1]);
+    }
+    attach_pipe (bind_pipe_);
+    emit_inproc_connection_ready (bind_pipe_);
+}
+
+void zlink::socket_base_t::process_inproc_accepted (
+  inproc_accepted_t *accepted_)
+{
+    const std::unique_ptr<inproc_accepted_t> accepted (accepted_);
+    pipe_t *const application = accepted->application;
+    pipe_t *const completion = accepted->completion;
+    if (application->is_lifecycle_active () && !is_terminating ()) {
+        application->set_inproc_peer (
+          accepted->bind_peer, options.type, accepted->lane_count);
+        // Preserve CONNECT_ROUTING_ID as the local route identity if set.
+        if (application->get_transport_lane () == transport_lane_application)
+            apply_pending_connect_routing_id (
+              application->get_transport_pair_id (), application);
+        attach_pipe (application, false, true, true);
+        emit_inproc_connection_ready (application);
+        if (completion) {
+            completion->set_inproc_peer (
+              accepted->bind_peer, options.type, accepted->lane_count);
+            std::string endpoint_uri;
+            if (endpoint_runtime ().inprocs.endpoint_for_pipe (
+                  application, &endpoint_uri)) {
+                endpoint_runtime ().inprocs.emplace (
+                  endpoint_uri.c_str (), completion,
+                  endpoint_runtime ().inprocs.attempt_for_pipe (application));
+                attach_pipe (completion, false, true, true);
+                emit_inproc_connection_ready (completion);
+            } else {
+                completion->terminate (false);
+                attach_pipe (completion);
+            }
+        }
+    } else {
+        if (completion) {
+            completion->terminate (false);
+            attach_pipe (completion);
+        }
+        if (is_terminating ())
+            attach_pipe (application);
+    }
+    application->release_lifetime_ref ();
 }
 
 int zlink::socket_base_t::create_connect_session (
@@ -1033,10 +1177,10 @@ void zlink::socket_base_t::begin_inproc_pipe_termination (
     errno = saved_errno;
 }
 
-void zlink::socket_base_t::finish_inproc_endpoint_termination (
-  std::vector<pipe_t *> *terminating_pipes_,
+void zlink::socket_base_t::progress_inproc_peers (
   std::vector<socket_base_t *> *progress_peers_)
 {
+    const int saved_errno = errno;
     for (size_t i = 0; i != progress_peers_->size (); ++i) {
         socket_base_t *const peer_socket = (*progress_peers_)[i];
         if (peer_socket->ensure_async_command_processing () == 0)
@@ -1044,6 +1188,14 @@ void zlink::socket_base_t::finish_inproc_endpoint_termination (
         peer_socket->dec_mailbox_ref ();
     }
     progress_peers_->clear ();
+    errno = saved_errno;
+}
+
+void zlink::socket_base_t::finish_inproc_endpoint_termination (
+  std::vector<pipe_t *> *terminating_pipes_,
+  std::vector<socket_base_t *> *progress_peers_)
+{
+    progress_inproc_peers (progress_peers_);
 
     const int disconnect_errno = errno;
     // The endpoint and local routes are already removed. Existing command
@@ -1052,6 +1204,62 @@ void zlink::socket_base_t::finish_inproc_endpoint_termination (
         (*terminating_pipes_)[i]->release_lifetime_ref ();
     terminating_pipes_->clear ();
     errno = disconnect_errno;
+}
+
+bool zlink::socket_base_t::has_dealer_candidate (
+  const std::string &excluded_endpoint_, endpoint_type_t excluded_type_,
+  const pipe_t *excluded_pipe_) const
+{
+    {
+        std::lock_guard<std::recursive_mutex> attempt_lock (
+          endpoint_runtime ().attempts_sync);
+        for (endpoints_t::const_iterator it =
+               endpoint_runtime ().endpoints.begin (),
+                                         end =
+               endpoint_runtime ().endpoints.end ();
+             it != end; ++it) {
+            if (!excluded_endpoint_.empty ()
+                && it->first == excluded_endpoint_
+                && it->second.local_type == excluded_type_)
+                continue;
+            if (it->second.local_type == endpoint_type_connect)
+                return true;
+        }
+        if (endpoint_runtime ().inprocs.has_other_endpoint (
+              excluded_type_ == endpoint_type_connect ? excluded_endpoint_
+                                                      : std::string ()))
+            return true;
+    }
+    {
+        const socket_inproc_reconnect_runtime_t &runtime =
+          const_cast<socket_base_t *> (this)->inproc_reconnect_runtime ();
+        scoped_lock_t lock (const_cast<mutex_t &> (runtime.sync));
+        for (socket_inproc_reconnect_runtime_t::pending_t::const_iterator it =
+               runtime.pending.begin (),
+                                                                          end =
+               runtime.pending.end ();
+             it != end; ++it) {
+            if (excluded_type_ == endpoint_type_connect
+                && it->second.first == excluded_endpoint_)
+                continue;
+            return true;
+        }
+    }
+    for (size_t i = 0, size = endpoint_runtime ().attached_pipe_count ();
+         i != size; ++i) {
+        const pipe_t *const pipe = endpoint_runtime ().attached_pipe (i);
+        if (!pipe || pipe == excluded_pipe_
+            || pipe->get_transport_lane () != transport_lane_application
+            || !pipe->is_lifecycle_active ())
+            continue;
+        const endpoint_uri_pair_t &pair = pipe->get_endpoint_pair ();
+        if (!excluded_endpoint_.empty ()
+            && pair.identifier () == excluded_endpoint_
+            && pair.local_type == excluded_type_)
+            continue;
+        return true;
+    }
+    return false;
 }
 
 int zlink::socket_base_t::term_endpoint_internal (
@@ -1078,11 +1286,17 @@ int zlink::socket_base_t::term_endpoint_internal (
 
     const std::string endpoint_uri_str = std::string (endpoint_uri_);
     const auto fail_public_pending_for_endpoint =
-      [this] (const std::string &identifier_) {
+      [this, endpoint_filter_] (const std::string &identifier_) {
           socket_reqrep_internal::fail_pending_requests_for_logical_endpoint (
             request_reply_state (), identifier_);
-          fail_blocking_send_waits_for_logical_endpoint (identifier_, ENOENT);
           xforget_request_route_endpoint (identifier_);
+          if (options.type == ZLINK_CORE_SOCKET_DEALER) {
+              if (!has_dealer_candidate (identifier_, endpoint_filter_))
+                  fail_blocking_send_waits_for_logical_target (
+                    NULL, ZLINK_SEND_NOT_FOUND);
+              return;
+          }
+          fail_blocking_send_waits_for_logical_endpoint (identifier_, ENOENT);
           if (options.type == ZLINK_CORE_SOCKET_PAIR) {
               fail_blocking_send_waits_for_logical_target (
                 NULL, ZLINK_SEND_NOT_FOUND);
@@ -1118,10 +1332,12 @@ int zlink::socket_base_t::term_endpoint_internal (
                 retained_connect =
                   endpoint_runtime ().inprocs.has_endpoint (endpoint_uri_str);
             }
-            if (!retained_connect)
+            if (!retained_connect && options.type != ZLINK_CORE_SOCKET_DEALER)
                 fail_public_pending_for_endpoint (endpoint_uri_str);
             if (unregister_endpoint (endpoint_uri_str, this) != 0)
                 return -1;
+            if (!retained_connect && options.type == ZLINK_CORE_SOCKET_DEALER)
+                fail_public_pending_for_endpoint (endpoint_uri_str);
             std::vector<pipe_t *> attached;
             snapshot_attached_pipes (&attached);
             for (size_t i = 0; i != attached.size (); ++i) {
@@ -1142,7 +1358,16 @@ int zlink::socket_base_t::term_endpoint_internal (
         }
         const bool cancelled_retry =
           cancel_scheduled_inproc_reconnects (endpoint_uri_str);
-        fail_public_pending_for_endpoint (endpoint_uri_str);
+        bool had_inproc = false;
+        {
+            std::lock_guard<std::recursive_mutex> attempt_lock (
+              endpoint_runtime ().attempts_sync);
+            had_inproc =
+              endpoint_runtime ().inprocs.has_endpoint (endpoint_uri_str);
+        }
+        if (options.type != ZLINK_CORE_SOCKET_DEALER || had_inproc
+            || cancelled_retry)
+            fail_public_pending_for_endpoint (endpoint_uri_str);
         std::lock_guard<std::recursive_mutex> attempt_lock (endpoint_runtime ().attempts_sync);
         const auto removed_attempt = endpoint_runtime ().inprocs.has_endpoint (endpoint_uri_str);
         const int rc = endpoint_runtime ().inprocs.erase_pipes (

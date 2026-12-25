@@ -4,22 +4,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
-import com.google.protobuf.ByteString;
-
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.*;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.spots.*;
-
-import zlink.framework.service.v1.ServiceWireV1;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -54,7 +49,6 @@ final class ZLinkInstanceTakeoverMetricTest {
         var release = new CompletableFuture<Boolean>();
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(mesh)
                 .listen("inproc://takeover-" + UUID.randomUUID())
                 .objects()
@@ -146,28 +140,15 @@ final class ZLinkInstanceTakeoverMetricTest {
                                             ZLinkPlacementObjectKind.INSTANCE_SPOT, "instance", 1)),
                             Optional.empty(),
                             java.time.Instant.now());
-            var application =
-                    new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
-                            .ApplicationPayload("Initial", "application/json", new byte[] {1});
             var envelope =
-                    new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+                    new ZLinkInstanceActivationRequest(
                             "spot",
                             "instance",
                             mesh,
                             node.routingId(),
                             node.lifecycleGeneration(),
-                            "version",
-                            RoutingId.from("source"),
-                            1,
-                            Optional.empty(),
                             false,
-                            1,
-                            2,
-                            null,
-                            System.currentTimeMillis() + 30000,
-                            ServiceWireV1.MetadataFrame.getDefaultInstance(),
-                            application.descriptor(),
-                            ByteString.copyFrom(application.payloadForCodec()));
+                            System.currentTimeMillis() + 30000);
             spots.userSpotLocationStore = repository;
             try (var metrics = ZLinkRuntimeMetricProbe.install()) {
                 var terminal = spots.reserveInstanceSpotTarget(envelope, snapshot);

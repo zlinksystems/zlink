@@ -24,6 +24,8 @@ npm install @zlink-systems/zlink
 
 - **Node.js 22** 이상.
 - 네이티브 코어가 플랫폼별 prebuild로 번들됩니다.
+- 지원 플랫폼: Linux x64·arm64, macOS arm64, Windows x64.
+- Linux에서는 glibc 2.38 이상과 OpenSSL 3(`libssl.so.3`)이 필요합니다. Debian 12(glibc 2.36)에서는 로드되지 않습니다.
 
 ```javascript
 const zlink = require('@zlink-systems/zlink');

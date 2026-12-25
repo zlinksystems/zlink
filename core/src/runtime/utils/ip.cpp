@@ -404,15 +404,17 @@ int zlink::create_ipc_wildcard_address (std::string &path_, std::string &file_)
     if (tmp_path.empty ()) {
         const char *local_tmp = "./tmp";
         struct stat statbuf;
-        if (::stat (local_tmp, &statbuf) == 0) {
-            if (!S_ISDIR (statbuf.st_mode)) {
-                errno = ENOTDIR;
+        int rc = ::stat (local_tmp, &statbuf);
+        if (rc != 0 && errno == ENOENT) {
+            // Another process may create it between the two calls.
+            if (::mkdir (local_tmp, S_IRWXU) != 0 && errno != EEXIST)
                 return -1;
-            }
-        } else if (errno == ENOENT) {
-            if (::mkdir (local_tmp, S_IRWXU) != 0)
-                return -1;
-        } else {
+            rc = ::stat (local_tmp, &statbuf);
+        }
+        if (rc != 0)
+            return -1;
+        if (!S_ISDIR (statbuf.st_mode)) {
+            errno = ENOTDIR;
             return -1;
         }
         tmp_path.assign (local_tmp);

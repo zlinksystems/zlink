@@ -48,7 +48,7 @@ if (packageMode && !providers.environmentVariable("ZLINK_JAVA_BINDINGS_SOURCE").
 
 if (packageMode) {
     val bindingsVersion = providers.gradleProperty("zlink.bindingsVersion")
-        .orElse("1.34.0")
+        .orElse("1.34.3")
         .get()
     dependencyResolutionManagement {
         versionCatalogs {
@@ -82,7 +82,7 @@ dependencyResolutionManagement {
             .versionRef("zlink-framework")
         library("zlink-framework-codec-protobuf", "systems.zlink", "zlink-framework-codec-protobuf")
             .versionRef("zlink-framework")
-        library("zlink-framework-locations-redis", "systems.zlink", "zlink-framework-locations-redis")
+        library("zlink-framework-locations-etcd", "systems.zlink", "zlink-framework-locations-etcd")
             .versionRef("zlink-framework")
         library("zlink-framework-spring-boot-starter", "systems.zlink", "zlink-framework-spring-boot-starter")
             .versionRef("zlink-framework")

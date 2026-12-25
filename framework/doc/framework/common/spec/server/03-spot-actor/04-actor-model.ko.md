@@ -218,9 +218,9 @@ Caller는 다음 값을 Actor message target으로 지정하지 않는다.
 ### 5.1 Route cache와 generation
 
 - Missing, Creating과 Store failure 결과는 negative cache에 저장하지 않는다.
-- Ready 상태인 현재 위치를 보관하는 positive cache도 current owner lease의 local
-  admission deadline과 공개 `RouteCacheMaxAge` 안에서만 사용한다.
-- 더 큰 StoreVersion, stale result 또는 Store recovery event를 확인하면 positive
+- Ready 상태인 현재 위치를 보관하는 positive cache의 수명은
+  [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)을 따른다.
+- 더 큰 StoreVersion 또는 stale result를 확인하면 positive
   cache를 즉시 무효화한다.
 - `ObjectGeneration`은 Actor direct message의 target 일치 조건이 아니다.
 - Resolve 뒤 같은 owner에서 Actor가 destroy되고 같은 `ActorId`로 다시 만들어졌다면,
@@ -456,8 +456,7 @@ Owner가 끝난(강제 종료 등) Actor record는 [Location runtime §6.1](../0
 진행 중이면 그 상태가 끝날 때까지 bounded backoff로 authority를 다시 확인한다. Destroy가 끝나
 authority가 없어지면 남은 deadline 안에서 새 incarnation의 생성을 경쟁한다. 동일한 ActorId에
 여러 process가 동시에 `GetOrCreate`를 호출해도 Location Store의
-[reservation](../00-foundation/02-glossary.ko.md#reservation-id) CAS에 성공한 caller만 생성 실행을
-소유한다.
+[reservation](../00-foundation/02-glossary.ko.md#reservation-id)에 성공한 target만 생성을 실행한다.
 
 **Destroy를 호출한 turn에서는 같은 ActorId를 다시 만들 수 없다.** [§6.8](#68-종료와-destroy)의 두 turn에서 호출한
 destroy가 수락됐고 아직 끝나지 않았으면, 그 turn에서 같은 ActorId로 호출한 `GetOrCreate`는 destroy가 끝나기를
@@ -545,6 +544,10 @@ ActorId를 다시 만들 수 없다. Record 해제는
 authority는 그대로 `Ready`이며 Actor는 새 작업을 계속 받는다. 이 시도가 닫은 admission과 teardown 표시는 되돌리고,
 같은 incarnation에 대한 다음 destroy 호출은 이 실패에 합류하지 않고 1단계부터 새로 시도한다. 시도를 되돌리기 전에
 합류한 호출은 같은 실패를 받는다.
+
+1단계의 결과를 기다리는 동안 이 Actor에 Session 연결이 끊겼다는 통지가 도착하면 owner는 그 통지를 잡아 둔다. CAS가 실패하면
+잡아 둔 통지를 Actor에 전달하고, 성공하면 실행하지 않고 버린다. 버린 통지는 오류로 기록하지 않는다. Location Store가 응답하지 않아 1단계가
+실패한 Actor도 자신의 Session이 끊긴 것을 알게 하기 위해서다.
 
 Destroy는 Actor의 owner node만 실행한다. Owner가 아닌 node에서 destroy를 호출하면 그 node는
 authority record가 가리키는 owner에게 command 27 `actorDestroy`

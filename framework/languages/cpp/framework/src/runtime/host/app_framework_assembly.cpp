@@ -13,6 +13,7 @@
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/streams/admission_queue_setup.hpp"
 #include "app_framework_assembly_internal.hpp"
 #include <algorithm>

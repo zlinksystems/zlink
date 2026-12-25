@@ -67,7 +67,9 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
                 new ZLinkServiceM6BWireCodec.SessionOwnerFence(
                         sessionNode.routingId(), 1, "owner", 1, RoutingId.from("session"), 7);
         actors.installRelocatingActorBoundSession(
-                        actorFence(snapshot.ownerLeaseGeneration()), session)
+                        actorFence(snapshot.ownerLeaseGeneration()),
+                        session,
+                        new ZLinkBoundSessionSequence())
                 .toCompletableFuture()
                 .join();
         original = actors.boundSessionRoute(actor).orElseThrow();
@@ -139,7 +141,9 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
                         RoutingId.from("replacement"),
                         8);
         actors.installRelocatingActorBoundSession(
-                        actorFence(actors.actorAuthorityOwnerLeaseGeneration(actor)), replacement)
+                        actorFence(actors.actorAuthorityOwnerLeaseGeneration(actor)),
+                        replacement,
+                        new ZLinkBoundSessionSequence())
                 .toCompletableFuture()
                 .join();
         return sessionRoute();
@@ -154,14 +158,16 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
                         sessionLease,
                         session.sessionRid(),
                         session.bindingGeneration());
-        actors.installRelocatingActorBoundSession(actorFence(actorLease), expected)
+        actors.installRelocatingActorBoundSession(
+                        actorFence(actorLease), expected, new ZLinkBoundSessionSequence())
                 .toCompletableFuture()
                 .join();
     }
 
     public void assertActorRecoveryKeepsBindingAndSequence(long lease) {
         actors.rememberActorAuthority(actor, authority, lease, actors.localNodeGeneration());
-        actors.installRelocatingActorBoundSession(actorFence(lease), session)
+        actors.installRelocatingActorBoundSession(
+                        actorFence(lease), session, new ZLinkBoundSessionSequence())
                 .toCompletableFuture()
                 .join();
         assertEquals(original, actors.boundSessionRoute(actor).orElseThrow());

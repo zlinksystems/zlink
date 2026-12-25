@@ -1,0 +1,567 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+
+// Relocation flow §4.2, §4.4 and §4.6: a publish that the source accepted for a Spot reaches the
+// target in the saved work or in a record before the cutover. The target runs it once, in the
+// accepted order of that Spot's work, and only after its commit is confirmed.
+
+#include "../support/actor_authority_fixture.hpp"
+#include "../support/frozen_record_fixture.hpp"
+#include "../support/m6c_relocation_store_fixture.hpp"
+#include "../support/m6c_task.hpp"
+#include "../support/runtime_failure_fixture.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/execution/serial_application_record.hpp"
+#include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
+#include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/protocol/relocation_envelope_codec.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/public_host_runtime.hpp"
+#include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include "runtime/stateful/relocation_transfer.hpp"
+
+#include <gtest/gtest.h>
+#include <zlink/framework.hpp>
+#include <zlink/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace
+{
+struct sent_t
+{
+    static constexpr const char *packet_name = "publish-receive-sent";
+    int item = 0;
+};
+struct published_t
+{
+    static constexpr const char *packet_name = "publish-receive-published";
+    int item = 0;
+};
+}
+
+template <> struct zlink::json::dto_traits<sent_t>
+{
+    static constexpr auto fields = std::tuple{zlink::json::field ("item", &sent_t::item)};
+};
+template <> struct zlink::json::dto_traits<published_t>
+{
+    static constexpr auto fields = std::tuple{zlink::json::field ("item", &published_t::item)};
+};
+
+namespace
+{
+namespace fw = zlink::framework;
+namespace detail = fw::detail;
+namespace rt = fw::runtime;
+namespace host = rt::host;
+namespace mesh = rt::mesh;
+namespace messaging = rt::messaging;
+namespace sf = rt::stateful;
+namespace wire = rt::protocol;
+using namespace std::chrono_literals;
+using m6c_test::await_task;
+
+constexpr auto mesh_name = "publish-receive";
+constexpr auto room_type = "room";
+constexpr auto room_id = "publish-receive-room";
+constexpr auto member_type = "member";
+constexpr auto member_id = "publish-receive-member";
+constexpr auto channel = "border";
+constexpr auto topic = "entered";
+constexpr auto unhandled_topic = "left";
+constexpr auto wait_budget = 5s;
+constexpr std::uint64_t source_lease = 1;
+constexpr std::uint64_t target_lease = 9;
+
+// The bytes that protoc encoded for a publish from a Spot (packet "Packet", payload 01 02).
+constexpr std::string_view protoc_publish_hex =
+  "720802226e080110011a680a2612240a066e6f64652d731108000000000000001a076f776e65722d7320092a0673"
+  "706f742d73120e0a0c0a0574726163651203616263322e3a2c0a076368616e6e656c1205746f7069631a1a0a0650"
+  "61636b657412106170706c69636174696f6e2f6a736f6e0102";
+
+std::vector<zlink::message_t>
+item_parts (messaging::message_kind_t kind, const char *packet_name, int item)
+{
+    messaging::envelope_header_t header;
+    header.kind = kind;
+    header.channel_name = channel;
+    header.message_name = packet_name;
+    if (kind == messaging::message_kind_t::publish)
+        header.topic = topic;
+    return messaging::envelope_codec_t{}
+      .encode_raw_body_parts (header,
+                              zlink::message_t::from ("{\"item\":" + std::to_string (item) + "}"))
+      .take_items ();
+}
+
+std::vector<zlink::message_t> publish_parts (int item)
+{
+    return item_parts (messaging::message_kind_t::publish, published_t::packet_name, item);
+}
+
+// A publish carries only its sender's node, so the relocating host is the record's source.
+wire::frozen_application_record_t publish_record (wire::request_source_fence_t source,
+                                                  std::string published_topic,
+                                                  std::vector<zlink::message_t> parts,
+                                                  std::string trace)
+{
+    wire::frozen_application_record_t record;
+    record.kind = wire::frozen_record_kind_t::spot_multicast;
+    record.source = std::move (source);
+    record.metadata.push_back ({"trace", std::move (trace)});
+    record.body = wire::frozen_spot_multicast_body_t{
+      channel, std::move (published_topic),
+      wire::application_payload_t::from_parts (std::move (parts))};
+    return record;
+}
+
+wire::relocation_object_t room_object ()
+{
+    return {wire::relocation_object_kind_t::user_spot, room_type, room_id, 1, 1};
+}
+
+wire::relocation_object_t member_object ()
+{
+    return {wire::relocation_object_kind_t::actor, member_type, member_id, 1, 1};
+}
+
+TEST (RelocationPublishRecord, EnvelopeKeepsEveryField)
+{
+    const wire::request_source_fence_t source{"source-owner", source_lease, {'s'}, 7};
+    const auto stored =
+      wire::freeze_saved_record (publish_record (source, topic, publish_parts (1), "abc"));
+    const wire::relocation_envelope_t envelope{
+      {1, 2}, room_object (), 1, {{1, false, {}}}, {{1, 1, stored}}, {}, {}, {}};
+    std::uint32_t checksum = 0;
+    const auto bytes = wire::encode_relocation_envelope (envelope, &checksum);
+    wire::relocation_stream_reader_t reader (bytes.size (), checksum);
+    reader.push (bytes);
+    const auto restored = reader.finish ();
+    EXPECT_EQ (restored, envelope);
+    EXPECT_EQ (wire::encode_relocation_envelope (restored), bytes);
+
+    ASSERT_EQ (restored.saved_work.size (), 1u);
+    const auto record = wire::project_saved_record (
+      std::get<wire::stored_frozen_record_t> (restored.saved_work.front ().record));
+    EXPECT_EQ (record.kind, wire::frozen_record_kind_t::spot_multicast);
+    EXPECT_EQ (record.source, source);
+    EXPECT_EQ (record.channel_name, channel);
+    EXPECT_EQ (record.topic, topic);
+    EXPECT_EQ (record.instance_metadata,
+               (std::vector<wire::frozen_metadata_entry_t>{{"trace", "abc"}}));
+    EXPECT_EQ (record.operation, wire::wire_operation_id_t{});
+    EXPECT_FALSE (record.reply_route_id);
+    EXPECT_FALSE (record.target);
+    ASSERT_TRUE (record.application);
+    const auto received = wire::decode_application_parts (*record.application);
+    const auto sent = publish_parts (1);
+    ASSERT_EQ (received.size (), sent.size ());
+    for (std::size_t part = 0; part < sent.size (); ++part)
+        EXPECT_EQ (received[part].to_bytes (), sent[part].to_bytes ()) << part;
+}
+
+TEST (RelocationPublishRecord, MatchesTheBytesOfAnIndependentEncoder)
+{
+    std::vector<std::uint8_t> bytes;
+    for (const auto byte : fw::tests::from_hex (protoc_publish_hex))
+        bytes.push_back (std::to_integer<std::uint8_t> (byte));
+    const auto record = wire::decode_frozen_record (bytes);
+    EXPECT_EQ (record.kind, wire::frozen_record_kind_t::spot_multicast);
+    EXPECT_EQ (record.channel_name, "channel");
+    EXPECT_EQ (record.topic, "topic");
+    EXPECT_EQ (record.source_spot_id, std::optional<std::string>{"spot-s"});
+    EXPECT_FALSE (record.reply_route_id);
+    ASSERT_TRUE (record.application);
+
+    wire::frozen_application_record_t typed;
+    typed.kind = record.kind;
+    typed.source_kind = record.source_kind;
+    typed.source = record.source;
+    typed.source_spot_id = record.source_spot_id;
+    typed.metadata = record.instance_metadata;
+    typed.body =
+      wire::frozen_spot_multicast_body_t{record.channel_name, record.topic, *record.application};
+    EXPECT_EQ (fw::tests::encode_saved_turn_fixture (typed), bytes);
+}
+
+TEST (RelocationPublishRecord, OnlyAUserSpotParticipantTakesIt)
+{
+    const auto stored = wire::freeze_saved_record (
+      publish_record ({"source-owner", source_lease, {'s'}, 7}, topic, publish_parts (1), "abc"));
+    EXPECT_TRUE (sf::frozen_matches_relocation_participant (stored.record, room_object ()));
+    EXPECT_FALSE (sf::frozen_matches_relocation_participant (stored.record, member_object ()));
+    const wire::relocation_object_t instance{wire::relocation_object_kind_t::instance_spot,
+                                             room_type, room_id, 1, 1};
+    EXPECT_FALSE (sf::frozen_matches_relocation_participant (stored.record, instance));
+}
+
+struct published_room_t
+{
+    void sent (const sent_t &message)
+    {
+        std::lock_guard lock (mutex);
+        items.push_back (message.item);
+    }
+    void published (const fw::publish_message_context_t &context, const published_t &event)
+    {
+        std::lock_guard lock (mutex);
+        items.push_back (event.item);
+        publishes.push_back (context.channel_name.value_or ("") + "/" + context.topic + "/"
+                             + std::string (context.metadata.find ("trace").value_or ("")));
+    }
+    std::vector<int> executed ()
+    {
+        std::lock_guard lock (mutex);
+        return items;
+    }
+
+    std::mutex mutex;
+    std::vector<int> items;
+    std::vector<std::string> publishes;
+};
+
+mesh::raw_mesh_node_options_t node_options (std::string_view rid)
+{
+    return {.descriptor = {mesh_name,
+                           {rid.begin (), rid.end ()},
+                           1,
+                           1,
+                           "tcp://127.0.0.1:0",
+                           {},
+                           mesh::service_node_state_t::preparing},
+            .application_jobs = std::make_shared<rt::application_job_queue_t> (
+              rt::application_job_queue_configuration_t{}),
+            .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()};
+}
+
+// One target host that owns the execution gate and the handlers of the restored Spot. The test
+// is the source: it sends the payload, the records before the cutover, and the cutover.
+class RelocationPublishReceive : public testing::Test
+{
+  protected:
+    RelocationPublishReceive () :
+        node (fw::test::runtime_failure_fixture<detail::spot_node_builder_state_t> (mesh_name)),
+        state (std::make_shared<detail::spot_context_state_t> ()),
+        context (detail::spot_context_access_t::create (state)),
+        runtime (node),
+        source (node_options ("publish-source")),
+        target (std::make_shared<host::public_host_runtime_t> (
+          host::host_options_t{node_options ("publish-target")}))
+    {
+    }
+
+    void SetUp () override
+    {
+        state->node = node;
+        state->spot_id = fw::spot_id_t (room_id);
+        state->serial_executor = std::make_shared<rt::offload_executor_t> (2, "publish-receive");
+        state->spot_instance = room;
+        context.handlers ().add_handler<&published_room_t::sent> ();
+        context.handlers ().add_subscribe<&published_room_t::published> (channel, topic);
+        ASSERT_TRUE (state->ensure_spot_serial_executor ());
+        node->lane
+          .run ([this] {
+              node->spot_contexts_by_id.emplace (state->spot_id,
+                                                 detail::spot_context_access_t::create (state));
+          })
+          .get ();
+        runtime.set_route_client (fw::route_client_t{});
+        services.add_singleton<detail::actor_gateway_runtime_t> ();
+        provider.emplace (services.build_provider ());
+
+        dispatch = [this] (const host::ready_record_t &owner, const host::receive_record_t &record,
+                           std::vector<zlink::message_t> parts, auto) {
+            const auto header = rt::decode_mesh_record_header (record, parts, false);
+            ASSERT_TRUE (header);
+            bool deferred = false;
+            EXPECT_TRUE (runtime.dispatch_mesh_record (
+              owner, record, parts, header.value (), *provider, serializers,
+              record.complete_stateful_dispatch, &deferred));
+            if (!deferred && record.complete_stateful_dispatch)
+                record.complete_stateful_dispatch ();
+        };
+        target->configure_relocation (
+          authority, std::make_shared<m6c_test::memory_relocation_repository_t> ());
+        target->configure_stateful_dispatch (
+          [] (sf::accepted_record_authority_query_t)
+            -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {
+              co_return std::nullopt;
+          });
+        target->configure_session_route_owner ([] {
+            return std::optional<fw::location_owner_token_t>{
+              {"target-owner", static_cast<std::int64_t> (target_lease)}};
+        });
+        target->configure_relocation_gate (
+          [gate = state->serial_queue] (const sf::object_ref_t &owner)
+            -> fw::task_t<std::shared_ptr<rt::serial_execution_queue_t>> {
+              co_return owner.kind == sf::object_kind_t::user_spot &&owner.key == room_id ? gate
+                                                                                          : nullptr;
+          },
+          {}, dispatch);
+        source.start ();
+        target->start ();
+        from = source.topology ().local_descriptor ();
+        to = target->transport ().topology ().local_descriptor ();
+        ASSERT_TRUE (source.connect_peer (to.advertised_endpoint, to));
+        ASSERT_TRUE (pump_until ([this] {
+            return source.peer_route (to.node_routing_id).second
+                   && target->transport ().peer_route (from.node_routing_id).second;
+        }));
+    }
+
+    void TearDown () override
+    {
+        auto sealed = target->seal_relocation_targets ();
+        EXPECT_TRUE (pump_until ([&] { return sealed.await_ready (); }));
+        target->close ();
+        source.close ();
+        state->drain_serial ();
+        node->lane.run ([this] { node->spot_contexts_by_id.clear (); }).get ();
+    }
+
+    void pump ()
+    {
+        (void) await_task (source.pump_one (std::chrono::steady_clock::now ()));
+        (void) await_task (target->dispatch_hosted_ready (dispatch));
+    }
+
+    bool pump_until (const std::function<bool ()> &done)
+    {
+        return m6c_test::wait_until_bounded (
+          [&] {
+              if (!done ())
+                  pump ();
+              return done ();
+          },
+          wait_budget);
+    }
+
+    wire::stored_frozen_record_t message (int item) const
+    {
+        wire::frozen_application_record_t record;
+        record.kind = wire::frozen_record_kind_t::spot_send;
+        record.source = sender ();
+        record.operation = {1, static_cast<std::uint64_t> (item)};
+        record.body = wire::frozen_spot_application_body_t{
+          {room_id, 1, to.node_routing_id, to.lifecycle_generation, 1, target_lease},
+          target_lease,
+          wire::application_payload_t::from_parts (
+            item_parts (messaging::message_kind_t::command, sent_t::packet_name, item))};
+        return wire::freeze_saved_record (record);
+    }
+
+    wire::stored_frozen_record_t publish (int item, std::string published_topic = topic) const
+    {
+        return wire::freeze_saved_record (publish_record (
+          sender (), std::move (published_topic), publish_parts (item), std::to_string (item)));
+    }
+
+    wire::stored_frozen_record_t member_message () const
+    {
+        wire::frozen_application_record_t record;
+        record.kind = wire::frozen_record_kind_t::actor_send;
+        record.source = sender ();
+        record.operation = {2, 1};
+        record.body = wire::frozen_actor_application_body_t{
+          {member_id, 1, to.node_routing_id, to.lifecycle_generation, 1, target_lease},
+          wire::application_payload_t::from_parts (
+            item_parts (messaging::message_kind_t::command, sent_t::packet_name, 1))};
+        return wire::freeze_saved_record (record);
+    }
+
+    // Sends the payload and returns whether the target became ready to receive the relay.
+    bool restore (const wire::relocation_object_t &object,
+                  const std::vector<wire::stored_frozen_record_t> &saved)
+    {
+        relocated = object;
+        ++relocation.low;
+        {
+            std::lock_guard lock (authority->mutex);
+            const auto kind = object.kind == wire::relocation_object_kind_t::actor
+                                ? sf::object_kind_t::actor
+                                : sf::object_kind_t::user_spot;
+            const sf::object_ref_t owner{
+              kind,
+              object.object_id,
+              object.object_generation,
+              object.expected_authority_owner_generation,
+              mesh_name,
+              zlink::routing_id_t::from (from.node_routing_id).to_string ()};
+            authority->participant_identities = {
+              sf::relocation_participant_identity_t{owner, object.stable_type, std::nullopt}};
+        }
+        wire::relocation_envelope_t envelope{relocation, object, 1,  {{1, false, {}}},
+                                             {},         {},     {}, {}};
+        for (const auto &record : saved)
+            envelope.saved_work.push_back ({1, envelope.saved_work.size () + 1, record});
+        std::uint32_t checksum = 0;
+        const auto payload = wire::encode_relocation_envelope (envelope, &checksum);
+        const auto manifest = sf::plan_relocation_payload (payload.size (), 1024, checksum);
+        const wire::relocation_prepare_t prepare{
+          relocation,
+          sf::first_target_attempt_generation,
+          coordinator (),
+          {to.node_routing_id, to.lifecycle_generation, "target-owner", target_lease},
+          wire::pb::RELOCATION_ROLE_SOURCE,
+          object,
+          from.node_routing_id,
+          from.lifecycle_generation,
+          manifest.total_length,
+          manifest.chunk_count,
+          manifest.checksum_crc32c,
+          1,
+          static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ())};
+        auto reply = source.request_relocation_prepare (to.node_routing_id, prepare, wait_budget);
+        for (std::uint32_t ordinal = 0; ordinal != manifest.chunk_count; ++ordinal)
+            send (sf::make_relocation_state_chunk (relocation, sf::first_target_attempt_generation,
+                                                   coordinator (), object, payload, ordinal, 1024));
+        EXPECT_TRUE (pump_until ([&] { return reply.await_ready (); }));
+        const auto &answered = reply.result ();
+        EXPECT_TRUE (answered && (answered.value ().ready || answered.value ().failed))
+          << "the target must answer the restore request";
+        return answered && answered.value ().ready;
+    }
+
+    // Relays the records and then the cutover that declares them.
+    void cut_over (const std::vector<wire::stored_frozen_record_t> &boundary)
+    {
+        sf::relocation_boundary_checksum_t checksum;
+        for (const auto &record : boundary) {
+            wire::relocation_data_t data{relocation,     sf::first_target_attempt_generation,
+                                         coordinator (), wire::pb::RELOCATION_ROLE_SOURCE,
+                                         relocated,      record};
+            wire::prepare_relocation_data (data);
+            checksum.add (data.frozen_wire_bytes);
+            send (data);
+        }
+        send (wire::relocation_cutover_t{relocation, sf::first_target_attempt_generation,
+                                         coordinator (), wire::pb::RELOCATION_ROLE_SOURCE,
+                                         relocated, boundary.size (), checksum.value ()});
+    }
+
+    void send (const wire::relocation_control_t &control)
+    {
+        EXPECT_TRUE (await_task (source.send_relocation_control (to.node_routing_id, control)));
+    }
+
+    // The Location Store answers no commit while it is unavailable.
+    void set_store_available (bool available)
+    {
+        std::lock_guard lock (authority->mutex);
+        authority->throw_before_publish = !available;
+    }
+
+    int commit_attempts ()
+    {
+        std::lock_guard lock (authority->mutex);
+        return authority->publish_count;
+    }
+
+    bool target_holds (const wire::relocation_object_t &object)
+    {
+        const auto objects = await_task (target->objects ().inventory_async ());
+        return std::ranges::any_of (objects, [&] (const sf::object_inventory_t &item) {
+            return item.owner.key == object.object_id;
+        });
+    }
+
+    wire::request_source_fence_t sender () const
+    {
+        return {"source-owner", source_lease, from.node_routing_id, from.lifecycle_generation};
+    }
+
+    wire::relocation_coordinator_fence_t coordinator () const
+    {
+        return {"source-owner", source_lease, from.node_routing_id, from.lifecycle_generation,
+                "authority-v1"};
+    }
+
+    std::shared_ptr<m6c_test::memory_authority_store_t> authority =
+      std::make_shared<m6c_test::memory_authority_store_t> ();
+    std::shared_ptr<published_room_t> room = std::make_shared<published_room_t> ();
+    std::shared_ptr<detail::spot_node_builder_state_t> node;
+    std::shared_ptr<detail::spot_context_state_t> state;
+    fw::spot_context_t context;
+    detail::spot_node_runtime_t runtime;
+    fw::service_collection_t services;
+    std::optional<fw::service_provider_t> provider;
+    fw::serializer_registry_t serializers;
+    mesh::service_mailbox_t::application_dispatch_t dispatch;
+    mesh::service_node_descriptor_t from, to;
+    wire::relocation_id_t relocation{1, 0};
+    wire::relocation_object_t relocated;
+    mesh::raw_mesh_node_owner_t source;
+    std::shared_ptr<host::public_host_runtime_t> target;
+};
+
+TEST_F (RelocationPublishReceive, RunsOnceInAcceptedOrderAfterTheCommit)
+{
+    set_store_available (false);
+    ASSERT_TRUE (restore (room_object (), {message (1), publish (2), message (3),
+                                           publish (4, unhandled_topic), message (5)}));
+    EXPECT_TRUE (room->executed ().empty ()) << "saved work must wait for the commit";
+    cut_over ({publish (6), message (7)});
+    ASSERT_TRUE (pump_until ([this] { return commit_attempts () >= 2; }));
+    EXPECT_TRUE (room->executed ().empty ()) << "an unconfirmed commit must not open the Spot";
+
+    set_store_available (true);
+    ASSERT_TRUE (pump_until ([this] {
+        const auto items = room->executed ();
+        return !items.empty () && items.back () == 7;
+    }));
+    // The Spot runs its work in order, so a second execution of an earlier item precedes the last.
+    state->drain_serial ();
+    // Item 4 has no matching handler and must not stop the work behind it.
+    EXPECT_EQ (room->executed (), (std::vector<int>{1, 2, 3, 5, 6, 7}));
+    EXPECT_EQ (room->publishes, (std::vector<std::string>{"border/entered/2", "border/entered/6"}));
+}
+
+TEST_F (RelocationPublishReceive, IsDiscardedWhenTheSourceKeepsTheSpot)
+{
+    set_store_available (false);
+    ASSERT_TRUE (restore (room_object (), {publish (1), message (2)}));
+    cut_over ({publish (3)});
+    ASSERT_TRUE (pump_until ([this] { return commit_attempts () >= 1; }));
+    {
+        std::lock_guard lock (authority->mutex);
+        authority->source_preserved = true;
+    }
+    ASSERT_TRUE (pump_until ([this] { return !target_holds (room_object ()); }))
+      << "the target must discard the Spot that its source keeps";
+    state->drain_serial ();
+    EXPECT_TRUE (room->executed ().empty ()) << "discarded work must not run";
+}
+
+TEST_F (RelocationPublishReceive, ActorParticipantCannotCarryItInTheSavedWork)
+{
+    EXPECT_FALSE (restore (member_object (), {publish (1)}));
+    EXPECT_FALSE (target_holds (member_object ()));
+    EXPECT_TRUE (restore (member_object (), {member_message ()}))
+      << "the same Actor must be restored with its own work";
+}
+
+TEST_F (RelocationPublishReceive, ActorParticipantCannotCarryItBeforeTheCutover)
+{
+    ASSERT_TRUE (restore (member_object (), {}));
+    ASSERT_TRUE (target_holds (member_object ()));
+    cut_over ({publish (1)});
+    EXPECT_TRUE (pump_until ([this] { return !target_holds (member_object ()); }))
+      << "a cutover that declares a refused record must discard the target";
+    EXPECT_EQ (commit_attempts (), 0);
+}
+} // namespace

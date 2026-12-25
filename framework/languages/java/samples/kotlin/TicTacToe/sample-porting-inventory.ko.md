@@ -8,9 +8,9 @@
 | 기준 | Kotlin 대응 | 분류 | 상태 | 비고 |
 |------|-------------|------|------|------|
 | `.NET: TicTacToe.sln` | `standalone.settings.gradle.kts` | build | done | standalone 실행 시 framework build를 composite build로 참조한다. |
-| `.NET: README.md` | `README.md` | docs | done | Kotlin 실행 방식과 Redis 준비 책임을 설명한다. |
+| `.NET: README.md` | `README.md` | docs | done | Kotlin 실행 방식과 Location 서버 준비 책임을 설명한다. |
 | `.NET: run_sample.sh` | `run_sample.sh` | runner | done | Api 2개, Play 2개, Client를 실제 process로 실행한다. |
-| `.NET: run_sample.ps1` | `run_sample.ps1` | runner | done | Windows runner도 Bash runner와 같은 role 구성과 Redis endpoint 계약을 사용한다. |
+| `.NET: run_sample.ps1` | `run_sample.ps1` | runner | done | Windows runner도 Bash runner와 같은 role 구성과 Location 서버 endpoint 계약을 사용한다. |
 | `.NET: Client/TicTacToe.Client.csproj` | `Client/build.gradle.kts` | build | done | Client role project. |
 | `.NET: Client/README.md` | `Client/README.md` | docs | done | client role 설명. |
 | `.NET: Client/Program.cs` | `Client/src/main/kotlin/.../client/Program.kt` | client-entry | done | client argument를 읽고 scenario를 실행한다. |
@@ -20,10 +20,10 @@
 | `.NET: Server/Api/ApiServer.cs` | `Server/src/main/kotlin/.../server/api/ApiServer.kt` | server-role | done | API HTTP/channel role을 실행한다. |
 | `.NET: Server/Api/Handlers/AuthenticatePlayerHandler.cs` | `Server/src/main/kotlin/.../api/handlers/AuthenticatePlayerHandler.kt` | handler | done | access token을 player identity로 검증한다. |
 | `.NET: Server/Api/Handlers/CreateGameHttpHandler.cs` | `Server/src/main/kotlin/.../api/handlers/CreateGameHttpHandler.kt` | handler | done | HTTP room 생성 요청을 Play channel request로 연결한다. |
-| `.NET: Server/Configuration/RedisRoomRouteStore.cs` | `Server/src/main/kotlin/.../configuration/SampleLocationStore.kt` | runtime-config | done | framework Redis location store를 Play role에 등록한다. |
+| `.NET: Server/Configuration/RedisRoomRouteStore.cs` | `Server/src/main/kotlin/.../configuration/SampleLocationStore.kt` | runtime-config | done | framework Location Store를 Play role에 등록한다. |
 | `.NET: Server/Configuration/SampleFlowLog.cs` | Framework standard logger | server-evidence | done | role별 stdout에 message flow를 남기고 runner가 `message flow` marker를 확인한다. |
 | `.NET: Server/Configuration/SampleNames.cs` | `Server/src/main/kotlin/.../configuration/SampleNames.kt` | server-config | done | role, service, packet 이름을 공유한다. |
-| `.NET: Server/Configuration/SampleSettings.cs` | `Server/src/main/kotlin/.../configuration/SampleSettings.kt` | server-config | done | endpoint, Redis, log 설정을 properties와 args에서 읽는다. |
+| `.NET: Server/Configuration/SampleSettings.cs` | `Server/src/main/kotlin/.../configuration/SampleSettings.kt` | server-config | done | endpoint, Location Store, log 설정을 properties와 args에서 읽는다. |
 | `.NET: Server/Play/Application/GameCreation/TicTacToeGameCreator.cs` | `Server/src/main/kotlin/.../play/application/gamecreation/TicTacToeGameCreator.kt` | application-usecase | done | room 응답을 조립하고 game Spot 생성 요청과 분리한다. |
 | `.NET: Server/Play/Domain/TicTacToe/TicTacToeBoard.cs` | `Server/src/main/kotlin/.../spots/tictactoegamespot/TicTacToeGame.kt` | domain | done | board, turn, win/draw 판정을 game Spot이 보유한 state로 표현한다. |
 | `.NET: Server/Play/Domain/TicTacToe/TicTacToeMatch.cs` | `Server/src/main/kotlin/.../spots/tictactoegamespot/TicTacToeGame.kt` | domain | done | match state와 move 검증을 Spot state operation으로 표현한다. |
@@ -49,15 +49,15 @@
 
 | 기준 | Kotlin 대응 | 분류 | 상태 | 비고 |
 |------|-------------|------|------|------|
-| common: 자동 discovery 없이 수동 endpoint 연결 | `run_sample.sh`, `run_sample.ps1`, `SampleSettings.kt` | topology | done | runner가 API A/B endpoint를 두 Play에 모두 전달하고 각 Play가 두 endpoint를 직접 연결한다. Object route는 Redis Location Store에서 조회한다. |
+| common: 자동 discovery 없이 수동 endpoint 연결 | `run_sample.sh`, `run_sample.ps1`, `SampleSettings.kt` | topology | done | runner가 API A/B endpoint를 두 Play에 모두 전달하고 각 Play가 두 endpoint를 직접 연결한다. Object route는 Location Store에서 조회한다. |
 | common: 수동 handler 등록 | `ApiServer.kt`, `PlayServer.kt`, `PlayEntrySpot.kt`, `TicTacToeGame.kt` | framework-configuration | done | channel·session handler는 public builder에, Entry·Room handler는 각 Spot의 public registry에 직접 등록한다. |
 | common: join wire suffix | `Contracts.kt`, `TicTacToeClientScenario.kt`, `PlayActor.kt` | shared-contract | done | Actor에는 `JoinGameMsg`를 one-way send하고 current session은 성공 시 `JoinGameNotify`, 실패 시 `JoinGameFailedNotify`를 push한다. `JoinGameReq`와 `JoinGameRes` alias는 두지 않는다. |
 | common: Api 2개, Play 2개 실행 | `run_sample.sh`, `run_sample.ps1` | runner | done | 실제 process 경계로 role을 실행한다. |
-| common: Redis-backed location store | `SampleLocationStore.kt`, `PlayServerApplication.kt` | runtime-config | done | Play role은 `ZLinkRedisLocationStore` bean을 등록하고 framework 기본 resolver가 spot 위치를 조회한다. |
-| common: 실행별 전용 Redis 사용 | `run_sample.sh`, `run_sample.ps1` | runner | done | runner가 pinned image로 전용 Docker Redis를 만들고 외부 endpoint를 재사용하지 않는다. |
-| common: Docker Redis는 runner 책임 | `run_sample.sh`, `run_sample.ps1` | runner | done | 애플리케이션은 runner가 만든 endpoint만 받고, runner는 자신이 만든 container id만 정리한다. |
-| common: 실행별 Redis key prefix 사용 | `run_sample.sh`, `run_sample.ps1` | runner | done | `TICTACTOE_REDIS_KEY_PREFIX`가 없으면 실행별 prefix를 만들고 location store key에 적용한다. |
-| common: Redis client dependency는 framework extension 안에 둠 | `zlink-framework-locations-redis`, `SampleLocationStore.kt` | design | done | handler, actor, Spot, Domain에 Redis client 타입을 노출하지 않는다. |
+| common: Location Store | `SampleLocationStore.kt`, `PlayServerApplication.kt` | runtime-config | done | Play role은 `ZLinkEtcdLocationStore` bean을 등록하고 framework 기본 resolver가 spot 위치를 조회한다. |
+| common: 실행별 전용 Location 서버 사용 | `run_sample.sh`, `run_sample.ps1` | runner | done | runner가 pinned image로 전용 Location 서버를 만들고 외부 endpoint를 재사용하지 않는다. |
+| common: Docker container는 runner 책임 | `run_sample.sh`, `run_sample.ps1` | runner | done | 애플리케이션은 runner가 만든 endpoint만 받고, runner는 자신이 만든 container id만 정리한다. |
+| common: 실행별 namespace 사용 | `run_sample.sh`, `run_sample.ps1` | runner | done | runner가 실행별 namespace를 만들어 Location 서버와 role 설정에 함께 넣는다. |
+| common: 저장소 client dependency는 framework extension 안에 둠 | `zlink-framework-locations-etcd`, `SampleLocationStore.kt` | design | done | handler, actor, Spot, Domain에 저장소 client 타입을 노출하지 않는다. |
 | common: actor가 public Spot API로 room에 join | `PlayEntrySpot.kt`, `PlayActorJoinGameHandler.kt` | spot-flow | done | internal runtime 우회 없이 Spot handler 경로를 사용한다. |
 | common: Spot pub/sub milestone fan-out | `PlayEntrySpot.kt`, `PlayerWinMilestoneEventHandler.kt`, `TicTacToeGame.kt` | pubsub | done | winner milestone event를 pub/sub로 전달하고 observer에게 push한다. |
 | common: push 대기는 connector public wait API 사용 | `TicTacToeClientScenario.kt` | validation | done | join, game start, move, win, milestone notify를 typed wait로 검증한다. |

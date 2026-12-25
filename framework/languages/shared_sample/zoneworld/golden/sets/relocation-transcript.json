@@ -146,31 +146,6 @@
         "kind": "typed-state",
         "assert": "same player receives ZoneChanged and ZoneState after both crossings"
       }
-    },
-    {
-      "scenario_id": "ZW-B8",
-      "producer_role": "target-player-actor",
-      "consumer_role": "gateway",
-      "normalized_payload": {
-        "target_commit": true,
-        "command_44_dropped": true,
-        "disconnect": "ProtocolError",
-        "rebind_same_actor": true
-      },
-      "raw_artifacts": [
-        {
-          "path": "raw/b8-reference/logs/client.log",
-          "selector": "scenario ZW-B8 passed"
-        },
-        {
-          "path": "raw/b8-reference/logs/session-route-proxy-gateway.log",
-          "selector": "blocked-command-44"
-        }
-      ],
-      "typed_or_state_oracle": {
-        "kind": "typed-state",
-        "assert": "reconnect JoinWorldRes reports target zone for same actor"
-      }
     }
   ]
 }

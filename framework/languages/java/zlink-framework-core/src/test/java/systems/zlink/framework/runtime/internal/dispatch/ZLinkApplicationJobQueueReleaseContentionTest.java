@@ -34,20 +34,21 @@ final class ZLinkApplicationJobQueueReleaseContentionTest {
 
     @Test
     void concurrentReleaseDoesNotEnterQueueMonitor() throws Exception {
-        // Use a high limit (2x total permits) with default 80% pause threshold so pressure stays
-        // RUNNING and waiters remain empty throughout the concurrent release burst.
+        // Use a high count and job memory limit (2x total permits, 4 KiB each) with an 80% pause
+        // threshold so pressure stays RUNNING and waiters remain empty throughout the release
+        // burst.
         try (var queue =
-                new ZLinkApplicationJobQueue(
+                ZLinkApplicationJobQueueTesting.withMemoryLimit(
                         ZLinkApplicationJobQueueProfile.BALANCED,
                         OptionalLong.of(TOTAL_PERMITS * 2L),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(
-                                THREADS, null, null, null))) {
-            int reserved = queue.reserveRotationBudget(TOTAL_PERMITS);
-            assertEquals(TOTAL_PERMITS, reserved);
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(THREADS, null, null, null),
+                        80,
+                        60,
+                        TOTAL_PERMITS * 2L * 4096L)) {
             ZLinkApplicationJobQueue.Permit[] permits =
                     new ZLinkApplicationJobQueue.Permit[TOTAL_PERMITS];
             for (int i = 0; i < TOTAL_PERMITS; i++) {
-                permits[i] = queue.takeRotationPermit();
+                permits[i] = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.REMOTE);
                 permits[i].queued();
             }
 
@@ -146,12 +147,10 @@ final class ZLinkApplicationJobQueueReleaseContentionTest {
                                     THREADS, null, null, null),
                             90,
                             50)) {
-                int reserved = queue.reserveRotationBudget(capacity);
-                assertEquals(capacity, reserved);
                 ZLinkApplicationJobQueue.Permit[] permits =
                         new ZLinkApplicationJobQueue.Permit[capacity];
                 for (int i = 0; i < capacity; i++) {
-                    permits[i] = queue.takeRotationPermit();
+                    permits[i] = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
                 }
 
                 CyclicBarrier barrier = new CyclicBarrier(4);
@@ -170,7 +169,8 @@ final class ZLinkApplicationJobQueueReleaseContentionTest {
                                         for (int i = 0; i < waitersPerRound; i++) {
                                             var stage =
                                                     queue.acquire(
-                                                            ZLinkApplicationJobQueue.Origin.REMOTE);
+                                                            ZLinkApplicationJobQueue.Origin
+                                                                    .UNPAUSABLE);
                                             final int idx = i;
                                             stage.whenComplete(
                                                     (p, err) -> {
@@ -274,11 +274,9 @@ final class ZLinkApplicationJobQueueReleaseContentionTest {
                                     THREADS, null, null, null),
                             80,
                             60)) {
-                int reserved = queue.reserveRotationBudget(8);
-                assertEquals(8, reserved);
                 ZLinkApplicationJobQueue.Permit[] held = new ZLinkApplicationJobQueue.Permit[8];
                 for (int i = 0; i < 8; i++) {
-                    held[i] = queue.takeRotationPermit();
+                    held[i] = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.REMOTE);
                     held[i].queued();
                 }
                 assertEquals(

@@ -17,13 +17,13 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkSpotSubscription;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -44,6 +44,7 @@ import systems.zlink.framework.spots.ZLinkSpotSubscriptionHandler;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -57,6 +58,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -108,6 +110,55 @@ final class ZLinkRelocatedPublishTest {
             assertEquals(List.of(context, context), probe.publishContexts);
         } finally {
             probe.publishRelease.complete(null);
+        }
+    }
+
+    /** A relocation saves the publish that waits behind a running handler with the queue. */
+    @ParameterizedTest
+    @EnumSource(ZLinkUserSpotExecutionMode.class)
+    void publishWaitingWhenTheSourceStopsIsSavedAndReturnsWhenTheMoveIsCancelled(
+            ZLinkUserSpotExecutionMode mode) throws Exception {
+        var probe = new Probe(2);
+        probe.publishRelease.complete(null);
+        try (var source = new UserSpotTarget(mode, probe)) {
+            source.stage();
+            source.commit();
+            await(source.open());
+            var context = source.spots.spotLifecycle().spotActivationFor(source.spotId).context;
+            var barrier = context.relocationBarrier(source.spots.actorSessions());
+            var checks = new AtomicInteger();
+            // The move asks again once every lane has stopped, right before it seals the queue.
+            var seal =
+                    await(
+                                    barrier.sealForRelocation(
+                                            ignored -> true,
+                                            () -> {
+                                                if (checks.incrementAndGet() == 2) {
+                                                    source.accept(context, 1);
+                                                }
+                                                return false;
+                                            },
+                                            new CompletableFuture<>()))
+                            .orElseThrow();
+            try {
+                source.accept(context, 2);
+
+                var captured = seal.capturedRecords().get(ZLinkSpotSerialExecutor.SPOT_LANE);
+                assertEquals(1, captured.size());
+                var saved = ZLinkSpotAcceptedJournal.decode(captured.getFirst().payload());
+                assertEquals(CHANNEL, saved.publication().channelName());
+                assertEquals(TOPIC, saved.publication().topic());
+                assertEquals(body(1), new String(saved.parts().getLast(), StandardCharsets.UTF_8));
+                assertEquals(List.of(), probe.steps, "the queue has stopped");
+                assertEquals(
+                        0L,
+                        source.jobs.queuedApplicationJobs(),
+                        "work that cannot run returns its job permit");
+            } finally {
+                assertTrue(await(barrier.abort(seal)));
+            }
+            probe.awaitSteps();
+            assertEquals(List.of("publish:1", "publish:2"), probe.steps);
         }
     }
 
@@ -184,7 +235,6 @@ final class ZLinkRelocatedPublishTest {
         String spotId = "relocated-instance-" + UUID.randomUUID();
         Probe.current = probe;
         var options = options();
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("inproc://" + spotId)
                 .objects()
@@ -314,6 +364,7 @@ final class ZLinkRelocatedPublishTest {
         private final String spotId = "relocated-room-" + UUID.randomUUID();
         private final ZLinkFrameworkRuntime runtime;
         private final ZLinkSpotRuntime spots;
+        private final ZLinkApplicationJobQueue jobs;
         private final ZLinkUserSpotAggregateStagingOwner owner;
         private ZLinkUserSpotAggregateStagingOwner.Request request;
         private ZLinkUserSpotAggregateStagingOwner.Staged staged;
@@ -321,7 +372,6 @@ final class ZLinkRelocatedPublishTest {
         private UserSpotTarget(ZLinkUserSpotExecutionMode mode, Probe probe) throws Exception {
             Probe.current = probe;
             var options = options();
-            options.addRelocationStore(new InMemoryRelocationStore());
             var mesh = options.addRouteMesh(MESH).listen("inproc://" + spotId);
             // A subscribing Spot needs a mesh that takes part in the channel.
             mesh.channelName(CHANNEL).server();
@@ -334,6 +384,7 @@ final class ZLinkRelocatedPublishTest {
                                 factory.executionMode(mode);
                                 factory.recreateOnRelocation();
                             });
+            jobs = options.registration().applicationJobQueue();
             runtime = ZLinkFrameworkRuntimeTestAccess.start(options);
             try {
                 await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime));
@@ -348,6 +399,15 @@ final class ZLinkRelocatedPublishTest {
                 runtime.close();
                 throw failure;
             }
+        }
+
+        /** Delivers a publish and waits until the queue of the Spot has accepted it. */
+        private void accept(DefaultSpotContext context, int step) {
+            receive(TOPIC, ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE, body(step));
+            ZLinkSpotRuntimeTesting.retainsApplicationAfterPublication(context)
+                    .toCompletableFuture()
+                    .orTimeout(WAIT_SECONDS, TimeUnit.SECONDS)
+                    .join();
         }
 
         private void stage(WireRecord... savedWork) throws Exception {

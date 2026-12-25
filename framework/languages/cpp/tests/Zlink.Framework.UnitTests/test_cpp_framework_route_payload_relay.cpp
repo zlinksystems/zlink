@@ -26,6 +26,7 @@
 #include "../support/scope_exit.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/streams/stream_host_service.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "../support/loopback_tcp_endpoint.hpp"
 #include "../support/cpp_source_root.hpp"

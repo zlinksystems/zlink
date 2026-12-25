@@ -63,6 +63,12 @@ public final class ZLinkSpotCloseCallAccess {
                 WireRecord record,
                 Supplier<CompletionStage<Void>> operation);
 
+        boolean tryEnqueueRelocatableLazyRecord(
+                ZLinkSerialExecutionQueue queue,
+                Supplier<WireRecord> record,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease);
+
         CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation(
                 ZLinkSerialExecutionQueue queue,
                 ZLinkSerialExecutionQueue.RelocationBoundary boundary);
@@ -92,13 +98,16 @@ public final class ZLinkSpotCloseCallAccess {
 
         void requireExecution(ZLinkSerialExecutionQueue queue, boolean application);
 
+        CompletionStage<Void> enqueueClosing(
+                ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<Void>> operation);
+
         boolean relocating(ZLinkSerialExecutionQueue queue);
 
-        boolean sealActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
+        boolean sealActorDestroyAdmission(
+                ZLinkSerialExecutionQueue queue, CompletableFuture<Void> attempt);
 
-        void reopenActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
-
-        void acceptActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
+        void reopenActorDestroyAdmission(
+                ZLinkSerialExecutionQueue queue, CompletableFuture<Void> attempt);
 
         ZLinkHandlerTurn currentHandlerTurn();
 
@@ -112,6 +121,9 @@ public final class ZLinkSpotCloseCallAccess {
                 Supplier<CompletionStage<Void>> operation,
                 Runnable release,
                 CompletableFuture<Void> admission);
+
+        CompletionStage<Void> enqueueActorDisconnect(
+                ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<Void>> operation);
 
         CompletionStage<List<CompletableFuture<Void>>> admitDurablePrefix(
                 ZLinkSerialExecutionQueue queue,
@@ -145,32 +157,31 @@ public final class ZLinkSpotCloseCallAccess {
         selectedAccess().requireExecution(Objects.requireNonNull(queue, "queue"), application);
     }
 
+    /** Runs OnClosing after a relocation that seals the queue, whether it kept its work or not. */
+    public static CompletionStage<Void> enqueueClosing(
+            ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<Void>> operation) {
+        return selectedAccess().enqueueClosing(queue, operation);
+    }
+
     /** Whether a relocation holds the queue or took its entries; an abort returns both. */
     public static boolean relocating(ZLinkSerialExecutionQueue queue) {
         return selectedAccess().relocating(Objects.requireNonNull(queue, "queue"));
     }
 
+    /** Seals the queue until {@code attempt}, the result of a destroy's Closing CAS, completes. */
     public static boolean sealActorDestroyAdmission(
-            ZLinkSerialExecutionQueue queue, Object attempt) {
+            ZLinkSerialExecutionQueue queue, CompletableFuture<Void> attempt) {
         return selectedAccess()
                 .sealActorDestroyAdmission(
                         Objects.requireNonNull(queue, "queue"),
                         Objects.requireNonNull(attempt, "attempt"));
     }
 
+    /** Undoes the seal of a destroy whose Closing CAS failed, before {@code attempt} completes. */
     public static void reopenActorDestroyAdmission(
-            ZLinkSerialExecutionQueue queue, Object attempt) {
+            ZLinkSerialExecutionQueue queue, CompletableFuture<Void> attempt) {
         selectedAccess()
                 .reopenActorDestroyAdmission(
-                        Objects.requireNonNull(queue, "queue"),
-                        Objects.requireNonNull(attempt, "attempt"));
-    }
-
-    /** Marks that the destroy attempt holding the queue's seal published Closing. */
-    public static void acceptActorDestroyAdmission(
-            ZLinkSerialExecutionQueue queue, Object attempt) {
-        selectedAccess()
-                .acceptActorDestroyAdmission(
                         Objects.requireNonNull(queue, "queue"),
                         Objects.requireNonNull(attempt, "attempt"));
     }
@@ -202,6 +213,13 @@ public final class ZLinkSpotCloseCallAccess {
         return selectedAccess()
                 .enqueueActor(
                         Objects.requireNonNull(queue, "queue"), operation, release, admission);
+    }
+
+    /** Enqueues an Actor's disconnect notification, which a Closing seal holds or drops. */
+    public static CompletionStage<Void> enqueueActorDisconnect(
+            ZLinkSerialExecutionQueue queue, Supplier<CompletionStage<Void>> operation) {
+        return selectedAccess()
+                .enqueueActorDisconnect(Objects.requireNonNull(queue, "queue"), operation);
     }
 
     public static CompletionStage<List<CompletableFuture<Void>>> admitDurablePrefix(
@@ -269,6 +287,16 @@ public final class ZLinkSpotCloseCallAccess {
             WireRecord record,
             Supplier<CompletionStage<Void>> operation) {
         return selectedAccess().tryEnqueueRelocatable(queue, record, operation);
+    }
+
+    /** Reports a refusal instead of failing, and freezes the record only when a seal takes it. */
+    public static boolean tryEnqueueRelocatableLazyRecord(
+            ZLinkSerialExecutionQueue queue,
+            Supplier<WireRecord> record,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease) {
+        return selectedAccess()
+                .tryEnqueueRelocatableLazyRecord(queue, record, operation, relocationRelease);
     }
 
     public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation(

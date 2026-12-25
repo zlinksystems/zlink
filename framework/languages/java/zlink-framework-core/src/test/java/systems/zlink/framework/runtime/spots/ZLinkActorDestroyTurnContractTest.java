@@ -781,7 +781,6 @@ final class ZLinkActorDestroyTurnContractTest {
             WORK.set(null);
             targetDisconnected = new CompletableFuture<>();
             var options = new DefaultZLinkFrameworkOptions();
-            options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             options.addLocationStore(store.locations);
             var node =
                     options.addRouteMesh(MESH)

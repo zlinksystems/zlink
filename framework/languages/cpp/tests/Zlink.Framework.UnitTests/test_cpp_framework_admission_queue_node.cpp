@@ -2,6 +2,7 @@
 #include "runtime/streams/admission_queue_node.hpp"
 #include "runtime/streams/admission_queue_state.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "../support/cpp_source_root.hpp"
 
 #include <zlink/framework.hpp>

@@ -16,10 +16,12 @@ import {
   ZLinkRemoteBoundSessionRelay,
   type ZLinkRemoteBoundSessionRelayOptions
 } from './remote-bound-session-relay';
+import type { ApplicationJobQueuePort } from '../application-jobs/contracts';
 import { ZLinkActorPacketRelay } from './actor-packet-relay';
 import { ZLinkRemoteActorJoinReceiver } from './remote-actor-join-receiver';
 
 export interface ZLinkBoundSessionRelayOptions {
+  readonly applicationJobQueue: ApplicationJobQueuePort;
   readonly currentOwner: ZLinkRemoteBoundSessionRelayOptions['currentOwner'];
   readonly diagnosticLease?: ZLinkRemoteBoundSessionRelayOptions['diagnosticLease'];
   readonly admission?: ZLinkRuntimeAdmissionGate;
@@ -48,6 +50,7 @@ export class ZLinkBoundSessionRelay {
 
   constructor(options: ZLinkBoundSessionRelayOptions) {
     this.actorPackets = new ZLinkActorPacketRelay({
+      applicationJobQueue: options.applicationJobQueue,
       admission: options.admission,
       requestTimeoutMs: options.requestTimeoutMs,
       actorManager: options.actorManager,
@@ -77,7 +80,8 @@ export class ZLinkBoundSessionRelay {
     this.actorJoins = new ZLinkRemoteActorJoinReceiver({
       actorManager: options.actorManager,
       spotManager: options.spotManager,
-      authorityStore: options.authorityStore
+      authorityStore: options.authorityStore,
+      admission: options.admission
     });
   }
 

@@ -18,7 +18,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.HexFormat;
-import java.util.Optional;
 
 final class ZLinkServiceAuthorityPayloadCodecTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -76,23 +75,32 @@ final class ZLinkServiceAuthorityPayloadCodecTest {
     }
 
     @Test
-    void durableAuthorityGoldenPreservesActivationRecoveryByteExactly() throws IOException {
+    void rejectsLegacyActivationPointerWithValidChecksum() throws IOException {
         byte[] encoded = HexFormat.of().parseHex(goldenEncodedHex());
         var codec = new ZLinkServiceAuthorityPayloadCodec();
 
-        var decoded = codec.decode(encoded).orElseThrow();
+        assertTrue(codec.decode(encoded).isEmpty());
+    }
 
-        var recovery = decoded.activationRecoveryState().orElseThrow();
-        assertEquals("activation-1", recovery.reference());
-        assertArrayEquals(
-                HexFormat.of()
-                        .parseHex(
-                                "d71bdc8539d184b7ea5a91006b49bee290fcd6a5811bb2061a29c5a09ec9399e"),
-                recovery.sha256());
-        assertEquals(175, recovery.encodedSize());
-        assertEquals(1, recovery.inboxSequence());
-        assertEquals(0, recovery.replayCursor());
-        assertArrayEquals(encoded, codec.encode(decoded));
+    @Test
+    void instanceAuthorityRequiresZeroPresenceAndZeroLength() {
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        for (var state : ZLinkServiceAuthorityPayloadCodec.State.values()) {
+            var payload =
+                    codec.encodeInstance(
+                            state, "room", "spot", "owner", 1, "mesh", RoutingId.from("node"), 1);
+            int offset = payload.length - Integer.BYTES - 5;
+            assertArrayEquals(
+                    new byte[5], java.util.Arrays.copyOfRange(payload, offset, offset + 5));
+            assertArrayEquals(payload, codec.encode(codec.decode(payload).orElseThrow()));
+            payload[offset] = 1;
+            updateChecksum(payload);
+            assertTrue(codec.decode(payload).isEmpty());
+            payload[offset] = 0;
+            payload[offset + 4] = 1;
+            updateChecksum(payload);
+            assertTrue(codec.decode(payload).isEmpty());
+        }
     }
 
     @Test
@@ -124,156 +132,6 @@ final class ZLinkServiceAuthorityPayloadCodecTest {
         assertEquals("game", decoded.meshName());
         assertEquals(nodeRid, decoded.nodeRid());
         assertEquals(17, decoded.nodeGeneration());
-    }
-
-    @Test
-    void recoveryBearingReadyInstanceDropsRecoveryWhenRewrittenClosing() {
-        var codec = new ZLinkServiceAuthorityPayloadCodec();
-        var recovery =
-                new ZLinkServiceAuthorityPayloadCodec.ActivationRecoveryState(
-                        "activation-17",
-                        HexFormat.of()
-                                .parseHex(
-                                        "d71bdc8539d184b7ea5a91006b49bee290fcd6a5811bb2061a29c5a09ec9399e"),
-                        175,
-                        1,
-                        0);
-        var ready =
-                codec.decode(
-                                codec.encodeInstance(
-                                        ZLinkServiceAuthorityPayloadCodec.State.READY,
-                                        "game.room",
-                                        "room-17",
-                                        "owner-b",
-                                        31,
-                                        "game",
-                                        RoutingId.from("node-b"),
-                                        17,
-                                        java.util.Optional.of(recovery)))
-                        .orElseThrow();
-
-        byte[] closing =
-                codec.encodeInstance(
-                        ZLinkServiceAuthorityPayloadCodec.State.CLOSING,
-                        ready.stableType(),
-                        ready.spotId(),
-                        ready.ownerId(),
-                        ready.ownerLeaseGeneration(),
-                        ready.meshName(),
-                        ready.nodeRid(),
-                        ready.nodeGeneration());
-
-        var rewritten = codec.decode(closing).orElseThrow();
-        assertEquals(ZLinkServiceAuthorityPayloadCodec.State.CLOSING, rewritten.state());
-        assertTrue(rewritten.activationRecoveryState().isEmpty());
-    }
-
-    @Test
-    void recoveryBearingClosingInstanceIsRejected() {
-        var codec = new ZLinkServiceAuthorityPayloadCodec();
-        var recovery =
-                new ZLinkServiceAuthorityPayloadCodec.ActivationRecoveryState(
-                        "activation-17",
-                        HexFormat.of()
-                                .parseHex(
-                                        "d71bdc8539d184b7ea5a91006b49bee290fcd6a5811bb2061a29c5a09ec9399e"),
-                        175,
-                        1,
-                        0);
-
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        codec.encodeInstance(
-                                ZLinkServiceAuthorityPayloadCodec.State.CLOSING,
-                                "game.room",
-                                "room-17",
-                                "owner-b",
-                                31,
-                                "game",
-                                RoutingId.from("node-b"),
-                                17,
-                                java.util.Optional.of(recovery)));
-
-        byte[] closingWithRecovery =
-                codec.encodeInstance(
-                        ZLinkServiceAuthorityPayloadCodec.State.READY,
-                        "game.room",
-                        "room-17",
-                        "owner-b",
-                        31,
-                        "game",
-                        RoutingId.from("node-b"),
-                        17,
-                        java.util.Optional.of(recovery));
-        closingWithRecovery[11] = 3;
-        closingWithRecovery[18] = 3;
-        updateChecksum(closingWithRecovery);
-
-        assertTrue(codec.decode(closingWithRecovery).isEmpty());
-    }
-
-    @Test
-    void activationRecoveryRoundTripsCanonicalPointer() {
-        var codec = new ZLinkServiceAuthorityPayloadCodec();
-        String reference = "r".repeat(300);
-        var recovery =
-                new ZLinkServiceAuthorityPayloadCodec.ActivationRecoveryState(
-                        reference,
-                        HexFormat.of()
-                                .parseHex(
-                                        "d71bdc8539d184b7ea5a91006b49bee290fcd6a5811bb2061a29c5a09ec9399e"),
-                        175,
-                        7,
-                        3);
-
-        var decoded =
-                codec.decode(
-                                codec.encodeInstance(
-                                        ZLinkServiceAuthorityPayloadCodec.State.READY,
-                                        "game.room",
-                                        "room-17",
-                                        "owner-b",
-                                        31,
-                                        "game",
-                                        RoutingId.from("node-b"),
-                                        17,
-                                        Optional.of(recovery)))
-                        .orElseThrow()
-                        .activationRecoveryState()
-                        .orElseThrow();
-
-        assertEquals(reference, decoded.reference());
-        assertEquals(7, decoded.inboxSequence());
-        assertEquals(3, decoded.replayCursor());
-        assertArrayEquals(recovery.sha256(), decoded.sha256());
-    }
-
-    @Test
-    void activationRecoveryRejectsCursorBeyondInboxSequence() {
-        assertThrows(
-                IllegalArgumentException.class,
-                () ->
-                        new ZLinkServiceAuthorityPayloadCodec.ActivationRecoveryState(
-                                "activation-17", new byte[32], 175, 7, 8));
-    }
-
-    @Test
-    void activationRecoveryBytesMatchNodeCodec() {
-        byte[] nodeBytes =
-                HexFormat.of()
-                        .parseHex(
-                                "5a4c41550100000000008e000200180300150200120967616d652e726f6f6d"
-                                        + "07726f6f6d2d3137076f776e65722d62000000000000001f0467616d6506"
-                                        + "6e6f64652d62000000000000001100000000000100000044000d61637469"
-                                        + "766174696f6e2d313720d71bdc8539d184b7ea5a91006b49bee290fcd6a5"
-                                        + "811bb2061a29c5a09ec9399e000000af0000000000000001000000000000"
-                                        + "00006e3d3fe0");
-        var codec = new ZLinkServiceAuthorityPayloadCodec();
-        var decoded = codec.decode(nodeBytes).orElseThrow();
-
-        assertEquals("activation-17", decoded.activationRecoveryState().orElseThrow().reference());
-        assertArrayEquals(nodeBytes, codec.encode(decoded));
     }
 
     private static void updateChecksum(byte[] payload) {

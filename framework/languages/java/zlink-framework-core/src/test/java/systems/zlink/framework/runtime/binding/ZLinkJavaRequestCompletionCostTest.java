@@ -316,15 +316,7 @@ public final class ZLinkJavaRequestCompletionCostTest {
 
     /** Runs allocation assertions with TLAB disabled, including under the normal Gradle JVM. */
     private static void launchAllocationProbe(Class<?> testClass, String mode) throws Exception {
-        ChildJvm.runInJvm(
-                testClass,
-                List.of(
-                        "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"),
-                        "-XX:-UseTLAB",
-                        "-XX:-DoEscapeAnalysis",
-                        "-XX:ActiveProcessorCount=2",
-                        "-XX:FlightRecorderOptions=stackdepth=128"),
-                mode);
+        ChildJvm.runInAllocationJvm(testClass, mode);
     }
 
     public static void main(String[] args) throws Exception {

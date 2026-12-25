@@ -13,18 +13,21 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 
-import java.util.List;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 final class ZLinkApplicationJobQueueExecutionBoundaryTest {
     @Test
-    void receiveOwnerClaimsAvailablePermitsAsOneBoundedBatch() throws Exception {
+    void receiveOwnerClaimsAvailablePermitsUpToEffectiveLimitForUnpausable() throws Exception {
         ZLinkApplicationJobQueue queue = queue(4);
 
-        List<ZLinkApplicationJobQueue.Permit> permits =
-                queue.acquireBatchBlocking(ZLinkApplicationJobQueue.Origin.REMOTE, 64);
+        java.util.List<ZLinkApplicationJobQueue.Permit> permits = new java.util.ArrayList<>();
+        for (int i = 0; i < 64; i++) {
+            var p = queue.reserveAvailable(ZLinkApplicationJobQueue.Origin.UNPAUSABLE);
+            if (p == null) break;
+            permits.add(p);
+        }
 
         assertEquals(4, permits.size());
         assertEquals(4, queue.snapshot().reservedSupplyPermits());
@@ -39,7 +42,9 @@ final class ZLinkApplicationJobQueueExecutionBoundaryTest {
                 new ZLinkSerialExecutionQueue(Runnable::run, ZLinkExecutionLanePolicy.generic());
         CompletableFuture<Void> handlerContinuation = new CompletableFuture<>();
         ZLinkApplicationJobQueue.Permit first =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
 
         try (var ignored = ZLinkApplicationJobContext.enter(first)) {
             serial.enqueue(
@@ -55,8 +60,11 @@ final class ZLinkApplicationJobQueueExecutionBoundaryTest {
             first.abandonReservation();
         }
 
+        // The job runs on another thread. The limit of one makes this wait for its return.
         ZLinkApplicationJobQueue.Permit second =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         assertEquals(1, queue.snapshot().permitsInUse());
         assertFalse(handlerContinuation.isDone());
         second.close();
@@ -122,7 +130,9 @@ final class ZLinkApplicationJobQueueExecutionBoundaryTest {
         ZLinkApplicationJobQueue queue = queue(1);
         ZLinkApplicationJobContext.QueuedOwnership ownership;
         ZLinkApplicationJobQueue.Permit permit =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
 
         try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
             ownership = ZLinkApplicationJobContext.transferToQueuedJob();
@@ -131,15 +141,11 @@ final class ZLinkApplicationJobQueueExecutionBoundaryTest {
         }
         assertTrue(ownership != null);
 
-        //  The parent call has returned and its finally ran, yet the queued
-        //  job still owns the permit (spec 33 §4/§8 — an asynchronous
-        //  activation that outlives its parent call retains the admission it
-        //  was handed; the post-handoff abandonReservation is a no-op).
         assertEquals(1, queue.snapshot().queuedApplicationJobs());
         assertEquals(1, queue.snapshot().permitsInUse());
         assertEquals(0, queue.snapshot().reservedSupplyPermits());
         CompletableFuture<ZLinkApplicationJobQueue.Permit> waiter =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE).toCompletableFuture();
         assertFalse(waiter.isDone());
 
         //  The later executor turn re-enters the transferred ownership and

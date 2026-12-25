@@ -9,6 +9,7 @@ import systems.zlink.framework.configuration.ZLinkLogLevel;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
@@ -152,6 +153,42 @@ public final class ZLinkMessageFlowTracer {
                         reason,
                         action,
                         ZLinkDispatchErrorReporter.errorDetails(failure)));
+    }
+
+    /**
+     * Records that an outgoing message could not be encoded. Nothing was sent and the caller gets
+     * the same failure (spec 03-message-flow-tracing 3.1).
+     */
+    public void reportEncodeFailure(
+            ZLinkDispatchErrorSurface surface,
+            ZLinkDispatchMessageKind messageKind,
+            String packetName,
+            String channelName,
+            String spotId,
+            String actorId,
+            Throwable failure) {
+        TracePoint point = beginDispatchError();
+        if (point == null) return;
+        try (var ignored =
+                ZLinkFlowContext.enterCurrentOrCreate(
+                        ZLinkFlowOrigin.APPLICATION, captureEnabled())) {
+            point.trace(
+                    ZLinkDispatchErrorReporter.failureEvent(
+                            surface,
+                            messageKind,
+                            packetName,
+                            channelName,
+                            null,
+                            null,
+                            null,
+                            spotId,
+                            actorId,
+                            null,
+                            null,
+                            ZLinkDispatchErrorReason.PAYLOAD_ENCODE_FAILED,
+                            ZLinkDispatchErrorAction.FAIL_CALLER,
+                            ZLinkDispatchErrorReporter.errorDetails(failure)));
+        }
     }
 
     private static final int FNV_OFFSET_BASIS = 0x811c9dc5;

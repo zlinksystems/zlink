@@ -714,7 +714,7 @@ static zlink::auto_hwm_context_plan_t make_decoder_test_context ()
     return context;
 }
 
-void test_decoder_reservation_enforces_incremental_hwm_and_final_oversize ()
+void test_application_decoder_reservation_leaves_registry_ledger_unchanged ()
 {
     zlink::ctx_physical_queue_registry_t registry;
     zlink::physical_queue_handle_t first;
@@ -730,7 +730,6 @@ void test_decoder_reservation_enforces_incremental_hwm_and_final_oversize ()
     zlink::decoder_frame_reservation_request_t first_part;
     first_part.payload_bytes = 1;
     first_part.msg_flags = zlink::msg_t::more;
-    first_part.multipart_started_empty = true;
     zlink::decoder_frame_reservation_t reservation_storage;
     zlink::decoder_frame_reservation_t *reservation = NULL;
     TEST_ASSERT_EQUAL_INT (
@@ -743,20 +742,9 @@ void test_decoder_reservation_enforces_incremental_hwm_and_final_oversize ()
            first_part.msg_flags, false, &oversize));
     TEST_ASSERT_FALSE (oversize);
 
-    zlink::decoder_frame_reservation_request_t crossing_more;
-    crossing_more.payload_bytes = hwm;
-    crossing_more.msg_flags = zlink::msg_t::more;
-    crossing_more.multipart_started_empty = true;
-    TEST_ASSERT_EQUAL_INT (
-      -1, registry.reserve_decoder_frame (
-            first, crossing_more, &reservation_storage, &reservation));
-    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
-    TEST_ASSERT_NULL (reservation);
-
     zlink::decoder_frame_reservation_request_t final_part;
     final_part.payload_bytes = hwm;
     final_part.msg_flags = 0;
-    final_part.multipart_started_empty = true;
     TEST_ASSERT_EQUAL_INT (
       0, registry.reserve_decoder_frame (
            first, final_part, &reservation_storage, &reservation));
@@ -794,7 +782,6 @@ void test_decoder_reservation_isolated_by_origin_and_generation ()
     zlink::decoder_frame_reservation_request_t request;
     request.payload_bytes = 1;
     request.msg_flags = zlink::msg_t::more;
-    request.multipart_started_empty = true;
     zlink::decoder_frame_reservation_t first_storage;
     zlink::decoder_frame_reservation_t second_storage;
     zlink::decoder_frame_reservation_t *first_token = NULL;
@@ -840,7 +827,6 @@ void test_pipe_rollback_preserves_active_decoder_reservation ()
     zlink::decoder_frame_reservation_request_t request;
     request.payload_bytes = 1;
     request.msg_flags = zlink::msg_t::more;
-    request.multipart_started_empty = true;
     zlink::decoder_frame_reservation_t reservation_storage;
     zlink::decoder_frame_reservation_t *reservation = NULL;
     TEST_ASSERT_EQUAL_INT (
@@ -879,7 +865,6 @@ void test_completion_decoder_reservation_never_applies_hwm ()
     zlink::decoder_frame_reservation_request_t request;
     request.payload_bytes = 1024 * 1024;
     request.msg_flags = 0;
-    request.multipart_started_empty = false;
     zlink::decoder_frame_reservation_t reservation_storage;
     zlink::decoder_frame_reservation_t *reservation = NULL;
     TEST_ASSERT_EQUAL_INT (
@@ -947,7 +932,7 @@ int main ()
     RUN_TEST (test_concurrent_provisional_transitions_preserve_record_ownership);
     RUN_TEST (test_policy_disabled_pair_does_not_consume_application_reservation);
     RUN_TEST (test_last_endpoint_retirement_reconciles_record_owned_accounting);
-    RUN_TEST (test_decoder_reservation_enforces_incremental_hwm_and_final_oversize);
+    RUN_TEST (test_application_decoder_reservation_leaves_registry_ledger_unchanged);
     RUN_TEST (test_decoder_reservation_isolated_by_origin_and_generation);
     RUN_TEST (test_pipe_rollback_preserves_active_decoder_reservation);
     RUN_TEST (test_completion_decoder_reservation_never_applies_hwm);

@@ -6,14 +6,44 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using BindingIdentity = Zlink.Framework.Contracts.Actors.ZLinkSessionBindingIdentity;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCodec = Zlink.Framework.Runtime.Service.ZLinkServiceWireCodec;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    private static void AssertBindFailure(
+        (RequestResult Result, uint Code, string? Message) response,
+        Pb.FrameworkErrorCode expected,
+        string? message
+    )
+    {
+        var bytes = ZLinkManagedMeshNode.EncodeBindTerminal(
+            new()
+            {
+                Correlation = 77,
+                Binding = new() { Case1 = new() },
+            },
+            response.Result,
+            response.Code,
+            response.Message
+        );
+        Assert.True(
+            WireCodec.TryDecodeBoundSessionTerminal(
+                bytes,
+                Pb.MeshOperationKind.StreamBind,
+                out var reply
+            )
+        );
+        Assert.Equal(expected, reply.FailureCode);
+        Assert.Equal(WireCodec.ToWireRequestResult(response.Result), reply.TerminalResult);
+        Assert.Equal(message, reply.Tail.Case4?.RejectionMessage);
+    }
+
     public static IEnumerable<object[]> SessionBoundRepetitions() =>
         Enumerable.Range(0, 40).Select(index => new object[] { index });
 
@@ -113,6 +143,12 @@ public sealed partial class EntrySpotActorDispatchTests
             await state.ExecuteDispatchAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
             Assert.Equal(accept ? new[] { "decision", "bound" } : new[] { "decision" }, calls);
             Assert.Equal(accept ? RequestResult.Ok : RequestResult.Rejected, replies[^1].Result);
+            if (!accept)
+                AssertBindFailure(
+                    replies[^1],
+                    Pb.FrameworkErrorCode.RequestRejected,
+                    "keep-current"
+                );
             Assert.True(state.TryGetBoundSession(out var current));
             Assert.Equal(accept ? 2UL : 1UL, current.BindingGeneration);
         }

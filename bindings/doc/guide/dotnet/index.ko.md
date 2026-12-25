@@ -26,6 +26,8 @@ dotnet add package Zlink
 - **.NET 8.0** 이상 (`net8.0`).
 - 네이티브 설치 불필요 — RID별 바이너리를 자동 로드합니다.
   ([네이티브 라이브러리](#네이티브-라이브러리--배포) 참고)
+- 지원 플랫폼: Linux x64·arm64, macOS arm64, Windows x64.
+- Linux에서는 glibc 2.34 이상, GCC 12 이상의 libstdc++, OpenSSL 3(`libssl.so.3`)이 필요합니다.
 
 ```csharp
 using Systems.Zlink;   // 모든 공개 API는 이 네임스페이스에 있습니다

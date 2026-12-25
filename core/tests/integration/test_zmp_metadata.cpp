@@ -721,6 +721,121 @@ void test_paired_incomplete_lane_fence_timeout_and_fresh_pair ()
 }
 
 
+struct raw_router_t
+{
+    fd_t application;
+    fd_t completion;
+};
+
+fd_t connect_raw_lane (const char *endpoint_, const char *routing_id_,
+                       uint64_t alias_, unsigned char lane_)
+{
+    fd_t raw = connect_socket (endpoint_, AF_INET, IPPROTO_TCP);
+    TEST_ASSERT_NOT_EQUAL (retired_fd, raw);
+    set_recv_timeout (raw, 2000);
+    TEST_ASSERT_TRUE (send_paired_dealer_handshake (
+      raw, routing_id_, alias_, 1, lane_, ZLINK_SOCKET_ROUTER, NULL, 2));
+    return raw;
+}
+
+// Returns the generation of the only selected route, once it differs from old_.
+uint64_t wait_for_route_generation (void *router_, uint64_t old_)
+{
+    for (size_t attempt = 0; attempt != 500; ++attempt) {
+        zlink_router_route_t row = {};
+        size_t count = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_router_routes_snapshot (router_, &row, 1, &count));
+        if (count == 1 && row.route_generation != old_)
+            return row.route_generation;
+        zlink_pollitem_t item = {router_, 0, ZLINK_POLLROUTE, 0};
+        zlink_config_result_t error = ZLINK_CONFIG_INTERNAL_ERROR;
+        TEST_ASSERT_TRUE (zlink_poll (&item, 1, 10, &error) >= 0);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
+    }
+    TEST_FAIL_MESSAGE ("selected route did not change");
+    return 0;
+}
+
+raw_router_t connect_raw_router (const char *endpoint_,
+                                 const char *routing_id_, uint64_t alias_)
+{
+    raw_router_t peer;
+    peer.application = connect_raw_lane (endpoint_, routing_id_, alias_, 0);
+    peer.completion = connect_raw_lane (endpoint_, routing_id_, alias_, 1);
+    TEST_ASSERT_TRUE (wait_for_raw_ready (peer.application));
+    TEST_ASSERT_TRUE (wait_for_raw_ready (peer.completion));
+    return peer;
+}
+
+void close_raw_router (const raw_router_t &peer_)
+{
+    close (peer_.application);
+    close (peer_.completion);
+}
+
+void assert_route_reaches (void *router_, const char *routing_id_,
+                           const raw_router_t &peer_, const char *payload_)
+{
+    const zlink_routing_id_t target = make_text_routing_id (routing_id_);
+    zlink_msg_t message;
+    const size_t size = strlen (payload_);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&message, size));
+    memcpy (zlink_msg_data (&message), payload_, size);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK, zlink_send_rid (router_, &target, &message, 1,
+                                       ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&message));
+    unsigned char flags = 0;
+    unsigned char kind = 0;
+    uint64_t sequence = 0;
+    std::vector<unsigned char> body;
+    TEST_ASSERT_TRUE (read_next_application_frame (
+      peer_.application, &flags, &kind, &sequence, &body));
+    TEST_ASSERT_EQUAL_UINT64 (size, body.size ());
+    TEST_ASSERT_EQUAL_MEMORY (payload_, &body[0], size);
+}
+
+void test_selected_route_stays_when_unpaired_lane_ends ()
+{
+    void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
+    const int handover = ZLINK_RID_DUPLICATE_HANDOVER;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_RID_DUPLICATE_POLICY, &handover, sizeof (handover)));
+    char endpoint[MAX_SOCKET_STRING];
+    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    // Connections of this endpoint wait a short time for their second lane.
+    const int handshake_ivl = 500;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
+      server, ZLINK_OPT_HANDSHAKE_IVL, &handshake_ivl,
+      sizeof (handshake_ivl)));
+    char fenced_endpoint[MAX_SOCKET_STRING];
+    bind_loopback_ipv4 (server, fenced_endpoint, sizeof (fenced_endpoint));
+
+    const char peer_rid[] = "raw-route-peer";
+    const raw_router_t standby = connect_raw_router (endpoint, peer_rid, 1300);
+    const uint64_t first = wait_for_route_generation (server, 0);
+    const raw_router_t selected = connect_raw_router (endpoint, peer_rid, 1301);
+    const uint64_t second = wait_for_route_generation (server, first);
+
+    const fd_t lone = connect_raw_lane (fenced_endpoint, peer_rid, 1302, 0);
+    TEST_ASSERT_TRUE (wait_for_raw_ready (lone));
+    TEST_ASSERT_TRUE (wait_for_raw_close (lone, true));
+    close (lone);
+
+    assert_route_reaches (server, peer_rid, selected, "selected");
+    TEST_ASSERT_EQUAL_UINT64 (second, wait_for_route_generation (server, first));
+
+    // The standby is still there when the selected connection ends.
+    close_raw_router (selected);
+    TEST_ASSERT_NOT_EQUAL (first, wait_for_route_generation (server, second));
+    assert_route_reaches (server, peer_rid, standby, "promoted");
+
+    close_raw_router (standby);
+    test_context_socket_close_zero_linger (server);
+}
+
 void test_completion_lane_rejects_data_and_request_kinds_without_completing_them ()
 {
     const unsigned char invalid_kinds[] = {test_zmp_wire::zmp_kind_data,
@@ -849,6 +964,7 @@ int main (void)
     RUN_ZMP_METADATA_TEST (test_paired_ready_duplicate_lane_is_not_attached);
     RUN_ZMP_METADATA_TEST (
       test_paired_incomplete_lane_fence_timeout_and_fresh_pair);
+    RUN_ZMP_METADATA_TEST (test_selected_route_stays_when_unpaired_lane_ends);
     RUN_ZMP_METADATA_TEST (
       test_completion_lane_rejects_data_and_request_kinds_without_completing_them);
     RUN_ZMP_METADATA_TEST (

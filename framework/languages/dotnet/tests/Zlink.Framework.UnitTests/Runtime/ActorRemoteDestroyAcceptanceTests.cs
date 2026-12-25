@@ -82,10 +82,13 @@ public sealed class ActorRemoteDestroyAcceptanceTests
         var delete = hosts.Owner.Store.Delete = new StoreStep();
         Assert.True(await hosts.Owner.Actors.DestroyAsync(hosts.Target));
         await delete.Started.Task.WaitAsync(DestroyHost.Limit);
+        var closing = Assert.IsType<ZLinkAuthoritySnapshot>(await hosts.Owner.ReadAsync());
 
         Assert.True(await hosts.DestroyAsync());
 
         Assert.Equal("closing", await hosts.Owner.AuthorityAsync());
+        Assert.Equal(closing.StoreVersion, (await hosts.Owner.ReadAsync())?.StoreVersion);
+        Assert.Empty(hosts.Caller.Failures);
         Assert.Equal(0UL, hosts.Commands);
     }
 
@@ -102,6 +105,41 @@ public sealed class ActorRemoteDestroyAcceptanceTests
         Assert.True(await hosts.DestroyAsync());
 
         Assert.Equal("missing", await hosts.Owner.AuthorityAsync());
+        Assert.Equal(0UL, hosts.Commands);
+    }
+
+    /// <summary>
+    /// The caller still remembers the owner lease as live, so only the Store can tell that it ended.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Closing_is_released_by_the_lease_in_the_Store(bool replaced)
+    {
+        // The caller does not read a lease again on its own while this test runs.
+        await using var hosts = await RemoteDestroyHosts.StartAsync(
+            callerPollingInterval: TimeSpan.FromHours(1)
+        );
+        var delete = hosts.Owner.Store.Delete = new StoreStep();
+        Assert.True(await hosts.Owner.Actors.DestroyAsync(hosts.Target));
+        await delete.Started.Task.WaitAsync(DestroyHost.Limit);
+        var token = await hosts.OwnerTokenAsync();
+        Assert.True(await hosts.CallerSeesLiveAsync(token));
+        await hosts.ReleaseOwnerLeaseAsync(token);
+        if (replaced)
+            Assert.IsType<ZLinkOwnerLeaseClaimResult.Claimed>(
+                await hosts.Owner.Repository.ClaimOwnerLeaseAsync(
+                    token.OwnerId,
+                    TimeSpan.FromMinutes(1)
+                )
+            );
+        Assert.True(await hosts.CallerSeesLiveAsync(token));
+        Assert.Equal("closing", await hosts.Owner.AuthorityAsync());
+
+        Assert.True(await hosts.DestroyAsync());
+
+        Assert.Equal("missing", await hosts.Owner.AuthorityAsync());
+        Assert.Empty(hosts.Caller.Failures);
         Assert.Equal(0UL, hosts.Commands);
     }
 
@@ -250,7 +288,10 @@ internal sealed class RemoteDestroyHosts : IAsyncDisposable
     /// <summary>The messages that the caller submitted to the owner.</summary>
     internal ulong Commands => _monitor.Status().SubmittedMessages;
 
-    internal static async Task<RemoteDestroyHosts> StartAsync(TimeSpan? requestTimeout = null)
+    internal static async Task<RemoteDestroyHosts> StartAsync(
+        TimeSpan? requestTimeout = null,
+        TimeSpan? callerPollingInterval = null
+    )
     {
         var store = new ZLinkInMemoryProviderLocationStore();
         var owner = await DestroyHost.StartAsync(store);
@@ -258,7 +299,12 @@ internal sealed class RemoteDestroyHosts : IAsyncDisposable
         try
         {
             var target = await owner.CreateAsync(DestroyHost.Target);
-            caller = await DestroyHost.StartAsync(store, client: true, requestTimeout);
+            caller = await DestroyHost.StartAsync(
+                store,
+                client: true,
+                requestTimeout,
+                callerPollingInterval
+            );
             await caller.WaitForRouteAsync(owner);
             return new RemoteDestroyHosts(owner, caller, target);
         }
@@ -288,15 +334,28 @@ internal sealed class RemoteDestroyHosts : IAsyncDisposable
     /// </summary>
     internal async Task EndOwnerLeaseAsync()
     {
+        var token = await OwnerTokenAsync();
+        await ReleaseOwnerLeaseAsync(token);
+        await DestroyHost.UntilAsync(async () => !await CallerSeesLiveAsync(token));
+    }
+
+    /// <summary>The lease that the target's authority names.</summary>
+    internal async Task<ZLinkLocationOwnerToken> OwnerTokenAsync()
+    {
         var record = Assert.IsType<ZLinkAuthoritySnapshot>(await Owner.ReadAsync());
-        var token = new ZLinkLocationOwnerToken(record.OwnerId, record.OwnerLeaseGeneration);
+        return new ZLinkLocationOwnerToken(record.OwnerId, record.OwnerLeaseGeneration);
+    }
+
+    internal async Task ReleaseOwnerLeaseAsync(ZLinkLocationOwnerToken token) =>
         Assert.Equal(
             ZLinkOwnerLeaseReleaseResult.Released,
             await Owner.Repository.ReleaseOwnerLeaseAsync(token)
         );
-        var leases = Caller.Runtime.Services.GetRequiredService<ZLinkOwnerLeaseTracker>();
-        await DestroyHost.UntilAsync(async () => !await leases.IsOwnerTokenLiveAsync(token));
-    }
+
+    internal async Task<bool> CallerSeesLiveAsync(ZLinkLocationOwnerToken token) =>
+        await Caller
+            .Runtime.Services.GetRequiredService<ZLinkOwnerLeaseTracker>()
+            .IsOwnerTokenLiveAsync(token);
 
     public async ValueTask DisposeAsync()
     {

@@ -22,8 +22,6 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import zlink.framework.channel.v1.ChannelHeaderV1;
@@ -70,8 +68,8 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
                 canonicalCount += fixture.required("canonical").size();
                 rejectCount += rejects.size();
                 if (name.equals("protobuf-operation-boundaries-v2.json")) {
-                    assertEquals(13, fixture.required("canonical").size());
-                    assertEquals(19, rejects.size());
+                    assertEquals(14, fixture.required("canonical").size());
+                    assertEquals(22, rejects.size());
                 }
                 for (var row : fixture.required("canonical")) {
                     tests.add(
@@ -88,47 +86,10 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
             }
         }
         assertEquals(21, filesChecked);
-        assertEquals(70, canonicalCount);
-        assertEquals(92, rejectCount);
+        assertEquals(71, canonicalCount);
+        assertEquals(95, rejectCount);
         addMetadataAndUtf8Tests(tests);
         return tests.stream();
-    }
-
-    @Test
-    void instanceActivationRecoveryUsesPinnedDurableEnvelope() throws Exception {
-        var fixture = fixture("instance-activation-recovery-v2.json");
-        var codec = new ZLinkInstanceActivationRecoveryCodec();
-        for (var row : fixture.required("canonical")) {
-            byte[] wire = hex(row, "hex");
-            assertArrayEquals(wire, codec.encode(codec.decode(wire)));
-            var value =
-                    ServiceWireV1.InstanceActivationRecoveryV2.parser()
-                            .parseFrom(
-                                    wire,
-                                    ServiceWireValidator.DURABLE_BODY_OFFSET,
-                                    wire.length - ServiceWireValidator.DURABLE_OVERHEAD);
-            var withoutMetadata = value.toBuilder().clearMetadata().build();
-            byte[] body = withoutMetadata.toByteArray();
-            byte[] absent = new byte[body.length + ServiceWireValidator.DURABLE_OVERHEAD];
-            assertNull(
-                    ServiceWireValidator.sealDurable(
-                            ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
-                            body,
-                            0,
-                            body.length,
-                            absent,
-                            0));
-            assertEquals(0, codec.decode(absent).metadata().getItemsCount());
-            assertArrayEquals(absent, codec.encode(codec.decode(absent)));
-        }
-        for (var row : fixture.required("reject")) {
-            var error =
-                    assertThrows(
-                            ZLinkFrameworkException.class,
-                            () -> codec.decode(hex(row, "hex")),
-                            row.required("name").asText());
-            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
-        }
     }
 
     private static void addMetadataAndUtf8Tests(List<DynamicTest> tests) throws IOException {

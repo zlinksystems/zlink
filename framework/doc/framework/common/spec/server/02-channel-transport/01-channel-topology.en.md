@@ -571,7 +571,7 @@ There are two ways to obtain a peer endpoint: automatic and manual.
 
 | Method | How the endpoint is obtained | Location Store requirement |
 |---|---|---|
-| Automatic | Finds the endpoint from a MeshNode descriptor published to the Redis Location Store. | The official Redis extension must be explicitly registered. |
+| Automatic | Finds the endpoint from a MeshNode descriptor published to the Location Store. | A Location Store must be explicitly registered. |
 | Manual | The application registers the endpoint, and an expected RID if needed. | Not needed if only peer connections are used. |
 
 [Manual mode](../00-foundation/02-glossary.en.md#manual-endpoint) also uses the same handshake and
@@ -601,7 +601,7 @@ connection order for automatic rolling replacement is defined by
 
 Manual peer connection and Spot/Actor location lookup are different features. If
 distributed [Spot](../00-foundation/02-glossary.en.md#spot)/Actor addressing or Actor relocation is
-used, a Redis Location Store is needed even if the peer endpoint is registered
+used, a Location Store is needed even if the peer endpoint is registered
 manually.
 
 ## 10. Ready State and Channel Target Selection

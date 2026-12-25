@@ -20,15 +20,84 @@ the deeper messaging concepts.
 
 ## Installation
 
-The C++ binding ships via CMake.
+The C++ binding is used as the CMake package `zlink_cpp`. Download the prebuilt
+Core archive and the binding source archive from
+[GitHub Releases](https://github.com/zlinksystems/zlink/releases), then build and
+install the binding once.
 
-```cmake
-add_subdirectory(bindings/cpp)
-target_link_libraries(my_app PRIVATE zlink::cpp)
+**1. Install the tools and the OpenSSL 3 development package.** The Core CMake
+package looks for OpenSSL 3 or later. Without it, configure fails with
+`No zlink core runtime found for this platform`.
+
+```bash
+# Ubuntu, Debian
+sudo apt-get update
+sudo apt-get install -y build-essential cmake curl libssl-dev
 ```
 
-- **C++20** or later (uses coroutines, concepts).
-- The native core is linked in alongside it.
+```bash
+# macOS
+brew install cmake openssl@3
+export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+```
+
+Windows also needs the headers and libraries of OpenSSL 3 or later. If CMake
+doesn't find them, set the environment variable `OPENSSL_ROOT_DIR` to the
+installation path.
+
+**2. Download and extract both archives in the application folder.** The binding
+accepts only the Core version listed with it below.
+
+```bash
+curl -fLO https://github.com/zlinksystems/zlink/releases/download/core/v1.34.3/libzlink-linux-x64.tar.gz
+curl -fLO https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.3/zlink-cpp-1.34.3.tar.gz
+tar -xzf libzlink-linux-x64.tar.gz
+tar -xzf zlink-cpp-1.34.3.tar.gz
+```
+
+On another platform, replace every `linux-x64` in this section with
+`linux-arm64`, `macos-arm64`, or `windows-x64`. In Windows PowerShell, run
+`curl.exe` instead of `curl`.
+
+**3. Build the binding and install it into the `zlink-cpp` folder.**
+
+```bash
+cmake -S zlink-cpp-1.34.3 -B build-zlink-cpp -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/libzlink-linux-x64" "-DCMAKE_INSTALL_PREFIX=$PWD/zlink-cpp"
+cmake --build build-zlink-cpp --config Release
+cmake --install build-zlink-cpp --config Release
+```
+
+**4. Find and link `zlink_cpp` in the application's `CMakeLists.txt`.**
+
+```cmake
+cmake_minimum_required(VERSION 3.21)
+project(my_app CXX)
+
+find_package(zlink_cpp CONFIG REQUIRED)
+
+add_executable(my_app main.cpp)
+target_link_libraries(my_app PRIVATE zlink::cpp)
+
+if(WIN32)
+  # Copy zlink.dll and the OpenSSL DLLs beside the executable.
+  add_custom_command(TARGET my_app POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_RUNTIME_DLLS:my_app> $<TARGET_FILE_DIR:my_app>
+    COMMAND_EXPAND_LISTS)
+endif()
+```
+
+**5. Point `CMAKE_PREFIX_PATH` at both the installed binding and Core, and build
+the application.**
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/zlink-cpp;$PWD/libzlink-linux-x64"
+cmake --build build --config Release
+```
+
+- **C++20** or later (uses coroutines, concepts), and **CMake 3.21** or later.
+- Linux needs glibc 2.34 or later and the libstdc++ of GCC 12 or later. macOS
+  needs version 15 or later.
 
 ```cpp
 #include <zlink.hpp>   // the whole public API

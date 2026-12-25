@@ -4,12 +4,10 @@
 [Java Location/Relocation Contract](../../java/interfaces/location-maintenance.en.md)
 
 Kotlin uses the Java runtime and provider SPI unchanged. It doesn't
-define a separate Kotlin Store interface, abstract Store base class, or
-Redis wrapper. A provider implements Java's `ZLinkLocationStore` or
-`ZLinkRelocationStore` and registers it with the existing Java
-`ZLinkFrameworkOptions.addLocationStore(...)` and
-`addRelocationStore(...)`. Both Stores and their primitives are taken
-from Java's opt-in
+define a separate Kotlin Store interface or abstract Store base class. A
+provider implements Java's `ZLinkLocationStore` and registers it with
+Java's `ZLinkFrameworkOptions.addLocationStore(...)`. The Store and its
+primitives are taken from Java's opt-in
 `systems.zlink:zlink-framework-provider-abstractions` artifact.
 
 ## Provider Contract
@@ -20,18 +18,11 @@ The following boundaries of the Java contract apply to Kotlin unchanged.
  write including a version condition, and bounded snapshot scan.
 - The key/version/cursor, value/batch/scan ranges, and provider-clock-
  based TTL semantics aren't changed.
-- The Relocation Store stores an immutable blob at a reference the
- framework issued in advance.
-- The framework stores nothing in this Store. The state handoff payload of an Actor/Spot relocation is transferred
+- The state handoff payload of an Actor/Spot relocation isn't stored; it is transferred
  as chunks directly from source to target, and the result of a request completed after relocation is stored in the
  Location Store.
-- [Relocation Store Redis §3–4](../../../05-location-relocation/03-relocation-store-redis.en.md) defines reference retry; Kotlin uses Java's `AlreadyStored` and `Conflict` outcomes.
-- One data chunk is at most 64 MiB of application bytes, and the framework composes a
- logical stream of at most 256 GiB from at most 4,096 chunks. The encoded blob limit is
- owned by [Relocation Store Redis §3](../../../05-location-relocation/03-relocation-store-redis.en.md#3-reference-and-storage-size).
 - The ownership and close order after Store registration are the same
- as the Java contract. The provider manages the shared connection
- lease.
+ as the Java contract.
 
 Writing a Kotlin provider also implements the Java `CompletionStage`
 SPI. A separate `suspend` Store interface isn't duplicated. So coroutine
@@ -40,9 +31,8 @@ reconciliation, or return buffer lifetime.
 
 Authority, owner lease, reservation, capacity, aggregate, fence, and
 relocation phase are framework-private records. They aren't re-exposed
-as a Kotlin public declaration or provider result type. Redis key
-layout, Lua script, private encoding, retry, and connection reference
-count also aren't made public.
+as a Kotlin public declaration or provider result type. The store's key
+layout, private encoding, and retry also aren't made public.
 
 ## Coroutine Operational Query
 
@@ -92,11 +82,8 @@ Store query failure is Java `ZLinkFrameworkErrorKind.UNAVAILABLE` and does not
 return a partial page. Raw Spot/Actor authority rows, Store keys,
 provider versions, and scan cursors aren't added to the application query result.
 
-## Redis Extension
+## etcd Extension
 
-The Kotlin application and provider use Java's `ZLinkRedisLocationStore`,
-`ZLinkRedisRelocationStore`, and each options class unchanged. A
-Kotlin-only registration helper or a wrapper bundling both Stores isn't
-provided. The Redis public surface is limited to the two public Store
-classes' minimal constructor, and connection/key namespace/operation
-timeout options.
+A Kotlin application uses Java's `ZLinkEtcdLocationStore` and its options class unchanged. A Kotlin-only registration
+helper isn't provided. The public surface is owned by the
+[Java Location Public Interface](../../java/interfaces/location-maintenance.en.md#etcd-extension).

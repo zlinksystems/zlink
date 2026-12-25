@@ -1,0 +1,62 @@
+# Installs the @NAME@ files of the published ZLink Framework archive. It compiles nothing:
+# the release has built and run the quickstart against this archive on every platform.
+# Written by framework/languages/cpp/scripts/write-recipes.py for each release; do not edit.
+vcpkg_check_linkage(ONLY_DYNAMIC_LIBRARY ONLY_DYNAMIC_CRT)
+# The archive holds a Release build only. CMake gives it to Debug applications too, which
+# works except with the MSVC debug runtime.
+set(VCPKG_BUILD_TYPE release)
+# The libraries find each other already. Rewriting them would break the signatures on macOS.
+set(VCPKG_FIXUP_MACHO_RPATH OFF)
+set(VCPKG_FIXUP_ELF_RPATH OFF)
+
+if(VCPKG_TARGET_IS_LINUX AND VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
+    set(PLATFORM linux-x64)
+    set(ARCHIVE_SHA512 @SHA512_LINUX_X64@)
+elseif(VCPKG_TARGET_IS_LINUX AND VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    set(PLATFORM linux-arm64)
+    set(ARCHIVE_SHA512 @SHA512_LINUX_ARM64@)
+elseif(VCPKG_TARGET_IS_OSX AND VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
+    set(PLATFORM macos-arm64)
+    set(ARCHIVE_SHA512 @SHA512_MACOS_ARM64@)
+elseif(VCPKG_TARGET_IS_WINDOWS AND VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
+    set(PLATFORM windows-x64)
+    set(ARCHIVE_SHA512 @SHA512_WINDOWS_X64@)
+else()
+    message(FATAL_ERROR "ZLink publishes no archive for ${TARGET_TRIPLET}.")
+endif()
+
+set(ROOT "zlink-framework-cpp-@VERSION@-${PLATFORM}")
+vcpkg_download_distfile(ARCHIVE
+    URLS "https://github.com/zlinksystems/zlink/releases/download/@RELEASE_TAG@/${ROOT}.tar.gz"
+    FILENAME "${ROOT}.tar.gz"
+    SHA512 ${ARCHIVE_SHA512}
+)
+
+# Most of the archive is third-party packages for users without a package manager; leave them.
+set(PATTERNS "${ROOT}/include/zlink*" "${ROOT}/lib/*" "${ROOT}/share/*")
+if(VCPKG_TARGET_IS_WINDOWS)
+    list(APPEND PATTERNS "${ROOT}/bin/*")
+endif()
+set(EXTRACTED "${CURRENT_BUILDTREES_DIR}/archive")
+file(REMOVE_RECURSE "${EXTRACTED}")
+file(ARCHIVE_EXTRACT INPUT "${ARCHIVE}" DESTINATION "${EXTRACTED}" PATTERNS ${PATTERNS})
+
+file(GLOB_RECURSE files RELATIVE "${EXTRACTED}/${ROOT}" "${EXTRACTED}/${ROOT}/*")
+foreach(file IN LISTS files)
+    if(file MATCHES "^(@FILES@)" AND NOT file MATCHES "^(@OTHER_PORTS@)")
+        get_filename_component(directory "${file}" DIRECTORY)
+        file(COPY "${EXTRACTED}/${ROOT}/${file}" DESTINATION "${CURRENT_PACKAGES_DIR}/${directory}")
+    endif()
+endforeach()
+
+# The CMake configs name each other below lib/cmake, so they stay where the archive has them.
+set(VCPKG_POLICY_SKIP_MISPLACED_CMAKE_FILES_CHECK enabled)
+set(VCPKG_POLICY_SKIP_LIB_CMAKE_MERGE_CHECK enabled)
+
+set(LICENSES "${EXTRACTED}/${ROOT}/share/licenses")
+file(COPY "${LICENSES}" DESTINATION "${CURRENT_PACKAGES_DIR}/share/${PORT}")
+set(own_licenses @OWN_LICENSES@)
+list(TRANSFORM own_licenses REPLACE "(.+)" "${LICENSES}/\\1/LICENSE")
+vcpkg_install_copyright(FILE_LIST ${own_licenses}
+    COMMENT "The licenses of the third-party software in the libraries are in share/${PORT}/licenses."
+)

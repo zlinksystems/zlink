@@ -10,6 +10,10 @@ import {
   ZLinkFrameworkException,
   ZLinkFrameworkErrorKind
 } from '../../contracts';
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
 
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
@@ -19,6 +23,7 @@ import {
   ZLinkRuntimeDispatchErrorAction,
   ZLinkRuntimeDispatchErrorReason
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { awaitWithAbort, throwIfAborted } from '../abort';
 import { ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME, ZLinkSpotActorDispatcher } from '../actors';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
@@ -50,6 +55,7 @@ export interface ZLinkSpotActorMembershipOptions {
   readonly entrySpotIdProvider?: (meshName: string) => string | undefined;
   readonly spotRouteResolver?: ZLinkSpotRouteResolver;
   readonly actorTransferRuntime?: ZLinkSpotActorTransferRuntime;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
 }
 
 /**
@@ -161,12 +167,27 @@ export class ZLinkSpotActorMembership {
     meshName?: string
   ): Promise<void> {
     throwIfAborted(signal);
-    const activation = this.requireActivation(spotId, meshName);
-    await this.runLifecycleOperation(
-      activation,
-      () => this.leaveActorCore(activation, actor, undefined, meshName),
-      signal
-    );
+    const run = async (): Promise<void> => {
+      const activation = this.requireActivation(spotId, meshName);
+      const barrier = (activation as { executionBarrier?: { allowsExecution(): boolean } })
+        .executionBarrier;
+      if (barrier?.allowsExecution() === false) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+          `Spot '${String(spotId)}' LeaveActor was rejected because execution right is closed.`
+        );
+      }
+      await this.runLifecycleOperation(
+        activation,
+        () => this.leaveActorCore(activation, actor, undefined, meshName),
+        signal
+      );
+    };
+    if (this.options.admission !== undefined) {
+      await this.options.admission.runMembershipOperation('LeaveActor', run);
+      return;
+    }
+    await run();
   }
 
   private async leaveActorCore(

@@ -23,7 +23,6 @@ import systems.zlink.framework.configuration.ZLinkUserSpotFactoryBuilder;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntimeTestAccess;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -436,7 +435,7 @@ final class NodesAndServicesTest {
     }
 
     @Test
-    void disabledInstanceFactoryRequiresRelocationStore() {
+    void disabledInstanceFactoryNeedsOnlyTheLocationStore() {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRouteMesh("game")
@@ -446,9 +445,6 @@ final class NodesAndServicesTest {
                 .addInstanceSpotFactory(
                         "room", RoomInstanceSpot.class, factory -> factory.disableRelocation());
 
-        var missingStore = assertThrows(ZLinkConfigurationException.class, options::validate);
-        assertTrue(missingStore.getMessage().contains("Relocation Store"));
-        options.addRelocationStore(new InMemoryRelocationStore());
         assertDoesNotThrow(options::validate);
     }
 
@@ -474,7 +470,7 @@ final class NodesAndServicesTest {
     }
 
     @Test
-    void recreateAndPreservePoliciesRequireRelocationStoreButDisabledDoesNot() {
+    void allRelocationPoliciesNeedOnlyTheLocationStore() {
         var disabled = new DefaultZLinkFrameworkOptions();
         disabled.addLocationStore(new ZLinkInMemoryLocationStore());
         disabled.addRouteMesh("game")
@@ -487,28 +483,22 @@ final class NodesAndServicesTest {
         var recreate = new DefaultZLinkFrameworkOptions();
         recreate.addLocationStore(new ZLinkInMemoryLocationStore());
         recreate.addRouteMesh("game")
-                .listen("inproc://recreate-spot-missing-store")
+                .listen("inproc://recreate-spot-location-store-only")
                 .objects()
                 .server()
                 .addSpotFactory("room", RoomSpot.class, factory -> factory.recreateOnRelocation());
-        var recreateError = assertThrows(ZLinkConfigurationException.class, recreate::validate);
-        assertTrue(recreateError.getMessage().contains("Relocation Store"));
-        recreate.addRelocationStore(new InMemoryRelocationStore());
         assertDoesNotThrow(recreate::validate);
 
         var preserve = new DefaultZLinkFrameworkOptions();
         preserve.addLocationStore(new ZLinkInMemoryLocationStore());
         preserve.addRouteMesh("game")
-                .listen("inproc://preserve-spot-missing-store")
+                .listen("inproc://preserve-spot-location-store-only")
                 .objects()
                 .server()
                 .addSpotFactory(
                         "room",
                         RoomSpot.class,
                         factory -> factory.preserveStateWith(RoomRelocationAdapter.class));
-        var preserveError = assertThrows(ZLinkConfigurationException.class, preserve::validate);
-        assertTrue(preserveError.getMessage().contains("Relocation Store"));
-        preserve.addRelocationStore(new InMemoryRelocationStore());
         assertDoesNotThrow(preserve::validate);
     }
 
@@ -526,7 +516,6 @@ final class NodesAndServicesTest {
         DefaultZLinkFrameworkOptions options = routeMeshOptions();
         ZLinkInMemoryLocationStore sharedLocations = new ZLinkInMemoryLocationStore();
         options.addLocationStore(sharedLocations);
-        options.addRelocationStore(new InMemoryRelocationStore());
         var mesh =
                 options.addRouteMesh("game-" + suffix)
                         .setRoutingIdPrefix(nodeRid.toString())

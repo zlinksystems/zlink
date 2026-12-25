@@ -767,15 +767,16 @@ final class ZLinkClientServerSingleDealerTest {
                 var stage =
                         cli.client()
                                 .requestToChannel("bp", new EchoReq("late-admit"))
-                                .timeout(Duration.ofMillis(400))
+                                .timeout(Duration.ofSeconds(2))
                                 .submit(EchoRes.class);
                 assertTrue(
                         clientRuntime.backpressuredRegistrationCount() >= 1,
                         "BACKPRESSURED request must register in backpressuredDeadlines");
 
-                // Open server at +200ms so binding admits late, while server holds reply past
-                // 400ms. A reset deadline on admission would expire near ~600ms instead of ~400ms.
-                Thread.sleep(200);
+                // Open server at +1000ms so binding admits late, while server holds reply past
+                // 2000ms. A reset deadline would expire at least 2000ms after the admission,
+                // the original one at most 1000ms after it.
+                Thread.sleep(1000);
                 srv.channelRuntimeOptions()
                         .clientServerChannel("bp")
                         .configureServerSocket()
@@ -793,8 +794,8 @@ final class ZLinkClientServerSingleDealerTest {
                         ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                         assertInstanceOf(ZLinkFrameworkException.class, ex.getCause()).kind());
                 assertTrue(
-                        postAdmitMs < 320 && elapsedMs < 520,
-                        "must expire near original 400ms deadline, not reset to 400ms after late"
+                        postAdmitMs < 1500 && elapsedMs < 2500,
+                        "must expire near original 2000ms deadline, not reset to 2000ms after late"
                                 + " admission (elapsedMs="
                                 + elapsedMs
                                 + ", admitElapsedMs="

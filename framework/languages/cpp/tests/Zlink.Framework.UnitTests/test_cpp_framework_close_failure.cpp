@@ -17,6 +17,7 @@
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/streams/stream_host_service.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include <zlink.hpp>

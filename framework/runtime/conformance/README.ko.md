@@ -17,7 +17,7 @@ FIFO, source key 수명과 서로 분리된 loss counter를 정의한다. Source
 `location-store-provider-v1.json`은 etcd provider의 공개 검증 항목과 provider 공통 SPI
 항목을 case ID, spec 위치, 필요한 인프라와 기대 관찰로 등록한다. Store 시각을 진행하거나
 만료를 관찰하는 항목은 `requiresStoreManager`로 Store 관리 process가 필요함을 표시한다.
-Redis 전용 항목은 `excludedRequirements`에 적용 제외 근거를 기록한다. Byte 형식은
+Provider를 실행해서 관측할 수 없는 항목은 `excludedRequirements`에 그 까닭을 기록한다. Byte 형식은
 `../protocol/golden/location-store-etcd-v1.json`이 소유한다.
 각 언어 시험은 `{ "language": "cpp|dotnet|jvm|node", "cases": [{ "id": "etcd.…", "status": "passed" }] }`
 형식으로 실제 결과를 제출한다. `node scripts/etcd/check-conformance-coverage.mjs cpp.json dotnet.json jvm.json node.json`은
@@ -51,8 +51,8 @@ Actor membership, Closing 확정 전 실패, `OnClosing` 실패 기록, 먼저 �
 `given`은 전제 상태, `steps[].act`와 `steps[].expect`는 시험 동작과 기대 관찰이다.
 `requiredOrder`의 각 쌍은 앞 사건이 뒤 사건보다 먼저 발생해야 한다는 뜻이다. 같은 단계에서
 수집하는 독립 호출의 반환 순서는 자유다. `return`은 정상 반환, `pending`은 해당 관찰 지점에서
-미완료, `observation`은 API 반환을 요구하지 않는 관찰이다. `deadline`은 destroy의 기존
-deadline 결과이고, `error`는 `errorSource`에 적힌 원인으로 호출이 실패한 결과다.
+미완료, `observation`은 API 반환을 요구하지 않는 관찰이다. `error`는 `errorSource`에 적힌
+원인으로 호출이 실패한 결과다.
 `InvalidOperation`, `Unavailable`, `NotFound`는 공개 오류 종류다. `null`은 Find가
 ref를 반환하지 않았음을 나타낸다. `testNames`는 각 언어에서 사용할 시험 이름이다.
 
@@ -70,17 +70,17 @@ fence는 송신 직전에 읽은 authority와 대조한다. 전송 관측에서 
 오류는 상태와 관계없이 실패다. `ZLINK_CPP_CROSS_ACTOR_DESTROY_SCENARIO`로 scenario 하나만 고르면
 XPASS 검사는 하지 않는다(전체 scenario가 통과해야 XPASS다). 칸을 더하거나 상태를 바꿀 때는
 validator의 칸 집합도 함께 바꾼다.
-[Authority record §3.4](../../doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법) ·
+[Authority record §3.4](../../doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법) ·
 [service-wire schema](../protocol/service-wire-v1.schema.json)
 
 | 시나리오 | 관측 방법 |
 |---|---|
-| a. 원격 destroy와 재생성 | A의 최종 owner Delete를 provider 제출 직전에 보류한다. 실제 Redis exact read로 Closing을 확인한 뒤 B의 Find와 GetOrCreate를 시작한다. GetOrCreate가 Closing을 읽은 사건과 호출의 미완료 상태를 확인하고 Delete를 재개한다. A의 삭제 commit과 B의 첫 factory 진입 순서를 기록한다. B의 Destroy는 삭제 뒤 Missing 또는 더 큰 generation을 관찰해 완료할 수 있다. |
-| b. Owner 중복 destroy | A의 첫 destroy는 B의 command 27로 시작한다. 별도 ActorId에서 같은 Delete 보류를 만들고, A의 독립 호출이 진행 중인 destroy에 합류한 뒤 Delete를 재개한다. 보류 중 미완료와 해제 뒤 정상 반환을 기록하고, cleanup·Closing 게시·Delete commit이 각각 한 번인지 확인한다. |
+| a. 원격 destroy와 재생성 | A의 최종 owner Delete를 provider 제출 직전에 보류한다. B의 Destroy가 돌아온 뒤 실제 Redis exact read로 Closing을 확인하고 B의 Find와 GetOrCreate를 시작한다. GetOrCreate가 Closing을 읽은 사건과 호출의 미완료 상태를 확인하고 Delete를 재개한다. A의 삭제 commit과 B의 첫 factory 진입 순서를 기록한다. B의 Destroy는 Closing을 관찰하면 `true`로 돌아오므로, Delete를 재개하기 전에 그 결과를 받는다. |
+| b. Owner 중복 destroy | A의 첫 destroy는 B의 command 27로 시작한다. 별도 ActorId에서 같은 Delete 보류를 만들고, A의 독립 호출이 이미 수락된 destroy에 합류해 보류 중에 `true`로 돌아오는지 확인한다. 그 뒤 Delete를 재개하고 cleanup·Closing 게시·Delete commit이 각각 한 번인지 확인한다. |
 | c. 이전 ActorRef | a에서 확보한 이전 ref를 B와 A에 그대로 전달한다. A는 현재 owner가 B임을 확인하고 A → B route를 admit한 뒤 호출한다. 두 호출의 송신과 Store 쓰기 관측 범위를 각각 열고, B의 새 Actor가 공개 probe를 처리하는지 확인한다. |
-| d. Owner lease가 만료된 Closing | 별도 ActorId에서 실제 Closing을 만든다. 초기 원격 호출의 deadline까지 A의 lease를 유지한 채 Delete를 보류한다. A만 비정상 종료하고 정확한 lease token이 Store 시각 기준으로 자연 만료되는지 확인한다. B의 Find 이후 GetOrCreate가 시작한 조건부 batch로 이전 authority, 해당 membership과 사용 중이던 Actor 수용 공간이 함께 해제되는지 provider commit에서 확인한다. 다음 Reserve가 이미 시작됐어도 해당 commit으로 Missing 전이를 검증할 수 있다. |
-| e. Closing CAS 전후의 Actor request | A에서 Closing CAS를 보류하고 같은 ActorId로 요청한다. Authority가 Ready인 동안 요청은 재시도 가능한 `Unavailable`로 끝난다. CAS를 실패시키면 destroy도 실패하고, 새 요청은 같은 generation에서 처리되며 authority는 Ready를 유지한다. 같은 ref의 다음 destroy가 Closing을 게시하면 최종 Delete를 보류한 채 새 요청이 `NotFound`로 끝나는지 확인한다. |
-| f. 원격 destroy 관찰자의 Closing 해제 | B의 destroy가 진행 중일 때 A의 최종 Delete를 보류한다. B가 같은 generation의 Closing을 읽어도 기존 lease가 유효하면 해제는 commit되지 않는다. Lease 종료 후 B의 release ended reservation CAS가 authority와 해당 membership을 지우고 수용 공간을 반납한다. 최초 B 호출은 `true`를 반환하며 exact read 결과는 Missing이다. |
+| d. Owner lease가 만료된 Closing | 별도 ActorId에서 실제 Closing을 만든다. Delete를 보류한 채 초기 원격 호출이 `true`로 돌아오는지 확인한다. A만 비정상 종료하고 정확한 lease token이 Store 시각 기준으로 자연 만료되는지 확인한다. B의 Find 이후 GetOrCreate가 시작한 조건부 batch로 이전 authority, 해당 membership과 사용 중이던 Actor 수용 공간이 함께 해제되는지 provider commit에서 확인한다. 다음 Reserve가 이미 시작됐어도 해당 commit으로 Missing 전이를 검증할 수 있다. |
+| e. Closing CAS 전후의 Actor request | A에서 Closing CAS를 보류하고 같은 ActorId로 요청한다. Authority가 Ready인 동안 요청은 재시도 가능한 `Unavailable`로 끝난다. CAS를 실패시키면 destroy도 실패하고, 새 요청은 같은 generation에서 처리되며 authority는 Ready를 유지한다. 같은 ref의 다음 destroy는 Closing을 게시하고 돌아온다. 최종 Delete를 보류한 채 새 요청이 `NotFound`로 끝나는지 확인한다. |
+| f. 원격 destroy 관찰자의 Closing 해제 | A의 최종 Delete를 보류한다. B의 destroy는 lease가 유효한 같은 generation의 Closing을 읽고 `true`로 돌아오며 해제는 commit되지 않는다. Lease 종료 후 B가 destroy를 다시 부르면 release ended reservation CAS가 authority와 해당 membership을 지우고 수용 공간을 반납한다. 이 호출도 `true`를 반환하고 command 27을 더 보내지 않으며, exact read 결과는 Missing이다. |
 
 `admissionCheck`는 기존 보조 검사다. A의 Ready authority, 유효 lease와 선택 route를 유지하면서
 B가 해당 owner lifecycle의 ADMIT를 처리하기 전에 destroy를 호출한다. B는 deadline과 admission
@@ -89,8 +89,8 @@ B가 해당 owner lifecycle의 ADMIT를 처리하기 전에 destroy를 호출한
 보류 및 재개 순서는 Store와 API 사건으로 제어한다. Command 27 송신 건수는 송신 측에서
 해당 command를 식별할 수 있는 trace 또는 수동 관측으로 확인한다. c와 `admissionCheck`는
 대상 호출이 시작되기 전부터 송신 측에서 관측한다. a는 Closing 관찰을 전제로 하며, d와 f는
-owner lease 종료를 해제 조건으로 확인한다. 자기 turn의 조기 반환과 owner 합류의 실패 전달은
-별도 owner 시험에서 대조할 항목이다.
+owner lease 종료를 해제 조건으로 확인한다. 자기 turn에서 시작한 destroy의 남은 단계가 그 turn 뒤에
+진행되는 것과 합류한 호출의 실패 전달은 별도 owner 시험에서 대조할 항목이다.
 [Actor model §6.8](../../doc/framework/common/spec/server/03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)
 
 ### Actor destroy 언어 쌍

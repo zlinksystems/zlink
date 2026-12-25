@@ -117,12 +117,6 @@ public sealed partial class RegressionTests
     public void AutomaticSamplesUseAssemblyScanningAndLocationDiscovery(string sampleName)
     {
         var sources = EnumerateSourceFiles(ResolveSampleRoot(sampleName))
-            .Where(path =>
-                !path.Contains(
-                    $"{Path.DirectorySeparatorChar}Support{Path.DirectorySeparatorChar}SessionRouteBlockProxy{Path.DirectorySeparatorChar}",
-                    StringComparison.Ordinal
-                )
-            )
             .Select(ReadSource)
             .ToArray();
         var combined = string.Join('\n', sources);

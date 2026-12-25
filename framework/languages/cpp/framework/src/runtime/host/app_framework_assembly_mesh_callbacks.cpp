@@ -8,6 +8,7 @@
 #include "runtime/mesh/route_mesh_runtime_options_service.hpp"
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
 #include "app_framework_assembly_internal.hpp"
 #include "app_runtime_status.hpp"

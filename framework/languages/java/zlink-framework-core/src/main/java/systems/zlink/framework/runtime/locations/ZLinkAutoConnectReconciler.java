@@ -77,13 +77,13 @@ final class ZLinkAutoConnectReconciler {
 
     CompletionStage<Void> shutdown() {
         active.values().forEach(target -> attemptConnection(() -> executor.disconnect(target)));
-        notRequired.values().forEach(executor::clearNotRequired);
         CompletionStage<Void> removed = CompletableFuture.completedFuture(null);
         for (var target : admissionExpectations.values()) {
             removed = removed.thenCompose(ignored -> executor.forgetAdmissionExpectation(target));
         }
         return removed.thenRun(
                 () -> {
+                    notRequired.values().forEach(executor::clearNotRequired);
                     active.clear();
                     notRequired.clear();
                     admissionExpectations.clear();
@@ -116,6 +116,16 @@ final class ZLinkAutoConnectReconciler {
                 nextExpectations.put(target.nodeRid().toHex(), target);
             }
         }
+        // Runtime monitoring §5: a peer that needs no connection is never shown as not connected.
+        // It is marked before its expectation is registered and cleared after that is forgotten.
+        nextNotRequired.forEach(
+                (key, target) -> {
+                    ZLinkAutoConnectPlanner.Target current = notRequired.get(key);
+                    if (current == null || !current.endpoint().equals(target.endpoint())) {
+                        notRequired.put(key, target);
+                        executor.markNotRequired(target);
+                    }
+                });
         CompletionStage<Void> registered = CompletableFuture.completedFuture(null);
         for (var entry : admissionExpectations.entrySet()) {
             if (!nextExpectations.containsKey(entry.getKey())) {
@@ -142,24 +152,16 @@ final class ZLinkAutoConnectReconciler {
                             admissionExpectations.clear();
                             admissionExpectations.putAll(nextExpectations);
                             lastDesired = Map.copyOf(desired);
-                            notRequired.keySet().stream()
-                                    .filter(key -> !nextNotRequired.containsKey(key))
-                                    .map(notRequired::get)
+                            notRequired.values().stream()
+                                    .filter(
+                                            previous ->
+                                                    nextNotRequired.values().stream()
+                                                            .noneMatch(
+                                                                    next ->
+                                                                            samePeerIdentity(
+                                                                                    previous,
+                                                                                    next)))
                                     .forEach(executor::clearNotRequired);
-                            nextNotRequired.forEach(
-                                    (key, target) -> {
-                                        ZLinkAutoConnectPlanner.Target current =
-                                                notRequired.get(key);
-                                        if (current == null
-                                                || !current.endpoint().equals(target.endpoint())
-                                                || current.lifecycleGeneration()
-                                                        != target.lifecycleGeneration()) {
-                                            if (current != null) {
-                                                executor.clearNotRequired(current);
-                                            }
-                                            executor.markNotRequired(target);
-                                        }
-                                    });
                             notRequired.clear();
                             notRequired.putAll(nextNotRequired);
                             Map<String, ZLinkAutoConnectPlanner.Target> manualSnapshot =

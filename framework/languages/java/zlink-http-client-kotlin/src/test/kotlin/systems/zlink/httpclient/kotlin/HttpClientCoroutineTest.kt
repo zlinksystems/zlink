@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 package systems.zlink.httpclient.kotlin
 
+import com.google.protobuf.StringValue
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpHandler
 import com.sun.net.httpserver.HttpServer
@@ -42,6 +43,8 @@ private data class Player(val id: Int, val name: String)
 private data class CreateGameReq(val name: String)
 
 private data class CreateGameRes(val id: String, val ranked: Boolean)
+
+private data class Envelope(val title: String, val body: StringValue)
 
 private class TestServer(handler: HttpHandler) : AutoCloseable {
     private val server: HttpServer =
@@ -413,6 +416,39 @@ class HttpClientCoroutineTest {
                     val elapsedMs = (System.nanoTime() - start) / 1_000_000
                     responses.forEach { assertEquals(200, it.status()) }
                     assertTrue(elapsedMs < 2000, "elapsed=$elapsedMs")
+                }
+            }
+    }
+
+    @Test
+    fun `data class with a Protobuf message is refused before a request is sent`() {
+        val requests = AtomicInteger()
+        TestServer { exchange ->
+                requests.incrementAndGet()
+                respond(exchange, 200, "{}")
+            }
+            .use { server ->
+                zlinkHttpClient(server.baseUrl).use { client ->
+                    val failure =
+                        Assertions.assertThrows(ZLinkFrameworkException::class.java) {
+                            runBlocking {
+                                client
+                                    .post("/")
+                                    .body(Envelope("title", StringValue.of("kept")))
+                                    .awaitRaw()
+                            }
+                        }
+
+                    assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, failure.kind())
+                    assertTrue(
+                        failure.message!!.contains(
+                            "Property 'body': framework-json-v1 does not accept Protobuf message " +
+                                "'com.google.protobuf.StringValue'. If it is inside another " +
+                                "value, send it as the message itself."
+                        ),
+                        failure.message,
+                    )
+                    assertEquals(0, requests.get())
                 }
             }
     }

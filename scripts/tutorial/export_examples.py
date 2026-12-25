@@ -24,6 +24,10 @@ push 전에 같은 tree를 만들어 checkout 없는 job에서 README 명령만�
   실행되지 않는다. tree에 쓸 때 mode를 직접 준다(Windows에서는 무의미하고, Linux runner에서
   git이 그 mode를 커밋한다).
 
+C++ tree에는 `packages/`(vcpkg overlay port와 Conan recipe)와 `quickstart/conanfile.txt`도 들어간다.
+저장소에는 그 틀만 있다. 내용은 그 버전의 묶음에서 만들어져 GitHub Release에 올라간
+`zlink-framework-cpp-<버전>-recipes.tar.gz`에서 온다. 올리기 전에는 `--cpp-recipes`로 파일을 준다.
+
 사용:
     python scripts/tutorial/export_examples.py [출력_디렉터리] [git_ref]
     python scripts/tutorial/export_examples.py [출력_디렉터리] [git_ref] --lang <언어>
@@ -42,6 +46,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import urllib.error
+import urllib.request
 import zipfile
 
 # Java와 Kotlin은 원본 Gradle project를 공유한다. export는 공통 root 파일을 각각 넣고,
@@ -115,6 +122,8 @@ LANGUAGE_ROOT_FILES = {
     "kotlin": ("gradle/kotlin-detekt.gradle", "config/detekt/kotlin-java-terminals.yml"),
     "dotnet": ("props/ZLink.FrameworkReference.props",),
 }
+
+LOCATION_SERVER_IMAGE = "location-server-image.txt"
 
 README_KO = """[English](./README.md) | **한국어**
 
@@ -323,6 +332,15 @@ def export_section(lang: str, section: str, ref: str, root: pathlib.Path) -> int
     return count
 
 
+def export_location_server_image(lang: str, ref: str, root: pathlib.Path) -> None:
+    """The one file that names the Location server image; the tutorial README and the sample runners read it.
+    A release that still uses Redis has no such file."""
+    src = "framework/languages/%s/%s" % (source_language(lang), LOCATION_SERVER_IMAGE)
+    if run(["git", "ls-tree", "--name-only", ref, "--", src]).strip():
+        data = run(["git", "-c", "core.autocrlf=false", "show", "%s:%s" % (ref, src)])
+        write(root / LOCATION_SERVER_IMAGE, normalize(LOCATION_SERVER_IMAGE, data), 0o644)
+
+
 def export_root_files(lang: str, ref: str, root: pathlib.Path) -> None:
     if lang in ("cpp", "java", "kotlin"):
         name = "samples/windows-process-common.ps1"
@@ -339,9 +357,45 @@ def export_root_files(lang: str, ref: str, root: pathlib.Path) -> None:
         src = "framework/languages/%s/%s" % (source_language(lang), name)
         data = run(["git", "-c", "core.autocrlf=false", "show", "%s:%s" % (ref, src)])
         write(root / name, normalize(name, data), 0o644)
+    export_location_server_image(lang, ref, root)
     title = LANGUAGE_TITLES[lang]
     write(root / "README.ko.md", README_KO.format(title=title).encode(), 0o644)
     write(root / "README.md", README_EN.format(title=title).encode(), 0o644)
+
+
+def published_cpp_recipes(ref: str) -> bytes | None:
+    declared = run(["git", "show", "%s:framework/languages/cpp/VERSION" % ref]).decode()
+    version = re.search(r"(?m)^ZLINK_FRAMEWORK_VERSION=(\S+)", declared).group(1)
+    #  C++는 두 태그 가운데 하나의 Release로 나온다. 태그를 내보낼 때는 그 태그의 것만 쓴다.
+    tags = ["framework-cpp/v" + version, "framework/v" + version]
+    if ref in tags:
+        tags = [ref]
+    for tag in tags:
+        url = ("https://github.com/zlinksystems/zlink/releases/download/%s/"
+               "zlink-framework-cpp-%s-recipes.tar.gz" % (tag, version))
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
+    #  다른 언어의 릴리스도 모든 tree를 내보내므로, 아직 게시되지 않은 C++ 버전이 그것을 막지
+    #  않는다. C++ 미러는 examples-mirror.yml이 packages/ 없이는 push하지 않는다.
+    print("::warning::%s has no C++ recipes yet; the tree has no packages/" % " or ".join(tags))
+    return None
+
+
+def export_cpp_recipes(ref: str, root: pathlib.Path, archive: str | None) -> None:
+    data = pathlib.Path(archive).read_bytes() if archive else published_cpp_recipes(ref)
+    if data is None:
+        return
+    with tarfile.open(fileobj=io.BytesIO(data)) as recipes:
+        for member in recipes:
+            if not member.isfile():
+                continue
+            name = posixpath.normpath(member.name)
+            target = "quickstart/" + name if name == "conanfile.txt" else "packages/" + name
+            write(root / target, recipes.extractfile(member).read(), 0o644)
 
 
 def export_engine(source_name: str, mirror_name: str, ref: str, out_dir: pathlib.Path) -> int | None:
@@ -377,12 +431,14 @@ def export_engine(source_name: str, mirror_name: str, ref: str, out_dir: pathlib
     return count
 
 
-def export(lang: str, ref: str, out_dir: pathlib.Path) -> dict[str, int | None]:
+def export(lang: str, ref: str, out_dir: pathlib.Path, cpp_recipes: str | None = None) -> dict[str, int | None]:
     root = out_dir / ("zlink-%s-examples" % lang)
     if root.exists():
         shutil.rmtree(root)
     counts = {section: export_section(lang, section, ref, root) for section in SECTIONS}
     export_root_files(lang, ref, root)
+    if lang == "cpp":
+        export_cpp_recipes(ref, root, cpp_recipes)
     validate_exported_readmes(root, lang)
     return counts
 
@@ -392,6 +448,7 @@ def main() -> int:
     parser.add_argument("out_dir", nargs="?", default=".artifacts/examples")
     parser.add_argument("ref", nargs="?", default="HEAD")
     parser.add_argument("--lang", choices=LANGUAGES, help="export only this language tree")
+    parser.add_argument("--cpp-recipes", help="C++ recipe archive to use instead of the published one")
     parser.add_argument("--list-langs", action="store_true", help="print supported languages as JSON")
     parser.add_argument("--engines-only", action="store_true", help="export engine trees without language trees")
     args = parser.parse_args()
@@ -400,6 +457,7 @@ def main() -> int:
         return 0
     out_dir = pathlib.Path(args.out_dir)
     ref = args.ref
+    cpp_recipes = os.path.abspath(args.cpp_recipes) if args.cpp_recipes else None
 
     os.chdir(run(["git", "rev-parse", "--show-toplevel"]).decode().strip())
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -408,7 +466,7 @@ def main() -> int:
     missing = 0
     for lang in (() if args.engines_only else (args.lang,) if args.lang else LANGUAGES):
         root = out_dir / ("zlink-%s-examples" % lang)
-        for section, count in export(lang, ref, out_dir).items():
+        for section, count in export(lang, ref, out_dir, cpp_recipes).items():
             if count is None:
                 missing += 1
                 print("%-8s %-11s %6s  (추적 파일 없음)" % (lang, section, "-"))

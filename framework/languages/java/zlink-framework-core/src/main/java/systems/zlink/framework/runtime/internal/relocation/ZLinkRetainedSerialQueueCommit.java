@@ -33,27 +33,16 @@ public final class ZLinkRetainedSerialQueueCommit {
         }
         Capture capture = new Capture();
         CURRENT.set(capture);
-        Optional<List<ZLinkQueuedWireRecord>> records;
         try {
-            records = ZLinkSpotCloseCallAccess.commitRelocationOnGate(queue, seal);
+            ZLinkSpotCloseCallAccess.commitRelocationOnGate(queue, seal);
         } finally {
             CURRENT.remove();
         }
-        if (records.isEmpty()) {
-            if (capture.owner != null) {
-                throw new IllegalStateException(
-                        "serial queue published a retained terminal without records");
-            }
-            return Optional.empty();
-        }
-        if (capture.owner == null || capture.records != records.orElseThrow()) {
-            throw new IllegalStateException("serial queue did not publish its retained terminal");
-        }
-        return Optional.of(new Commit(records.orElseThrow(), capture.owner));
+        return Optional.ofNullable(capture.owner).map(Commit::new);
     }
 
     /** Called only by {@link ZLinkSerialExecutionQueue#commitRelocation}. */
-    public static boolean capture(List<ZLinkQueuedWireRecord> records, Owner owner) {
+    public static boolean capture(Owner owner) {
         Capture current = CURRENT.get();
         if (current == null) {
             return false;
@@ -61,7 +50,6 @@ public final class ZLinkRetainedSerialQueueCommit {
         if (current.owner != null) {
             throw new IllegalStateException("serial queue retained terminal was published twice");
         }
-        current.records = Objects.requireNonNull(records, "records");
         current.owner = Objects.requireNonNull(owner, "owner");
         return true;
     }
@@ -79,6 +67,9 @@ public final class ZLinkRetainedSerialQueueCommit {
         void establish(Cut cut);
 
         void finish(Cut cut);
+
+        /** Takes the retained entries out of the queue; repeated calls have no effect. */
+        void detach();
 
         boolean canAbort();
 
@@ -119,16 +110,15 @@ public final class ZLinkRetainedSerialQueueCommit {
     }
 
     public static final class Commit {
-        private final List<ZLinkQueuedWireRecord> records;
         private final Owner owner;
 
-        private Commit(List<ZLinkQueuedWireRecord> records, Owner owner) {
-            this.records = List.copyOf(records);
+        private Commit(Owner owner) {
             this.owner = owner;
         }
 
+        /** The records held behind the seal now. */
         public List<ZLinkQueuedWireRecord> records() {
-            return records;
+            return owner.cut().records();
         }
 
         public CompletionStage<Cut> cut() {
@@ -161,6 +151,11 @@ public final class ZLinkRetainedSerialQueueCommit {
 
         public CompletionStage<Void> complete() {
             return completeAll(List.of(this));
+        }
+
+        /** Frees every retained entry without running it. It needs no captured record. */
+        public CompletionStage<Void> discard() {
+            return discardAll(List.of(this));
         }
 
         private void completeDirect() {
@@ -243,6 +238,17 @@ public final class ZLinkRetainedSerialQueueCommit {
                 });
     }
 
+    public static CompletionStage<Void> discardAll(List<Commit> commits) {
+        List<Commit> owners = List.copyOf(commits);
+        return underGate(
+                owners,
+                () -> {
+                    owners.forEach(commit -> commit.owner.detach());
+                    owners.forEach(Commit::completeDirect);
+                    return null;
+                });
+    }
+
     public static CompletionStage<List<Cut>> captureAll(List<Commit> commits) {
         List<Commit> owners = List.copyOf(commits);
         if (owners.isEmpty())
@@ -308,7 +314,6 @@ public final class ZLinkRetainedSerialQueueCommit {
     }
 
     private static final class Capture {
-        private List<ZLinkQueuedWireRecord> records;
         private Owner owner;
     }
 }

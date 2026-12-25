@@ -42,7 +42,7 @@ The completion-bar text below is copied verbatim from recon §5.
 |---|---|---|
 | `typed-json-wire-vectors` | Canonical request, reply, push, border, Ops, maintenance, diagnostics, and Follow JSON vectors. | decoder/encoder exact match plus live client receives same semantic payload. |
 | `world-state-transcript` | A1-A5/B1/B3/B4 ordered world-state and border-cache semantics. | same ordered transcript at specified steps. |
-| `relocation-transcript` | B2/B5/B6/B7/B8 identity, binding, Follow, cutover, and terminal boundaries. | all correlations and generation predicates pass; no source re-resolve/retry evidence. |
+| `relocation-transcript` | B2/B5/B6/B7 identity, binding, Follow, cutover, and terminal boundaries. | all correlations and generation predicates pass; no source re-resolve/retry evidence. |
 | `stage-flow-event-ledger` | Normalized join, ready, restore, cutover, Follow, dispatch, and C4 failure events. | expected ordered partial order and exactly-once handlers. |
 | `store-snapshots` | Location authority, Maintenance persistence, and both negative Relocation Store assertions. | same key namespaces/separation and state transition invariants, including both relocation-prefix absence assertions. |
 | `ops-fanout-transcript` | C/D/E runtime observation, fanout, maintenance, admission, and persistence semantics. | identical observable states and duplicate/absence assertions. |

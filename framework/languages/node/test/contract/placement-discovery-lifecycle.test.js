@@ -6,6 +6,7 @@ const {
   ZLinkRequestSourceResolver
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
 const { encodeRoutingIdStorageHex } = require('../../packages/framework/dist/runtime/routing-id');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 
 for (let iteration = 1; iteration <= 40; iteration++) {
   for (const update of ['removed', 'cleared']) {
@@ -87,7 +88,7 @@ for (let iteration = 1; iteration <= 40; iteration++) {
     await assert.rejects(aborted, (error) => error === reason);
     const stopped = resolver.selectPlacement('play', 'actor', 'room');
     resolver.clear();
-    assert.equal(await stopped, undefined);
+    await assert.rejects(stopped, { kind: ZLinkFrameworkErrorKind.ShuttingDown });
   });
 }
 

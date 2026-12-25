@@ -15,13 +15,14 @@ Every release runs in GitHub Actions; nothing is published from a local machine,
 | Core (Conan) | recipe | ConanCenter | none (PR) | PR to `conan-io/conan-center-index` `recipes/zlink/` | GitHub account |
 | Core (vcpkg) | port | microsoft/vcpkg | none (PR) | PR to `microsoft/vcpkg` `ports/zlink/` + `versions/` | GitHub account |
 | Binding C++ | source archive (all of `bindings/cpp` plus the root LICENSE; the vcpkg port and the Conan recipe build it against the installed Core package) | GitHub Release `cpp/vX.Y.Z` | `bindings-release.yml` | `cpp/v*` tag or `create_release=true` dispatch | `GITHUB_TOKEN` |
-| Binding Node | `@zlink-systems/zlink` (with linux-x64 and win32-x64 prebuilds) | npm | `bindings-release.yml` | `node/v*` tag or `publish_registry=true` dispatch | npm Trusted Publishing (OIDC, provenance) |
-| Binding Java | `systems.zlink:zlink`, `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` tag or `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` (GPG) |
+| Binding Node | `@zlink-systems/zlink` (with prebuilds for the four supported platforms) | npm | `bindings-release.yml` | `node/v*` tag or `publish_registry=true` dispatch | npm Trusted Publishing (OIDC, provenance) |
+| Binding Java | `systems.zlink:zlink` (with Core for the four supported platforms), `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` tag or `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` (GPG) |
 | Binding .NET | `Zlink` nupkg (+snupkg) | nuget.org | `release-dotnet.yml` (target `binding`) | `dotnet/v*` tag or `publish_registry=true` dispatch | nuget Trusted Publishing (`NuGet/login`, policy `zlink-dotnet-release`) |
-| Framework C++ | source archive + sha256 (`framework/languages/cpp/scripts/package-source.py`: `framework/languages/cpp` without `packaging/` + `framework/runtime` + `framework/LICENSE`, byte-for-byte reproducible from the commit, generated protocol headers verified with `--check`, hashes must equal the tag's recipe values), plus shared prebuilt archives + sha256 for the four supported platforms (Framework shared libraries, headers, and CMake config with that platform's Core prebuilt and C++ binding); all assets are built from the single resolved release ref (`framework/v*` or `framework-cpp/v*` for a tag run, `framework-cpp/vA.B.C` for a publishing dispatch), and one job uploads them to the GitHub Release after every one is built. A dispatch that does not publish takes the dispatched commit and leaves the Release alone; [§4](#4-how-each-channel-works) lists the checks before a publication | GitHub Release at the resolved release ref | `framework-release.yml`; runner and compiler matrix in `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*` or `framework-cpp/v*` tag, or `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
-| Framework Node | `@zlink-systems/*` packages | npm | `framework-release.yml` | `framework/v*` or `framework-node/v*` tag, or `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing (registered per package) |
-| Framework JVM | `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework/v*` or `framework-java/v*` tag, or `target=java`, `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
-| Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, etc. | nuget.org | `release-dotnet.yml` (target `framework`) | `framework/v*` or `framework-dotnet/v*` tag, or `publish_registry=true` dispatch | nuget Trusted Publishing |
+| Framework C++ | source archive + sha256 (`framework/languages/cpp/scripts/package-source.py`: `framework/languages/cpp` without `packaging/` + `framework/runtime` + `framework/LICENSE`, byte-for-byte reproducible from the commit, generated protocol headers verified with `--check`, hashes must equal the tag's recipe values), plus shared prebuilt archives + sha256 for the four supported platforms (Framework shared libraries, headers, and CMake config with that platform's Core prebuilt and C++ binding); all assets are built from the single resolved release ref (`framework-cpp/v*` for a tag run, `framework-cpp/vA.B.C` for a publishing dispatch), and one job uploads them to the GitHub Release after every one is built. A dispatch that does not publish takes the dispatched commit and leaves the Release alone; [§4](#4-how-each-channel-works) lists the checks before a publication | GitHub Release at the resolved release ref | `framework-release.yml`; runner and compiler matrix in `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework-cpp/v*` tag, or `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
+| Framework Node | `@zlink-systems/*` packages | npm | `framework-release.yml` | `framework-node/v*` tag, or `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing (registered per package) |
+| Framework JVM | `systems.zlink:zlink-framework-*` artifacts (incl. Kotlin) | Maven Central | `framework-release.yml` | `framework-java/v*` tag, or `target=java`, `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
+| Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector`, etc. | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` tag, or `publish_registry=true` dispatch | nuget Trusted Publishing |
+| Location server | image `ghcr.io/zlinksystems/zlink-location:A.B.C` (linux/amd64, linux/arm64) | GitHub Container Registry | `location-server-release.yml` | `publish_registry=true` dispatch | `GITHUB_TOKEN` |
 | Documentation site | mkdocs static site | GitHub Pages | `docs.yml` | dispatch | `GITHUB_TOKEN` |
 | Examples mirrors | the tree `scripts/tutorial/export_examples.py` exports from `framework/languages/<lang>/{quickstart,tutorial,samples}` | eleven read-only repositories: `zlinksystems/zlink-<lang>-examples` for each of the five languages, and six for game engines; Java and Kotlin have separate exported trees but share the Java framework release; `main` = latest release plus later fixes, tags `vA.B.C` | `examples-mirror.yml` | called (`workflow_call`) by the release workflows (`framework-release.yml`, `release-dotnet.yml`) after that language's packages are published and its tutorial verified (tagged on the mirror too; a tag push itself does not run this workflow — the packages do not exist yet at that moment, #884), or a `ref` dispatch; a `main` push does not run it — between releases main's examples use unpublished APIs and the smoke fails (#997); `examples-smoke.yml` builds and runs the same tree's lane for that language without a checkout before the push | one write deploy key per mirror (`EXAMPLES_MIRROR_KEY_<LANG>`) |
 
@@ -35,14 +36,14 @@ scope. `core-conan-release.yml` is a legacy workflow for a private Conan remote 
 | Core | `scripts/build-core.sh dev\|release\|release-gate` (trees `core/build-dev`, `core/build-release`). Direct CMake: [build guide](./build-guide.md), [CMake options](./cmake-options.md) | the platform jobs of `build.yml` build `core/` with CMake and archive `core/dist/<platform>/` | GitHub Release `core/vX.Y.Z` assets |
 | Core local prefix | `scripts/local-package/core/fetch-release.sh --version V --platform P` (release archive → `~/.cache/zlink/core/<V>/<P>`), `scripts/gate/materialize-local-core-prefix.sh` (dev build → prefix) | every binding and framework job uses the same `fetch-release.sh` | `~/.cache/zlink/core/`; CI uses `.artifacts/core-release/` |
 | Bindings (7 languages) | `scripts/local-package/build-wsl.sh [cpp\|node\|java\|dotnet\|python\|go\|rust\|c]` (Windows: `build-windows.ps1`); per-language tests `bindings/<lang>/tests/run_tests.sh` | the "Build and test" step of each `bindings-release.yml` / `release-dotnet.yml` job | `.artifacts/wsl/{npm,nuget,maven,install}/` |
-| Framework C++ | presets in `framework/languages/cpp/CMakePresets.json`, Windows `build-windows.ps1`; samples `samples/<name>/run_sample.sh` | `framework-release.yml` produces the source archive and shared prebuilt archives for linux-x64, linux-arm64, macos-arm64, and windows-x64 | GitHub Release `framework-cpp/vA.B.C` |
+| Framework C++ | presets in `framework/languages/cpp/CMakePresets.json`, Windows `build-windows.ps1` (Ninja with the Visual Studio 2022 compiler and vcpkg; without `VCPKG_ROOT`, it uses the developer shell's installation or the installation found by `vswhere`); samples `samples/<name>/run_sample.sh` | `framework-release.yml` produces the source archive and shared prebuilt archives for linux-x64, linux-arm64, macos-arm64, and windows-x64 | GitHub Release `framework-cpp/vA.B.C` |
 | Framework .NET | `dotnet build framework/languages/dotnet/Zlink.Framework.sln` (needs `ZLINK_LOCAL_PACKAGE_ROOT`); samples `samples/<name>/<name>.sln` | `framework-dotnet.yml` (verification), `release-dotnet.yml` target `framework` (pack and push) | nuget.org |
-| Framework JVM | `framework/languages/java/gradlew assemble` (`test` for tests); Central bundle via `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java` (build), `publish-java` (sign and upload) | Maven Central |
+| Framework JVM | `framework/languages/java/gradlew assemble` (`test` for tests); Central bundle via `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java-udp-issuer` (the UDP issuer in the `zlink-framework-core` JAR, for linux-x64, linux-arm64, macos-arm64, and windows-x64), `build-java` (build), `check-java-native` (opens a connect token with that JAR on the four platforms), `publish-java` (sign and upload) | Maven Central |
 | Framework Node | `npm ci && npm run build` in `framework/languages/node`; the http-client local tarball via `scripts/local-package/http-client/build-wsl.sh node`; gate `npm run verify:ci`, release gate `verify:release` | `framework-node.yml` (verification), `framework-release.yml` `build-node` (pack), `publish-node` (publish) | npm |
 | Version sync | `scripts/local-package/sync-version.py --write` or `build-wsl.sh --sync-versions` / `--verify-versions` | every release job verifies tag, `VERSION`, and manifests agree | — |
 | Integrated gates | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([README](../../scripts/gate/README.md)) | the CI workflows cover only part of this scope, as a platform matrix; the C++ cross-language tests (`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), the tests inside the sample projects, and .NET `SampleRegressionTests` run only in the local gates | `zlink-work/gates/<tag>/` |
 | Performance | `scripts/perf/perf-ticket.sh submit …` (ticket queue, `perf-queue-runner.sh`) | never in CI | `.artifacts/perf-queue/`, `doc/perf/perf/` |
-| CI helpers | `.github/actions/msvc-env` (Windows MSVC environment), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py` (the Core tests on Windows and macOS; the exclusion list is `core/tests/ci-exclusions.txt`) | called by the workflows | — |
+| CI helpers | `.github/actions/msvc-env` (Windows MSVC environment), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py` (the Core tests on Linux, Windows and macOS; the exclusion list is `core/tests/ci-exclusions.txt`) | called by the workflows | — |
 | Workflows | `.github/workflows/`: `build.yml`, `bindings-release.yml`, `release-dotnet.yml`, `framework-release.yml`, `framework-cpp.yml`, `framework-node.yml`, `framework-dotnet.yml`, `pr-verify.yml`, `docs.yml`, (legacy) `core-conan-release.yml` | — | — |
 
 ## 3. Order
@@ -59,9 +60,18 @@ so the order never inverts.
    `<language>/vX.Y.N` (`bindings-release.yml`; .NET uses `release-dotnet.yml`). Each job verifies that
    the selected VERSION and the checkout's Core `VERSION` and sources match their tags exactly, then fetches the Core release archive
    (`scripts/local-package/core/fetch-release.sh`), then builds, tests, and packs. CI never rebuilds Core.
-3. Framework: update the target language VERSION and push `framework-<language>/vA.B.C`.
+3. Location server: update `framework/location-server/VERSION` and run `sync-version.py --write`. The samples'
+   `location-server-image.txt` and the templates' `TEMPLATE_VERSIONS` follow it. Dispatch
+   `location-server-release.yml` with `publish_registry=true`. The samples and the tutorial pull this image, so
+   publish it before the Framework. Skip this step when the server has not changed.
+4. Framework: update the target language VERSION and push `framework-<language>/vA.B.C`.
+   To release all four languages, push one tag per language; do not use the common tag `framework/vA.B.C`.
+   The workflows release C++ too when they get the common tag, but the C++ examples (`bootstrap.cmake`)
+   and the install guide download the archives only from the `framework-cpp/vA.B.C` GitHub Release.
    `framework-release.yml` publishes only the selected C++, Node, or JVM packages; .NET uses
    `release-dotnet.yml`. The workflow waits until the pinned binding package is served by its registry.
+   When it publishes, `framework-release.yml` first checks that the Location server image of the language can be
+   pulled without a login, and stops if it cannot.
    A run that publishes the Framework (a tag push, or a dispatch of `framework-release.yml` or of
    `release-dotnet.yml` with target `framework`, with `publish_registry=true`) first
    checks with `git push --dry-run` that all eleven examples repositories
@@ -77,20 +87,20 @@ so the order never inverts.
    contain `packaging/`, so the recipe commit does not change the archive. `framework-release.yml`
    runs the same command again on the commit to release. When the recipes change, a publishing run fails before it
    publishes, and a run that does not publish only warns.
-4. Conan and vcpkg (Core and binding C++): **after the release, the `sync-recipes` job updates
+5. Conan and vcpkg (Core and binding C++): **after the release, the `sync-recipes` job updates
    `conandata.yml` and `portfile.cmake` with `release-check.sh --write` and pushes the
    `release-recipes/core-vX` branch**; the release bot opens that branch as a PR to `main`, because
    repository settings do not let Actions open pull requests (Issue #378, PM decision 2026-12-14).
    A person checks the values in that PR and merges it. The values are hashes of the
-   release assets and can be computed only after the tag exists, so this step comes after step 3.
-   The Framework C++ recipes are written before the tag in step 3.
+   release assets and can be computed only after the tag exists, so this step comes after step 4.
+   The Framework C++ recipes are written before the tag in step 4.
    Opening PRs in the upstream repositories (`microsoft/vcpkg`, `conan-io/conan-center-index`) is
    still done by a person. Draft bodies are in `doc/building/pr-drafts/`.
-5. Node lockfiles: after Framework Node is published, run `npm install --package-lock-only` in
+6. Node lockfiles: after Framework Node is published, run `npm install --package-lock-only` in
    `framework/languages/node/perf` and in `tutorial`, `tutorial/StreamClient`, `tutorial/HttpClient`,
    and `quickstart` under `framework/languages/node`, and commit the lockfiles to `main`. The release bump updates only
    `package.json`; a lockfile that points to the new version can be created only after publishing (#1002).
-6. Fixes made only on a release branch, documents included: open a PR to `main` on the day of the publication and merge it
+7. Fixes made only on a release branch, documents included: open a PR to `main` on the day of the publication and merge it
    before the next release starts. A missed one makes the next version, released from `main`, undo the fix. When you start a
    release, run `git fetch origin` and then `git cherry -v origin/main origin/release/<name>` for each earlier release
    branch. A line that starts with `+` is a commit whose patch isn't in `main`. Version commits, and commits ported with a
@@ -100,6 +110,7 @@ so the order never inverts.
 gh workflow run build.yml --ref core/v0.17.5 -f libzlink_version=0.17.5
 gh workflow run bindings-release.yml -f target=node -f version=0.17.7 -f create_release=true -f publish_registry=true
 gh workflow run release-dotnet.yml -f target=binding -f version=0.17.7 -f publish_registry=true
+gh workflow run location-server-release.yml --ref release/0.37.0 -f publish_registry=true
 gh workflow run framework-release.yml -f target=node -f version=0.11.1 -f publish_registry=true
 gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publish_registry=true
 ```
@@ -122,6 +133,8 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
   needs a Trusted Publisher on npmjs.com (GitHub org `zlinksystems`, repo `zlink`, workflow filename):
   the binding uses `bindings-release.yml`, and the framework uses `framework-release.yml`.
   For the framework, `publish-node` publishes the tarballs that `build-node` packed, unchanged.
+  For the binding, `verify-node-package` installs the tarball that `release-node` packed on the four platforms
+  and exchanges one request, and then `publish-node` publishes it unchanged. If one platform fails, nothing is published.
   Trusted Publishing works only for a package that npm already has. Before a release with a new package,
   publish its first version by hand with the npm account and add its Trusted Publisher. A new Trusted
   Publisher expires, and has to be added again, unless a publish that uses it succeeds within 2 days
@@ -132,12 +145,24 @@ binding on its registry (nuget.org, npm, Maven Central) to build.
 - **Maven Central**: `*/scripts/upload-central-bundle.sh` uploads a bundle with sources, javadoc, and
   signatures to the Central Portal Publisher API with `publishingType=AUTOMATIC`. For the binding, Gradle
   signs (in-memory GPG). For the framework, `build-java` builds without signing, and in `publish-java` the
-  script signs with `gpg` and makes the bundle. It goes public without a click once validation passes. Poll
+  script signs with `gpg` and makes the bundle. For the binding, `verify-java-package` exchanges one request in an
+  empty folder on each of the four platforms with the JAR that `release-java` built, and then `publish-java` publishes
+  that JAR without building it again. If one platform fails, nothing is published. The bundle goes public
+  without a click once validation passes. Poll
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`.
+  For the framework, `check-java-native` opens a connect token with the built `zlink-framework-core` JAR on the
+  four platforms before `publish-java`. If one platform fails, nothing is published.
 - **nuget.org**: pushed with the short-lived token from `NuGet/login@v1`. Policy
   `zlink-dotnet-release` is bound to the workflow filename `release-dotnet.yml`, so no other workflow
   can push. Package IDs are `Zlink` and `Zlink.*` (`Systems.` is reserved on nuget.org). The snupkg is
   accepted only after package validation, so it is retried up to 30 times for the binding and 15 times for the Framework, and never fails the release.
+- **ghcr.io (Location server)**: `location-server-release.yml` pushes the two images it tested and, last, makes the
+  version tag point to both. A run that fails half way leaves no version tag, so re-run its failed jobs. It pushes
+  nothing for a version that already exists. The digest is in the run's summary. Without `publish_registry` the
+  workflow only builds and tests.
+  If the registry does not answer that the version is missing, the run stops without writing the version tag.
+  The first push of the package is private. The organization owner makes it public in the package settings, and the
+  failed `check-public` job is run again.
 - **ConanCenter and vcpkg**: recipes only, no binaries. Consumers download the source tarball from the
   GitHub Release, verify the hash, and build locally. Upstream maintainers merge the PRs.
 
@@ -178,14 +203,11 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | Platform | Core release | Framework C++ prebuilt | Node prebuild | .NET runtimes | Notes |
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13; needs glibc ≥ 2.38 |
-| linux-arm64 | ✅ | ✅ | source build | Core archive | ubuntu-24.04-arm, GCC 13 |
-| macos-arm64 | ✅ | ✅ | source build | Core archive | macos-15 (arm64), Xcode 16.4 / Apple Clang. Core is also built and tested on this runner. The Framework C++ prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
-| windows-x64 | ✅ | ✅ | ✅ | Core archive | windows-2022, MSVC; the Core archive bundles the OpenSSL DLLs |
+| linux-arm64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04-arm, GCC 13; needs glibc ≥ 2.38 |
+| macos-arm64 | ✅ | ✅ | ✅ | ✅ | macos-15 (arm64), Xcode 16.4 / Apple Clang. Core is also built and tested on this runner. The Framework C++ prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
+| windows-x64 | ✅ | ✅ | ✅ | ✅ | windows-2022, MSVC; the Core archive bundles the OpenSSL DLLs |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | unsupported (decided 2026-09-14) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | unsupported from Core up (decided 2026-09-09) |
-
-"Source build" means the addon is compiled at install time against the Core release archive named by
-`ZLINK_CORE_SOURCE=release` and `ZLINK_CORE_PACKAGE_PREFIX`.
 
 The macos-arm64 prebuilt requires Xcode 16.4 / Apple Clang. The installed `zlink::framework` CMake
 target propagates `-fexperimental-library` to both consumer compile and link lines because its public
@@ -214,7 +236,7 @@ before it publishes ([§4](#4-how-each-channel-works)). For the other languages 
 | `framework-cpp-main-verify.yml` | runs the Linux job of `framework-cpp.yml` when requested; a successful run on the main ref also saves the main vcpkg cache. Compiler outputs stay on the runner's disk | Linux x64 |
 | `framework-dotnet.yml` | .NET framework unit, contract, and stream connector tests | 4 RIDs (win-x64, linux-x64, linux-arm64, osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 platforms (win-x64, linux-x64, linux-arm64, darwin-arm64) × Node 20/22 |
-| `pr-verify.yml` | Core ctest, the public surface of the Core static library, C++ and Python binding smoke, Java framework unit and contract tests, Windows x64 static contracts, Framework source format. Only the jobs that use a changed file run (below) | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
+| `pr-verify.yml` | Core ctest, the public surface of the Core static library, C++ and Python binding smoke, Java framework unit and contract tests, Node framework build and type check, .NET framework build, Windows x64 static contracts, Framework source format. Only the jobs that use a changed file run (below) | ubuntu-24.04; only the Windows static contract job runs on windows-2022 |
 | `build.yml` | Core build and verification (also the release workflow) | 4 platforms |
 | `framework-tutorial.yml` | verifies the tutorial and quickstart **with the published packages, after publish**: `framework-release.yml` and `release-dotnet.yml` call it with `workflow_call(language)` once the registry index (npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, up to 30 min) serves the version. For C++ they call it only on a tag push. PRs and main pushes do not run it — a change that uses an unpublished API cannot pass before its release (#997); otherwise run it by hand | ubuntu-24.04, four languages |
 | `framework-templates.yml` | genre template builds and Docker e2e. A request chooses `source=public` (post-release check, §6) or `source=local` (packages built from the commit) | ubuntu-24.04, five languages |
@@ -228,7 +250,8 @@ use a changed file. The tests of the CI and release scripts always run. `scripts
 skipped jobs with the reason. Every job runs when the workflow is started on main, when `full` is on, or when
 the changed files cannot be determined, and also when `pr-verify.yml` itself
 changed. It starts by itself on a push to main; a branch or a PR runs only on request. Only a run on main saves
-the compiled Core outputs to the cache.
+the compiled Core outputs to the cache. The Node and .NET jobs build with the binding sources of the checkout and use no
+Core library; `framework-node.yml` and `framework-dotnet.yml` run the tests.
 
 The four language workflows (`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`,
 `framework-node.yml`) also build and test on Windows. The Java framework tests of `pr-verify.yml`

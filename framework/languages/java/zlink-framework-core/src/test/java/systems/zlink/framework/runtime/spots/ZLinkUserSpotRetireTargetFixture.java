@@ -422,6 +422,7 @@ final class ZLinkUserSpotRetireTargetFixture {
         final List<CompletableFuture<Void>> queuedTerminals = new ArrayList<>();
         boolean lifecycleOpen;
         int admittedTurns;
+        private final List<Supplier<WireRecord>> queuedRecords = new ArrayList<>();
         final CompletableFuture<Void> restoreRelease = new CompletableFuture<>();
         final ZLinkActorRuntime actorRuntime;
         private final ZLinkInternalSpotNode sessionNode;
@@ -492,14 +493,15 @@ final class ZLinkUserSpotRetireTargetFixture {
                     });
         }
 
-        CompletionStage<Void> restoreBoundSession(
-                ZLinkSpotRetireControl.StageRequest request, Map<String, Long> generations) {
-            assertEquals(List.of("actor-a", "spot"), live);
-            assertFalse(lifecycleOpen, "binding must be restored before admission opens");
-            return restoreRelease.thenCompose(
-                    ignored ->
-                            ZLinkUserSpotRetireRuntime.installBoundSessions(
-                                    sessionNode, request, generations));
+        ZLinkMovingSessions movingSessions(ZLinkSpotRetireControl.StageRequest request) {
+            return new ZLinkMovingSessions(sessionNode, request) {
+                @Override
+                CompletionStage<Void> install(Map<String, Long> generations) {
+                    assertEquals(List.of("actor-a", "spot"), live);
+                    assertFalse(lifecycleOpen, "binding must be restored before admission opens");
+                    return restoreRelease.thenCompose(ignored -> super.install(generations));
+                }
+            };
         }
 
         @Override
@@ -557,6 +559,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {
             admittedTurns++;
+            queuedRecords.add(record);
             if (laneId.startsWith("actor:")) {
                 var dispatch =
                         dispatches.stream()
@@ -616,6 +619,23 @@ final class ZLinkUserSpotRetireTargetFixture {
             moving.complete(null);
             drainIngress();
             return CompletableFuture.completedFuture(null);
+        }
+
+        /** The owner generation that each queued Spot or Actor request names. */
+        List<Long> queuedOwnerGenerations() {
+            return queuedRecords.stream()
+                    .map(
+                            record -> {
+                                var body = record.get().header().getBody();
+                                return body.hasCase6()
+                                        ? body.getCase6()
+                                                .getTargetSpot()
+                                                .getExpectedAuthorityOwnerGeneration()
+                                        : body.getCase10()
+                                                .getTargetActor()
+                                                .getExpectedAuthorityOwnerGeneration();
+                            })
+                    .toList();
         }
 
         void drainIngress() {

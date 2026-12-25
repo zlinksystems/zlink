@@ -11,6 +11,14 @@ use zlink::{
     Pollable, Poller, Received, RecvFlags, RequestResult, RouterSocket, SubmitResult, ZlinkError,
 };
 
+/// `libc` has no ESHUTDOWN on Windows, where `zlink_errno.h` defines it.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) const ESHUTDOWN: i32 = 156_384_712 + 22;
+#[cfg(not(windows))]
+#[allow(unused_imports)]
+pub(crate) use libc::ESHUTDOWN;
+
 pub(crate) type RequestReplyFuture =
     std::pin::Pin<Box<dyn Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>;
 

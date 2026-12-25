@@ -16,7 +16,7 @@ import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.*;
 import systems.zlink.framework.locationprovider.*;
-import systems.zlink.framework.locations.redis.*;
+import systems.zlink.framework.locations.etcd.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.host.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
@@ -27,7 +27,6 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
-import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.time.Duration;
 import java.util.*;
@@ -162,17 +161,8 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
     @EnableZLinkFramework
     @Import(ZLinkFrameworkAutoConfiguration.class)
     public static class Config {
-        @Bean(destroyMethod = "close")
-        public ZLinkRedisRelocationStore relocationStore() {
-            return new ZLinkRedisRelocationStore(
-                    new ZLinkRedisRelocationOptions()
-                            .setConnectionString(ZLinkTestRedis.endpoint())
-                            .setKeyPrefix("stale-spot-blobs-1618-" + UUID.randomUUID() + ":"));
-        }
-
         @Bean
-        public ZLinkFrameworkConfigurer framework(
-                ZLinkLocationStore store, ZLinkRedisRelocationStore relocationStore) {
+        public ZLinkFrameworkConfigurer framework(ZLinkLocationStore store) {
             return options -> {
                 options.addLocationStore(store);
                 // The test waits for the lease and the release in real time. A short lease keeps
@@ -182,8 +172,8 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                 locations.setOwnerLeaseRenewTimeout(Duration.ofSeconds(1));
                 locations.setOwnerLeaseFencingMargin(Duration.ofSeconds(2));
                 locations.setOwnerLeaseTtl(Duration.ofSeconds(10));
+                locations.setOwnerIsolationTimeout(Duration.ofSeconds(27));
                 renewInterval = locations.ownerLeaseRenewInterval();
-                options.addRelocationStore(relocationStore);
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 var server =
                         options.addRouteMesh(MESH)
@@ -302,13 +292,12 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
 
     private static final class Fixture implements AutoCloseable {
         final CompletableFuture<Void> steadyInstance = new CompletableFuture<>();
-        final ZLinkRedisLocationStore store =
-                new ZLinkRedisLocationStore(
-                        new ZLinkRedisLocationOptions()
-                                .setConnectionString(ZLinkTestRedis.endpoint())
-                                .setKeyPrefix("stale-spot-1618-" + UUID.randomUUID() + ":"));
+        final EtcdTestServer etcd = EtcdTestServer.running();
+        final ZLinkEtcdLocationStore store = new ZLinkEtcdLocationStore(etcd.options());
         final ZLinkProviderLocationRepository repository =
                 new ZLinkProviderLocationRepository(store);
+
+        Fixture() throws Exception {}
 
         ZLinkLocationStore frameworkStore() {
             // The fixture owns the backing Store across both hosts and the snapshot restore.
@@ -365,11 +354,8 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                                                                         .decode(snapshot.payload())
                                                                         .orElseThrow();
                                                         if (authority.state()
-                                                                        == ZLinkServiceAuthorityPayloadCodec
-                                                                                .State.READY
-                                                                && authority
-                                                                        .activationRecoveryState()
-                                                                        .isEmpty())
+                                                                == ZLinkServiceAuthorityPayloadCodec
+                                                                        .State.READY)
                                                             steadyInstance.complete(null);
                                                     }
                                                     return result;
@@ -399,8 +385,10 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
             assertEquals(generation, member.currentSpotGeneration());
         }
 
-        public void close() {
-            store.close();
+        public void close() throws Exception {
+            try (etcd) {
+                store.close();
+            }
         }
     }
 

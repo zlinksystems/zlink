@@ -427,11 +427,7 @@ public sealed partial class RegressionTests
             scenarios,
             StringComparison.Ordinal
         );
-        Assert.Contains(
-            "ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-B8 ZW-F2",
-            runner,
-            StringComparison.Ordinal
-        );
+        Assert.Contains("ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-F2", runner, StringComparison.Ordinal);
         Assert.Contains("ZW-B1 ZW-B2 ZW-B3 ZW-B4 ZW-B5 ZW-B6", runner, StringComparison.Ordinal);
         Assert.Contains("pass ZW-B5", runner, StringComparison.Ordinal);
         Assert.Contains("pass ZW-B6", runner, StringComparison.Ordinal);

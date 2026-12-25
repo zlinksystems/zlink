@@ -72,9 +72,16 @@ final class ZLinkAggregateInventoryStore {
     private static final java.util.regex.Pattern AUTHORITY_KEY_PREFIX =
             java.util.regex.Pattern.compile("zla1:[as]:[1-9][0-9]{0,2}:");
     private final ZLinkLocationStore provider;
+    // Null when no host writes through this store.
+    private final ZLinkWriterLease writer;
 
     ZLinkAggregateInventoryStore(ZLinkLocationStore provider) {
+        this(provider, null);
+    }
+
+    ZLinkAggregateInventoryStore(ZLinkLocationStore provider, ZLinkWriterLease writer) {
         this.provider = Objects.requireNonNull(provider, "provider");
+        this.writer = writer;
     }
 
     CompletionStage<Void> store(
@@ -192,12 +199,12 @@ final class ZLinkAggregateInventoryStore {
         if (startIndex >= participants.size()) return completed(false);
 
         List<ZLinkStorePut> batch = new ArrayList<>();
-        long rootBytes =
-                ZLinkLocationStoreLimits.encodedBytes(new ZLinkStoreMissingCondition(root.key()));
-        long batchBytes = rootBytes;
+        var guards = guards(root);
+        long batchBytes = guards.stream().mapToLong(ZLinkLocationStoreLimits::encodedBytes).sum();
         int nextIndex = startIndex;
         while (nextIndex < participants.size()
-                && batch.size() + 3 <= ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS) {
+                && batch.size() + 2 + guards.size()
+                        <= ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS) {
             var participant = participants.get(nextIndex);
             var payload =
                     new ZLinkStorePut(
@@ -249,9 +256,9 @@ final class ZLinkAggregateInventoryStore {
             ZLinkStorePut root,
             ZLinkStoreCancellation cancellation,
             String scanPrefix) {
-        List<ZLinkStoreCondition> conditions = new ArrayList<>(records.size() + 1);
-        for (var record : records) conditions.add(new ZLinkStoreMissingCondition(record.key()));
-        if (records.getFirst() != root) conditions.add(new ZLinkStoreMissingCondition(root.key()));
+        List<ZLinkStoreCondition> conditions = guards(root);
+        for (var record : records)
+            if (record != root) conditions.add(new ZLinkStoreMissingCondition(record.key()));
         var request = new ZLinkStoreWriteRequest(conditions, new ArrayList<>(records));
         return provider.write(request, cancellation)
                 .thenCompose(
@@ -266,11 +273,40 @@ final class ZLinkAggregateInventoryStore {
                                             rootSealed ->
                                                     rootSealed
                                                             ? completed(true)
-                                                            : verifyImmutableBatch(
-                                                                    records,
-                                                                    root,
-                                                                    cancellation,
-                                                                    scanPrefix));
+                                                            : requireWriter(cancellation)
+                                                                    .thenCompose(
+                                                                            ignored ->
+                                                                                    verifyImmutableBatch(
+                                                                                            records,
+                                                                                            root,
+                                                                                            cancellation,
+                                                                                            scanPrefix)));
+                        });
+    }
+
+    /** Every batch creates records from the missing root and the lease of the writing host. */
+    private List<ZLinkStoreCondition> guards(ZLinkStorePut root) {
+        List<ZLinkStoreCondition> guards = new ArrayList<>();
+        guards.add(new ZLinkStoreMissingCondition(root.key()));
+        if (writer != null) {
+            var token = writer.token().orElseThrow(ZLinkWriterLease::ended);
+            guards.add(
+                    ZLinkOwnerLeaseRecordCodec.valueCondition(
+                            token.ownerId(), token.leaseGeneration()));
+        }
+        return guards;
+    }
+
+    /** A refused batch must not be written again after the lease of this host ended. */
+    private CompletionStage<Void> requireWriter(ZLinkStoreCancellation cancellation) {
+        if (writer == null) return completed(null);
+        var token = writer.token().orElseThrow(ZLinkWriterLease::ended);
+        return provider.read(ZLinkOwnerLeaseRecordCodec.key(token.ownerId()), cancellation)
+                .thenAccept(
+                        lease -> {
+                            if (!ZLinkProviderOwnerLeaseRepository.isLive(
+                                    lease, token.ownerId(), token.leaseGeneration()))
+                                throw ZLinkWriterLease.ended();
                         });
     }
 

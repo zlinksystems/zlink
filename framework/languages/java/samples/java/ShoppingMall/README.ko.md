@@ -11,7 +11,7 @@ scale-out 경로를 self-check로 검증한다.
 |---------|------|
 | `Shared` | 클라이언트와 서버가 공유하는 주문 요청, 응답, 상태 계약을 담는다. |
 | `Client` | API A/B를 호출해 주문 workflow self-check 시나리오를 실행한다. |
-| `Server/Configuration` | role들이 공유하는 이름, endpoint, Redis location store 설정을 제공한다. |
+| `Server/Configuration` | role들이 공유하는 이름, endpoint, Location Store와 Redis 설정을 제공한다. |
 | `Server/Shared` | 주문 domain event, projection fold, Redis-backed store를 제공한다. |
 | `Server/CommerceApi` | HTTP 주문 API와 self-check endpoint를 열고 workflow channel로 요청을 보낸다. |
 | `Server/OrderWorkflow` | MeshNode의 workflow ChannelName과 order Spot을 실행하고 주문 상태 전이를 처리한다. |
@@ -30,9 +30,9 @@ Windows PowerShell에서는 아래 명령을 사용한다.
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\run_sample.ps1
 ```
 
-runner는 실행마다 Docker가 할당한 loopback port에 전용 Redis container를 만들고, 실행별 Redis key
-prefix를 설정한다. 외부 Redis endpoint는 재사용하지 않으며, 성공하거나 실패하면 자신이 만든
-container를 제거한다.
+runner는 실행마다 전용 Location 서버 container와, 주문 data를 두는 전용 Redis container를 loopback
+port에 만들고 실행별 namespace와 Redis key prefix를 설정한다. 이미 떠 있는 서버는 재사용하지 않으며,
+성공하거나 실패하면 자신이 만든 container를 제거한다.
 
 ## 성공 조건
 

@@ -1,6 +1,5 @@
 [CmdletBinding()]
 param(
-    [switch]$B8Child,
     [switch]$G4Child
 )
 
@@ -185,7 +184,6 @@ function Write-RoleConfig(
     [string]$RedisEndpoint,
     [string]$RedisKeyPrefix,
     [string]$BroadcastEndpoint,
-    [string]$MeshAdvertiseHost = "",
     [bool]$SubscriberOnly = $false,
     [bool]$DisableBots = $false,
     [bool]$AllowEmptyZoneSet = $false
@@ -205,7 +203,6 @@ function Write-RoleConfig(
         disableBots = $DisableBots
         allowEmptyZoneSet = $AllowEmptyZoneSet
     }
-    if ($MeshAdvertiseHost) { $zoneworld.meshAdvertiseHost = $MeshAdvertiseHost }
     @{ sample = @{ zoneworld = $zoneworld } } | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $Path
 }
 
@@ -287,17 +284,13 @@ try {
         sample_cpp_framework_zoneworld_zone_node `
         sample_cpp_framework_zoneworld_gateway `
         sample_cpp_framework_zoneworld_ops `
-        sample_cpp_framework_zoneworld_client `
-        sample_cpp_framework_zoneworld_session_route_proxy
+        sample_cpp_framework_zoneworld_client
     if ($LASTEXITCODE -ne 0) { throw "ZoneWorld sample build failed with exit code $LASTEXITCODE." }
 
-    if (-not $B8Child -and -not $G4Child) {
-        Invoke-Child "-B8Child"
-        $B8Proven = $true
+    if (-not $G4Child) {
         Invoke-Child "-G4Child"
         $G4Proven = $true
     } else {
-        $B8Proven = $false
         $G4Proven = $false
     }
 
@@ -324,48 +317,22 @@ try {
     $Node3Stream = "tcp://127.0.0.1:$($ports[14])"
     $Node3Http = "http://127.0.0.1:$($ports[15])"
 
-    $GatewayMeshBind = $GatewayMesh
-    $Node1MeshBind = $Node1Mesh
-    $Node2MeshBind = $Node2Mesh
-    $MeshAdvertiseHost = ""
-    if ($B8Child) {
-        $GatewayMeshBind = "tcp://127.0.0.2:$($ports[2])"
-        $Node1MeshBind = "tcp://127.0.0.2:$($ports[0])"
-        $Node2MeshBind = "tcp://127.0.0.2:$($ports[1])"
-        $MeshAdvertiseHost = "127.0.0.1"
-    }
-
     $redis = Start-ZlinkSampleRedis "zlink-redis-cpp-sample-zoneworld" "redis:7-alpine"
     $RedisContainer = $redis.ContainerId
     $RedisEndpoint = "tcp://$($redis.Endpoint)"
     Wait-Port "redis" $RedisEndpoint
     $KeyPrefix = "zoneworld:cpp:${PID}:$([Guid]::NewGuid().ToString('N')):"
 
-    Write-RoleConfig (Join-Path $ConfigDir "zone-node-1.json") "zone-node-1" $Node1MeshBind $Node1Stream $Node1Http $RedisEndpoint $KeyPrefix $Broadcast $MeshAdvertiseHost
-    Write-RoleConfig (Join-Path $ConfigDir "zone-node-2.json") "zone-node-2" $Node2MeshBind $Node2Stream $Node2Http $RedisEndpoint $KeyPrefix $Broadcast $MeshAdvertiseHost
-    Write-RoleConfig (Join-Path $ConfigDir "zone-node-1-replacement.json") "zone-node-1" $Node1MeshBind $Node1Stream $Node1Http $RedisEndpoint $KeyPrefix $Broadcast $MeshAdvertiseHost $false $true $true
-    Write-RoleConfig (Join-Path $ConfigDir "zone-node-2-replacement.json") "zone-node-2" $Node2MeshBind $Node2Stream $Node2Http $RedisEndpoint $KeyPrefix $Broadcast $MeshAdvertiseHost $false $true $true
+    Write-RoleConfig (Join-Path $ConfigDir "zone-node-1.json") "zone-node-1" $Node1Mesh $Node1Stream $Node1Http $RedisEndpoint $KeyPrefix $Broadcast
+    Write-RoleConfig (Join-Path $ConfigDir "zone-node-2.json") "zone-node-2" $Node2Mesh $Node2Stream $Node2Http $RedisEndpoint $KeyPrefix $Broadcast
+    Write-RoleConfig (Join-Path $ConfigDir "zone-node-1-replacement.json") "zone-node-1" $Node1Mesh $Node1Stream $Node1Http $RedisEndpoint $KeyPrefix $Broadcast $false $true $true
+    Write-RoleConfig (Join-Path $ConfigDir "zone-node-2-replacement.json") "zone-node-2" $Node2Mesh $Node2Stream $Node2Http $RedisEndpoint $KeyPrefix $Broadcast $false $true $true
     Write-RoleConfig (Join-Path $ConfigDir "ops.json") "ops" $OpsMesh $OpsStream $OpsHttp $RedisEndpoint $KeyPrefix $Broadcast
-    Write-RoleConfig (Join-Path $ConfigDir "gateway.json") "gateway" $GatewayMeshBind $GameStream $GatewayHttp $RedisEndpoint $KeyPrefix $Broadcast $MeshAdvertiseHost
-    Write-RoleConfig (Join-Path $ConfigDir "zone-node-3.json") "zone-node-3" $Node3Mesh $Node3Stream $Node3Http $RedisEndpoint $KeyPrefix $Broadcast "" $true $true
+    Write-RoleConfig (Join-Path $ConfigDir "gateway.json") "gateway" $GatewayMesh $GameStream $GatewayHttp $RedisEndpoint $KeyPrefix $Broadcast
+    Write-RoleConfig (Join-Path $ConfigDir "zone-node-3.json") "zone-node-3" $Node3Mesh $Node3Stream $Node3Http $RedisEndpoint $KeyPrefix $Broadcast $true $true
 
-    if ($B8Child) {
-        $proxyRuntime = Find-Binary "sample_cpp_framework_zoneworld_session_route_proxy"
-        for ($proxyIndex = 0; $proxyIndex -lt 3; $proxyIndex++) {
-            $proxyName = "session-route-proxy-$proxyIndex"
-            $proxyArguments = @(
-                "--listen-host", "127.0.0.1", "--listen-port", [string]$ports[$proxyIndex],
-                "--target-host", "127.0.0.2", "--target-port", [string]$ports[$proxyIndex],
-                "--arm-file", (Join-Path $RunDir "b8-block-command-44"))
-            [void](Start-Role $proxyName $proxyRuntime $proxyArguments)
-            if (-not (Wait-RoleLog $proxyName "proxy-ready" 30)) { throw "$proxyName did not become ready." }
-        }
-        Start-ZoneNode "zone-node-1"
-        Start-ZoneNode "zone-node-2"
-    } else {
-        Start-ZoneNode "zone-node-2"
-        Start-ZoneNode "zone-node-1"
-    }
+    Start-ZoneNode "zone-node-2"
+    Start-ZoneNode "zone-node-1"
     [void](Start-Role "ops" $OpsBin @("--config=$(Join-Path $ConfigDir 'ops.json')"))
     Wait-Port "ops stream" $OpsStream
     [void](Start-Role "gateway" $GatewayBin @("--config=$(Join-Path $ConfigDir 'gateway.json')"))
@@ -375,35 +342,6 @@ try {
     Invoke-WebRequest -UseBasicParsing -Method Post -ContentType "application/json" -Body "{}" `
         -Uri "$GatewayHttp/bootstrap-world" -TimeoutSec 30 | Out-Null
     Start-Sleep -Seconds 6
-
-    if ($B8Child) {
-        $armFile = Join-Path $RunDir "b8-block-command-44"
-        [void](Start-Role "client-b8" $ClientBin @(
-            "--game-endpoint", $GameStream, "--ops-endpoint", $OpsStream,
-            "--scenario", "B8", "--arm-file", $armFile))
-        if (-not (Wait-RoleLog "client-b8" "scenario ZW-B8 armed" 60)) { throw "zoneworld-b8=failed reason=client-not-armed" }
-        New-Item -ItemType File -Path $armFile | Out-Null
-        $blockedDeadline = [DateTime]::UtcNow.AddSeconds(60)
-        while ([DateTime]::UtcNow -lt $blockedDeadline -and
-            -not (Test-LogsContain @("session-route-proxy-*.stdout.log") "blocked-command-44")) {
-            Start-Sleep -Milliseconds 100
-        }
-        if (-not (Test-LogsContain @("session-route-proxy-*.stdout.log") "blocked-command-44")) {
-            throw "zoneworld-b8=failed reason=command-44-not-blocked"
-        }
-        $blockedFile = "$armFile.blocked"
-        if (-not (Test-Path -LiteralPath $blockedFile)) { New-Item -ItemType File -Path $blockedFile | Out-Null }
-        $b8Status = Wait-RoleExit "client-b8" 180000
-        if ($b8Status -ne 0 -or
-            -not (Test-LogsContain @("client-b8-*.stdout.log") "scenario ZW-B8 passed") -or
-            -not (Test-LogsContain @("session-route-proxy-*.stdout.log") "blocked-command-44")) {
-            throw "zoneworld-b8=failed reason=seal-timeout-or-reconnect"
-        }
-        Write-Host "scenario ZW-B8 passed"
-        Write-Host "zoneworld-b8=completed"
-        $Status = 0
-        return
-    }
 
     if ($G4Child) {
         [void](Start-Role "client-g4" $ClientBin @("--game-endpoint", $GameStream, "--ops-endpoint", $OpsStream, "--scenario", "G4"))
@@ -530,7 +468,6 @@ try {
             Record-Verdict $id "PASS" "typed client assertion"
         }
     }
-    if ($B8Proven) { Record-Verdict "ZW-B8" "PASS" "command-44 seal timeout and reconnect" }
     if ($d2Status) { Record-Verdict "ZW-D2" "PASS" "third subscriber received reannounce" }
     if ($transitionStatus) {
         Record-Verdict "ZW-B4" "PASS" "border snapshot expired after publisher stop"
@@ -589,7 +526,7 @@ try {
             Record-Verdict "ZW-A2" "FAIL" "same-zone MoveMsg did not produce the awaited ZoneStateNotify; run-dir=$RunDir"
         }
     }
-    foreach ($id in @("ZW-A2", "ZW-A3", "ZW-A4", "ZW-A5", "ZW-B1", "ZW-B2", "ZW-B3", "ZW-B4", "ZW-B5", "ZW-B6", "ZW-B7", "ZW-B8", "ZW-D1", "ZW-E2", "ZW-E3", "ZW-E4")) {
+    foreach ($id in @("ZW-A2", "ZW-A3", "ZW-A4", "ZW-A5", "ZW-B1", "ZW-B2", "ZW-B3", "ZW-B4", "ZW-B5", "ZW-B6", "ZW-B7", "ZW-D1", "ZW-E2", "ZW-E3", "ZW-E4")) {
         if (-not $Verdicts.ContainsKey($id)) {
             if (-not $Verdicts.ContainsKey("ZW-A1") -or $Verdicts["ZW-A1"] -ne "PASS") {
                 Record-Verdict $id "BLOCKED" "depends on ZW-A1 bound-session readiness"

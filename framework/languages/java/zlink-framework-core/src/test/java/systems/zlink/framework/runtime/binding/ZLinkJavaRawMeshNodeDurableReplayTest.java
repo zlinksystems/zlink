@@ -126,7 +126,8 @@ final class ZLinkJavaRawMeshNodeDurableReplayTest {
                                                 18,
                                                 19,
                                                 System.currentTimeMillis() + timeout.toMillis()),
-                                        timeout);
+                                        timeout,
+                                        ZLinkJavaRawMeshNodeTestAccess.applicationOperation());
                         case BOUND_SESSION_BIND ->
                                 source.bindRemoteStreamSession(
                                         RoutingId.from("session"), actor, 8L, 9, 11, true, timeout);

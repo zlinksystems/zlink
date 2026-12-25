@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -94,6 +95,8 @@ public final class ZLinkStreamJson {
         try {
             return MAPPER.readValue(payload.payload().toByteArray(), type);
         } catch (IOException ex) {
+            var refusal = ZLinkJsonDiagnostic.fromProtobufRefusal(type, ex);
+            if (refusal != null) throw refusal;
             throw new IllegalArgumentException(
                     "failed to deserialize JSON stream payload packet="
                             + payload.packetName()
@@ -115,6 +118,13 @@ public final class ZLinkStreamJson {
         try {
             return MAPPER.writeValueAsBytes(value);
         } catch (JsonProcessingException ex) {
+            var refusal =
+                    value == null
+                            ? null
+                            : ZLinkJsonDiagnostic.fromProtobufRefusal(value.getClass(), ex);
+            if (refusal != null) {
+                throw ZLinkStreamException.validationFailed(refusal.getMessage(), refusal);
+            }
             throw new IllegalArgumentException(
                     "failed to serialize JSON stream payload: " + valueTypeName(value), ex);
         }

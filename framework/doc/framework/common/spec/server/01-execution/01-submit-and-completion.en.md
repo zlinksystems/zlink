@@ -203,6 +203,8 @@ the runtime stops accepting new admissions. When a binding operation waits on Co
 notification, and the binding owns resubmission of the payload it kept and completion of the per-operation
 completion awaitable (the binding result object's `admitted`). The Framework does not
 create a separate readiness callback, retry waiter, or separate binding adapter, and follows these rules.
+The one exception is a ClientServer reply: a raw reply has no Core wait token, so it follows
+[ClientServer §5.4](../02-channel-transport/03-client-server-channel.en.md#reply-wait).
 
 - [`Backpressured`](../00-foundation/02-glossary.en.md#backpressured) — an internal state in
   which a send path or queue's capacity is temporarily unavailable — is not a public terminal
@@ -411,7 +413,9 @@ timeout.
 the waiting transmission.** A withdrawn request is not sent when room appears. Otherwise requests whose callers already left
 would go out first whenever room appears, and new requests would fall behind while the target runs them. The Framework
 withdraws through the [binding's cancellation](../../../../../../../bindings/doc/spec/async-execution-model.en.md#6-caller-wait-cancellation) and does not take over resubmission.
-The caller gets its result only after the withdrawal is decided. That does not wait for Core's wait token to be taken out.
+The caller gets its result only after the withdrawal is decided. The withdrawal is decided once no new resubmission can start.
+If a resubmission has already started by then, the language's binding decides whether to wait for its result; in a language that
+does not wait, that message can be sent after the caller gets its result. The withdrawal does not wait for Core's wait token to be taken out.
 
 Even so, a timeout or cancellation does not mean that the request was not sent — a resubmission that the binding had already
 started at the moment of withdrawal can still be sent, and a reply the binding discards on a closed correlation is not delivered to the Framework. The resubmission boundary for a request after timeout or connection failure is defined by
@@ -699,7 +703,9 @@ Publish is HWM-free and uses a synchronous terminal. Raw reply depends on peer
 topology. A RouteMesh ROUTER-ROUTER reply is HWM-free on the separate [Completion
 connection](../00-foundation/02-glossary.en.md#completion-connection). A raw reply from a ClientServer ROUTER to a Client DEALER is subject
 to HWM, `PAUSED`, and `SNDTIMEO` admission on the single Application connection,
-so it can end as `BACKPRESSURED`. The binding spec owns the synchronous one-shot
+so it can end as `BACKPRESSURED`.
+[ClientServer §5.4](../02-channel-transport/03-client-server-channel.en.md#reply-wait) defines how the
+Framework submits that reply again. The binding spec owns the synchronous one-shot
 terminal in both cases. After a raw reply enters the Framework completion queue,
 the Application Job Queue permit bypass and first-terminal rules continue to
 apply.

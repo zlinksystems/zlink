@@ -305,6 +305,7 @@ test('Spot relocation seals every member Session before the Spot capture stops d
     }),
     meshNode: () => ({
       status: () => ({ routingId: 'source', lifecycleGeneration: 2n }),
+      freezeSpotRelocationIngress: async () => [],
       sealSpotMessageFollowIngress() {
         events.push('spot:follow-seal');
         return { spotId: 'spot' };

@@ -146,7 +146,7 @@ TEST (ProviderLocationRepositoryTest, ActorCreateReservationLookupReportsClosedA
     }
     EXPECT_EQ (
       repository->read_authority (actor_authority_key (request.actor_id)).result ().error_kind (),
-      framework_error_kind_t::unavailable);
+      framework_error_kind_t::shutting_down);
 }
 
 TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolatedInScan)
@@ -402,6 +402,9 @@ TEST (CppFrameworkOpaqueLocationStore, CursorFromAnotherStoreInstanceExpires)
 TEST (CppFrameworkOpaqueLocationStore, RepositoryReconcilesLostCommitReply)
 {
     post_commit_failure_location_store_t provider;
+    // The Store is prepared already, so the lost reply is the one of the claim.
+    ASSERT_TRUE (
+      provider_location_repository_t (provider.inner).ensure_store_format ({}).result ());
     provider_location_repository_t repository (provider);
 
     const auto result = repository.claim_owner_lease ("owner-a", 30s).result ().value ();

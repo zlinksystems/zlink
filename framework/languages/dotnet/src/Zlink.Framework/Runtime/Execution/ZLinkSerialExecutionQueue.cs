@@ -2087,13 +2087,39 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
     internal bool HasRunnableApplicationUnderLock() =>
         SelectApplicationUnderLock(out _, out _) is not null;
 
+    // The start condition can open during a scan. The item found behind one that the condition
+    // held may have passed only for that reason, so the scan repeats until it finds the same item
+    // again: the ones before it were then held after it had passed.
     private ZLinkSerialWorkItem? SelectApplicationUnderLock(
         out ZLinkSerialWorkItem? previous,
         out bool headRunnable,
         bool continuationOnly = false
     )
     {
+        ZLinkSerialWorkItem? selected = null;
+        while (true)
+        {
+            var found = ScanApplicationsUnderLock(
+                out previous,
+                out headRunnable,
+                out var startHeld,
+                continuationOnly
+            );
+            if (found is null || !startHeld || ReferenceEquals(found, selected))
+                return found;
+            selected = found;
+        }
+    }
+
+    private ZLinkSerialWorkItem? ScanApplicationsUnderLock(
+        out ZLinkSerialWorkItem? previous,
+        out bool headRunnable,
+        out bool startHeld,
+        bool continuationOnly
+    )
+    {
         previous = null;
+        startHeld = false;
         headRunnable = false;
         if (_applicationQueue.Head is not { } head)
             return null;
@@ -2110,41 +2136,28 @@ internal sealed class ZLinkSerialExecutionQueue : IAsyncDisposable
                 && (applicationAvailable || !candidate.ReservationHeld)
                 && (
                     (!candidate.ReservationHeld && candidate.Mailbox is null)
-                    || (headReady ??= PrepareApplicationUnderLock(head))
+                    || (headReady ??= head.IsReady)
                 )
-                && (
-                    isHead
-                        ? (headReady ??= PrepareApplicationUnderLock(head))
-                        : PrepareApplicationUnderLock(candidate)
-                )
-                && (
-                    _activeLifecycle is not { } owner
-                    || _applicationStartAllowed?.Invoke(owner) != false
-                    || !candidate.IsAccepted
-                )
-                && _applicationStartAllowed?.Invoke(candidate) != false
+                && (isHead ? (headReady ??= head.IsReady) : candidate.IsReady)
             )
             {
-                headRunnable = isHead;
-                return candidate;
+                if (
+                    (
+                        _activeLifecycle is not { } owner
+                        || _applicationStartAllowed?.Invoke(owner) != false
+                        || !candidate.IsAccepted
+                    )
+                    && _applicationStartAllowed?.Invoke(candidate) != false
+                )
+                {
+                    headRunnable = isHead;
+                    return candidate;
+                }
+                startHeld = true;
             }
             previous = candidate;
         }
         return null;
-    }
-
-    private bool PrepareApplicationUnderLock(ZLinkSerialWorkItem item)
-    {
-        if (item.Preparation is null && item.QueuedAdmissionReturned)
-        {
-            var scope = item.QueuedAdmission!;
-            item.Preparation = new ZLinkSerialWorkPreparation(
-                scope.ReacquireAsync,
-                scope.ReleaseDurablePermit,
-                NotifyReadiness
-            );
-        }
-        return item.IsReady;
     }
 
     internal bool HasPendingAcceptedState(Func<object, bool> predicate)

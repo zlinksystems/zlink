@@ -174,10 +174,10 @@ internal sealed partial class ZLinkEntrySpotActivation
                 !ZLinkObjectExecution.IsHeld(item.ExecutionStatus, stopToken)
         );
         if (_runtime.Services.GetService<ZLinkLocationRuntime>() is { } locations)
-            locations.OwnerLeaseRenewed += ResumeTimerExecution;
+            locations.ExecutionOpened += ResumeTimerExecution;
     }
 
-    private void ResumeTimerExecution(ZLinkOwnerLeaseRenewal renewal)
+    private void ResumeTimerExecution()
     {
         if (_serial.ApplicationPendingCount != 0)
             _serial.NotifyReadiness();
@@ -224,7 +224,7 @@ internal sealed partial class ZLinkEntrySpotActivation
     {
         var failures = new List<Exception>();
         if (_runtime.Services.GetService<ZLinkLocationRuntime>() is { } locations)
-            locations.OwnerLeaseRenewed -= ResumeTimerExecution;
+            locations.ExecutionOpened -= ResumeTimerExecution;
         Capture(RequestStop);
         await CaptureAsync(_timers.DisposeAsync).ConfigureAwait(false);
         if (_serial is not null)
@@ -304,8 +304,17 @@ internal sealed partial class ZLinkEntrySpotActivation
     /// <paramref name="nodeRid"/>. An Actor handler of that Entry Spot runs outside a Spot turn.
     /// </summary>
     internal static ZLinkSerialTurn? CurrentTurnOf(RoutingId nodeRid) =>
-        Current.Value is { } activation
-        && activation.NodeRid == nodeRid
+        Current.Value is { } activation && activation.NodeRid == nodeRid
+            ? activation.CurrentTurn
+            : null;
+
+    /// <summary>
+    /// The running turn that holds this Entry Spot's gate in the current call. Current alone does
+    /// not say that: an Actor handler has it without the gate, and work that a turn started keeps
+    /// it after that turn ended.
+    /// </summary>
+    private ZLinkSerialTurn? CurrentTurn =>
+        ReferenceEquals(Current.Value, this)
         && ZLinkSerialTurn.Current is { Item.Completion.IsCompleted: false } turn
             ? turn
             : null;
@@ -660,6 +669,14 @@ internal sealed partial class ZLinkEntrySpotActivation
                                 ct
                             )
                             .ConfigureAwait(false);
+                        if (state.DurableCreation)
+                            // A reply that cannot be encoded is a failure of this callback.
+                            state.Response = state.Response with
+                            {
+                                Reply = state.Response.Reply?.Snapshot(
+                                    activation._runtime.Registration.Codecs
+                                ),
+                            };
                     }
                     catch (Exception cause)
                         when (state.DurableCreation && !ct.IsCancellationRequested)

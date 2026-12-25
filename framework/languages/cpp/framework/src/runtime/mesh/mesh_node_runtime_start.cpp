@@ -4,7 +4,10 @@
 
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/execution/task_result.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -339,7 +342,7 @@ task_t<void> mesh_node_runtime_t::start (
             },
             [completion] (result_t<void> rejected) {
                 completion (actor_join_typed_terminal (
-                  rejected.error_kind (),
+                  detail::failure_kind (rejected),
                   rejected.error () ? detail::failure_code (*rejected.error ())
                                     : runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
             });

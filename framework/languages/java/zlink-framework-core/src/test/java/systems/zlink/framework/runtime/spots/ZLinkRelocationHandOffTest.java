@@ -10,11 +10,14 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 final class ZLinkRelocationHandOffTest {
     @Test
@@ -22,7 +25,7 @@ final class ZLinkRelocationHandOffTest {
         var relayAdmission = new CompletableFuture<Void>();
         var settleCalls = new AtomicInteger();
         var result =
-                ZLinkRelocationHandOff.run(
+                run(
                         client(settleCalls),
                         request(),
                         () -> relayAdmission,
@@ -40,7 +43,7 @@ final class ZLinkRelocationHandOffTest {
     void sourcePreserveSettlesRetainedWorkWhenRelayAdmissionThrows() {
         var settleCalls = new AtomicInteger();
         var result =
-                ZLinkRelocationHandOff.run(
+                run(
                         client(settleCalls),
                         request(),
                         () -> {
@@ -59,7 +62,7 @@ final class ZLinkRelocationHandOffTest {
     void targetCommitOwnsTheCutoverSubmitTerminal() {
         var cutover = new CompletableFuture<Void>();
         var result =
-                ZLinkRelocationHandOff.run(
+                run(
                         client(
                                 new AtomicInteger(),
                                 ZLinkRelocationTransitionClient.Settlement.TARGET_COMMITTED,
@@ -81,7 +84,7 @@ final class ZLinkRelocationHandOffTest {
         var cutover = new CompletableFuture<Void>();
         var settlement = new CompletableFuture<ZLinkRelocationTransitionClient.Settlement>();
         var result =
-                ZLinkRelocationHandOff.run(
+                run(
                         client(new AtomicInteger(), settlement, cutover),
                         request(),
                         () -> CompletableFuture.completedFuture(null),
@@ -102,16 +105,15 @@ final class ZLinkRelocationHandOffTest {
                         .install()) {
             var cutover = new CompletableFuture<Void>();
             var result =
-                    ZLinkRelocationHandOff.run(
+                    run(
                             client(
                                     new AtomicInteger(),
                                     ZLinkRelocationTransitionClient.Settlement.TARGET_COMMITTED,
                                     cutover),
                             request(),
-                            ignored -> CompletableFuture.completedFuture(null),
+                            () -> CompletableFuture.completedFuture(null),
                             Duration.ofSeconds(1),
-                            Instant.now(),
-                            System.nanoTime());
+                            Instant.now());
             assertEquals(1, metrics.count("zlink.relocation.started"));
             assertEquals(0, metrics.count("zlink.relocation.completed"));
             assertEquals(0, metrics.count("zlink.relocation.interruption"));
@@ -134,7 +136,7 @@ final class ZLinkRelocationHandOffTest {
                 systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe
                         .install()) {
             var result =
-                    ZLinkRelocationHandOff.run(
+                    run(
                             client(
                                     new AtomicInteger(),
                                     ZLinkRelocationTransitionClient.Settlement.TARGET_COMMITTED,
@@ -178,27 +180,160 @@ final class ZLinkRelocationHandOffTest {
                                 "actor", 1, "actor", "player", true, 1, 1)));
     }
 
+    /** Relocation §4.4, §9: before relay readiness a failure restores the source. */
     @Test
-    void settlementThrowAfterRelayReadinessBelongsToSourceCleanup() {
-        var failure = new IllegalStateException("source settlement failed");
-        var ready =
-                ZLinkRelocationHandOff.runToReady(
+    void failureBeforeRelayReadinessAbortsTheTargetAndThenTheSource() {
+        var failure = new IllegalStateException("target stage failed");
+        var steps = new ArrayList<String>();
+        var result =
+                relocate(
                         client(
-                                new AtomicInteger(),
-                                () -> {
-                                    throw failure;
-                                },
-                                CompletableFuture.completedFuture(null)),
-                        request(),
-                        ignored -> CompletableFuture.completedFuture(null),
-                        Duration.ofSeconds(1),
-                        Instant.now());
-        var cleanup = ready.toCompletableFuture().join();
-        var error =
-                assertThrows(
-                        java.util.concurrent.CompletionException.class,
-                        () -> cleanup.toCompletableFuture().join());
-        assertSame(failure, error.getCause());
+                                CompletableFuture.failedFuture(failure),
+                                steps,
+                                () -> new CompletableFuture<>()),
+                        steps);
+
+        assertSame(failure, failureOf(result));
+        assertEquals(List.of("abort target", "abort source"), steps);
+    }
+
+    @Test
+    void explicitFailureBeforeRelayReadinessResumesTheSource() {
+        var failure = new IllegalStateException("target rejected relocation");
+        var explicit = new ZLinkRelocationHandOff.ExplicitFailure(failure);
+        var steps = new ArrayList<String>();
+        var result =
+                relocate(
+                        client(
+                                CompletableFuture.failedFuture(explicit),
+                                steps,
+                                () -> new CompletableFuture<>()),
+                        steps);
+
+        assertSame(failure, failureOf(result));
+        assertEquals(List.of("resume source"), steps);
+    }
+
+    @Test
+    void unansweredPrepareRequiresTheAbortedRecord() {
+        var failure = new java.util.concurrent.TimeoutException("prepare reply deadline elapsed");
+        var storeFailure = new IllegalStateException("store is unreachable");
+        var steps = new ArrayList<String>();
+        var result =
+                relocate(
+                        client(
+                                CompletableFuture.failedFuture(failure),
+                                steps,
+                                () -> new CompletableFuture<>()),
+                        steps,
+                        () -> {
+                            steps.add("abort record");
+                            return CompletableFuture.failedFuture(storeFailure);
+                        });
+
+        assertSame(failure, failureOf(result));
+        assertArrayEquals(new Throwable[] {storeFailure}, failure.getSuppressed());
+        assertEquals(List.of("abort target", "abort record"), steps);
+    }
+
+    /** Relocation §4.4: after relay readiness only a decided authority reopens the source. */
+    @Test
+    void failedSettlementReleasesTheSourceWithoutAnAbort() {
+        var failure = new IllegalStateException("source settlement failed");
+        for (boolean thrown : new boolean[] {false, true}) {
+            var steps = new ArrayList<String>();
+            var result =
+                    relocate(
+                            client(
+                                    CompletableFuture.completedFuture(null),
+                                    steps,
+                                    () -> {
+                                        if (thrown) throw failure;
+                                        return CompletableFuture.failedFuture(failure);
+                                    }),
+                            steps);
+
+            assertSame(failure, failureOf(result));
+            assertEquals(List.of("release source"), steps);
+        }
+    }
+
+    @Test
+    void decidedAuthorityIsAppliedOnce() {
+        for (var settlement : ZLinkRelocationTransitionClient.Settlement.values()) {
+            var steps = new ArrayList<String>();
+            relocate(
+                            client(
+                                    CompletableFuture.completedFuture(null),
+                                    steps,
+                                    () -> CompletableFuture.completedFuture(settlement)),
+                            steps)
+                    .toCompletableFuture()
+                    .join();
+
+            assertEquals(List.of(settlement.name()), steps);
+        }
+    }
+
+    private static CompletionStage<Void> relocate(
+            ZLinkRelocationTransitionClient client, List<String> steps) {
+        return relocate(client, steps, () -> step(steps, "abort source"));
+    }
+
+    private static CompletionStage<Void> relocate(
+            ZLinkRelocationTransitionClient client,
+            List<String> steps,
+            Supplier<CompletionStage<Void>> abortSource) {
+        return ZLinkRelocationHandOff.relocate(
+                client,
+                request(),
+                ignored -> CompletableFuture.completedFuture(null),
+                Duration.ofSeconds(1),
+                Instant.now(),
+                new ZLinkRelocationMetricOperation(request(), 0L),
+                abortSource,
+                () -> step(steps, "resume source"),
+                () -> step(steps, "release source"),
+                settlement -> step(steps, settlement.outcome().name()));
+    }
+
+    private static CompletionStage<Void> step(List<String> steps, String step) {
+        steps.add(step);
+        return CompletableFuture.completedFuture(null);
+    }
+
+    private static Throwable failureOf(CompletionStage<Void> result) {
+        return assertThrows(CompletionException.class, () -> result.toCompletableFuture().join())
+                .getCause();
+    }
+
+    private static CompletionStage<ZLinkRelocationTransitionClient.Settlement> run(
+            ZLinkRelocationTransitionClient client,
+            ZLinkSpotRetireControl.StageRequest request,
+            Supplier<CompletionStage<Void>> relay,
+            Duration timeout,
+            Instant restoreDeadline) {
+        var outcome =
+                new java.util.concurrent.atomic.AtomicReference<
+                        ZLinkRelocationTransitionClient.Settlement>();
+        return ZLinkRelocationHandOff.run(
+                client,
+                request,
+                ignored -> relay.get(),
+                timeout,
+                restoreDeadline,
+                new ZLinkRelocationMetricOperation(request, System.nanoTime()),
+                null,
+                null,
+                () -> CompletableFuture.completedFuture(null),
+                () -> CompletableFuture.completedFuture(null),
+                (restore, failure) -> ZLinkRelocationHandOff.failAfter(restore.get(), failure),
+                () -> CompletableFuture.completedFuture(null),
+                settlement -> {
+                    outcome.set(settlement.outcome());
+                    return CompletableFuture.completedFuture(null);
+                },
+                settled -> settled.thenApply(ignored -> outcome.get()));
     }
 
     private static ZLinkRelocationTransitionClient client(AtomicInteger settleCalls) {
@@ -224,8 +359,29 @@ final class ZLinkRelocationHandOffTest {
 
     private static ZLinkRelocationTransitionClient client(
             AtomicInteger settleCalls,
-            java.util.function.Supplier<CompletionStage<ZLinkRelocationTransitionClient.Settlement>>
-                    settlement,
+            Supplier<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> settlement,
+            CompletionStage<Void> cutover) {
+        return client(
+                CompletableFuture.completedFuture(null),
+                new ArrayList<>(),
+                () -> {
+                    settleCalls.incrementAndGet();
+                    return settlement.get();
+                },
+                cutover);
+    }
+
+    private static ZLinkRelocationTransitionClient client(
+            CompletionStage<Void> stage,
+            List<String> steps,
+            Supplier<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> settlement) {
+        return client(stage, steps, settlement, CompletableFuture.completedFuture(null));
+    }
+
+    private static ZLinkRelocationTransitionClient client(
+            CompletionStage<Void> stage,
+            List<String> steps,
+            Supplier<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> settlement,
             CompletionStage<Void> cutover) {
         return new ZLinkRelocationTransitionClient() {
             @Override
@@ -234,7 +390,7 @@ final class ZLinkRelocationHandOffTest {
                     ZLinkSpotRetireControl.StageRequest value,
                     Duration timeout,
                     java.time.Instant deadline) {
-                return CompletableFuture.completedFuture(null);
+                return stage;
             }
 
             @Override
@@ -255,14 +411,13 @@ final class ZLinkRelocationHandOffTest {
             @Override
             public CompletionStage<Settlement> settle(
                     RoutingId rid, ZLinkSpotRetireControl.Fence value, Instant preserveAt) {
-                settleCalls.incrementAndGet();
                 return settlement.get();
             }
 
             @Override
             public CompletionStage<Void> abort(
                     RoutingId rid, ZLinkSpotRetireControl.Fence value, Duration timeout) {
-                return CompletableFuture.completedFuture(null);
+                return step(steps, "abort target");
             }
         };
     }

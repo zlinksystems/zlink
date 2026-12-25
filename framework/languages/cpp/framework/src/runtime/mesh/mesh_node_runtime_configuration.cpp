@@ -3,6 +3,8 @@
 #include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/spots/activation_admission.hpp"
 #include <zlink/framework/contracts/configuration/detail/framework_options_state.hpp>
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 

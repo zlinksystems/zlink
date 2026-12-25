@@ -224,8 +224,17 @@ public sealed class SpotPublishRelocationTests
     private static string[] Expected(SpotKind kind, params string[] steps) =>
         steps
             .Where(step => kind != SpotKind.Instance || step is not ("P" or "Q"))
-            .Select(step => step is "P" or "Q" ? $"target:{step}@{Mesh}/{Topic}" : $"target:{step}")
+            .Select(step =>
+                step is "P" or "Q"
+                    ? $"target:{step}@{Mesh}/{Topic}[tenant=blue][trace=42]"
+                    : $"target:{step}"
+            )
             .ToArray();
+
+    private static Pb.MetadataFrame? PublishMetadata() =>
+        ZLinkMeshMetadataCodec.CreateWireMetadata(
+            new Dictionary<string, string> { ["tenant"] = "blue", ["trace"] = "42" }
+        );
 
     private static ZLinkServiceWireCodec.FrozenRecord Publish(
         string value,
@@ -245,7 +254,8 @@ public sealed class SpotPublishRelocationTests
                         PayloadDescriptor = JsonDescriptor("published-step"),
                     },
                 },
-                Json(value)
+                Json(value),
+                metadata: PublishMetadata()
             );
 
     private static ZLinkServiceWireCodec.FrozenRecord Publish<T>(
@@ -272,7 +282,8 @@ public sealed class SpotPublishRelocationTests
                         PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
                     },
                 },
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts),
+                metadata: PublishMetadata()
             );
         }
         finally
@@ -338,7 +349,8 @@ public sealed class SpotPublishRelocationTests
     private static ZLinkServiceWireCodec.FrozenRecord Frozen(
         Pb.FrozenRecordBody body,
         byte[]? payload,
-        ulong operation = 0
+        ulong operation = 0,
+        Pb.MetadataFrame? metadata = null
     )
     {
         var head = new Pb.FrozenRecord
@@ -354,6 +366,7 @@ public sealed class SpotPublishRelocationTests
                 },
             },
             OperationId = operation == 0 ? null : new() { High = 1, Low = operation },
+            Metadata = metadata,
             Body = body,
         };
         Assert.Null(ServiceWireValidator.Validate(head));
@@ -726,7 +739,14 @@ public sealed class SpotPublishRelocationTests
             CancellationToken cancellationToken
         )
         {
-            steps.Add($"{node.Name}:{message.Value}@{context.ChannelName}/{context.Topic}");
+            var metadata = string.Concat(
+                context
+                    .Metadata.Values.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                    .Select(static pair => $"[{pair.Key}={pair.Value}]")
+            );
+            steps.Add(
+                $"{node.Name}:{message.Value}@{context.ChannelName}/{context.Topic}{metadata}"
+            );
             return ValueTask.CompletedTask;
         }
     }

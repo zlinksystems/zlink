@@ -1,4 +1,3 @@
-using System.Collections.Frozen;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -234,7 +233,7 @@ internal sealed class ZLinkFrameworkActorFacade(
                             ZLinkPlacementObjectKind.Actor,
                             actorType,
                             source,
-                            FrozenSet<(RoutingId, ulong)>.Empty,
+                            new ZLinkPlacementExclusions(),
                             token
                         ),
                     _remoteJoiner.RemainingTimeout(deadline),

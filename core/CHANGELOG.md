@@ -12,6 +12,60 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.34.3]
+
+### Changed
+
+- A SUB socket copies large messages less. In our benchmark, PUB/SUB over TCP received 65,536-byte messages 2.4 times as fast as before (#56).
+- A SUB socket now receives a multipart publication in one receive turn, and the ZMP decoder continues reading into the unused tail of a read buffer still held by received messages; holding a small number of received messages for a long time can therefore retain more memory per held message.
+- The order in which Core closes a tcp, tls, ws, wss or ipc connection has changed. Core ends its sending side first and keeps the socket until the peer closes it too, throwing away what still arrives. Of the two connections between two ROUTER sockets, the one that carries the replies ends first. Core waits for the peer for the rest of the `ZLINK_OPT_LINGER` period and never longer than one second; with `ZLINK_OPT_LINGER` -1 it waits for up to one second, and with 0 it closes the connection at once, as before. `zlink_ctx_term()` includes this wait, so it can take up to one second longer. If the peer does not receive the last messages within that time, they can be lost. A connection whose handshake is not complete is closed at once, as before. `zlink_close()` and `zlink_disconnect_rid()` do not wait (#740).
+
+### Fixed
+
+- Fixed Windows signaler notification draining (#1186).
+- Blocking `zlink_publish()` with `ZLINK_PUB_OPT_NODROP`, and blocking `zlink_send()`, `zlink_send_rid()`, `zlink_request()`, and `zlink_reply()` now wake and release their own credit waits cleanly (#1062).
+- Improved DEALER and PAIR blocking send and request handling when endpoints are disconnected (#1032).
+- `CONNECTION_READY` now reports changes to the ready connection count in order (#1034).
+- Improved DEALER waiting send and request handling when endpoints change (#1033).
+- Fixed inproc socket lifecycle handling (#1142).
+- One thread owns each end of an inproc connection until it ends, also while sockets and the context close (#1028).
+- Library state that other threads can use stays valid until the process ends (#1060).
+- Reconnecting after a connection has ended is fixed for DEALER and ROUTER (#56).
+- A `zlink_request()` that waits for its peer to make room sleeps. Before, it could use a full CPU core until room came or `ZLINK_OPT_SNDTIMEO` passed, when no poller received the socket's completions. When the time is up it tries once more, like `zlink_reply()` (#56).
+- In a context with `ZLINK_IO_THREADS` 0, a waiting `zlink_send_rid()` ends as soon as another thread disconnects its peer with `zlink_disconnect_rid()`. Before, it ended after `ZLINK_OPT_SNDTIMEO` (#56).
+- A waiting `zlink_request()` ends with `ZLINK_SUBMIT_NOT_FOUND` as soon as another thread removes its target with `zlink_disconnect_rid()` or `zlink_disconnect()`, like a waiting send. Before, it could wait until `ZLINK_OPT_SNDTIMEO` passed or end with `ZLINK_SUBMIT_NOT_CONNECTED` (#56).
+- A STREAM send with `ZLINK_SEND_FLAGS_NONE` to a RID whose connection is gone returns `ZLINK_SUBMIT_NOT_CONNECTED` at once. Before, it waited for the whole `SNDTIMEO` and returned `ZLINK_SUBMIT_BACKPRESSURED`. A STREAM reconnect uses a new RID, so the wait could never succeed (#1023).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.34.2]
+
+### Fixed
+
+- A ROUTER no longer stops the process with `Assertion failed: ok (socket_base_routing.cpp)` (#1069).
+- Closing a ROUTER no longer stops the process with `Assertion failed: _pipes.empty () (fq.cpp)`, and a ROUTER no longer uses the memory of a connection that already ended (#1069).
+- A STREAM `zlink_send_rid()` that starts after the monitor delivered `DISCONNECTED` for that connection returns `ZLINK_SUBMIT_NOT_CONNECTED`. Before, it could return `ZLINK_SUBMIT_OK` and the message was lost. A connection that Core ends because of an invalid STREAM packet reports `DISCONNECTED` once; it could report it twice (#908).
+- A connection that ends right after it was accepted no longer stays in the ready count of `CONNECTION_READY` (#908).
+- On Linux and macOS, processes that bind `ipc://*` for the first time in one working directory at the same moment all succeed when `TMPDIR`, `TEMPDIR` and `TMP` are unset. Before, one of them could fail with `EEXIST` (#1024).
+- On Windows, an application that maps its configurations to one value (`CMAKE_MAP_IMPORTED_CONFIG_DEBUG=Release`) and copies `$<TARGET_RUNTIME_DLLS>` configures again. The two OpenSSL DLLs that the CMake package lists since 1.34.0 had no location for the mapped configuration, so CMake stopped (#958).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.34.1]
+
+### Fixed
+
+- A message with several parts whose total is larger than the send HWM is sent once every earlier message on that connection has been read. Before, when earlier messages were still queued as the send began, `zlink_send()` or `zlink_reply()` could stay blocked even after the peer had read them all, and later messages on that connection were blocked too (#56).
+- A message with several parts whose total is larger than the receive HWM is received once every earlier message has been received. Before, when it arrived while earlier messages were still unread, neither it nor the messages behind it on that connection were ever received. With PUB/SUB this also affected a body of one part, because the topic is a part of its own (#56).
+
+In each direction of a connection, at most one message can exceed the HWM, as before.
+
+### Known issues
+
+- When the parts before the last one already exceed the receive HWM, the sender gets success but the receiver never receives the message or the ones behind it. Send the data as one part, or raise the receive HWM.
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.34.0]
 
 ### Added

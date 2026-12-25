@@ -30,7 +30,7 @@
 // ownership to the operation at submit time. Bytes(...) snapshots caller-owned
 // bytes during Submit. Core consumes each attempted native part but retains no
 // SEND or pre-admission REQUEST payload; the binding owns its immutable retry
-// packet until admission, cancellation, or terminal failure. Receive paths
+// packet until admission or terminal failure. Receive paths
 // transfer ownership to Go wrappers that must be closed explicitly when their
 // lifetime ends.
 //

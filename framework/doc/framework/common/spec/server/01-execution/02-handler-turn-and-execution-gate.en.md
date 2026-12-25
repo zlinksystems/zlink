@@ -348,11 +348,13 @@ distinguishes exactly which are prohibited.
 | Call | Verdict |
 |---|---|
 | A handler sends a public request to its own Actor and waits for the result | Prohibited. The Actor queue claim remains held even after `Yield`, so `InvalidOperation` before submission |
-| A handler uses a terminal that keeps the current turn while waiting on its own Spot or another target that requires the same gate | Prohibited. `InvalidOperation` before submission |
+| A handler uses a terminal that keeps the current turn while waiting on its own Spot or another target that requires the same gate | Prohibited. `InvalidOperation` before submission. A close of its own Spot follows the close rules below |
+| A handler uses a terminal that keeps the current turn while waiting on a target that uses another gate, and that target waits for a result that needs this Spot gate (for example, an Entry Spot handler waits for an Actor, and that Actor waits while it creates an Actor in the same Entry Spot) | Not rejected. Neither call waits directly for a gate that it holds, so this can't be known before submission. The earlier of the two deadlines ends it with `DeadlineExceeded` |
 | An eligible `SpotWide`/Instance context waits with `Yield` on a request or Actor/Spot create/get-or-create call | Allowed. Releases the shared gate and resumes in a new turn at the back of the queue |
 | The runtime internally composes an execution context to run a handler | Allowed. This isn't a submission of new work |
 | A handler submits work to its own target without waiting for the result | Allowed. It's appended to the back of the queue |
 | A Spot lifecycle callback (Join, Leave, and so on, [§7](#7-lane-separation-and-priority-implementation)) calls close on that same Spot | Forbidden. `InvalidOperation` at call time, whether or not the result is awaited. Close returns its terminal at call time, so awaiting cannot be told apart from not awaiting, and that Close can proceed only after the current callback ends |
+| A Spot handler or timer callback calls close on that same Spot | Requesting it is allowed. Waiting for it to complete is forbidden, but the runtime can't know at call time whether the caller will wait, so it doesn't reject the call ([Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#self-close-wait)) |
 | One of the two turns in [Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy) destroyed an Actor and calls `GetOrCreate` for the same ActorId in that turn (except where the runtime can't know the current turn) | Prohibited. That destroy can need the current turn to end, so `InvalidOperation` before submission ([Actor model §6.5](../03-spot-actor/04-actor-model.en.md#65-the-difference-between-create-and-getorcreate)) |
 
 "Before submission" matters. If it fails after the request has gone out,
@@ -634,7 +636,7 @@ Instance cold activation follows this order.
 1. Commit [`Ready`](../00-foundation/02-glossary.en.md#ready) — the state where object
    creation and initialization and the Location Store record are finished, so it can
    receive application messages. The first message stays at the local queue head.
-2. Apply the admission deadline computed from the lease of the
+2. Apply the [execution right](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage) of the
    [Owner](../00-foundation/02-glossary.en.md#owner) — the MeshNode that currently runs the
    Actor or Spot.
 3. Open the Framework activation barrier.
@@ -681,7 +683,8 @@ confirmation condition" and are not listed here.
   run.
 - A call that waits on itself within the same execution authority (an
   Actor sends a request to itself and waits, a current-turn terminal
-  waits on the same gate) ends in `InvalidOperation` before submission.
+  waits on the same gate) ends in `InvalidOperation` before submission. A
+  close of the caller's own Spot isn't part of this item.
 - A call that waited with `Yield` in an eligible context resumes, after
   completion, in a new turn at the back of the original queue.
 

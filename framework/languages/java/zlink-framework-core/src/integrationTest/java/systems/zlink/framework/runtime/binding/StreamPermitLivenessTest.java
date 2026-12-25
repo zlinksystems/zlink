@@ -353,7 +353,7 @@ final class StreamPermitLivenessTest {
                                 System::nanoTime)) {
             peer.openSession();
             try (var held =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .get(waitLimit.toMillis(), TimeUnit.MILLISECONDS)) {
                 peer.ping();
@@ -473,8 +473,9 @@ final class StreamPermitLivenessTest {
             }
             long released;
             var probe = silent ? other : peer;
+            // STREAM cannot be paused, so its job count holds back the next receive.
             var held =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
             try {

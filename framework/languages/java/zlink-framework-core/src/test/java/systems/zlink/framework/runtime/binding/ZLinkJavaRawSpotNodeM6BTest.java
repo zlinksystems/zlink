@@ -44,6 +44,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchInfo;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBoundSessionSequence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
@@ -51,11 +52,13 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -79,6 +82,7 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -395,15 +399,19 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var intent =
                     new ZLinkInternalMeshNode.UserSpotCreateIntent(
                             spotId, "room-v1", reservation, deadline);
+            var application = ZLinkJavaRawMeshNodeTestAccess.applicationOperation();
             var firstCreate =
-                    source.requestUserSpotCreate(targetRid, intent, Duration.ofSeconds(2), 71, 73);
+                    source.requestUserSpotCreate(
+                            targetRid, intent, Duration.ofSeconds(2), 71, 73, application);
             var created = firstCreate.toCompletableFuture().get(2, TimeUnit.SECONDS);
             var duplicateCreate =
-                    source.requestUserSpotCreate(targetRid, intent, Duration.ofSeconds(2), 71, 73);
+                    source.requestUserSpotCreate(
+                            targetRid, intent, Duration.ofSeconds(2), 71, 73, application);
             var replayed = duplicateCreate.toCompletableFuture().get(2, TimeUnit.SECONDS);
             targetClock.set(deadline + 200);
             var replayedAfterDeadline =
-                    source.requestUserSpotCreate(targetRid, intent, Duration.ofSeconds(2), 71, 73)
+                    source.requestUserSpotCreate(
+                                    targetRid, intent, Duration.ofSeconds(2), 71, 73, application)
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
             try {
@@ -431,7 +439,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                     intent,
                                                     Duration.ofSeconds(2),
                                                     72,
-                                                    74)
+                                                    74,
+                                                    application)
                                             .toCompletableFuture()
                                             .get(2, TimeUnit.SECONDS));
 
@@ -453,7 +462,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                                     19,
                                                     "store-2"),
                                             closeDeadline),
-                                    Duration.ofSeconds(2))
+                                    Duration.ofSeconds(2),
+                                    application)
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
             assertTrue(closed.closed());
@@ -2488,41 +2498,42 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
     @Test
     void remoteLogicalMulticastPostsEachChildWithItsOwnReceivePermit() throws Exception {
-        assertRemoteMulticastPermits(3, 1, node -> {});
+        assertRemoteMulticastPermits(3, node -> {});
     }
 
     @Test
     void remoteLogicalMulticastAcceptsAdmittedSourceWithZeroWeight() throws Exception {
-        assertRemoteMulticastPermits(3, 1, node -> node.setChannelWeight("events", 0));
+        assertRemoteMulticastPermits(3, node -> node.setChannelWeight("events", 0));
     }
 
     @Test
     void remoteLogicalMulticastAcceptsAdmittedSourceBeforeDescriptorUpdate() throws Exception {
-        assertRemoteMulticastPermits(3, 1, ZLinkJavaRawMeshNode::deferServiceReadyPublication);
+        assertRemoteMulticastPermits(3, ZLinkJavaRawMeshNode::deferServiceReadyPublication);
     }
 
     @Test
     void remoteLogicalMulticastResumesPastBatchWithoutAnotherRecord() throws Exception {
-        int childCount = ZLinkJavaRawMeshNode.ingressBatchLimit() + 1;
-        assertRemoteMulticastPermits(childCount, childCount, node -> {});
+        assertRemoteMulticastPermits(ZLinkJavaRawMeshNode.ingressBatchLimit() + 1, node -> {});
     }
 
     private static void assertRemoteMulticastPermits(
-            int childCount,
-            int capacity,
-            java.util.function.Consumer<ZLinkJavaRawMeshNode> configureSource)
+            int childCount, java.util.function.Consumer<ZLinkJavaRawMeshNode> configureSource)
             throws Exception {
-        // Spec 04 application job queue: a source has one outstanding permit waiter, and a 1:N
-        // fanout posts no more application jobs than the permits it holds. With one permit, the
-        // receiving node posts each child with its own permit, one after another.
+        // Spec 04 application job queue §3: every child of a 1:N record has its own permit and is
+        // counted, and only the record itself waits. The first child reaches the job memory limit
+        // here, so the other children are posted past it and the next record waits as the source's
+        // single waiter. The job count stays below PAUSED, which would stop the source's publish.
         String endpoint = "inproc://jvm-m6b-multicast-permit-" + System.nanoTime();
         RoutingId leftRid = RoutingId.from("jvm-m6b-multicast-permit-left");
         RoutingId rightRid = RoutingId.from("jvm-m6b-multicast-permit-right");
         var queue =
-                new ZLinkApplicationJobQueue(
+                ZLinkApplicationJobQueueTesting.withMemoryLimit(
                         ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(capacity),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+                        OptionalLong.of(2L * childCount),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null),
+                        80,
+                        60,
+                        4096L);
         LinkedBlockingQueue<ZLinkApplicationJobContext.QueuedOwnership> children =
                 new LinkedBlockingQueue<>();
         AtomicInteger childrenWithoutPermit = new AtomicInteger();
@@ -2573,34 +2584,53 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             assertEquals(leftRid, awaitPlacementTarget(right));
 
             var source = (ZLinkJavaRawSpot) right.spotNode().createSpot("jvm-m6b-permit-source");
-            try (Message packet = Message.from("Packet");
-                    Message payload = Message.from("multicast")) {
-                right.publishLogicalMulticast(
-                        source,
-                        "events",
-                        "orders",
-                        MetadataFrame.getDefaultInstance(),
-                        List.of(packet, payload));
-            }
+            publishMulticast(right, source);
+            var held = takeMulticastChildren(children, childCount);
+            assertEquals(childCount, queue.snapshot().queuedApplicationJobs());
 
+            publishMulticast(right, source);
+            awaitCapacityWaiters(queue, 1);
+            assertNull(children.poll(), "the next record was received past the job memory limit");
             for (int child = 0; child < childCount; child++) {
-                var ownership = children.poll(MULTICAST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-                assertNotNull(ownership, "child " + child + " was not posted with a permit");
-                if (capacity == 1 && child < childCount - 1) {
-                    // The held permit is the only one, so the next child waits for its own
-                    // permit as the source's single waiter.
-                    awaitCapacityWaiters(queue, 1);
-                    assertNull(children.poll(), "a child was posted beyond the held permits");
-                }
                 assertEquals(0, childrenWithoutPermit.get(), "a child was posted without a permit");
                 assertTrue(queue.snapshot().capacityWaiters() <= 1, "more than one source waiter");
+                assertNull(children.poll(), "the next record did not wait for every child");
+                assertEquals(childCount - child, queue.snapshot().queuedApplicationJobs());
                 // Handler entry returns the child's permit.
-                ownership.close();
+                held.get(child).close();
             }
+            // The last return wakes the source without another record.
+            takeMulticastChildren(children, childCount)
+                    .forEach(ZLinkApplicationJobContext.QueuedOwnership::close);
+            assertEquals(0, queue.snapshot().queuedApplicationJobs());
             assertEquals(0, childrenWithoutPermit.get(), "a child was posted without a permit");
         } finally {
             queue.close();
         }
+    }
+
+    private static void publishMulticast(ZLinkJavaRawMeshNode node, ZLinkJavaRawSpot source) {
+        try (Message packet = Message.from("Packet");
+                Message payload = Message.from("multicast")) {
+            node.publishLogicalMulticast(
+                    source,
+                    "events",
+                    "orders",
+                    MetadataFrame.getDefaultInstance(),
+                    List.of(packet, payload));
+        }
+    }
+
+    private static List<ZLinkApplicationJobContext.QueuedOwnership> takeMulticastChildren(
+            LinkedBlockingQueue<ZLinkApplicationJobContext.QueuedOwnership> children, int count)
+            throws InterruptedException {
+        var taken = new ArrayList<ZLinkApplicationJobContext.QueuedOwnership>();
+        for (int child = 0; child < count; child++) {
+            var ownership = children.poll(MULTICAST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            assertNotNull(ownership, "child " + child + " was not posted with a permit");
+            taken.add(ownership);
+        }
+        return taken;
     }
 
     private static void awaitCapacityWaiters(ZLinkApplicationJobQueue queue, long expected) {
@@ -2998,7 +3028,10 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             7,
                             RoutingId.from("jvm-m6b-colocated-session"),
                             5);
-            target.installRelocatingActorBoundSession(route, session).toCompletableFuture().join();
+            target.installRelocatingActorBoundSession(
+                            route, session, new ZLinkBoundSessionSequence())
+                    .toCompletableFuture()
+                    .join();
 
             try (Message push = Message.from("join completed")) {
                 byte[] expectedPayload =
@@ -3062,7 +3095,10 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var session =
                     new ZLinkServiceM6BWireCodec.SessionOwnerFence(
                             sessionOwnerRid, 11, sessionOwnerRid.toString(), 1, sessionRid, 5);
-            target.installRelocatingActorBoundSession(route, session).toCompletableFuture().join();
+            target.installRelocatingActorBoundSession(
+                            route, session, new ZLinkBoundSessionSequence())
+                    .toCompletableFuture()
+                    .join();
 
             assertTrue(
                     acceptRemoteStreamBinding(
@@ -3125,7 +3161,8 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         return null;
                     });
             CompletionStage<Void> installed =
-                    target.installRelocatingActorBoundSession(route, session);
+                    target.installRelocatingActorBoundSession(
+                            route, session, new ZLinkBoundSessionSequence());
             assertFalse(target.hasRemoteActorBoundSessionRoute(actor));
             release.complete(null);
             installed.toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -3395,6 +3432,324 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         reply.getFailureCode());
             }
             assertEquals(1, deliveries.get());
+        }
+    }
+
+    @Test
+    void messageFromTheOriginOfTheMoveIsCheckedAndQueuedAtTheCurrentGeneration() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            node.setRoutingId(RoutingId.from("moved-target"));
+            node.setBind("inproc://moved-target-" + System.nanoTime());
+            node.start();
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            ZLinkBackendActorRef actor;
+            try (Message create = Message.from("create")) {
+                actor = target.createActor("moved-actor", create);
+            }
+            target.rememberActorAuthority(actor, 41, 1, target.localNodeGeneration());
+            var session = RoutingId.from("moved-session");
+            assertTrue(
+                    acceptRemoteStreamBinding(
+                            target,
+                            RoutingId.from("session-owner"),
+                            11,
+                            new ZLinkServiceM6BWireCodec.BoundSessionBind(
+                                    1,
+                                    new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                            actor, node.lifecycleGeneration(), 41, 1),
+                                    session,
+                                    true,
+                                    7)));
+            var origin =
+                    new ZLinkInternalMeshNode.PeerAuthorityFence(
+                            RoutingId.from("origin"), 23, "origin-owner", 1);
+            var other =
+                    new ZLinkInternalMeshNode.PeerAuthorityFence(
+                            RoutingId.from("other"), 23, "other-owner", 1);
+            target.setRelocationStagingIngressHandler(new MovedHere(origin));
+            var queued = new CopyOnWriteArrayList<Long>();
+            target.entrySpot()
+                    .onDispatchEvent(
+                            info -> {
+                                if (info.event() != ZLinkBackendSpotDispatchEvent.ACTOR_READABLE)
+                                    return;
+                                for (var message : info.actorMessages()) {
+                                    queued.add(
+                                            message.acceptedJournalRecord()
+                                                    .header()
+                                                    .getBody()
+                                                    .getCase10()
+                                                    .getTargetActor()
+                                                    .getExpectedAuthorityOwnerGeneration());
+                                    message.close();
+                                }
+                            });
+            var current = new ZLinkServiceM6BWireCodec.BoundSessionTail(session, 7, 1);
+
+            assertFalse(offerMovedRequest(target, other, actor, 40, current, null));
+            assertFalse(offerMovedRequest(target, origin, actor, 39, current, null));
+            var stale = new CompletableFuture<Throwable>();
+            assertTrue(
+                    offerMovedRequest(
+                            target,
+                            origin,
+                            actor,
+                            40,
+                            new ZLinkServiceM6BWireCodec.BoundSessionTail(session, 6, 1),
+                            stale::complete));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, stale.getNow(null)).kind());
+            assertEquals(List.of(), queued);
+
+            assertTrue(offerMovedRequest(target, origin, actor, 40, current, null));
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (queued.isEmpty() && System.nanoTime() < deadline) Thread.sleep(1);
+            assertEquals(List.of(41L), queued);
+            var repeated = new CompletableFuture<Throwable>();
+            assertTrue(offerMovedRequest(target, origin, actor, 40, current, repeated::complete));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                    assertInstanceOf(ZLinkFrameworkException.class, repeated.getNow(null)).kind());
+            assertEquals(List.of(41L), queued);
+        }
+    }
+
+    @Test
+    void spotMessageFromTheOriginOfTheMoveIsQueuedAtTheCurrentGeneration() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            node.setRoutingId(RoutingId.from("moved-spot-target"));
+            node.setBind("inproc://moved-spot-target-" + System.nanoTime());
+            node.start();
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            var spot = target.createSpot("moved-spot");
+            spot.rememberSpotAuthority(
+                    node.routingId(), "moved-spot", spot.lifecycleGeneration(), 41, 1);
+            var origin =
+                    new ZLinkInternalMeshNode.PeerAuthorityFence(
+                            RoutingId.from("origin"), 23, "origin-owner", 1);
+            target.setRelocationStagingIngressHandler(new MovedHere(origin));
+            var queued = new CompletableFuture<Long>();
+            spot.onDispatchEvent(
+                    info -> {
+                        if (info.event() != ZLinkBackendSpotDispatchEvent.ROUTED_READABLE) return;
+                        try (var received = spot.recvRoute(ZLinkBackendRecvMode.DONT_WAIT)) {
+                            queued.complete(
+                                    received.acceptedJournalRecord()
+                                            .header()
+                                            .getBody()
+                                            .getCase5()
+                                            .getTargetSpot()
+                                            .getExpectedAuthorityOwnerGeneration());
+                        }
+                    });
+            var header =
+                    new ZLinkServiceM6BWireCodec.SpotMessage(
+                            false,
+                            null,
+                            1,
+                            1,
+                            1,
+                            "source-spot",
+                            new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                    "moved-spot",
+                                    spot.lifecycleGeneration(),
+                                    node.routingId(),
+                                    node.lifecycleGeneration(),
+                                    40,
+                                    1));
+            var payload = Message.from("moved send");
+            assertTrue(
+                    target.enqueueRemoteSpotLazy(
+                            origin,
+                            header,
+                            MetadataFrame.getDefaultInstance(),
+                            () ->
+                                    ZLinkServiceFrozenRecordCodec.encodeSpot(
+                                            origin,
+                                            origin,
+                                            header,
+                                            MetadataFrame.getDefaultInstance(),
+                                            new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                                    "moved",
+                                                    "application/octet-stream",
+                                                    new byte[] {1})),
+                            0,
+                            List.of(payload),
+                            null,
+                            ignored -> {},
+                            queued::completeExceptionally,
+                            payload::close));
+            assertEquals(41L, queued.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void onlyAnObjectThatEndsHereEndsTheRecordOfItsMove() throws Exception {
+        try (var context = Zlink.createContext();
+                var node = new ZLinkJavaRawMeshNode(context, "mesh")) {
+            RoutingId nodeRid = RoutingId.from("ended-target");
+            node.setRoutingId(nodeRid);
+            node.setBind("inproc://ended-target-" + System.nanoTime());
+            node.start();
+            var target = (ZLinkJavaRawSpotNode) node.spotNode();
+            var moved =
+                    new MovedHere(
+                            new ZLinkInternalMeshNode.PeerAuthorityFence(
+                                    RoutingId.from("origin"), 23, "origin-owner", 1));
+            target.setRelocationStagingIngressHandler(moved);
+            var actors = new ArrayList<ZLinkBackendActorRef>();
+            for (var id : List.of("left-actor", "ended-actor")) {
+                try (Message create = Message.from("create")) {
+                    actors.add(target.createActor(id, create));
+                }
+                target.rememberActorAuthority(
+                        actors.getLast(), 41, 1, target.localNodeGeneration());
+            }
+            target.setMessageFollowRelayHandler(
+                    new ZLinkInternalSpotNode.MessageFollowRelayHandler() {
+                        @Override
+                        public boolean hasSource(String actorId) {
+                            return actorId.equals("left-actor");
+                        }
+
+                        @Override
+                        public boolean handle(
+                                RoutingId sourceNodeRid,
+                                long sourceNodeGeneration,
+                                ZLinkServiceM6BWireCodec.ActorMessage header,
+                                WireRecord acceptedJournalRecord,
+                                List<Message> parts,
+                                String contentType,
+                                java.util.function.Consumer<List<Message>> reply,
+                                java.util.function.Consumer<Throwable> failure,
+                                Runnable terminalRelease) {
+                            return false;
+                        }
+                    });
+            for (var actor : actors) {
+                target.destroyActor(actor, Duration.ofSeconds(5))
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+            }
+            assertEquals(List.of("ended-actor"), moved.ended);
+
+            var left = target.createSpot("left-spot");
+            left.rememberSpotAuthority(nodeRid, "left-spot", left.lifecycleGeneration(), 41, 1);
+            target.installRelocationSpotForward(
+                    new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                            "left-spot",
+                            left.lifecycleGeneration(),
+                            nodeRid,
+                            node.lifecycleGeneration(),
+                            41,
+                            1),
+                    new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                            "left-spot",
+                            left.lifecycleGeneration(),
+                            RoutingId.from("next"),
+                            5,
+                            42,
+                            1),
+                    Duration.ofSeconds(30));
+            var ended = target.createSpot("ended-spot");
+            ended.rememberSpotAuthority(nodeRid, "ended-spot", ended.lifecycleGeneration(), 41, 1);
+            left.close();
+            // A move back to this node that is aborted opens and closes the same Spot again.
+            target.createSpot("left-spot", left.lifecycleGeneration()).close();
+            ended.close();
+            assertEquals(List.of("ended-actor", "ended-spot"), moved.ended);
+        }
+    }
+
+    /** A target that accepts generation 40 from the origin as its current generation 41. */
+    private static final class MovedHere
+            implements ZLinkInternalSpotNode.RelocationStagingIngressHandler {
+        private final ZLinkInternalMeshNode.PeerAuthorityFence origin;
+        private final List<String> ended = new ArrayList<>();
+
+        private MovedHere(ZLinkInternalMeshNode.PeerAuthorityFence origin) {
+            this.origin = origin;
+        }
+
+        @Override
+        public long currentOwnerGeneration(
+                ZLinkInternalMeshNode.PeerAuthorityFence source,
+                boolean actor,
+                String objectId,
+                long objectGeneration,
+                long ownerGeneration) {
+            return source.equals(origin) && ownerGeneration == 40 ? 41 : ownerGeneration;
+        }
+
+        @Override
+        public void objectEnded(boolean actor, String objectId, long objectGeneration) {
+            ended.add(objectId);
+        }
+
+        @Override
+        public boolean handleSpot(
+                ZLinkInternalMeshNode.PeerAuthorityFence source,
+                ZLinkServiceM6BWireCodec.SpotMessage header,
+                MetadataFrame metadata,
+                java.util.function.Supplier<WireRecord> acceptedRecord,
+                int acceptedRecordSizeHint,
+                List<Message> parts,
+                String contentType,
+                java.util.function.Consumer<List<Message>> reply,
+                java.util.function.Consumer<Throwable> failure) {
+            return false;
+        }
+
+        @Override
+        public boolean handleActor(
+                ZLinkInternalMeshNode.PeerAuthorityFence source,
+                ZLinkServiceM6BWireCodec.ActorMessage header,
+                java.util.function.Supplier<WireRecord> acceptedRecord,
+                List<Message> parts,
+                String contentType,
+                java.util.function.Consumer<List<Message>> reply,
+                java.util.function.Consumer<Throwable> failure) {
+            return false;
+        }
+    }
+
+    private static boolean offerMovedRequest(
+            ZLinkJavaRawSpotNode target,
+            ZLinkInternalMeshNode.PeerAuthorityFence source,
+            ZLinkBackendActorRef actor,
+            long ownerGeneration,
+            ZLinkServiceM6BWireCodec.BoundSessionTail session,
+            java.util.function.Consumer<Throwable> failure) {
+        var header =
+                new ZLinkServiceM6BWireCodec.ActorMessage(
+                        true,
+                        5L,
+                        1,
+                        1,
+                        1,
+                        null,
+                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                actor, target.localNodeGeneration(), ownerGeneration, 1),
+                        session);
+        try (var payload = Message.from("moved request")) {
+            return target.enqueueRemoteActor(
+                    source,
+                    header,
+                    () ->
+                            ZLinkServiceFrozenRecordCodec.encodeActor(
+                                    source,
+                                    source,
+                                    header,
+                                    Map.of(),
+                                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                            "moved", "application/octet-stream", new byte[] {1})),
+                    List.of(payload),
+                    null,
+                    ignored -> {},
+                    failure);
         }
     }
 

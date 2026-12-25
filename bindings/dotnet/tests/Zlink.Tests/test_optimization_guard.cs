@@ -235,7 +235,7 @@ public sealed class test_optimization_guard
             "entry.Arm(attempt.CompletionId, retained);");
         AssertSourceOrder(source, file,
             "private static readonly TaskCompletionSource CompletedAdmission = CreateCompletedAdmission();",
-            "_admitted = cancellation.CanBeCanceled ? new(TaskCreationOptions.RunContinuationsAsynchronously) : CompletedAdmission;",
+            "_admitted = CompletedAdmission;",
             "private static TaskCompletionSource CreateCompletedAdmission()",
             "admission.SetResult();",
             "internal void PrepareAdmissionWait()",

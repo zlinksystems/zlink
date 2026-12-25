@@ -88,6 +88,11 @@ on:
         required: false
         type: boolean
         default: false
+      windows_batch_kb:
+        description: Windows only - unity batch size in KB for test builds (0 compiles each file alone).
+        required: false
+        type: number
+        default: 0
   workflow_call:
     inputs:
       full:
@@ -95,6 +100,11 @@ on:
         required: false
         type: boolean
         default: false
+      windows_batch_kb:
+        description: Windows only - unity batch size in KB for test builds (0 compiles each file alone).
+        required: false
+        type: number
+        default: 0
       skip_tests:
         description: Succeed without running tests when this language has no changed paths.
         required: false
@@ -129,6 +139,9 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -152,13 +165,61 @@ env:
   BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
 
 jobs:
+  select-runner:
+    name: Select runners
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      reason: ${{ steps.select.outputs.reason }}
+      windows_runner: ${{ steps.select-windows.outputs.runner }}
+      windows_reason: ${{ steps.select-windows.outputs.reason }}
+    steps:
+      - name: Checkout runner selector script
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Choose Linux runner
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
+          ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_LINUX_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_LINUX_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SINGLE_WORKER: ${{ inputs.single_worker && 'true' || 'false' }}
+        run: python3 scripts/ci/select_linux_runner.py
+
+      - name: Choose Windows runner
+        id: select-windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
+          ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_CPP_WINDOWS_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SINGLE_WORKER: ${{ inputs.single_worker && 'true' || 'false' }}
+        run: python3 scripts/ci/select_linux_runner.py --default-runner windows-2022
+
   framework-cpp:
     name: Framework C++ unit and contract tests
     if: ${{ !inputs.windows_only || inputs.queue_checks_only }}
-    # The runner with this label takes one job at a time and keeps compiler outputs on its disk. The nightly run
-    # (single_worker) and other repositories use the GitHub-hosted image, and skip_tests has its own variable. The measurement runner has the same label
-    # and is kept stopped by a hold file. Manual runs and main cache warming never run untrusted fork code.
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || github.repository == 'zlinksystems/zlink' && fromJSON('["self-hosted","linux","x64","zlink-ws"]') || 'ubuntu-24.04' }}
+    needs: select-runner
+    # Defaults to GitHub-hosted ubuntu-24.04; routes to a self-hosted overflow runner only when
+    # queued runs meet the threshold and an eligible runner is online and idle. Pull requests and
+    # forks always stay on ubuntu-24.04.
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner) }}
     steps:
       # GitHub-hosted runners have 4 cores and 16 GB. Four compiles at a time were no
       # faster there than two, and the self-hosted value once ran a hosted runner out
@@ -544,18 +605,38 @@ jobs:
     name: win-x64 / Framework C++ unit and contract tests
     # Windows runs on schedule, manual and release runs; PR verification checks (queue_checks_only) use Linux only.
     if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
-    # A repository variable (a JSON label list) can name a self-hosted runner.
-    runs-on: ${{ vars.ZLINK_CPP_WINDOWS_RUNNER && fromJSON(vars.ZLINK_CPP_WINDOWS_RUNNER) || 'windows-2022' }}
+    needs: select-runner
+    # Defaults to GitHub-hosted windows-2022; routes to a self-hosted overflow runner only when
+    # queued runs meet the threshold and an eligible runner is online and idle. Pull requests and
+    # forks always stay on windows-2022.
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.windows_runner) }}
     env:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}\.artifacts\windows
     steps:
-      # A hosted Windows runner has 4 cores and 16 GB. One MSVC compile of this unoptimized test
-      # build peaks below 2 GB, unlike the GCC build of the Linux job (#5177), so use every core.
+      # A hosted Windows runner has 4 cores and 16 GB. One unbatched MSVC compile peaks below
+      # 2 GB, so unbatched builds use all 4 cores. A batched compile (-BatchKB > 0) peaks around
+      # 6 GB per cl.exe process, so cap hosted batched builds at 2 to stay within 16 GB.
+      # Self-hosted Windows builds are capped at 8 parallel compiles (and further by free RAM when batched).
       - name: Choose build parallelism for this runner
         shell: pwsh
         run: |
-          $value = if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '4' } else { $env:BUILD_PARALLEL_SELF_HOSTED }
+          $rawBatchKb = '${{ inputs.windows_batch_kb }}'
+          $batchKb = if ([string]::IsNullOrWhiteSpace($rawBatchKb)) { 0 } else { [int]$rawBatchKb }
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $value = if ($batchKb -gt 0) { 2 } else { 4 }
+          } else {
+            $configured = [int]$env:BUILD_PARALLEL_SELF_HOSTED
+            $cap = [math]::Min(8, $configured)
+            if ($batchKb -gt 0) {
+              $freeKiB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
+              $byMemory = [math]::Floor($freeKiB / (6 * 1024 * 1024))
+              $value = [math]::Max(1, [math]::Min($cap, $byMemory))
+            } else {
+              $value = [math]::Max(1, $cap)
+            }
+          }
+          Write-Host "BUILD_PARALLEL=$value (windows_batch_kb=$batchKb, runner=$env:RUNNER_ENVIRONMENT)"
           "BUILD_PARALLEL=$value" >> $env:GITHUB_ENV
 
       - name: Checkout repository
@@ -706,24 +787,27 @@ jobs:
           restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-msvc2022-sccache022-v1-
           save: 'false'
 
-      # build-windows.ps1 owns the Visual Studio configuration. Its generator
-      # ignores CMAKE_<LANG>_COMPILER_LAUNCHER, so use the MSBuild compiler hook.
-      - name: Enable MSVC compiler cache
-        uses: ./.github/actions/msvc-sccache
-
       - name: Ignore cached compiler outputs
         if: ${{ inputs.full }}
         shell: bash
         run: bash scripts/ci/sccache-recompile.sh start
 
       - name: Configure and build Framework C++ tests
+        id: build
         continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
+        env:
+          # CMake reads these when it configures a new folder.
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
         run: |
           $buildDir = Join-Path $env:RUNNER_TEMP "framework-cpp-windows-build"
           # A self-hosted runner keeps RUNNER_TEMP between jobs; a cache from another
           # source or vcpkg root makes configure fail. sccache keeps the compile reuse.
           if (Test-Path -LiteralPath $buildDir) { Remove-Item -LiteralPath $buildDir -Recurse -Force }
+          $rawBatchKb = '${{ inputs.windows_batch_kb }}'
+          $batchKb = if ([string]::IsNullOrWhiteSpace($rawBatchKb)) { 0 } else { [int]$rawBatchKb }
+          $buildSw = [System.Diagnostics.Stopwatch]::StartNew()
           .\framework\languages\cpp\build-windows.ps1 `
             -BuildDir $buildDir `
             -LocalPackageRoot $env:ZLINK_LOCAL_PACKAGE_ROOT `
@@ -731,10 +815,13 @@ jobs:
             -VcpkgInstalledDir $env:VCPKG_INSTALLED_DIR `
             -Configuration Release `
             -Parallel $env:BUILD_PARALLEL `
+            -BatchKB $batchKb `
             -IncludeTests
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ build failed: $LASTEXITCODE" }
+          $buildSw.Stop()
+          Write-Host ("Framework C++ build elapsed={0:N1}s parallel={1} batch_kb={2}" -f $buildSw.Elapsed.TotalSeconds, $env:BUILD_PARALLEL, $batchKb)
           # The archive limit is 4 GiB (LNK1248, #110); keep its size in the log.
-          $frameworkLib = Join-Path $buildDir "Release\zlink_framework.lib"
+          $frameworkLib = Join-Path $buildDir "zlink_framework.lib"
           "zlink_framework.lib bytes=$((Get-Item -LiteralPath $frameworkLib).Length)"
           sccache --show-stats
           if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
@@ -745,7 +832,12 @@ jobs:
         shell: bash
         run: bash scripts/ci/sccache-recompile.sh check
 
+      # Also after a failed build: the next run then compiles only what this one did not.
+      # Skip saving when batched (-BatchKB > 0): unity objects are not reused by unbatched runs
+      # and saving them under the shared v1 key would cause prune-main-caches to evict the
+      # unbatched cache.
       - name: Save Framework C++ compiler outputs
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' && !(inputs.windows_batch_kb > 0) }}
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}
@@ -757,7 +849,6 @@ jobs:
         run: |
           $listing = @(& ctest `
             --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
-            -C Release `
             -N `
             -L "^(unit|contract)$")
           $exitCode = $LASTEXITCODE
@@ -791,7 +882,7 @@ jobs:
             "test_cpp_framework_location_key_codec" = "zlink_cpp_framework_tests"
           }
           foreach ($target in $programs.Keys) {
-            $exe = Join-Path $env:FRAMEWORK_CPP_BUILD_DIR "Release/$($programs[$target]).exe"
+            $exe = Join-Path $env:FRAMEWORK_CPP_BUILD_DIR "$($programs[$target]).exe"
             if (-not (Test-Path $exe)) { throw "missing gtest binary: $exe" }
             # A case line is two spaces then the case name, so count any
             # non-space there. "^  S" counted only names starting with S,
@@ -824,7 +915,6 @@ jobs:
           foreach ($selection in $selections) {
             ctest `
               --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
-              -C Release `
               --output-on-failure --no-tests=error `
               @selection
             if ($LASTEXITCODE -ne 0) { $failed = $true }

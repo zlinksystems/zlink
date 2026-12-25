@@ -58,6 +58,10 @@ void test_set_pipe_write_commit_hook (pipe_write_commit_test_hook_fn hook_,
 typedef void (*pipe_credit_wait_test_hook_fn) (void *userdata_);
 void test_set_pipe_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
                                      void *userdata_);
+//  Runs on the writer after its record was refused and before the reader can
+//  observe the credit wait.
+void test_set_pipe_before_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
+                                            void *userdata_);
 #endif
 
 //  Sentinel for the deferred absolute peer-weight slot. It lives here so the
@@ -177,6 +181,20 @@ int pipepair (zlink::object_t *parents_[2],
               const bool conflate_[2],
               const pipepair_options_t &options_ = pipepair_options_t ());
 
+//  Peer properties exchanged when establishing an inproc connection.
+struct inproc_peer_t
+{
+    inproc_peer_t (const object_t *socket_, const options_t &options_);
+
+    uintptr_t instance;
+    int socket_type;
+    bool receives_routing_id;
+    //  Inbound limit of this socket; 0 means no limit.
+    uint64_t max_message_bytes;
+    unsigned char routing_id_size;
+    unsigned char routing_id[256];
+};
+
 struct i_pipe_events
 {
     virtual ~i_pipe_events () ZLINK_DEFAULT;
@@ -237,6 +255,41 @@ struct i_pipe_events
 //  The array of inbound pipes (1), the array of outbound pipes (2) and
 //  the generic array of pipes to be deallocated (3).
 
+class pipe_t;
+
+// Identifies a blocking NONE submit so a pipe tracks only its own credit wait
+// and preserves waits owned by DONTWAIT refusals or other waiting submits.
+struct pipe_record_credit_wait_owner_t
+{
+    pipe_record_credit_wait_owner_t (uint64_t record_bytes_ = 0) :
+        owner_id (0), record_bytes (record_bytes_), registered (false)
+    {
+    }
+
+    uint64_t owner_id;
+    uint64_t record_bytes;
+    bool registered;
+};
+
+// Activates a blocking NONE submit's ownership on the current thread while it
+// performs a physical write attempt. Nested calls restore the previous scope.
+class pipe_record_credit_wait_scope_t
+{
+  public:
+    explicit pipe_record_credit_wait_scope_t (
+      pipe_record_credit_wait_owner_t *owner_);
+    ~pipe_record_credit_wait_scope_t ();
+
+    static pipe_record_credit_wait_owner_t *current ();
+
+  private:
+    pipe_record_credit_wait_scope_t (const pipe_record_credit_wait_scope_t &);
+    pipe_record_credit_wait_scope_t &operator= (
+      const pipe_record_credit_wait_scope_t &);
+
+    pipe_record_credit_wait_owner_t *_prev;
+};
+
 class pipe_t ZLINK_FINAL : public object_t,
                            public array_item_t<1>,
                            public array_item_t<2>,
@@ -295,6 +348,9 @@ class pipe_t ZLINK_FINAL : public object_t,
     void set_peer_socket_type (int socket_type_);
     void set_inproc_socket_types (pipe_t *connector_, int connector_type_,
                                  int binder_type_);
+    //  Applies the peer's properties to this half of an inproc connection.
+    void set_inproc_peer (const inproc_peer_t &peer_, int local_socket_type_,
+                          unsigned char lane_count_);
     int get_peer_socket_type () const;
     void set_transport_peer_identity (const unsigned char *data_, size_t size_);
     const blob_t &get_transport_peer_identity () const;
@@ -389,7 +445,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     // published once, for the whole record.
     void read_record_tail (msg_t *parts_out_, size_t part_count_);
     int reserve_inbound_decoder_frame (
-      uint64_t payload_bytes_, unsigned char msg_flags_, bool track_multipart_,
+      uint64_t payload_bytes_, unsigned char msg_flags_,
       decoder_frame_reservation_t *reservation_storage_,
       decoder_frame_reservation_t **reservation_out_);
     int write_reserved_decoder_frame (
@@ -415,6 +471,15 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  recovery flag, so the pipe republishes that distinct cause.
     bool take_hwm_credit_recovery ();
     bool take_request_correlation_recovery ();
+    //  Ends the credit wait owned by owner_id_ when that blocking NONE submit
+    //  ends, preserving waits held by DONTWAIT refusals or other waiting
+    //  submits. Returns true when the pipe became writable and the caller has
+    //  to publish that.
+    bool withdraw_record_credit_wait (uint64_t owner_id_);
+    //  Records the active submission (or merges a non-blocking refusal size)
+    //  when a record credit wait is already blocking this pipe.
+    void record_blocked_credit_wait (uint64_t fallback_record_bytes_,
+                                     bool allow_empty_pipe_exception_);
 
     // Paired transports expose the Application route before both physical
     // lanes finish their handshake so a blocking send can wait on EAGAIN.
@@ -483,6 +548,11 @@ class pipe_t ZLINK_FINAL : public object_t,
                                          uint64_t lwm_hint_);
     //  Test-only: reports the send-blocker causes without evaluating any of
     //  them, so observing the pipe cannot change it.
+    size_t test_record_credit_waiter_count () const
+    {
+        return _byte_credit_wait.owner_wait_count.load (
+          std::memory_order_acquire);
+    }
     void test_flow_probe (bool *out_active_,
                           bool *hwm_full_,
                           bool *remote_paused_,
@@ -612,8 +682,10 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Returns true if HWM is not reached
     bool check_hwm () const;
-    //  Checks whether the pipe is full before a publish record starts.
-    pipe_message_admission_t check_publish_record_hwm ();
+    //  Checks whether the pipe is full before a publish record starts. Sets
+    //  *wait_ended_out_ when the pipe leaves a credit wait here. Its reader
+    //  then sends no wake, so the caller has to wake the other publishers.
+    pipe_message_admission_t check_publish_record_hwm (bool *wait_ended_out_);
 
     // Initialized by session_base before the socket-side pipe is published.
     std::shared_ptr<stream_unreliable_outbox_t> engine_unreliable_outbox;
@@ -748,6 +820,15 @@ class pipe_t ZLINK_FINAL : public object_t,
       pipe_message_admission_t *admission_out_);
     void arm_hwm_credit_wait_unlocked (uint64_t record_bytes_ = 0,
                                        bool allow_empty_pipe_exception_ = false);
+    void upsert_owner_credit_wait_unlocked (
+      pipe_record_credit_wait_owner_t *owner_,
+      uint64_t record_bytes_,
+      bool allow_empty_pipe_exception_);
+    void merge_sticky_credit_wait_unlocked (uint64_t record_bytes_,
+                                            bool allow_empty_pipe_exception_);
+    bool remove_owner_credit_wait_unlocked (uint64_t owner_id_);
+    void recompute_effective_record_credit_wait_unlocked ();
+    void clear_record_credit_wait_sources_unlocked ();
     bool wait_for_record_credit_unlocked (uint64_t record_bytes_,
                                           bool allow_empty_pipe_exception_);
     void publish_credit_wait_unlocked ();
@@ -928,19 +1009,37 @@ class pipe_t ZLINK_FINAL : public object_t,
         credit_wait_none = 1,
         credit_wait_batched = 2
     };
+    struct owned_byte_credit_wait_t
+    {
+        uint64_t owner_id;
+        uint64_t record_bytes;
+        bool allow_empty_pipe_exception;
+    };
     struct byte_credit_wait_t
     {
         byte_credit_wait_t () :
-            required (credit_wait_none), record_bytes (0),
-            allow_empty_pipe_exception (false)
+            required (credit_wait_none),
+            record_bytes (0),
+            allow_empty_pipe_exception (false),
+            sticky_record_bytes (0),
+            sticky_allow_empty_pipe_exception (false),
+            owner_wait_count (0)
         {
         }
 
         // Only the threshold is shared with the reader. The writer uses the
         // accounted charge and admission mode to recalculate it on replan.
         std::atomic<uint64_t> required;
+        // Effective strictest wait currently driving `required`.
         uint64_t record_bytes;
         bool allow_empty_pipe_exception;
+        // Sticky wait from a DONTWAIT / SNDTIMEO=0 refusal.
+        uint64_t sticky_record_bytes;
+        bool sticky_allow_empty_pipe_exception;
+        // Active waits owned by still-waiting NONE submissions.
+        std::vector<owned_byte_credit_wait_t> owner_waits;
+        // Fast atomic mirror of owner_waits.size() so withdraw skips _out_sync.
+        std::atomic<size_t> owner_wait_count;
     };
     byte_credit_wait_t _byte_credit_wait;
     std::atomic<bool> _request_correlation_recovery;
@@ -1005,8 +1104,6 @@ class pipe_t ZLINK_FINAL : public object_t,
     uint64_t _in_incomplete_bytes;
     uint64_t _out_incomplete_bytes;
     uint64_t _out_incomplete_payload_bytes;
-    bool _out_multipart_started_empty;
-    bool _decoder_multipart_started_empty;
     //  Public payload bound for one complete message, or 0 when unlimited.
     std::atomic<uint64_t> _max_message_bytes;
     std::atomic<uint64_t> _oversize_message_admission_count;
@@ -1164,7 +1261,6 @@ inline bool pipe_t::remote_flow_blocked_unlocked () const
     //  bytes reached the pipe, and also once the pipe's owner accepted a part
     //  it has not written yet - the classic ROUTER routing-ID part.
     return _remote_flow_paused && _out_incomplete_bytes == 0
-           && !_out_multipart_started_empty
            && !_out_owner_message_started;
 }
 

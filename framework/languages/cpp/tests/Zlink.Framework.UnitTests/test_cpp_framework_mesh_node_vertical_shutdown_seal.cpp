@@ -19,6 +19,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/actors/actor_ref_access.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "../support/loopback_tcp_endpoint.hpp"
 #include <algorithm>
 #include <cassert>

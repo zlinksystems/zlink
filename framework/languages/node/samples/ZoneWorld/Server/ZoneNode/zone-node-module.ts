@@ -43,7 +43,7 @@ function createZoneNodeModule(includeZoneRuntime = true) {
           const builder = zlinkFramework();
           builder.addLocationStore(createZoneWorldLocationStore(config.shared));
           builder.addRelocationStore(createZoneWorldRelocationStore(config.shared));
-          zoneWorldLocationOptions(builder.configureLocations(), config.shared);
+          zoneWorldLocationOptions(builder.configureLocations());
           // --8<-- [start:doc-monitoring-flow]
           builder.configureDispatch().messageFlow('normal');
           // --8<-- [end:doc-monitoring-flow]
@@ -58,9 +58,6 @@ function createZoneNodeModule(includeZoneRuntime = true) {
 
           // --8<-- [start:doc-zw-node-register]
           const zoneMesh = builder.addRouteMesh(ZoneWorldNames.zoneMesh).setRoutingIdPrefix('zn');
-          if (node.spotRouterAdvertiseHost !== undefined) {
-            zoneMesh.setAdvertiseHost(node.spotRouterAdvertiseHost);
-          }
           zoneMesh.listen(node.spotRouterEndpoint);
           const objectServer = zoneMesh.objects().server();
           objectServer.addEntrySpot(ZoneEntrySpot, ZoneWorldNames.playerActorType);

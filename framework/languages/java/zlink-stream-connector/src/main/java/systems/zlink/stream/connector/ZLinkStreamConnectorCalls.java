@@ -1,5 +1,7 @@
 package systems.zlink.stream.connector;
 
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
@@ -195,10 +197,14 @@ final class ZLinkStreamConnectorRequestCall implements ZLinkStreamRequestCall {
                             + requestName
                             + " reply="
                             + reply.packetName()
-                            + " as "
-                            + replyType.getName()
-                            + " payload="
-                            + new String(reply.payload().toByteArray(), StandardCharsets.UTF_8),
+                            + (ex instanceof ZLinkJsonDiagnostic
+                                    ? ": " + ex.getMessage()
+                                    : " as "
+                                            + replyType.getName()
+                                            + " payload="
+                                            + new String(
+                                                    reply.payload().toByteArray(),
+                                                    StandardCharsets.UTF_8)),
                     ex);
         }
     }

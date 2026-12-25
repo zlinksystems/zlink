@@ -50,6 +50,8 @@ final class ZLinkUserSpotRetireSourceFixture {
             return CompletableFuture.completedFuture(null);
         }
 
+        final AtomicReference<RuntimeException> readyCompletionFailure = new AtomicReference<>();
+
         @Override
         public CompletionStage<Void> onRelocationReadyCompleted(
                 ZLinkSpotRelocationReadyCompletion completion) {
@@ -57,6 +59,8 @@ final class ZLinkUserSpotRetireSourceFixture {
                     completion.outcome() == ZLinkSpotRelocationReadyOutcome.CONTINUED
                             ? "continued"
                             : "relocated");
+            var failure = readyCompletionFailure.getAndSet(null);
+            if (failure != null) return CompletableFuture.failedFuture(failure);
             return CompletableFuture.completedFuture(null);
         }
     }

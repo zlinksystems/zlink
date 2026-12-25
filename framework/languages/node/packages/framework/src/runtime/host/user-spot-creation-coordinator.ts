@@ -1,3 +1,4 @@
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import {
@@ -5,7 +6,7 @@ import {
   createObjectOperationDeadline,
   readCreationAuthority
 } from './object-operation-deadline';
-import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
+import { routingIdsEqual } from '../routing-id';
 import { readCreationRequest } from '../locations/creation-request-record';
 import { randomOperationId } from '../locations/creation-operation-id';
 import {
@@ -40,6 +41,7 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import { ZLinkPlacementExclusions } from '../locations/placement-exclusions';
 import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
@@ -69,17 +71,19 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
   readonly target: (
     request: Pick<ZLinkUserSpotCreationRequest, 'meshName' | 'stableType'>,
     signal?: AbortSignal,
-    excludedHostRuns?: ReadonlyMap<string, bigint>
+    excluded?: ZLinkPlacementExclusions
   ) => Promise<
     | {
         readonly meshName: string;
         readonly nodeRid: RoutingId;
         readonly nodeGeneration: bigint;
+        readonly descriptorRevision: bigint;
         readonly owner: ZLinkLocationOwnerToken;
         readonly isLocal: boolean;
       }
     | undefined
   >;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly pollIntervalMs?: number;
   readonly cleanupTimeoutMs?: number;
   readonly remoteCreate?: (
@@ -165,17 +169,17 @@ export class ZLinkUserSpotCreationCoordinator {
     );
     const deadlineMs = performance.now() + remainingMs;
     const signal = deadline.signal;
-    const excludedHostRuns = new Map<string, bigint>();
+    const excluded = new ZLinkPlacementExclusions();
     let target: Awaited<ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']>>;
     let reserved: ZLinkObjectReserveResult;
     for (;;) {
       try {
-        const spot = await this.awaitReady(request, signal, excludedHostRuns);
+        const spot = await this.awaitReady(request, signal, excluded);
         if (spot !== undefined) {
           deadline.close();
           return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
         }
-        target = await this.options.target(request, signal, excludedHostRuns).catch((error) => {
+        target = await this.options.target(request, signal, excluded).catch((error) => {
           if (error instanceof ZLinkFrameworkException) throw error;
           throw createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RequestFailed,
@@ -257,12 +261,9 @@ export class ZLinkUserSpotCreationCoordinator {
         (reserved.kind === 'conflict' && reserved.current.kind === 'snapshot')
       )
         continue;
-      if (
-        reserved.kind !== 'placementCapacityExhausted' &&
-        !(reserved.kind === 'conflict' && reserved.current.kind === 'missing')
-      )
-        break;
-      excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
+      if (reserved.kind === 'placementCapacityExhausted') excluded.excludeNode(target);
+      else if (reserved.kind === 'conflict') excluded.excludeRecord(target);
+      else break;
     }
 
     if (reserved.kind === 'typeMismatch') {
@@ -407,7 +408,12 @@ export class ZLinkUserSpotCreationCoordinator {
     const key = record.reservation.reservationId;
     let admitted = this.localCreations.get(key);
     if (admitted === undefined) {
-      admitted = this.materializeRemoteCreate(record, materialize, discard, signal);
+      admitted =
+        this.options.admission !== undefined
+          ? this.options.admission.runMembershipOperation('User Spot create', () =>
+              this.materializeRemoteCreate(record, materialize, discard, signal)
+            )
+          : this.materializeRemoteCreate(record, materialize, discard, signal);
       this.localCreations.set(key, admitted);
       void admitted
         .finally(() => {
@@ -853,7 +859,7 @@ export class ZLinkUserSpotCreationCoordinator {
   private async awaitReady(
     request: ZLinkUserSpotCreationRequest,
     signal: AbortSignal,
-    excludedHostRuns: Map<string, bigint>
+    excluded: ZLinkPlacementExclusions
   ): Promise<SpotRef | undefined> {
     const key = encodeAuthorityKey('user_spot', String(request.spotId));
     for (;;) {
@@ -861,7 +867,7 @@ export class ZLinkUserSpotCreationCoordinator {
       const current = await this.options.store.readAuthority(key, signal);
       if (current.kind === 'missing') return undefined;
       // This authority may release its reservation before the next placement attempt.
-      excludedHostRuns.clear();
+      excluded.clear();
       if (request.generatedIdentity === true) throw spotIdConflict(request.spotId);
       if (
         current.allocation.objectKind !== 'user_spot' ||

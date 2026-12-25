@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "spot_runtime_internal.hpp"
+#include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -160,7 +162,7 @@ void spot_context_state_t::close_now (
        cleanup_cancellation,
        member_disposal] (result_t<runtime::host::spot_close_commit_t> commit) mutable {
           if (!commit) {
-              settle (result_t<bool>::failure (commit.error_kind (),
+              settle (result_t<bool>::failure (detail::failure_kind (commit),
                                                commit.error () ? commit.error ()->what ()
                                                                : "Spot Close step 1 failed"));
               return;
@@ -275,7 +277,8 @@ void spot_context_state_t::run_local_close_steps (
           [self, owner, done, release, reincarnate, discard_reincarnation, resume,
            operation] (result_t<std::shared_ptr<const void>> probed) mutable {
               if (!probed) {
-                  done (result_t<bool>::failure (probed.error_kind (), probed.error ()->what ()));
+                  done (result_t<bool>::failure (detail::failure_kind (probed),
+                                                 probed.error ()->what ()));
                   return;
               }
               const auto original = probed.value ();
@@ -294,12 +297,12 @@ void spot_context_state_t::run_local_close_steps (
                             report_spot_close_diagnostic (owner, std::string (self->spot_id),
                                                           "pending_query_failed",
                                                           messages.exception ());
-                            done (result_t<bool>::failure (messages.error_kind (),
+                            done (result_t<bool>::failure (detail::failure_kind (messages),
                                                            messages.error ()->what ()));
                             return;
                         }
                         const auto kind = failure ? framework_error_kind_t::internal_failure
-                                                  : failure.error_kind ();
+                                                  : detail::failure_kind (failure);
                         const auto message =
                           failure.error () ? std::string (failure.error ()->what ())
                                            : "Spot initialization did not create an incarnation";
@@ -347,9 +350,9 @@ void spot_context_state_t::run_local_close_steps (
                      operation] (result_t<authority_snapshot_t> snapshot) {
                         if (!snapshot) {
                             const auto failure = result_t<bool>::failure (
-                              snapshot.error_kind (), snapshot.error ()
-                                                        ? snapshot.error ()->what ()
-                                                        : "Spot Reincarnate failed");
+                              detail::failure_kind (snapshot), snapshot.error ()
+                                                                 ? snapshot.error ()->what ()
+                                                                 : "Spot Reincarnate failed");
                             fail_pending (failure, failure);
                             return;
                         }
@@ -635,12 +638,18 @@ void spot_context_state_t::run_serial_task_async (
             // until the callback terminal.
             runtime::start_owned_task_continuation<void> (
               std::make_shared<std::function<task_t<void> ()>> (std::move (work)),
-              [completion] (const result_t<void> &value) {
-                  completion (value ? result_t<void>::success ()
-                                    : result_t<void>::failure (
-                                        value.error_kind (), value.error () != nullptr
-                                                               ? value.error ()->what ()
-                                                               : "spot lifecycle callback failed"));
+              [completion, node = node] (const result_t<void> &value) {
+                  try {
+                      completion (value ? result_t<void>::success ()
+                                        : detail::propagate_failure<void> (
+                                            value, "spot lifecycle callback failed"));
+                  }
+                  catch (...) {
+                      // This callback is noexcept, and the lane that the completion uses can be
+                      // closed by a forced Shutdown.
+                      if (node)
+                          node->runtime_failures ()->report_diagnostic (std::current_exception ());
+                  }
               });
         }
         catch (const framework_exception_t &error) {
@@ -793,9 +802,10 @@ void spot_context_state_t::run_serial_task_async (
         submission_callback (queue, submitted.value ());
     if (!submitted) {
         owner_reservation.settle ();
-        settle (result_t<void>::failure (
-          submitted.error_kind (), submitted.error () != nullptr ? submitted.error ()->what ()
-                                                                 : "spot serial queue is closed"));
+        settle (result_t<void>::failure (detail::failure_kind (submitted),
+                                         submitted.error () != nullptr
+                                           ? submitted.error ()->what ()
+                                           : "spot serial queue is closed"));
     }
 }
 
@@ -912,7 +922,7 @@ void spot_context_state_t::defer_relocation_ready ()
           });
       });
     if (!reserved) {
-        throw framework_exception_t (reserved.error_kind (),
+        throw framework_exception_t (detail::failure_kind (reserved),
                                      "relocation readiness barrier queue is closed");
     }
     const auto registering_turn = detail::capture_current_serial_turn ();
@@ -1013,7 +1023,7 @@ void spot_context_state_t::run_relocation_ready_completion (
               }
           });
         if (!activated) {
-            throw framework_exception_t (activated.error_kind (),
+            throw framework_exception_t (detail::failure_kind (activated),
                                          "relocation readiness barrier is already terminal");
         }
         return;

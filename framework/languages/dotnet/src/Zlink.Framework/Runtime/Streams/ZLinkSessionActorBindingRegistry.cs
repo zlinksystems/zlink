@@ -197,6 +197,13 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
                     .WaitAsync(runtime.Registration.DefaultRequestTimeout, cancellationToken)
                     .ConfigureAwait(false);
             }
+            catch (ZLinkFrameworkException failure)
+                when (failure.Kind == ZLinkFrameworkErrorKind.ShuttingDown
+                    && runtime.DrainAdmission.IsSealedForShutdown
+                )
+            {
+                // The runtime ended the pending disconnect request.
+            }
             catch (Exception failure)
             {
                 // Cleanup is all-settled. The exact binding token prevents a

@@ -770,7 +770,7 @@ public sealed class RuntimeConformanceFixtureTests
                     kind,
                     initial == "incompatible" ? "other" : type,
                     source,
-                    new HashSet<(RoutingId, ulong)>(),
+                    new ZLinkPlacementExclusions(),
                     deadline.Token
                 )
                 .AsTask();
@@ -836,6 +836,11 @@ public sealed class RuntimeConformanceFixtureTests
         private int _descriptorScans;
         internal int DescriptorScans => Volatile.Read(ref _descriptorScans);
 
+        internal Func<
+            Func<ValueTask<ZLinkStoreScanResult>>,
+            ValueTask<ZLinkStoreScanResult>
+        >? OnDescriptorScan { get; set; }
+
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
             CancellationToken cancellationToken = default
@@ -851,9 +856,209 @@ public sealed class RuntimeConformanceFixtureTests
             CancellationToken cancellationToken = default
         )
         {
-            if (request.Prefix.StartsWith("mesh-node\0", StringComparison.Ordinal))
-                Interlocked.Increment(ref _descriptorScans);
-            return _store.ScanAsync(request, cancellationToken);
+            if (!request.Prefix.StartsWith("mesh-node\0", StringComparison.Ordinal))
+                return _store.ScanAsync(request, cancellationToken);
+            Interlocked.Increment(ref _descriptorScans);
+            return OnDescriptorScan is { } onScan
+                ? onScan(() => _store.ScanAsync(request, cancellationToken))
+                : _store.ScanAsync(request, cancellationToken);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Overlapping_discovery_reads_keep_the_one_that_started_last(
+        bool laterReadEndsFirst
+    )
+    {
+        await using var discovery = await PlacementDiscovery.CreateAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await discovery.WriteAsync(1, ZLinkFrameworkRuntimeState.Preparing);
+        var earlier = await discovery.StartHeldReadAsync();
+        await discovery.WriteAsync(2, ZLinkFrameworkRuntimeState.Serving);
+        var later = await discovery.StartHeldReadAsync();
+        var (first, last) = laterReadEndsFirst ? (later, earlier) : (earlier, later);
+
+        first.Release.SetResult();
+        await first.Read;
+        var waiting = discovery.SelectAsync(new(), deadline.Token);
+        last.Release.SetResult();
+        await last.Read;
+
+        Assert.Equal(2UL, (await waiting)?.DescriptorRevision);
+        Assert.Equal(2UL, (await discovery.SelectAsync(new(), deadline.Token))?.DescriptorRevision);
+        Assert.Equal(2, discovery.Provider.DescriptorScans);
+    }
+
+    [Fact]
+    public async Task Placement_judges_a_rejected_target_again_only_from_a_new_record()
+    {
+        await using var discovery = await PlacementDiscovery.CreateAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var excluded = new ZLinkPlacementExclusions();
+        await discovery.WriteAsync(1, ZLinkFrameworkRuntimeState.Serving);
+        excluded.ExcludeRecord((await discovery.SelectAsync(excluded, deadline.Token))!);
+        var scans = discovery.Provider.DescriptorScans;
+
+        Assert.Null(await discovery.SelectAsync(excluded, deadline.Token));
+        Assert.Equal(++scans, discovery.Provider.DescriptorScans);
+
+        await discovery.WriteAsync(2, ZLinkFrameworkRuntimeState.Serving);
+        var revised = await discovery.SelectAsync(excluded, deadline.Token);
+        Assert.Equal(2UL, revised?.DescriptorRevision);
+        Assert.Equal(++scans, discovery.Provider.DescriptorScans);
+
+        excluded.ExcludeRecord(revised!);
+        await discovery.ReplaceLeaseAsync();
+        await discovery.WriteAsync(2, ZLinkFrameworkRuntimeState.Serving);
+        var released = await discovery.SelectAsync(excluded, deadline.Token);
+        Assert.Equal(2UL, released?.DescriptorRevision);
+        Assert.NotEqual(revised!.LeaseGeneration, released!.LeaseGeneration);
+        Assert.Equal(++scans, discovery.Provider.DescriptorScans);
+
+        excluded.ExcludeRecord(released);
+        await discovery.WriteAsync(3, ZLinkFrameworkRuntimeState.Preparing);
+        var waiting = discovery.SelectAsync(excluded, deadline.Token);
+        await discovery.WriteAsync(4, ZLinkFrameworkRuntimeState.Serving);
+        await discovery.ReadAsync();
+        var served = await waiting;
+        Assert.Equal(4UL, served?.DescriptorRevision);
+        scans += 2;
+        Assert.Equal(scans, discovery.Provider.DescriptorScans);
+
+        excluded.ExcludeNode(served!);
+        await discovery.WriteAsync(5, ZLinkFrameworkRuntimeState.Serving);
+        Assert.Null(await discovery.SelectAsync(excluded, deadline.Token));
+        Assert.Equal(++scans, discovery.Provider.DescriptorScans);
+    }
+
+    /// <summary>One target node whose records and discovery reads the test controls.</summary>
+    private sealed class PlacementDiscovery : IAsyncDisposable
+    {
+        private const string Mesh = "discovery";
+        private const string StableType = "room";
+        private static readonly RoutingId Rid = RoutingId.From("placement");
+        private readonly Systems.Zlink.IContext _context = Systems.Zlink.Zlink.CreateContext();
+        private readonly ZLinkBackendSpotNodeWrapper _source;
+        private readonly ZLinkProviderLocationRepository _repository;
+        private readonly ZLinkStoreLocationResolvers _resolver;
+        private ZLinkLocationOwnerToken _owner;
+        private bool _published;
+
+        internal PlacementScanStore Provider { get; } = new();
+
+        private PlacementDiscovery()
+        {
+            var node = new ZLinkManagedMeshNode(_context, Mesh);
+            node.SetRoutingId(Rid);
+            _source = new(node);
+            _repository = new(Provider);
+            var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
+            _resolver = new(
+                _repository,
+                new ZLinkOwnerLeaseTracker(_repository, options),
+                options: options
+            );
+        }
+
+        internal static async Task<PlacementDiscovery> CreateAsync()
+        {
+            var discovery = new PlacementDiscovery();
+            await discovery.ClaimLeaseAsync();
+            return discovery;
+        }
+
+        private async Task ClaimLeaseAsync() =>
+            _owner = await _repository.ClaimLiveOwnerAsync("placement", TimeSpan.FromMinutes(1));
+
+        internal async Task ReplaceLeaseAsync()
+        {
+            await _repository.RemoveMeshNodeAsync(new(Mesh, Rid), _owner);
+            _published = false;
+            await _repository.ReleaseOwnerLeaseAsync(_owner);
+            await ClaimLeaseAsync();
+        }
+
+        internal async Task WriteAsync(ulong revision, ZLinkFrameworkRuntimeState state)
+        {
+            var descriptor = ZLinkMeshNodeDescriptorFactory.Create(
+                new ZLinkFrameworkRegistration(),
+                new ZLinkSpotNodeRegistration
+                {
+                    SpotNodeName = Mesh,
+                    SpotMeshChannelName = Mesh,
+                    ObjectRole = ZLinkMeshNodeObjectRole.Server,
+                },
+                Rid,
+                lifecycleGeneration: _source.LifecycleGeneration,
+                endpoint: "tcp://127.0.0.1:1",
+                entrySpotId: "entry",
+                descriptorRevision: revision,
+                state
+            ) with
+            {
+                OwnerId = _owner.OwnerId,
+                LeaseGeneration = _owner.LeaseGeneration,
+                ObjectCapabilities =
+                [
+                    new ZLinkObjectCapability(
+                        ZLinkPlacementObjectKind.Actor,
+                        StableType,
+                        ZLinkObjectMaintenancePolicyKind.Disabled,
+                        false,
+                        0,
+                        EntryAccepted: true
+                    ),
+                ],
+            };
+            var written = await _repository.UpdateMeshNodeAsync(
+                descriptor,
+                _published ? ZLinkLocationWriteIntent.Renew : ZLinkLocationWriteIntent.NewClaim
+            );
+            Assert.Equal(ZLinkLocationWriteStatus.Stored, written.Status);
+            _published = true;
+        }
+
+        internal Task ReadAsync() => _resolver.ListLiveMeshNodesAsync(Mesh).AsTask();
+
+        /// <summary>Starts a discovery read and holds the answer that the Store gave.</summary>
+        internal async Task<(Task Read, TaskCompletionSource Release)> StartHeldReadAsync()
+        {
+            var answered = Signal();
+            var release = Signal();
+            Provider.OnDescriptorScan = async scan =>
+            {
+                var result = await scan();
+                answered.SetResult();
+                await release.Task;
+                return result;
+            };
+            var read = ReadAsync();
+            await answered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Provider.OnDescriptorScan = null;
+            return (read, release);
+        }
+
+        internal Task<ZLinkMeshNodeDescriptor?> SelectAsync(
+            ZLinkPlacementExclusions excluded,
+            CancellationToken cancellationToken
+        ) =>
+            _resolver
+                .SelectPlacementAsync(
+                    Mesh,
+                    ZLinkPlacementObjectKind.Actor,
+                    StableType,
+                    _source,
+                    excluded,
+                    cancellationToken
+                )
+                .AsTask();
+
+        public async ValueTask DisposeAsync()
+        {
+            await _source.DisposeAsync();
+            _context.Dispose();
         }
     }
 
@@ -957,25 +1162,12 @@ public sealed class RuntimeConformanceFixtureTests
         const string mesh = "discovery";
         const string actorType = "placement-actor";
         const string spotType = "placement-spot";
-        var store = new ZLinkInMemoryProviderLocationStore();
-        var services = new ServiceCollection();
-        services.AddZLinkFramework(options =>
-        {
-            options.AddLocationStore(store);
-            options.ConfigureLocations().PollingInterval = TimeSpan.FromSeconds(30);
-            var objects = options
-                .AddRouteMesh(mesh)
-                .Listen($"inproc://placement-discovery-{Guid.NewGuid():N}")
-                .Objects()
-                .Server();
-            PlacementEntrySpotTypes[0](objects);
-            PlacementSpotTypes[0](objects, spotType);
-            objects.AddActorFactory<PlacementActor, PlacementActorFactory>(
-                actorType,
-                static factory => factory.DisableRelocation()
-            );
-        });
-        await using var provider = services.BuildServiceProvider();
+        await using var provider = BuildPlacementHost(
+            new ZLinkInMemoryProviderLocationStore(),
+            mesh,
+            actorType,
+            spotType
+        );
         var hosted = provider
             .GetServices<IHostedService>()
             .Single(static service => service is ZLinkFrameworkHostedService);
@@ -1037,6 +1229,194 @@ public sealed class RuntimeConformanceFixtureTests
         }
     }
 
+    private static ServiceProvider BuildPlacementHost(
+        IZLinkLocationStore store,
+        string mesh,
+        string actorType,
+        string spotType
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            options.AddLocationStore(store);
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromSeconds(30);
+            var objects = options
+                .AddRouteMesh(mesh)
+                .Listen($"inproc://placement-discovery-{Guid.NewGuid():N}")
+                .Objects()
+                .Server();
+            PlacementEntrySpotTypes[0](objects);
+            PlacementSpotTypes[0](objects, spotType);
+            objects.AddActorFactory<PlacementActor, PlacementActorFactory>(
+                actorType,
+                static factory => factory.DisableRelocation()
+            );
+        });
+        return services.BuildServiceProvider();
+    }
+
+    [Theory]
+    [InlineData("actor")]
+    [InlineData("userSpot")]
+    public async Task Creation_selects_a_new_record_after_the_Store_rejects_the_observed_one(
+        string kind
+    )
+    {
+        await RunPlacementCreationAsync(
+            kind,
+            async (store, writeAsync, createAsync) =>
+            {
+                var fromCreation = new AsyncLocal<bool>();
+                var preparingRead = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                ZLinkObjectReserveResult? first = null;
+                var reservations = 0;
+                store.OnReserve = async reserve =>
+                {
+                    if (Interlocked.Increment(ref reservations) != 1)
+                    {
+                        Assert.True(
+                            preparingRead.Task.IsCompleted,
+                            "The creation reserved again without reading a new record."
+                        );
+                        return await reserve();
+                    }
+                    await writeAsync(ZLinkFrameworkRuntimeState.Preparing);
+                    return first = await reserve();
+                };
+                // Only the creation's own read may bring in the new record first.
+                store.AfterMeshNodeRead = async (nodes, cancellationToken) =>
+                {
+                    if (nodes.All(node => node.State != ZLinkFrameworkRuntimeState.Preparing))
+                        return;
+                    if (fromCreation.Value)
+                        preparingRead.TrySetResult();
+                    await preparingRead.Task.WaitAsync(cancellationToken);
+                };
+                try
+                {
+                    fromCreation.Value = true;
+                    var creation = createAsync();
+                    fromCreation.Value = false;
+                    var ended = await Task.WhenAny(preparingRead.Task, creation)
+                        .WaitAsync(TimeSpan.FromSeconds(5));
+                    await ended;
+                    Assert.Same(preparingRead.Task, ended);
+                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                        Assert.IsType<ZLinkObjectReserveResult.Conflict>(first).Current
+                    );
+
+                    await writeAsync(ZLinkFrameworkRuntimeState.Serving);
+                    await creation.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.Equal(2, reservations);
+                }
+                finally
+                {
+                    preparingRead.TrySetResult();
+                }
+            }
+        );
+    }
+
+    [Theory]
+    [InlineData("actor")]
+    [InlineData("userSpot")]
+    public async Task Creation_does_not_select_a_target_again_after_the_Store_finds_it_full(
+        string kind
+    )
+    {
+        await RunPlacementCreationAsync(
+            kind,
+            async (store, writeAsync, createAsync) =>
+            {
+                var reservations = 0;
+                store.OnReserve = async _ =>
+                {
+                    Interlocked.Increment(ref reservations);
+                    await writeAsync(ZLinkFrameworkRuntimeState.Serving);
+                    return new ZLinkObjectReserveResult.PlacementCapacityExhausted();
+                };
+                var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(createAsync);
+                Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+                Assert.Equal(1, reservations);
+            }
+        );
+    }
+
+    private static async Task RunPlacementCreationAsync(
+        string kind,
+        Func<
+            LocationRuntimeTests.OutageLeaseStore,
+            Func<ZLinkFrameworkRuntimeState, Task>,
+            Func<Task>,
+            Task
+        > scenario
+    )
+    {
+        const string mesh = "discovery";
+        const string actorType = "placement-actor";
+        const string spotType = "placement-spot";
+        await using var provider = BuildPlacementHost(
+            new ZLinkInMemoryProviderLocationStore(),
+            mesh,
+            actorType,
+            spotType
+        );
+        var locations = provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations;
+        var store = new LocationRuntimeTests.OutageLeaseStore(locations.ResolveStore()!);
+        locations._repository = store;
+        Assert.Same(store, provider.GetRequiredService<IZLinkLocationRepository>());
+        var hosted = provider
+            .GetServices<IHostedService>()
+            .Single(static service => service is ZLinkFrameworkHostedService);
+        await hosted.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilServingAsync(provider);
+            var resolver = provider.GetRequiredService<ZLinkStoreLocationResolvers>();
+            var descriptor = Assert.Single(await resolver.ListLiveMeshNodesAsync(mesh));
+            await WriteAsync(ZLinkFrameworkRuntimeState.Serving);
+            await scenario(store, WriteAsync, CreateAsync);
+
+            async Task WriteAsync(ZLinkFrameworkRuntimeState state)
+            {
+                descriptor = descriptor with
+                {
+                    DescriptorRevision = descriptor.DescriptorRevision + 1,
+                    State = state,
+                };
+                var written = await store.UpdateMeshNodeAsync(
+                    descriptor,
+                    ZLinkLocationWriteIntent.Renew
+                );
+                Assert.Equal(ZLinkLocationWriteStatus.Stored, written.Status);
+                if (state == ZLinkFrameworkRuntimeState.Serving)
+                    await resolver.ListLiveMeshNodesAsync(mesh);
+            }
+
+            Task CreateAsync() =>
+                kind == "actor"
+                    ? provider
+                        .GetRequiredService<IZLinkActorManager>()
+                        .Create($"discovery-actor-{Guid.NewGuid():N}", actorType)
+                        .InMesh(mesh)
+                        .Async()
+                        .AsTask()
+                    : provider
+                        .GetRequiredService<IZLinkSpotManager>()
+                        .GetOrCreate($"discovery-spot-{Guid.NewGuid():N}", spotType)
+                        .InMesh(mesh)
+                        .Async()
+                        .AsTask();
+        }
+        finally
+        {
+            await hosted.StopAsync(CancellationToken.None);
+        }
+    }
+
     private static async Task WaitUntilServingAsync(IServiceProvider provider)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -1081,8 +1461,8 @@ public sealed class RuntimeConformanceFixtureTests
             locations.PollingInterval = TimeSpan.FromMilliseconds(10);
             locations.OwnerLeaseRenewInterval = Millis(lease, "renewIntervalMs");
             locations.OwnerLeaseRenewTimeout = leaseDeadline;
-            locations.OwnerLeaseTtl = Millis(lease, "ttlMs");
-            locations.OwnerLeaseFencingMargin = Millis(lease, "fencingMarginMs");
+            // The vector's ttlMs and fencingMarginMs cannot start a host: Location runtime §6.1
+            // needs a margin of more than one second. Placement depends on neither.
             for (var index = 0; index < nodes.Length; index++)
             {
                 var meshName = nodes[index].GetProperty("meshName").GetString()!;

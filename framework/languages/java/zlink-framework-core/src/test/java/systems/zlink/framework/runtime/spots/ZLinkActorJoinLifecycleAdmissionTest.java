@@ -365,10 +365,6 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
                 systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode mode)
                 throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
-            if (mode == systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode.PER_ACTOR)
-                options.addRelocationStore(
-                        new systems.zlink.framework.runtime.InMemoryRelocationStore());
-            options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             options.addLocationStore(new ZLinkInMemoryLocationStore());
             var node = options.addRouteMesh("join-admission");
             node.listen("inproc://join-admission-" + UUID.randomUUID()).setRoutingId(NODE);
@@ -496,16 +492,23 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
         }
 
         List<ZLinkApplicationJobQueue.Permit> exhaustCapacity() {
-            var permits = new ArrayList<ZLinkApplicationJobQueue.Permit>();
-            for (; ; ) {
-                var claim =
-                        jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
-                if (!claim.isDone()) {
-                    claim.cancel(false);
-                    return permits;
-                }
-                permits.add(claim.join());
-            }
+            // Spec §3: pausable sources (REMOTE/LOCAL) wait only when job memory >= limit.
+            // Acquire two permits before queueing them at the memory limit so both closes release
+            // the test fixture's held backlog without allocating real payload buffers.
+            long limit = jobs.jobMemoryLimitBytes();
+            var first =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            var second =
+                    jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                            .toCompletableFuture()
+                            .join();
+            first.setPayloadBytes(limit);
+            second.setPayloadBytes(limit);
+            first.queued();
+            second.queued();
+            return new ArrayList<>(List.of(first, second));
         }
 
         @Override

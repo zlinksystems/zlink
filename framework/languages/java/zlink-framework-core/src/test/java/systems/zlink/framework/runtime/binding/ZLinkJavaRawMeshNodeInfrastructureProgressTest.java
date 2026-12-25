@@ -44,11 +44,7 @@ final class ZLinkJavaRawMeshNodeInfrastructureProgressTest {
             source.connectPeer(pausedEndpoint, pausedRid);
             await(() -> !router.routesSnapshot().isEmpty());
 
-            var frames =
-                    ZLinkJavaRawMeshNode.encodeLiveness(
-                            zlink.framework.service.v1.ServiceWireV1.ServiceRecord.CommandCase
-                                    .LIVENESS_PROBE,
-                            1L);
+            var frames = ZLinkJavaRawMeshNode.encodeProbe(1L);
             var fill = source.sendLiveness(pausedRid, frames);
             var pending = source.sendLiveness(pausedRid, frames);
             assertFalse(pending.toCompletableFuture().isDone(), pending.toString());
@@ -85,18 +81,22 @@ final class ZLinkJavaRawMeshNodeInfrastructureProgressTest {
     @Test
     void exhaustedOrdinaryPermitEndsReceiveTurnBeforeNextInfrastructureTurn() throws Exception {
         var queue =
-                new ZLinkApplicationJobQueue(
-                        ZLinkApplicationJobQueueProfile.BALANCED,
-                        OptionalLong.of(1),
-                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null),
-                        100,
-                        0);
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting
+                        .withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(1),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                100,
+                                0,
+                                4096L);
         var held =
                 queue.acquire(
                                 systems.zlink.framework.runtime.internal.dispatch
                                         .ZLinkApplicationJobQueue.Origin.REMOTE)
                         .toCompletableFuture()
                         .join();
+        held.queued();
         var executor = Executors.newSingleThreadExecutor();
         try (var context = Zlink.createContext();
                 var node = new ZLinkJavaRawMeshNode(context, "infra-progress")) {

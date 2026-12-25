@@ -5,20 +5,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../redis-common.sh"
 source "$SCRIPT_DIR/sample-manifest.env"
 source "$SCRIPT_DIR/../sample-build-common.sh"
-B8_CHILD=0
 G4_CHILD=0
 case "${1:-}" in
-  --b8-child)
-    B8_CHILD=1
-    shift
-    ;;
   --g4-child)
     G4_CHILD=1
     shift
     ;;
 esac
 if [[ "$#" -ne 0 ]]; then
-  echo "usage: $0 [--b8-child|--g4-child]" >&2
+  echo "usage: $0 [--g4-child]" >&2
   exit 2
 fi
 zlink_cpp_sample_prepare_build
@@ -26,14 +21,10 @@ zlink_cpp_sample_prepare_build
 zlink_cpp_sample_log_step "build"
 cmake --build "$BUILD_DIR" --parallel 2 --target sample_cpp_framework_zoneworld_zone_node \
   sample_cpp_framework_zoneworld_gateway sample_cpp_framework_zoneworld_ops \
-  sample_cpp_framework_zoneworld_client \
-  sample_cpp_framework_zoneworld_session_route_proxy
+  sample_cpp_framework_zoneworld_client
 
-B8_PROVEN=0
 G4_PROVEN=0
-if [[ "$B8_CHILD" == "0" && "$G4_CHILD" == "0" ]]; then
-  bash "$0" --b8-child
-  B8_PROVEN=1
+if [[ "$G4_CHILD" == "0" ]]; then
   bash "$0" --g4-child
   G4_PROVEN=1
 fi
@@ -85,18 +76,6 @@ NODE1_REPLACEMENT_STREAM="tcp://127.0.0.1:${ZONEWORLD_PORTS[18]}"
 NODE2_REPLACEMENT_STREAM="tcp://127.0.0.1:${ZONEWORLD_PORTS[19]}"
 NODE1_REPLACEMENT_HTTP="tcp://127.0.0.1:${ZONEWORLD_PORTS[20]}"
 NODE2_REPLACEMENT_HTTP="tcp://127.0.0.1:${ZONEWORLD_PORTS[21]}"
-GATEWAY_MESH_BIND="$GATEWAY_MESH"
-GATEWAY_MESH_ADVERTISE_HOST=""
-NODE1_MESH_BIND="$NODE1_MESH"
-NODE2_MESH_BIND="$NODE2_MESH"
-NODE_MESH_ADVERTISE_HOST=""
-if [[ "$B8_CHILD" == "1" ]]; then
-  GATEWAY_MESH_BIND="tcp://127.0.0.2:${ZONEWORLD_PORTS[2]}"
-  GATEWAY_MESH_ADVERTISE_HOST="127.0.0.1"
-  NODE1_MESH_BIND="tcp://127.0.0.2:${ZONEWORLD_PORTS[0]}"
-  NODE2_MESH_BIND="tcp://127.0.0.2:${ZONEWORLD_PORTS[1]}"
-  NODE_MESH_ADVERTISE_HOST="127.0.0.1"
-fi
 zlink_cpp_sample_log_step "Redis start"
 zlink_redis_start_scoped_assign REDIS_CONTAINER_NAME redis_port "zlink-redis-cpp-sample-zoneworld" "redis:7-alpine"
 
@@ -104,14 +83,10 @@ CONFIG_DIR="$RUN_DIR/config"
 mkdir -p "$CONFIG_DIR"
 write_role_config() {
   local path="$1" node_id="$2" mesh_endpoint="$3" stream_endpoint="$4" http_endpoint="$5"
-  local mesh_advertise_host="${6:-}" subscriber_only="${7:-false}" disable_bots="${8:-false}" allow_empty_zone_set="${9:-false}"
-  local fault_tick_zone="null" advertise_field=""
+  local subscriber_only="${6:-false}" disable_bots="${7:-false}" allow_empty_zone_set="${8:-false}"
+  local fault_tick_zone="null"
   if [[ "$node_id" == zone-node-* ]]; then
     fault_tick_zone="\"zone-nw\""
-  fi
-  if [[ -n "$mesh_advertise_host" ]]; then
-    advertise_field=",
-      \"meshAdvertiseHost\": \"$mesh_advertise_host\""
   fi
   zlink_sample_write_private_file "$path" <<CONFIG_JSON
 {
@@ -129,27 +104,27 @@ write_role_config() {
       "faultTickZone": $fault_tick_zone,
       "subscriberOnly": $subscriber_only,
       "disableBots": $disable_bots,
-      "allowEmptyZoneSet": $allow_empty_zone_set$advertise_field
+      "allowEmptyZoneSet": $allow_empty_zone_set
     }
   }
 }
 CONFIG_JSON
 }
 
-write_role_config "$CONFIG_DIR/zone-node-1.json" zone-node-1 "$NODE1_MESH_BIND" \
-  "$NODE1_STREAM" "${NODE1_HTTP/tcp:/http:}" "$NODE_MESH_ADVERTISE_HOST"
-write_role_config "$CONFIG_DIR/zone-node-2.json" zone-node-2 "$NODE2_MESH_BIND" \
-  "$NODE2_STREAM" "${NODE2_HTTP/tcp:/http:}" "$NODE_MESH_ADVERTISE_HOST"
+write_role_config "$CONFIG_DIR/zone-node-1.json" zone-node-1 "$NODE1_MESH" \
+  "$NODE1_STREAM" "${NODE1_HTTP/tcp:/http:}"
+write_role_config "$CONFIG_DIR/zone-node-2.json" zone-node-2 "$NODE2_MESH" \
+  "$NODE2_STREAM" "${NODE2_HTTP/tcp:/http:}"
 write_role_config "$CONFIG_DIR/zone-node-1-replacement.json" zone-node-1 "$NODE1_REPLACEMENT_MESH" \
-  "$NODE1_REPLACEMENT_STREAM" "${NODE1_REPLACEMENT_HTTP/tcp:/http:}" "" false true true
+  "$NODE1_REPLACEMENT_STREAM" "${NODE1_REPLACEMENT_HTTP/tcp:/http:}" false true true
 write_role_config "$CONFIG_DIR/zone-node-2-replacement.json" zone-node-2 "$NODE2_REPLACEMENT_MESH" \
-  "$NODE2_REPLACEMENT_STREAM" "${NODE2_REPLACEMENT_HTTP/tcp:/http:}" "" false true true
+  "$NODE2_REPLACEMENT_STREAM" "${NODE2_REPLACEMENT_HTTP/tcp:/http:}" false true true
 write_role_config "$CONFIG_DIR/ops.json" ops "$OPS_MESH" "$OPS_STREAM" \
   "${OPS_HTTP/tcp:/http:}"
-write_role_config "$CONFIG_DIR/gateway.json" gateway "$GATEWAY_MESH_BIND" "$GAME_STREAM" \
-  "${GATEWAY_HTTP/tcp:/http:}" "$GATEWAY_MESH_ADVERTISE_HOST"
+write_role_config "$CONFIG_DIR/gateway.json" gateway "$GATEWAY_MESH" "$GAME_STREAM" \
+  "${GATEWAY_HTTP/tcp:/http:}"
 write_role_config "$CONFIG_DIR/zone-node-3.json" zone-node-3 "$NODE3_MESH" \
-  "$NODE3_STREAM" "${NODE3_HTTP/tcp:/http:}" "" true true
+  "$NODE3_STREAM" "${NODE3_HTTP/tcp:/http:}" true true
 
 start_role() {
   local label="$1"
@@ -236,22 +211,9 @@ run_client_lane() {
     --ops-endpoint "$OPS_STREAM" "$@" >>"$LOG_DIR/client-$label.log" 2>&1
 }
 
-if [[ "$B8_CHILD" == "1" ]]; then
-  for proxy_index in 0 1 2; do
-    start_role "session-route-proxy-$proxy_index" \
-      "$BIN_DIR/sample_cpp_framework_zoneworld_session_route_proxy" \
-      --listen-host 127.0.0.1 --listen-port "${ZONEWORLD_PORTS[$proxy_index]}" \
-      --target-host 127.0.0.2 --target-port "${ZONEWORLD_PORTS[$proxy_index]}" \
-      --arm-file "$RUN_DIR/b8-block-command-44"
-    wait_for_log_after "session-route-proxy-$proxy_index" "proxy-ready" 1 300
-  done
-  start_zone_node zone-node-1
-  start_zone_node zone-node-2
-else
-  # G2: vary the canonical startup order while keeping NodeId stable and RID generated.
-  start_zone_node zone-node-2
-  start_zone_node zone-node-1
-fi
+# G2: vary the canonical startup order while keeping NodeId stable and RID generated.
+start_zone_node zone-node-2
+start_zone_node zone-node-1
 start_role ops "$BIN_DIR/sample_cpp_framework_zoneworld_ops" \
   --config="$CONFIG_DIR/ops.json"
 wait_port "$OPS_STREAM"
@@ -262,34 +224,6 @@ wait_port "$GAME_STREAM"
 sleep 2
 curl --max-time 30 -fsS -X POST -H 'content-type: application/json' -d '{}' "${GATEWAY_HTTP/tcp:/http:}/bootstrap-world" >/dev/null
 sleep 6
-
-if [[ "$B8_CHILD" == "1" ]]; then
-  start_role client-b8 "$BIN_DIR/sample_cpp_framework_zoneworld_client" \
-    --game-endpoint "$GAME_STREAM" --ops-endpoint "$OPS_STREAM" --scenario B8 \
-    --arm-file "$RUN_DIR/b8-block-command-44"
-  if ! wait_for_log_after client-b8 "scenario ZW-B8 armed" 1 600; then
-    echo "zoneworld-b8=failed reason=client-not-armed" >&2
-    exit 1
-  fi
-  touch "$RUN_DIR/b8-block-command-44"
-  b8_pid="${ROLE_PID[client-b8]}"
-  set +e
-  wait "$b8_pid"
-  b8_status=$?
-  set -e
-  zlink_cpp_sample_log_step "process exit: client-b8 status=$b8_status"
-  zlink_cpp_sample_remove_pid "$b8_pid"
-  unset "ROLE_PID[client-b8]"
-  if [[ "$b8_status" -ne 0 ]] \
-     || ! grep -Fq "scenario ZW-B8 passed" "$LOG_DIR/client-b8.log" \
-     || ! grep -hFq "blocked-command-44" "$LOG_DIR"/session-route-proxy-*.log; then
-    echo "zoneworld-b8=failed reason=seal-timeout-or-reconnect" >&2
-    exit 1
-  fi
-  echo "scenario ZW-B8 passed"
-  echo "zoneworld-b8=completed"
-  exit 0
-fi
 
 if [[ "$G4_CHILD" == "1" ]]; then
   g4_node1_line="$(next_log_line "$LOG_DIR/zone-node-1.log")"
@@ -510,7 +444,6 @@ for id in "${EXPECTED_IDS[@]}"; do
     record_verdict "$id" PASS "typed client assertion"
   fi
 done
-[[ "$B8_PROVEN" == 1 ]] && record_verdict ZW-B8 PASS "command-44 seal timeout and reconnect"
 [[ "$D2_STATUS" == 0 ]] && record_verdict ZW-D2 PASS "third subscriber received reannounce"
 if [[ "$TRANSITION_STATUS" == 0 ]]; then
   record_verdict ZW-B4 PASS "border snapshot expired after publisher stop"
@@ -583,7 +516,7 @@ if [[ "${VERDICT[ZW-A1]:-}" == PASS \
       && $(tail -1 "$LOG_DIR/client.log") == *'stream connector wait timed out'* ]]; then
   record_verdict ZW-A2 FAIL "same-zone MoveMsg did not produce the awaited ZoneStateNotify; run-dir=$RUN_DIR"
 fi
-for id in ZW-A2 ZW-A3 ZW-A4 ZW-A5 ZW-B1 ZW-B2 ZW-B3 ZW-B4 ZW-B5 ZW-B6 ZW-B7 ZW-B8 ZW-D1 ZW-E2 ZW-E3 ZW-E4; do
+for id in ZW-A2 ZW-A3 ZW-A4 ZW-A5 ZW-B1 ZW-B2 ZW-B3 ZW-B4 ZW-B5 ZW-B6 ZW-B7 ZW-D1 ZW-E2 ZW-E3 ZW-E4; do
   if [[ -z "${VERDICT[$id]:-}" ]]; then
     if [[ "${VERDICT[ZW-A1]:-}" != PASS ]]; then
       record_verdict "$id" BLOCKED "depends on ZW-A1 bound-session readiness"

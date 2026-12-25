@@ -121,6 +121,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
     private ZLinkBackendActorReceived pendingActorHeader;
     private CompletableFuture<Void> closingCallback;
     private volatile ZLinkSpotCloseCoordinator closeCoordinator;
+    private final CompletableFuture<Void> closingCommitted = new CompletableFuture<>();
 
     final synchronized ZLinkSpotCloseCoordinator closeCoordinator(
             Supplier<ZLinkSpotCloseCoordinator> create) {
@@ -140,6 +141,37 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         return coordinator != null && coordinator.committed();
     }
 
+    /** Completes once the {@code Closing} CAS of this activation commits. */
+    final CompletableFuture<Void> closingCommitted() {
+        return closingCommitted;
+    }
+
+    final void markClosingCommitted() {
+        closingCommitted.complete(null);
+    }
+
+    /** Returns the in-flight or committed {@code Closing} CAS decision, or {@code null}. */
+    final CompletionStage<Boolean> closingDecision() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null ? null : coordinator.closingDecision();
+    }
+
+    /**
+     * Returns the {@code Closing} CAS decision, starting or joining an authority re-read when the
+     * previous {@code Closing} CAS outcome is uncertain and idle.
+     */
+    final CompletionStage<Boolean> resolveClosingDecision() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null ? null : coordinator.resolveClosingDecision();
+    }
+
+    final CompletionStage<Void> reconcileUncertainClose() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null
+                ? CompletableFuture.completedFuture(null)
+                : coordinator.reconcileUncertainIfNeeded();
+    }
+
     final synchronized boolean closeStarted() {
         return closeCoordinator != null;
     }
@@ -148,9 +180,37 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         return closeCoordinator;
     }
 
+    /** The Close that runs now, or {@code null}. */
+    final CompletableFuture<Boolean> runningClose() {
+        ZLinkSpotCloseCoordinator coordinator = closeCoordinator;
+        return coordinator == null ? null : coordinator.joinRunningClose();
+    }
+
     final synchronized void clearUncommittedClose(ZLinkSpotCloseCoordinator candidate) {
         if (closeCoordinator == candidate && !candidate.committed()) {
             closeCoordinator = null;
+        }
+    }
+
+    final synchronized boolean clearUncommittedCloseIfIdle(ZLinkSpotCloseCoordinator candidate) {
+        if (closeCoordinator == candidate
+                && !candidate.committed()
+                && !candidate.isAttemptActive()) {
+            closeCoordinator = null;
+            return true;
+        }
+        return false;
+    }
+
+    final void discardCloseCoordinator() {
+        ZLinkSpotCloseCoordinator coordinator;
+        synchronized (this) {
+            coordinator = closeCoordinator;
+            closeCoordinator = null;
+        }
+        if (coordinator != null) {
+            coordinator.discard();
+            host.releaseClosingCoordinator(context.spotId(), coordinator);
         }
     }
 
@@ -357,24 +417,39 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                     Optional<ZLinkActor> localActor =
                             host.actorSessions().localActor(headerPart.actor().actorId());
                     if (localActor.isEmpty()) {
-                        host.reportSpotActorDispatchFailure(
-                                packetHeader,
-                                ZLinkDispatchErrorReason.STALE_TARGET,
-                                context.spotId(),
-                                headerPart.actor().actorId(),
-                                headerPart.sourceNodeRid(),
-                                null);
+                        // The closing runtime has ended the Actor of this notification.
+                        boolean endedWithRuntime =
+                                ZLinkActorSpotRoutePackets.SESSION_DISCONNECTED_PACKET_NAME.equals(
+                                                packetHeader.packetName())
+                                        && host.actorSessions().runtime().closing();
+                        if (!endedWithRuntime) {
+                            host.reportSpotActorDispatchFailure(
+                                    packetHeader,
+                                    ZLinkDispatchErrorReason.STALE_TARGET,
+                                    context.spotId(),
+                                    headerPart.actor().actorId(),
+                                    headerPart.sourceNodeRid(),
+                                    null);
+                        }
                         if (packetHeader.requestSeq().isPresent()) {
                             ZLinkBackendActorReceived headerCopy =
                                     pendingHeader ? headerPart : host.copyActorReceived(headerPart);
-                            host.replyActorDispatchError(
-                                    context,
-                                    packetHeader,
-                                    headerCopy,
-                                    headerPart.actor().actorId(),
-                                    new ZLinkConfigurationException(
-                                            "SPOT actor is not registered locally: "
-                                                    + headerPart.actor().actorId()));
+                            if (endedWithRuntime) {
+                                host.replyDroppedActorDisconnect(
+                                        context,
+                                        packetHeader,
+                                        headerCopy,
+                                        headerPart.actor().actorId());
+                            } else {
+                                host.replyActorDispatchError(
+                                        context,
+                                        packetHeader,
+                                        headerCopy,
+                                        headerPart.actor().actorId(),
+                                        new ZLinkConfigurationException(
+                                                "SPOT actor is not registered locally: "
+                                                        + headerPart.actor().actorId()));
+                            }
                         } else {
                             host.closePendingActorHeader(headerPart, pendingHeader);
                         }
@@ -392,9 +467,15 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                     // for any handler stage. The Spot-wide execution gate is acquired
                     // by the queued turn, so a yielded Actor does not block admission
                     // of another Actor's turn.
+                    long actorBytes =
+                            headerPart.message().size()
+                                    + (bodyPart == null ? 0L : bodyPart.message().size());
                     var dispatched =
-                            host.admitNewApplicationJob(
+                            host.admitExistingOrNewApplicationJob(
                                     context,
+                                    systems.zlink.framework.runtime.internal.dispatch
+                                            .ZLinkApplicationJobQueue.Origin.LOCAL,
+                                    actorBytes,
                                     () ->
                                             admission.apply(
                                                     () ->
@@ -764,13 +845,26 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                 .hasTransferableQueuedOwnership()) {
             return postTopic(received);
         }
+        long topicBytes = topicJobBytes(received);
         host.admitNewApplicationJob(
-                        context, () -> CompletableFuture.completedFuture(postTopic(received)))
+                        context,
+                        systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue
+                                .Origin.LOCAL,
+                        topicBytes,
+                        () -> CompletableFuture.completedFuture(postTopic(received)))
                 .whenComplete(
                         (posted, failure) -> {
                             if (failure != null) received.parts().forEach(Message::close);
                         });
         return true;
+    }
+
+    static long topicJobBytes(ZLinkBackendTopicMessage received) {
+        return systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget.bytesOf(
+                received.parts(),
+                received.applicationMetadataSize(),
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget
+                        .utf8Length(received.topic()));
     }
 
     /** Posts one topic child with the permit the current scope carries for it. */
@@ -840,6 +934,11 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
                                 .current()
                                 .isPresent();
+                long subscriptionBytes = topicJobBytes(received);
+                systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue.Origin
+                        childOrigin =
+                                systems.zlink.framework.runtime.internal.dispatch
+                                        .ZLinkApplicationJobContext.currentOrigin();
                 for (int index = 0; index < matchingHandlers.size(); index++) {
                     SpotSubscriptionHandlerRegistration handler = matchingHandlers.get(index);
                     CompletionStage<Void> prior = tail;
@@ -890,10 +989,17 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                                                     return (Void) null;
                                                                 });
                                             });
-                    tail =
-                            reuseIngressPermit && index == 0
-                                    ? job.get()
-                                    : host.admitNewApplicationJob(context, job);
+                    if (reuseIngressPermit && index == 0) {
+                        tail = job.get();
+                    } else if (index == 0) {
+                        tail =
+                                host.admitNewApplicationJob(
+                                        context, childOrigin, subscriptionBytes, job);
+                    } else {
+                        tail =
+                                host.admitImmediateApplicationJob(
+                                        context, childOrigin, subscriptionBytes, job);
+                    }
                 }
             } else {
                 host.reportSpotSubscriptionDropped(

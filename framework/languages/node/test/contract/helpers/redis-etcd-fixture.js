@@ -8,6 +8,7 @@ const {
   ZLinkRedisRelocationStore
 } = require('../../../packages/framework-locations-redis/dist');
 const { ZLinkEtcdLocationStore } = require('../../../packages/framework-locations-etcd/dist');
+const { EtcdClient } = require('../../../packages/framework-locations-etcd/dist/internal/client');
 const {
   keys,
   encodeClock
@@ -169,26 +170,22 @@ async function etcdFixture(t) {
     stores.push(store);
     return store;
   };
-  async function raw(operation, parameters) {
-    const response = await fetch(new URL(`/v3/kv/${operation}`, endpoint), {
-      method: 'POST',
-      body: JSON.stringify(parameters)
-    });
-    assert.ok(response.ok, await response.text());
-  }
+  const client = new EtcdClient({ endpoints: [endpoint], namespace });
+  const raw = (method, request) => client.rpc('KV', method, request, client.operation());
   async function advanceClockTo(target) {
     await raw('put', {
-      key: namespaceKeys.clock.toString('base64'),
-      value: encodeClock(BigInt(target)).toString('base64')
+      key: namespaceKeys.clock,
+      value: encodeClock(BigInt(target))
     });
   }
   await advanceClockTo(1_700_000_000_000n);
   t.after(async () => {
     for (const store of stores) await store.dispose();
-    await raw('deleterange', {
-      key: namespaceKeys.namespacePrefix.toString('base64'),
-      range_end: Buffer.from(namespace + '\x01').toString('base64')
+    await raw('deleteRange', {
+      key: namespaceKeys.namespacePrefix,
+      range_end: Buffer.from(namespace + '\x01')
     });
+    client.close();
   });
   const location = createLocation();
   return {

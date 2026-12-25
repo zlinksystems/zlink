@@ -62,7 +62,6 @@ public static class Scenarios
         {
             ["LAYOUT"] = Layout,
             ["ZW-B4"] = B4BorderSnapshotExpiry,
-            ["ZW-B8"] = B8SessionRouteSealTimeoutReconnect,
             ["ZW-C2"] = C2NodeDisconnected,
             ["ZW-C3"] = C3ReportTtlExpired,
             ["ZW-E5-arm"] = E5Arm,
@@ -1612,65 +1611,6 @@ public static class Scenarios
         ZlinkStreamAssert.Ensure(
             terminal.Error == "Unavailable",
             "the in-flight operation ends Unavailable instead of auto-failing over"
-        );
-    }
-
-    private static async ValueTask B8SessionRouteSealTimeoutReconnect(
-        ClientOptions options,
-        CancellationToken ct
-    )
-    {
-        await using var probes = await RelocationProbeClient.ConnectAsync(
-            options.GatewayEndpoint,
-            ct
-        );
-        var pair = await probes.SelectPairAsync(ct);
-        ZlinkStreamAssert.Ensure(pair.Error is null, "B8 requires a cross-owner adjacent pair");
-        var edge = CrossingCoordinates(pair.SourceZoneId, pair.TargetZoneId);
-        var playerId = Unique("b8-seal");
-        await using var player = await GameClient.ConnectAsync(options, playerId, ct);
-        await player.JoinWorldAsync(ct);
-        await MoveToAsync(player, edge.Source.X, edge.Source.Y, ct);
-
-        var disconnected = new TaskCompletionSource<ZlinkStreamCloseReason>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        _ = player.Connector.OnDisconnected(
-            (message, _) =>
-            {
-                disconnected.TrySetResult(message.CloseReason);
-                return ValueTask.CompletedTask;
-            }
-        );
-        Console.WriteLine($"scenario ZW-B8 armed actor={playerId} target={pair.TargetZoneId}");
-        var armFile = options.FaultArmFile;
-        ZlinkStreamAssert.Ensure(
-            !string.IsNullOrWhiteSpace(armFile),
-            "B8 runner arm file is configured"
-        );
-        await WaitForRunnerFileAsync(armFile, "B8 runner did not arm the command-44 fault", ct);
-        await player.MoveAsync(edge.Target.X, edge.Target.Y);
-        var closeReason = await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(45), ct);
-        Console.WriteLine($"scenario ZW-B8 disconnected reason={closeReason}");
-
-        for (var attempt = 0; File.Exists(armFile); attempt++)
-        {
-            if (attempt >= 900)
-            {
-                throw new ScenarioFailure(
-                    "ZW-B8 precondition unmet: runner did not prove command-44 interception "
-                        + "and target relocation commit."
-                );
-            }
-            await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
-        }
-
-        await player.Connector.Connect.Async(ct);
-        var rebound = await player.JoinWorldAsync(ct);
-        ZlinkStreamAssert.Ensure(rebound.PlayerId == playerId, "B8 rebind preserves PlayerId");
-        ZlinkStreamAssert.Ensure(
-            rebound.ZoneId == pair.TargetZoneId,
-            "B8 rejoin reaches the already relocated Actor instead of creating a replacement"
         );
     }
 

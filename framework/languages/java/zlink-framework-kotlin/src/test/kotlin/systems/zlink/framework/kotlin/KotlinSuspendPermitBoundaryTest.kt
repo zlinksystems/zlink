@@ -47,6 +47,7 @@ class KotlinSuspendPermitBoundaryTest {
             val next = jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture()
             assertTrue(next.isDone)
             val nextPermit = next.join()
+            nextPermit.queued()
             try {
                 assertEquals(1, jobs.snapshot().permitsInUse())
                 checkNotNull(handler.suspended.getAndSet(null)).resume(Unit)

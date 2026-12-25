@@ -1319,7 +1319,7 @@ test('stream ingress acquires managed queue capacity before pulling a Core packe
   });
   socket.emitPacket('permit-before-pull', fakeHeader({ name: 'PermitFirst' }), fakeJsonMessage('body'));
 
-  const held = await queue.acquire(undefined, 'remote');
+  const held = await queue.acquire(undefined, 'unpausable');
   runtime.start();
   await waitForCondition(() => queue.snapshot().capacityWaiters === 1n, 'reader waiting for permit');
   assert.equal(socket.recvCalls, 0);
@@ -4012,9 +4012,9 @@ function instrumentAdmissionPermits(queue, socket, counts, onQueued) {
         stats.returns += 1;
         release();
       };
-      permit.markApplicationQueued = () => {
+      permit.markApplicationQueued = (payloadBytes) => {
         stats.posts += 1;
-        markQueued();
+        markQueued(payloadBytes);
         onQueued(received.admissionRequestId);
       };
     }

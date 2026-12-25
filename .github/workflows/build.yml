@@ -7,6 +7,10 @@ on:
         description: 'libzlink version to build (default: from VERSION file)'
         required: false
         type: string
+  # Once a day (03:00 KST) main builds and tests Core on all platforms without releasing.
+  # Owner decision 2026-12-25.
+  schedule:
+    - cron: '0 18 * * *'
 
 env:
   ARTIFACT_RETENTION_DAYS: 30
@@ -281,6 +285,47 @@ jobs:
           dir /s core\dist\windows-x64\
         continue-on-error: true
 
+      # The Linux archive has the same kind of check in the verify job. This one covers what only the
+      # Windows package has: the OpenSSL DLLs that $<TARGET_RUNTIME_DLLS> must copy beside the program,
+      # also for an application that maps its configurations to Release (#849, #958).
+      - name: Verify find_package(zlink CONFIG) against the packaged archive
+        shell: pwsh
+        run: |
+          $prefix = (Resolve-Path "core\dist\windows-x64").Path
+          $project = Join-Path $env:RUNNER_TEMP "zlink-package-app"
+          New-Item -ItemType Directory -Force -Path $project | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.21)
+          project(zlink_package_app C)
+          set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+          find_package(zlink CONFIG REQUIRED)
+          add_executable(app main.c)
+          target_link_libraries(app PRIVATE libzlink)
+          add_custom_command(TARGET app POST_BUILD COMMAND_EXPAND_LISTS
+            COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_RUNTIME_DLLS:app> $<TARGET_FILE_DIR:app>)
+          '@ | Set-Content (Join-Path $project "CMakeLists.txt")
+          @'
+          #include <zlink.h>
+          int main(void) { return zlink_ctx_new() ? 0 : 1; }
+          '@ | Set-Content (Join-Path $project "main.c")
+          # The OpenSSL folder is on PATH in the job. Without it, only the copied DLLs can serve the app.
+          $path = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($case in @{ name = "plain"; map = @() },
+                            @{ name = "mapped"; map = @("-DCMAKE_MAP_IMPORTED_CONFIG_DEBUG=Release") }) {
+            $build = Join-Path $project $case.name
+            cmake -S $project -B $build -A x64 "-DCMAKE_PREFIX_PATH=$prefix" "-DOPENSSL_ROOT_DIR=$env:OPENSSL_ROOT_DIR" @($case.map)
+            if ($LASTEXITCODE -ne 0) { throw "$($case.name): configure failed" }
+            cmake --build $build --config Debug
+            if ($LASTEXITCODE -ne 0) { throw "$($case.name): build failed" }
+            foreach ($dll in "zlink.dll", "libcrypto-3-x64.dll", "libssl-3-x64.dll") {
+              if (-not (Test-Path (Join-Path $build "Debug\$dll"))) { throw "$($case.name): $dll was not copied" }
+            }
+            $saved = $env:PATH; $env:PATH = $path
+            & (Join-Path $build "Debug\app.exe"); $code = $LASTEXITCODE
+            $env:PATH = $saved
+            if ($code -ne 0) { throw "$($case.name): the app ended with exit code $code" }
+          }
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -321,6 +366,27 @@ jobs:
         run: |
           chmod +x ./core/builds/linux/build.sh
           ./core/builds/linux/build.sh x64 "ON"
+
+      # Run the single-lane suite twice and check raw header mirrors here so the daily
+      # scheduled run does not duplicate the full Linux Core ctest in pr-verify.yml.
+      - name: Single-lane suite twice
+        run: |
+          ctest --test-dir core/build/linux-x64 -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
+          ctest --test-dir core/build/linux-x64 -R '^test_single_lane_' -j2 --output-on-failure --no-tests=error
+
+      - name: Verify raw header mirrors
+        run: |
+          set -euo pipefail
+          status=0
+          for l in c cpp go rust; do
+            for h in zlink_enum.h zlink/socket/api.h zlink/eventing/api.h; do
+              if ! cmp -s "core/include/$h" "bindings/$l/include/$h"; then
+                echo "MIRROR DIFF $l/$h"
+                status=1
+              fi
+            done
+          done
+          exit "${status}"
 
       # Functional smoke of the multi-socket C perf runners under the 0.16.0
       # pull-completion contract (8 clients, 2 s, tcp, 4 KiB and 64 KiB). It

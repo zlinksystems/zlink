@@ -2,6 +2,7 @@
 
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/authority_aggregate_relocation_case.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -158,6 +159,7 @@ TEST (AuthorityAggregateRelocation, ProviderSealMatchesAggregateStorageGolden)
         SCOPED_TRACE (item.at ("name").get<std::string> ());
         in_memory_location_store_t provider;
         provider_location_repository_t repository (provider);
+        ASSERT_TRUE (repository.ensure_store_format ({}).result ());
         const auto &record = item.at ("aggregate").at ("decoded");
         const auto &root = item.at ("root");
         const auto digest = root.at ("decoded").at ("digestSha256").get<std::string> ();
@@ -214,6 +216,8 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
         SCOPED_TRACE (item.at ("name").get<std::string> ());
         in_memory_location_store_t damaged;
         provider_location_repository_t isolated (damaged);
+        // The Store format is prepared before seeding runtime v12 aggregate rows.
+        ASSERT_TRUE (isolated.ensure_store_format ({}).result ());
 
         const authority_key_t authority_key{item.at ("authorityKey").get<std::string> ()};
         const auto &participant_row = item.at ("participantRow");
@@ -256,6 +260,7 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
 
         in_memory_location_store_t provider;
         provider_location_repository_t repository (provider);
+        ASSERT_TRUE (repository.ensure_store_format ({}).result ());
         std::get<store_put_t> (seed.mutations.front ()).bytes = bytes (source_record.dump ());
         ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
           provider.write (std::move (seed)).result ().value ()));
@@ -382,6 +387,7 @@ TEST (AuthorityAggregateRelocation, ForeignPrecommitHoldsItsOriginalSourceFence)
 
         in_memory_location_store_t provider;
         provider_location_repository_t repository (provider);
+        ASSERT_TRUE (repository.ensure_store_format ({}).result ());
         public_authority_store_adapter_t adapter (repository);
         const store_key_t key{std::string{"authority\0actor\0golden-actor", 28}};
         const auto payload = encode_actor_authority_payload (

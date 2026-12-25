@@ -71,6 +71,7 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
@@ -1565,6 +1566,7 @@ final class ZLinkStreamRuntimeIngressTest {
         TestSession.holdFirstDispatch = false;
         TestSession.failNextConstruction = false;
         TestSession.constructionHook = null;
+        TestSession.onDisconnectedHook = null;
         TestSession.recordCreationCallbacks = false;
         TestSession.replacementMode = ReplacementMode.NONE;
         TestSession.decodeWirePayload = false;
@@ -2948,6 +2950,228 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
+    void forcedStreamCloseIgnoresRemainingTime() {
+        var stream = new FakeStream();
+        var forced = new CompletableFuture<Throwable>();
+        var runtime =
+                start(
+                        new FakeProvider(stream),
+                        streamRegistration(new DefaultZLinkFrameworkOptions(), 65536),
+                        null,
+                        forced);
+        runtime.beginDrain(ZLinkDrainDeadline.after(Duration.ofSeconds(10)));
+        forced.complete(new IllegalStateException("forced"));
+        runtime.closeAsync().toCompletableFuture().join();
+        assertEquals(List.of(Duration.ZERO, Duration.ZERO), stream.lingers);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void forcedStopDuringSessionClosingSetsZeroLingerBeforeDisconnecting(boolean refused)
+            throws Exception {
+        var stream = new FakeStream();
+        stream.completeClosingControlSend = false;
+        var events = new CopyOnWriteArrayList<String>();
+        var applied = new AtomicReference<Duration>();
+        var appliedAtClose = new AtomicReference<Duration>();
+        stream.onSetLingerHook =
+                linger -> {
+                    events.add("setLinger:" + linger);
+                    if (refused && linger.isZero() && !events.contains("sessionClosed")) {
+                        throw new IllegalStateException("linger refused");
+                    }
+                    applied.set(linger);
+                };
+        stream.onSessionClosingSendHook = () -> events.add("sendSessionClosing");
+        stream.onCloseHook =
+                () -> {
+                    events.add("close");
+                    appliedAtClose.set(applied.get());
+                };
+        stream.enqueue(PEER_A, frame("initial-a", "{}"));
+        stream.enqueue(PEER_B, frame("initial-b", "{}"));
+
+        var forced = new CompletableFuture<Throwable>();
+        var runtime =
+                start(
+                        new FakeProvider(stream),
+                        streamRegistration(new DefaultZLinkFrameworkOptions(), 65536),
+                        null,
+                        forced);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(
+                        Collections.synchronizedList(new ArrayList<>()),
+                        () -> events.add("sessionClosed"))) {
+            awaitValue(TestSession.createdCount, 2);
+            for (TestSession session : List.copyOf(TestSession.created)) {
+                assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
+            }
+            runtime.beginDrain(ZLinkDrainDeadline.after(Duration.ofSeconds(10)));
+            var closing = runtime.closeAsync().toCompletableFuture();
+            awaitValue(stream.sessionClosingSends, 2);
+            assertEquals(
+                    List.of("setLinger:PT1S", "sendSessionClosing", "sendSessionClosing"), events);
+
+            forced.complete(new IllegalStateException("forced"));
+            closing.get(5, TimeUnit.SECONDS);
+
+            assertEquals(
+                    List.of(
+                            "setLinger:PT1S",
+                            "sendSessionClosing",
+                            "sendSessionClosing",
+                            "setLinger:PT0S",
+                            "sessionClosed",
+                            "sessionClosed",
+                            "setLinger:PT0S",
+                            "close"),
+                    events);
+            assertEquals(Duration.ZERO, appliedAtClose.get());
+        } finally {
+            stream.closingControlCompletion.complete(null);
+            forced.complete(new IllegalStateException("cleanup"));
+        }
+    }
+
+    @Test
+    void streamCloseUsesHostDeadline() throws Exception {
+        record Case(
+                long deadlineMillis,
+                long elapsedAtDisconnectMillis,
+                Duration sessionLinger,
+                Duration listenerLinger) {}
+        for (Case testCase :
+                List.of(
+                        new Case(2000, 1750, Duration.ofSeconds(1), Duration.ofMillis(250)),
+                        new Case(250, 300, Duration.ofMillis(250), Duration.ZERO),
+                        new Case(0, 0, Duration.ZERO, Duration.ZERO),
+                        new Case(-1, 0, Duration.ZERO, Duration.ZERO))) {
+            var stream = new FakeStream();
+            var events = new CopyOnWriteArrayList<String>();
+            var nowNanos = new AtomicLong(0L);
+            stream.onSetLingerHook = linger -> events.add("setLinger:" + linger);
+            stream.onSessionClosingSendHook = () -> events.add("sendSessionClosing");
+            stream.onCloseHook = () -> events.add("close");
+            TestSession.onDisconnectedHook =
+                    () -> {
+                        events.add("onDisconnected");
+                        nowNanos.set(
+                                TimeUnit.MILLISECONDS.toNanos(
+                                        testCase.elapsedAtDisconnectMillis()));
+                    };
+            stream.enqueue(PEER_A, frame("initial", "{}"));
+            var runtime = start(stream, 0);
+            try {
+                TestSession session = awaitSession();
+                assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
+                if (testCase.deadlineMillis() >= 0) {
+                    runtime.beginDrain(
+                            new ZLinkDrainDeadline(
+                                    Instant.EPOCH,
+                                    TimeUnit.MILLISECONDS.toNanos(testCase.deadlineMillis()),
+                                    nowNanos::get));
+                }
+                runtime.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+                List<String> expected = new ArrayList<>();
+                expected.add("setLinger:" + testCase.sessionLinger());
+                if (testCase.deadlineMillis() >= 0) {
+                    expected.add("sendSessionClosing");
+                }
+                expected.add("onDisconnected");
+                expected.add("setLinger:" + testCase.listenerLinger());
+                expected.add("close");
+                assertEquals(expected, events);
+            } finally {
+                TestSession.onDisconnectedHook = null;
+                TestSession.created.clear();
+                TestSession.createdCount.set(0);
+                TestSession.lastSession.set(null);
+                TestSession.connected = new CompletableFuture<>();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void setLingerFailureDoesNotSkipSessionSocketOrContextCleanup(int failOnCall) throws Exception {
+        var firstStream = new FakeStream();
+        var secondStream = new FakeStream();
+        var attempts = new AtomicInteger();
+        firstStream.onSetLingerHook =
+                linger -> {
+                    if (attempts.incrementAndGet() == failOnCall) {
+                        throw new IllegalStateException("linger failure " + failOnCall);
+                    }
+                };
+        firstStream.enqueue(PEER_A, frame("initial", "{}"));
+        var queue = new ConcurrentLinkedQueue<>(List.of(firstStream, secondStream));
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addStreamNode("stream-a")
+                .bind("tcp://127.0.0.1:18081")
+                .registerSession(TestSession.class);
+        options.addStreamNode("stream-b")
+                .bind("tcp://127.0.0.1:18082")
+                .registerSession(SecondaryTestSession.class);
+        var context = new FakeContext();
+        var runtime =
+                new ZLinkStreamRuntime(
+                                new FakeProvider(queue::remove),
+                                new ZLinkBackendAdapterOptions(Duration.ofSeconds(1)),
+                                options.registration(),
+                                Map.of(),
+                                Map.of(),
+                                new ZLinkJsonMessageSerializer(),
+                                null,
+                                ZLinkHandlerActivator.reflection(),
+                                null,
+                                null,
+                                context,
+                                true,
+                                (ignoredBackend, ignoredKey) ->
+                                        (ignoredReady, ignoredShutdown) ->
+                                                CompletableFuture.completedFuture(null))
+                        .start(new CompletableFuture<>());
+        var logger = java.util.logging.Logger.getLogger(ZLinkStreamRuntime.class.getName());
+        var logged = new CompletableFuture<java.util.logging.LogRecord>();
+        Handler handler =
+                new Handler() {
+                    @Override
+                    public void publish(java.util.logging.LogRecord record) {
+                        if (record.getThrown() instanceof IllegalStateException thrown
+                                && ("linger failure " + failOnCall).equals(thrown.getMessage())) {
+                            logged.complete(record);
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.addHandler(handler);
+        try {
+            TestSession session = awaitSession();
+            assertTrue(session.dispatchLatch.await(SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
+            runtime.beginDrain(ZLinkDrainDeadline.after(Duration.ofSeconds(10)));
+            runtime.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+            java.util.logging.LogRecord record = logged.get(5, TimeUnit.SECONDS);
+            assertEquals(java.util.logging.Level.WARNING, record.getLevel());
+            assertTrue(session.transportClosed.get(5, TimeUnit.SECONDS).contains("disconnected"));
+            assertEquals(0, runtime.sessionContextCount());
+            assertEquals(1, firstStream.closeCalls.get());
+            assertEquals(1, secondStream.closeCalls.get());
+            assertEquals(
+                    List.of(Duration.ofSeconds(1), Duration.ofSeconds(1)), secondStream.lingers);
+            assertEquals(1, context.closeCalls.get());
+        } finally {
+            logger.removeHandler(handler);
+        }
+    }
+
+    @Test
     void drainedCloseUsesServerShutdownMetricReason() throws Exception {
         FakeStream stream = new FakeStream();
         stream.enqueue(PEER_A, frame("initial", "{}"));
@@ -3268,8 +3492,9 @@ final class ZLinkStreamRuntimeIngressTest {
         try {
             ZLinkFrameworkRegistration registration = streamRegistration(options, 64 * 1024);
             queue = registration.applicationJobQueue();
+            // Only sources that cannot be paused stop at the job count, so one of them holds it.
             held =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .join();
             ZLinkStreamRuntime runtime = start(stream, registration);
@@ -3303,7 +3528,9 @@ final class ZLinkStreamRuntimeIngressTest {
         ZLinkFrameworkRegistration registration = streamRegistration(options, 64 * 1024);
         ZLinkApplicationJobQueue queue = registration.applicationJobQueue();
         ZLinkApplicationJobQueue.Permit held =
-                queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture().join();
+                queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
+                        .toCompletableFuture()
+                        .join();
         try {
             ZLinkStreamRuntime runtime = start(stream, registration);
             runtimes.add(runtime);
@@ -3312,7 +3539,7 @@ final class ZLinkStreamRuntimeIngressTest {
             awaitCondition(() -> queue.snapshot().capacityWaiters() == 0);
             held.close();
             try (var next =
-                    queue.acquire(ZLinkApplicationJobQueue.Origin.REMOTE)
+                    queue.acquire(ZLinkApplicationJobQueue.Origin.UNPAUSABLE)
                             .toCompletableFuture()
                             .get(1, TimeUnit.SECONDS)) {
                 assertEquals(0, stream.successfulReceives.get());
@@ -4872,6 +5099,14 @@ final class ZLinkStreamRuntimeIngressTest {
             FakeProvider provider,
             ZLinkFrameworkRegistration registration,
             ZLinkActorRuntime actors) {
+        return start(provider, registration, actors, new CompletableFuture<>());
+    }
+
+    private ZLinkStreamRuntime start(
+            FakeProvider provider,
+            ZLinkFrameworkRegistration registration,
+            ZLinkActorRuntime actors,
+            CompletableFuture<Throwable> forced) {
         lastRegistration = registration;
         return new ZLinkStreamRuntime(
                         provider,
@@ -4889,7 +5124,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         (ignoredBackend, ignoredKey) ->
                                 (ignoredReady, ignoredShutdown) ->
                                         CompletableFuture.completedFuture(null))
-                .start();
+                .start(forced);
     }
 
     private ZLinkStreamRuntime startWithCustomReceiveCodec(FakeStream stream) {
@@ -5073,6 +5308,7 @@ final class ZLinkStreamRuntimeIngressTest {
         private static volatile boolean holdFirstDispatch;
         private static volatile boolean failNextConstruction;
         private static volatile Runnable constructionHook;
+        private static volatile Runnable onDisconnectedHook;
         private static volatile boolean recordCreationCallbacks;
         private final List<String> creationCallbacks = new CopyOnWriteArrayList<>();
         private static volatile ReplacementMode replacementMode = ReplacementMode.NONE;
@@ -5123,6 +5359,10 @@ final class ZLinkStreamRuntimeIngressTest {
 
         @Override
         public CompletionStage<Void> onDisconnected() {
+            Runnable hook = onDisconnectedHook;
+            if (hook != null) {
+                hook.run();
+            }
             transportCallbacks.add("disconnected");
             transportClosed.complete(List.copyOf(transportCallbacks));
             return CompletableFuture.completedFuture(null);
@@ -5281,20 +5521,34 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
+    public static class SecondaryTestSession extends TestSession {
+        public SecondaryTestSession(ZLinkSessionContext context) {
+            super(context);
+        }
+    }
+
     private static final class FakeContext implements ZLinkBackendContext {
+        private final AtomicInteger closeCalls = new AtomicInteger();
+
         @Override
         public String name() {
             return "fake-context";
         }
 
         @Override
-        public void close() {}
+        public void close() {
+            closeCalls.incrementAndGet();
+        }
 
         @Override
         public void shutdown() {}
     }
 
     static class FakeStream implements ZLinkBackendStreamSocket {
+        private final List<Duration> lingers = new CopyOnWriteArrayList<>();
+        private volatile java.util.function.Consumer<Duration> onSetLingerHook = ignored -> {};
+        private volatile Runnable onSessionClosingSendHook = () -> {};
+        private volatile Runnable onCloseHook = () -> {};
         final java.util.Map<RoutingId, ZLinkStreamRoute> routes =
                 new java.util.concurrent.ConcurrentHashMap<>();
         // Injected delay: a connection's route is known only once its gate completes.
@@ -5439,6 +5693,7 @@ final class ZLinkStreamRuntimeIngressTest {
         @Override
         public void close() {
             closeCalls.incrementAndGet();
+            onCloseHook.run();
         }
 
         @Override
@@ -5447,6 +5702,12 @@ final class ZLinkStreamRuntimeIngressTest {
         @Override
         public void setTlsServer(
                 String certificatePath, String keyPath, boolean requireClientCertificate) {}
+
+        @Override
+        public void setLinger(java.time.Duration linger) {
+            lingers.add(linger);
+            onSetLingerHook.accept(linger);
+        }
 
         @Override
         public void setMaxMessageSize(long value) {}
@@ -5585,6 +5846,7 @@ final class ZLinkStreamRuntimeIngressTest {
             }
             if (ZLinkSessionClosingControl.NAME.equals(header.packetName())) {
                 sessionClosingSends.incrementAndGet();
+                onSessionClosingSendHook.run();
                 sessionClosingSendsLatch.countDown();
                 return completeClosingControlSend
                         ? CompletableFuture.completedFuture(null)

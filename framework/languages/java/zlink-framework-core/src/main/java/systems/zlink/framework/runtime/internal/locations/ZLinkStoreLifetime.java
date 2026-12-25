@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 
@@ -64,6 +65,23 @@ public final class ZLinkStoreLifetime {
         if (closing != null) closing.complete(null);
     }
 
+    /**
+     * A Store call that follows a failed operation. If the stop ended the Store before it could
+     * answer, the operation keeps its own failure.
+     */
+    public static <T> CompletionStage<T> afterFailure(
+            Throwable failure, CompletionStage<T> storeCall) {
+        return storeCall.exceptionallyCompose(
+                error -> {
+                    Throwable cause = error;
+                    while (cause instanceof CompletionException && cause.getCause() != null) {
+                        cause = cause.getCause();
+                    }
+                    return CompletableFuture.failedFuture(
+                            cause instanceof Handoff ? failure : error);
+                });
+    }
+
     public synchronized boolean handedOff() {
         return handedOff;
     }
@@ -110,7 +128,8 @@ public final class ZLinkStoreLifetime {
         void start() {
             try {
                 operation.apply(this::cancelled).whenComplete(this::complete);
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | Error failure) {
+                // An Error ends the call as well, or the close would wait for it.
                 complete(null, failure);
                 throw failure;
             }

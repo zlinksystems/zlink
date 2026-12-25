@@ -3,6 +3,7 @@
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime_failure_fixture.hpp"
 #include "telemetry_observation.hpp"
 

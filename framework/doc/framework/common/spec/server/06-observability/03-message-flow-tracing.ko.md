@@ -152,7 +152,7 @@ handler 실패로 이어지면 handler 쪽 기록(`handler_exception`)은 별도
 |---|---|
 | `reply_error` | Reply 전달 경로가 있는 request에 error reply를 보냈다. |
 | `fail_caller` | Local call을 terminal failure로 끝냈다. |
-| `drop` | Reply가 없는 one-way operation을 더 처리하지 않았다. |
+| `drop` | Reply가 없는 one-way operation을 더 처리하지 않았거나, [보낼 자리를 기다리던 ClientServer reply](../02-channel-transport/03-client-server-channel.ko.md#reply-wait)를 버렸다. |
 
 ### 3.2 Attribute 포함 조건
 

@@ -30,7 +30,7 @@ final class ZLinkActorJoinResults {
             List<Message> replyParts) {
         try {
             ZLinkMessage reply =
-                    replyParts.isEmpty() || replyParts.get(0).size() == 0
+                    replyParts.isEmpty()
                             ? ZLinkMessage.empty()
                             : ZLinkMessage.fromEncoded(
                                     ZLinkEncodedPayload.from(replyParts.get(0).toByteArray()),

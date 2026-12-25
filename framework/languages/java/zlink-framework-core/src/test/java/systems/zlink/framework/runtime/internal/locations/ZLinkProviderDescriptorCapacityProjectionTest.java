@@ -278,11 +278,6 @@ final class ZLinkProviderDescriptorCapacityProjectionTest {
                                                 kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
                                                         ? new byte[0]
                                                         : new byte[4],
-                                                kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                                                        ? new ZLinkObjectReservationRequest
-                                                                .InstanceActivationContent(
-                                                                "test-root", new byte[32], 4)
-                                                        : null,
                                                 new ZLinkMeshNodeDescriptorKey(
                                                         descriptor.meshName(), descriptor.rid()),
                                                 descriptor.lifecycleGeneration(),

@@ -9,7 +9,8 @@ import {
 } from '../../contracts/Locations';
 import {
   zlinkRuntimeDefaultLocationOptions,
-  type ZLinkLocationOptionOverrides
+  type ZLinkLocationOptionOverrides,
+  type ZLinkResolvedLocationOptions
 } from '../../contracts/Locations/Options';
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
 import { type ZLinkFrameworkRegistration, ZLinkConfigurationException } from '../configuration';
@@ -27,7 +28,7 @@ import type { ZLinkChannelSocketRegistry } from './channel-socket-registry';
  */
 export class ZLinkClientServerLocationRuntime {
   private readonly lane = new ZLinkStateLane();
-  private readonly options: Required<ZLinkLocationOptionOverrides>;
+  private readonly options: ZLinkResolvedLocationOptions;
   private readonly store: ZLinkClientServerLocationStore;
   private readonly localDescriptors = new Map<string, ZLinkClientServerServerDescriptor>();
   private controller?: AbortController;

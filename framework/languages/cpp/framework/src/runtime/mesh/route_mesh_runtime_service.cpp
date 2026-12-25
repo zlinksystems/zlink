@@ -7,6 +7,7 @@
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/diagnostics/runtime_observation.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
+#include "runtime/spots/activation_admission.hpp"
 
 #include <zlink/framework/contracts/errors/error.hpp>
 
@@ -48,7 +49,7 @@ topology_state_t map_state (mesh::service_node_state_t state)
     return topology_state_t::failed;
 }
 
-bool capacity_available (const capacity_usage_t &usage)
+bool has_free_capacity (const capacity_usage_t &usage)
 {
     return usage.limit == 0
            || usage.active + usage.reserved < static_cast<std::uint64_t> (usage.limit);
@@ -565,15 +566,11 @@ mesh_peer_snapshot_t project_unavailable_peer (const zlink::routing_id_t &rid,
                                                framework_runtime_state_t state,
                                                bool not_required)
 {
-    const bool draining = state == framework_runtime_state_t::draining;
-    return {.node_rid = rid,
-            .state = not_required ? peer_state_t::not_required
-                     : draining   ? peer_state_t::draining
-                                  : peer_state_t::not_connected,
-            .unavailable_reason = not_required
-                                    ? std::nullopt
-                                    : std::optional{draining ? topology_reason_t::draining
-                                                             : topology_reason_t::no_ready_peer}};
+    if (not_required)
+        return {
+          .node_rid = rid, .state = peer_state_t::not_required, .unavailable_reason = std::nullopt};
+    return detail::project_topology_peer (rid, state, false, false,
+                                          topology_reason_t::no_ready_peer);
 }
 
 mesh_placement_snapshot_t project_placement (const mesh::service_node_descriptor_t &descriptor,
@@ -599,7 +596,7 @@ mesh_placement_snapshot_t project_placement (const mesh::service_node_descriptor
                            && mapped_state == topology_state_t::ready && !location_unavailable
                            && descriptor.placement_weight > 0
                            && node.activation_admission ().has_headroom ()
-                           && (capacity_available (actors) || capacity_available (spots));
+                           && (has_free_capacity (actors) || has_free_capacity (spots));
     return {.is_available = available,
             .active_actor_count = static_cast<std::uint32_t> (actors.active),
             .active_spot_count = static_cast<std::uint32_t> (spots.active),
@@ -666,11 +663,10 @@ project_snapshot (snapshot_builder_t &output,
     for (const auto &[id, peer] : peers) {
         const auto rid = zlink::routing_id_t::from (id);
         const auto *location = locations && location_is_healthy ? locations->find (id) : nullptr;
-        const bool location_blocks =
-          location
-          && (location->state != framework_runtime_state_t::serving
-              || location->lifecycle_generation != peer.descriptor.lifecycle_generation);
-        auto projected = location_blocks
+        // The record of another lifecycle generation tells nothing about this peer.
+        if (location && location->lifecycle_generation != peer.descriptor.lifecycle_generation)
+            location = nullptr;
+        auto projected = location && location->state != framework_runtime_state_t::serving
                            ? project_unavailable_peer (rid, location->state, false)
                            : detail::project_topology_peer (rid, peer.descriptor.state, peer.ready,
                                                             true, topology_reason_t::no_ready_peer);

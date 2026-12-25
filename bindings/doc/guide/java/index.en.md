@@ -26,7 +26,7 @@ Add via Gradle or Maven. The native core is bundled per platform.
 
 ```groovy
 dependencies {
-    implementation 'systems.zlink:zlink:0.9.0'
+    implementation 'systems.zlink:zlink:1.34.3'
 }
 ```
 
@@ -36,12 +36,15 @@ dependencies {
 <dependency>
     <groupId>systems.zlink</groupId>
     <artifactId>zlink</artifactId>
-    <version>0.9.0</version>
+    <version>1.34.3</version>
 </dependency>
 ```
 
 - **Java 25** or later. The library calls Core through the FFM (Foreign Function & Memory) API, so run with `--enable-native-access=ALL-UNNAMED` (classpath) or `--enable-native-access=systems.zlink` (module path).
 - No separate native install — the per-RID shared library loads automatically.
+- Supported platforms: Linux x64 and arm64, macOS arm64, Windows x64.
+- Linux needs glibc 2.34 or later, the libstdc++ of GCC 12 or later, and
+  OpenSSL 3 (`libssl.so.3`).
 
 ```java
 import systems.zlink.contracts.core.Zlink;

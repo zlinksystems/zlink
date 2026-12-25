@@ -55,6 +55,7 @@ final class ZLinkHostStop {
     private final CompletableFuture<Void> drainStart = new CompletableFuture<>();
     private final CompletableFuture<Throwable> forceRequest = new CompletableFuture<>();
     private final CompletableFuture<Throwable> forced = new CompletableFuture<>();
+    private volatile boolean forcing;
     private final AtomicReference<Throwable> forceFailure = new AtomicReference<>();
     private final CompletableFuture<Outcome> outcome = new CompletableFuture<>();
 
@@ -73,6 +74,14 @@ final class ZLinkHostStop {
     /** Completes with the cause when the stop is forced. */
     CompletableFuture<Throwable> forced() {
         return forced;
+    }
+
+    /**
+     * Whether the forced stop started, which is before it ends the waits and before {@link
+     * #forced}.
+     */
+    boolean forcing() {
+        return forcing;
     }
 
     boolean settled() {
@@ -169,6 +178,7 @@ final class ZLinkHostStop {
     private void force(Throwable failure) {
         if (outcome.isDone() || forced.isDone()) return;
         if (failure != null) keepForceFailure(failure);
+        forcing = true;
         attempt(operations::releaseWaits);
         Throwable started = forceFailure.get();
         var reason = resolve(false, null, null).terminal().reason();

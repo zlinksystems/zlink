@@ -133,13 +133,13 @@ Assert-SourceMatch -RelativePath "bindings/dotnet/src/Zlink/Zlink.csproj" `
     -Pattern "ZLinkBindingVersionFile.*\.\.\/\.\.\/VERSION" `
     -Message ".NET package must read bindings/dotnet/VERSION"
 Assert-SourceMatch -RelativePath "bindings/dotnet/src/Zlink/Zlink.csproj" `
-    -Pattern "(?s)ZLinkWindowsX64NativeRoot\)\\\*\.dll.*runtimes\\win-x64\\native\\%\(Filename\)" `
+    -Pattern '(?s)Rid="win-x64"[^>]*Root="\$\(ZLinkWindowsX64NativeRoot\)"[^>]*Include="zlink\.dll;' `
     -Message ".NET Windows payload must use win-x64"
 Assert-SourceMatch -RelativePath "bindings/java/build.gradle" `
     -Pattern ("(?m)^version = '" + [regex]::Escape($javaVersion) + "'$") `
     -Message "Java package version does not match bindings/java/VERSION"
 Assert-SourceMatch -RelativePath "bindings/java/build.gradle" `
-    -Pattern "zlink-native-resources/main/native/windows-x86_64" `
+    -Pattern "os: 'windows', runtime: 'zlink\.dll'" `
     -Message "Java Windows resource must use windows-x86_64"
 Assert-SourceMatch -RelativePath "bindings/java/src/main/java/systems/zlink/runtime/nativeapi/LibraryLoader.java" `
     -Pattern '(?s)a\.equals\("amd64"\) \|\| a\.equals\("x86_64"\).*return "x86_64"' `

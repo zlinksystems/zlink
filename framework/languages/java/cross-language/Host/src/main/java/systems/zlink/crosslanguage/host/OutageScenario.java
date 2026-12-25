@@ -147,7 +147,7 @@ final class OutageScenario {
                                 throw new IllegalStateException(failure);
                             }
                         },
-                        "original owner lease did not expire in Redis");
+                        "original owner lease did not expire in the Location Store");
             }
             case "recover" -> {
                 require(!target, "recovery belongs to source");

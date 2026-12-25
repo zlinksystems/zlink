@@ -3,6 +3,7 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/channels/route_channel_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/spots/spot_runtime_ingress_internal.hpp"
 
 #include <gtest/gtest.h>

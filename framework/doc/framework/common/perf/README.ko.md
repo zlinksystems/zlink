@@ -52,7 +52,7 @@ Runtime 동작은 아래 계약이 소유한다. Perf는 그 공개 호출·call
 주소와 상태를 가진 논리 객체인 [Spot][g-spot]은 준비된 User Spot만 사용한다.
 그 객체를 지정하는 [Spot ID][g-spot-id]는 `spotIds`에 기록한다.
 Object role과 Store 필요성은 [MeshNode 계약][mesh]을 따르며, Store가 필요한 셀은 §20의
-전용 Docker Redis를 사용한다. ActorRef는 create 결과 확인과 session bind에만 사용한다.
+전용 Location 서버 container를 사용한다. ActorRef는 create 결과 확인과 session bind에만 사용한다.
 측정 메시징의 target은 [Actor 모델][actor]과 [Spot 주소 계약][spot-address]에 맞춘다.
 
 §11의 `session-echo-only`, `channel-echo-only` RouteMesh/ClientServer request 셀과
@@ -541,7 +541,7 @@ Session과 Actor가 같은 local object node에 있을 때 connector·session·A
 | 부하·mode | Physical connectors; `request`, ordinary; 대표 1024 bytes |
 | 완료·집계 | Client의 public request 직전부터 원래 STREAM request의 typed echo 검증 완료까지 |
 | 준비 | Session handler는 setup probe를 받으면 public manager API로 그 connector ID의 Actor를 생성하고 그 Ref를 해당 session에 bind한 뒤 probe를 relay한다 |
-| Location Store/Docker | Object Server 때문에 필수; run 전용 Docker Redis |
+| Location Store/Docker | Object Server 때문에 필수; cell 전용 Location 서버 container |
 | Null/unsupported | `actor.sourceAdmission.*`는 direct send가 없어 비적용; 내부 Spot 지표는 public 관측 미지원; worker/fanout은 비적용 |
 
 | 언어 | Public 호출과 exact interface |
@@ -571,7 +571,7 @@ Session과 Actor를 별도 process에 배치했을 때 remote hop과 relay가 �
 | 부하·mode | Physical connectors; `request`, ordinary; 대표 1024 bytes |
 | 완료·집계 | Client의 public request부터 original STREAM echo 검증까지 |
 | 준비 | Actor server의 Actor를 준비하고 각 Session에 Ref를 bind; create/bind latency 별도 |
-| Location Store/Docker | 두 object role에 같은 run namespace의 Docker Redis 필수 |
+| Location Store/Docker | 두 object role이 같은 namespace로 연결하는 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | §10.1과 같은 metric 비적용·관측 제한; C++/.NET relay·reply 계약 확인 필요 |
 
 | 언어 | Public 호출과 exact interface |
@@ -594,7 +594,7 @@ Channel process에서 global SpotId로 remote request를 시작할 때 주소 �
 | 부하·mode | Channel의 logical streams; `request`, ordinary; 대표 4096 bytes |
 | 완료·집계 | Channel process의 RequestToSpot 직전부터 typed echo 검증 완료까지 |
 | 준비 | Spot manager의 User Spot `spotIds`; streamId mod spotCount로 배정 |
-| Location Store/Docker | Object Client/Server 모두 필수; run 전용 Docker Redis |
+| Location Store/Docker | Object Client/Server 모두 필수; cell 전용 Location 서버 container |
 | Null/unsupported | Physical connections와 worker/actor/fanout metric은 비적용; Spot mailbox·turn 내부 지표는 public 관측 미지원 |
 
 | 언어 | Public 호출과 exact interface |
@@ -619,7 +619,7 @@ internal cast로 보충하지 않는다. 두 interface의 선언 차이는 소�
 | 부하·mode | Channel logical streams; `send-send`, ordinary; 대표 4096 bytes |
 | 완료·집계 | Channel의 correlation 등록/첫 public send 직전부터 return Channel handler의 echo 검증까지 |
 | Return | 이 caller만 Server인 run/cell 전용 ChannelName을 setup에서 설정 |
-| Location Store/Docker | Global Spot 호출과 automatic RouteMesh에 run 전용 Docker Redis 필수 |
+| Location Store/Docker | Global Spot 호출과 automatic RouteMesh에 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | Physical connections·worker·Actor·fanout 비적용; 내부 Spot metric 미지원 |
 
 | 언어 | Public 호출과 exact interface |
@@ -644,7 +644,7 @@ internal cast로 보충하지 않는다. 두 interface의 선언 차이는 소�
 | 실행 | Actor 없는 `SpotWide` User Spot direct request handler; source stream을 SpotId에 균등 배정 |
 | 완료·집계 | Spot handler의 remote Channel public request 직전부터 terminal 뒤 reply 검증까지; driver RTT 별도 |
 | 비교 고정값 | Remote Channel process 구성·payload·logicalStreams·deadline·execution mode |
-| Location Store/Docker | User Spot와 automatic mesh에 run 전용 Docker Redis 필수 |
+| Location Store/Docker | User Spot와 automatic mesh에 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | Exact suspended/resumed turn·resume latency·mailbox depth는 public 미지원; `spot.remoteCallLatency.*`와 application Yield 호출 수는 측정 가능; worker/Actor/fanout 비적용 |
 
 | 언어 | Public 호출과 exact interface |
@@ -675,7 +675,7 @@ Spot에서 Channel로 보낸 send가 원래 Spot의 별도 send handler로 돌�
 | 부하·mode | Spot logical streams; `send-send`, ordinary; 대표 4096 bytes |
 | 완료·집계 | Source Spot handler의 correlation 등록/Channel send 직전부터 원래 Spot return handler의 echo 검증까지 |
 | Return | DTO `returnSpotId`에 source User SpotId 명시; Channel handler가 그 ID로 public send |
-| Location Store/Docker | Source User Spot과 return caller Object Client에 run 전용 Docker Redis 필수 |
+| Location Store/Docker | Source User Spot과 return caller Object Client에 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | Physical connections·worker·Actor·fanout 비적용; exact Spot 내부 metric 미지원 |
 
 | 언어 | Public 호출과 exact interface |
@@ -702,7 +702,7 @@ Spot에서 Channel로 보낸 send가 원래 Spot의 별도 send handler로 돌�
 | 부하·mode | Logical streams, `no-await`; caller는 ordinary request, handler는 즉시 typed reply; 대표 1024 bytes |
 | 완료·집계 | Spot process의 local public RequestToSpot 직전부터 echo 검증까지; codec·local dispatch 포함, HTTP trigger 제외 |
 | 준비 | Local Object Server만 placement 가능한 구성에서 User Spot 준비; Actor 수 0 |
-| Location Store/Docker | Local User Spot에도 run 전용 Docker Redis 필수 |
+| Location Store/Docker | Local User Spot에도 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | Remote call·worker·Actor·fanout 비적용; mailbox depth·실제 turn 지표 public 미지원 |
 
 | 언어 | Public 호출과 exact interface |
@@ -726,7 +726,7 @@ Worker 실행과 terminal은 [Submit §3][submit]·[execution][turn]을 참조�
 | 실행 | Actor 없는 SpotWide User Spot; §10.7과 같은 local public driver |
 | 완료·집계 | Spot process의 local RequestToSpot부터 worker 결과를 반영한 echo 검증까지; worker public call 구간 별도 |
 | Workload | `worker-task-millis`와 §5.2 pool/executor 설정을 동일하게 고정 |
-| Location Store/Docker | User Spot 때문에 run 전용 Docker Redis 필수 |
+| Location Store/Docker | User Spot 때문에 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | Worker queue depth와 내부 Spot 지표 public 미지원; cross-worker clock domain 미검증이면 제출→시작·종료→재개 구간 null; remote/Actor/fanout 비적용 |
 
 | 언어 | Public 호출과 exact interface |
@@ -763,7 +763,7 @@ Session bind 없이 global ActorId로 접근할 때 주소 조회와 remote requ
 | 부하·mode | ActorCaller logical streams; `request`, ordinary; 대표 4096 bytes |
 | 완료·집계 | ActorCaller의 RequestToActor 직전부터 typed echo 검증 완료까지 |
 | 준비 | Stream마다 ActorId 하나; public GetOrCreate 완료 후 Entry membership의 unbound Actor 사용 |
-| Location Store/Docker | Actor authority에 run 전용 Docker Redis 필수 |
+| Location Store/Docker | Actor authority에 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | Physical connections·Spot·worker·fanout 비적용; `actor.sourceAdmission.*`는 send가 없어 비적용 |
 
 | 언어 | Public 호출과 exact interface |
@@ -787,7 +787,7 @@ Global ActorId send의 source admission 비용과 application echo 왕복 비용
 | 완료·집계 | ActorCaller의 correlation 등록/SendToActor 직전부터 return Channel handler의 echo 검증까지 |
 | 별도 구간 | 같은 call 시작부터 SendToActor terminal까지 `actor.sourceAdmission.*` |
 | 준비·Return | Stream당 unbound Actor; caller만 Server인 run/cell 전용 RouteMesh return ChannelName |
-| Location Store/Docker | 두 object role와 automatic return Channel에 run 전용 Docker Redis 필수 |
+| Location Store/Docker | 두 object role와 automatic return Channel에 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | Remote mailbox 수락 시각은 public 미지원; physical connections·Spot·worker·fanout 비적용 |
 
 | 언어 | Public 호출과 exact interface |
@@ -814,7 +814,7 @@ Publisher 하나의 local publish 처리량과 Subscriber N개의 실제 수신�
 | 완료·집계 | Publisher의 public publish admission과 각 Subscriber typed handler의 unique delivery를 각각 집계 |
 | Backpressure | Publisher channel에 `NoDrop`; publish admission 대기가 경계(§4.3); subscriber ACK window 없음 |
 | 준비 | Automatic discovery; subscriber별 public Ready와 warmup marker 최초 수신 확인 |
-| Location Store/Docker | Standard automatic 구성에 run 전용 Docker Redis 필수 |
+| Location Store/Docker | Standard automatic 구성에 cell 전용 Location 서버 container 필수 |
 | Null/unsupported | Echo completed/KOPS/echo latency 비적용; clock domain 미검증 시 one-way latency null; Spot/worker/Actor 비적용 |
 
 | 언어 | Public 호출과 exact interface |
@@ -1779,10 +1779,11 @@ Client CPU 포화, subscriber evidence 비용, clock 오차, null metric과 hist
 
 - **Port 0의 public listener 조회 또는 검증된 port 예약을 사용한다.** Sample/E2E의 포트
   구간과 충돌하지 않도록 하며 예시 숫자를 perf 전용 범위로 간주하지 않기 때문이다.
-- **Store가 필요한 run은 전용 Docker Redis container와 cell별 namespace를 사용한다.**
+- **[Location Store][g-store]가 필요한 cell은 cell마다 전용 Location 서버 container와 namespace를 사용한다.**
   Local Actor/Spot과 automatic discovery도 [Store 계약][mesh]을 사용하고 독립된 데이터가
-  필요하기 때문이다. Host Redis fallback은 허용하지 않는다. Run의 Redis는 Store가 필요한
-  첫 셀 전에 한 번 준비하고 셀 사이에는 유지하며 run 종료·중단 때 정확한 container ID로 정리한다.
+  필요하기 때문이다. Location 서버 하나는 namespace 하나만 관리하므로 container도 cell마다 새로 만든다.
+  Host에서 실행 중인 Location 서버로 fallback하는 것은 허용하지 않는다. Container는 그 cell의 application process보다
+  먼저 준비하고, cell 종료와 run 중단 때 정확한 container ID로 정리한다.
 - **Cleanup은 이번 run의 정확한 PID/process handle·container ID만 대상으로 한다.**
   동시에 실행 중인 sample/E2E나 사용자 process를 정리하지 않기 위해서다.
 - **Java/Kotlin은 repository의 build-only lock을 공유한다.** 같은 build root의 산출물 충돌을
@@ -1791,7 +1792,6 @@ Client CPU 포화, subscriber evidence 비용, clock 오차, null metric과 hist
 Container image digest, container ID, 실제 mapped port, provider version과 namespace를 config에 남긴다.
 각 cell은 새 application process를 사용하고 Store namespace를 재사용하지 않는다.
 Store 없는 manual Channel/session baseline을 실행할 때만 Docker 의존성이 없다.
-Location Store와 Relocation Store의 계약을 합치지 않는다([Location][g-store], [Relocation][g-relocation-store]).
 
 공통 runner는 FD limit, ephemeral port 범위, listen backlog, TCP TIME_WAIT 정책, CPU·memory 제한,
 client/server의 host 배치를 확인하고 부족한 항목을 preflight 실패로 보고한다. 전역 OS 값을 자동
@@ -2011,7 +2011,6 @@ wait·pressure counter를 함께 보존한다. 내부 permit leak·source handof
 [g-execution]: ../../../../../framework/doc/framework/common/spec/server/00-foundation/02-glossary.ko.md#user-spot-execution-mode
 [g-fanout]: ../../../../../framework/doc/framework/common/spec/server/00-foundation/02-glossary.ko.md#classic-fanout
 [g-store]: ../../../../../framework/doc/framework/common/spec/server/00-foundation/02-glossary.ko.md#location-store
-[g-relocation-store]: ../../../../../framework/doc/framework/common/spec/server/00-foundation/02-glossary.ko.md#relocation-store
 [d-session]: ../../../../../framework/doc/framework/common/spec/server/languages/dotnet/interfaces/07-stream-session.ko.md
 [d-channel]: ../../../../../framework/doc/framework/common/spec/server/languages/dotnet/interfaces/04-channel-messaging.ko.md
 [d-spot]: ../../../../../framework/doc/framework/common/spec/server/languages/dotnet/interfaces/05-spots.ko.md

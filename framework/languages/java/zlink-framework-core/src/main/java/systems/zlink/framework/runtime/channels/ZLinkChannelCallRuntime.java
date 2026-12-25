@@ -441,6 +441,7 @@ final class ZLinkChannelCallRuntime {
             String contentType,
             Map<String, String> metadata,
             UUID operationId,
+            String deadline,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names) {
         return envelopeParts(
@@ -451,6 +452,7 @@ final class ZLinkChannelCallRuntime {
                 contentType,
                 metadata,
                 operationId,
+                deadline,
                 channelNames,
                 names);
     }
@@ -520,6 +522,7 @@ final class ZLinkChannelCallRuntime {
                 metadata,
                 operationId,
                 null,
+                null,
                 null);
     }
 
@@ -531,6 +534,7 @@ final class ZLinkChannelCallRuntime {
             String contentType,
             Map<String, String> metadata,
             UUID operationId,
+            String deadline,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names) {
         if (packetName == null) {
@@ -545,7 +549,8 @@ final class ZLinkChannelCallRuntime {
                         null,
                         metadata,
                         ZLinkFlowContext.current(),
-                        operationId),
+                        operationId,
+                        deadline),
                 payload,
                 channelNames,
                 names,

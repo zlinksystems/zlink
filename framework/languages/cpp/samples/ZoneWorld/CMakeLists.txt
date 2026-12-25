@@ -52,20 +52,6 @@ add_executable(sample_cpp_framework_zoneworld_client Client/main.cpp)
 target_link_libraries(sample_cpp_framework_zoneworld_client PRIVATE
   zlink::stream_connector zlink::stream_e2e_client)
 
-# The ZW-B8 fault proxy: run_sample.{sh,ps1} puts it between the gateway and a
-# zone node's mesh endpoint. Plain Boost.Asio on the sample's own toolchain --
-# no other runtime is needed to run the sample.
-find_package(Threads REQUIRED)
-add_executable(sample_cpp_framework_zoneworld_session_route_proxy
-  Support/session_route_block_proxy.cpp)
-target_link_libraries(sample_cpp_framework_zoneworld_session_route_proxy PRIVATE
-  Threads::Threads)
-if(WIN32)
-  target_link_libraries(sample_cpp_framework_zoneworld_session_route_proxy PRIVATE ws2_32)
-  target_compile_definitions(sample_cpp_framework_zoneworld_session_route_proxy PRIVATE
-    _WIN32_WINNT=0x0A00)
-endif()
-
 get_property(_sample_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _sample_targets)
   target_compile_features(${_target} PRIVATE cxx_std_20)
@@ -76,7 +62,8 @@ foreach(_target IN LISTS _sample_targets)
     target_link_libraries(${_target} PRIVATE Boost::headers)
   endif()
   get_target_property(_target_type ${_target} TYPE)
-  if(WIN32 AND _target_type STREQUAL "EXECUTABLE")
+  if(WIN32 AND _target_type STREQUAL "EXECUTABLE"
+      AND NOT TARGET zlink_framework_cpp_stage_native_runtime) # The Framework build copies them itself.
     # Windows has no RPATH: the loader looks next to the executable. Core is a
     # DLL (zlink.dll) that no package manager deploys for us, so copy every
     # runtime DLL this target links, Core included, beside it.

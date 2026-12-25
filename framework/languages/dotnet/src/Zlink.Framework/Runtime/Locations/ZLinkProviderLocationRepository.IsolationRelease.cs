@@ -11,28 +11,32 @@ internal sealed partial class ZLinkProviderLocationRepository
     private Task? _isolationCleanupTask;
     internal Task? IsolationCleanupTask => Volatile.Read(ref _isolationCleanupTask);
 
-    // Remember only unacknowledged tokens actually observed after the release floor.
-    // The existing owner wait owns the monotonic observation of invalidity.
-    private readonly ConcurrentDictionary<
-        (string Generation, ZLinkLocationOwnerToken Owner),
-        byte
-    > _unconfirmedHolders = new();
+    // The first complete owner lease scan after one isolation. Every lease that left no
+    // acknowledgment in it ends within Lifetime of the scan, because a later claim or
+    // renewal must leave one.
+    private readonly record struct LeaseScan(
+        ZLinkOwnerLeaseReleaseWait.Observation Started,
+        TimeSpan Lifetime
+    );
 
-    private void ForgetReleasedHolders(IReadOnlyList<IsolationMarker> markers)
+    private readonly ConcurrentDictionary<string, LeaseScan> _leaseScans = new(
+        StringComparer.Ordinal
+    );
+
+    private void ForgetEndedIsolations(IReadOnlyList<IsolationMarker> markers)
     {
-        if (_unconfirmedHolders.IsEmpty)
+        if (_leaseScans.IsEmpty)
             return;
         var current = markers.Select(marker => marker.IsolationGeneration).ToHashSet();
-        foreach (var key in _unconfirmedHolders.Keys)
-            if (!current.Contains(key.Generation))
-                _unconfirmedHolders.TryRemove(key, out _);
+        foreach (var generation in _leaseScans.Keys)
+            if (!current.Contains(generation))
+                _leaseScans.TryRemove(generation, out _);
     }
 
     // Work only on the set for which this heartbeat closed local admission.
     // Re-read the marker and raw record after the lease and acknowledgments commit.
     internal void ScheduleIsolatedAuthorityRelease(
         IsolationScan isolated,
-        TimeSpan minimumAge,
         CancellationToken cancellationToken
     )
     {
@@ -45,11 +49,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 {
                     try
                     {
-                        await ReleaseIsolatedAuthoritiesCoreAsync(
-                                isolated,
-                                minimumAge,
-                                cancellationToken
-                            )
+                        await ReleaseIsolatedAuthoritiesCoreAsync(isolated, cancellationToken)
                             .ConfigureAwait(false);
                     }
                     catch (Exception error)
@@ -66,7 +66,6 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     private async ValueTask ReleaseIsolatedAuthoritiesCoreAsync(
         IsolationScan isolated,
-        TimeSpan minimumAge,
         CancellationToken cancellationToken
     )
     {
@@ -75,13 +74,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             var rawKey = AuthorityMetaKey(authority);
             try
             {
-                await TryReleaseIsolationAsync(
-                        rawKey,
-                        isolated.StartedAt,
-                        minimumAge,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+                await TryReleaseIsolationAsync(rawKey, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception error)
                 when (error
@@ -117,8 +110,6 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     private async ValueTask TryReleaseIsolationAsync(
         ZLinkStoreKey rawKey,
-        DateTimeOffset scanStartedAt,
-        TimeSpan minimumAge,
         CancellationToken cancellationToken
     )
     {
@@ -138,10 +129,15 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .ConfigureAwait(false);
             return;
         }
-        var q = IsolationTime(marker);
-        // Only a complete scan started after the lower bound can exclude expired
-        // generations without a separate history of all lease holders.
-        if (scanStartedAt.ToUnixTimeMilliseconds() - q < minimumAge.TotalMilliseconds)
+        if (
+            await ReadLeaseScanAsync(marker, cancellationToken).ConfigureAwait(false)
+                is not { } scan
+            || !_ownerLeaseReleaseWait.HasElapsed(
+                scan.Started,
+                scan.Lifetime,
+                isolated.Value.StoreNow
+            )
+        )
             return;
 
         var current = await _provider.ReadAsync(rawKey, cancellationToken).ConfigureAwait(false);
@@ -152,7 +148,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             throw new InvalidDataException(
                 "The isolated raw authority no longer matches its marker."
             );
-        var (revisionCondition, revision, _) = await ReadIsolationRevisionAsync(cancellationToken)
+        var (revisionCondition, revision) = await ReadIsolationRevisionAsync(cancellationToken)
             .ConfigureAwait(false);
         if (revisionCondition is not ZLinkStoreCondition.Version)
             throw new InvalidDataException("The isolated authority has no domain revision.");
@@ -181,6 +177,48 @@ internal sealed partial class ZLinkProviderLocationRepository
         await _provider.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
     }
 
+    private async ValueTask<LeaseScan?> ReadLeaseScanAsync(
+        IsolationMarker marker,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_leaseScans.TryGetValue(marker.IsolationGeneration, out var known))
+            return known;
+        if (
+            await ReadAcknowledgmentsAsync(marker, cancellationToken).ConfigureAwait(false)
+            is not { } acknowledged
+        )
+            return null;
+        ZLinkOwnerLeaseReleaseWait.Observation? started = null;
+        var lastExpiry = DateTimeOffset.MinValue;
+        await foreach (
+            var (key, value) in ScanIsolationRowsAsync(
+                    OpaqueRecordPrefix("owner-lease"),
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+        )
+        {
+            started ??= _ownerLeaseReleaseWait.Start(value.StoreNow);
+            if (ReadLiveLease(key, value) is not { } owner)
+                return null;
+            if (!acknowledged.ContainsKey(owner) && value.ExpiresAt > lastExpiry)
+                lastExpiry = value.ExpiresAt.Value;
+        }
+        // A Store that went back can show leases from before the isolation.
+        if (
+            started is not { } first
+            || first.StoreNow.ToUnixTimeMilliseconds() < IsolationTime(marker)
+        )
+            return null;
+        var scan = new LeaseScan(
+            first,
+            lastExpiry > first.StoreNow ? lastExpiry - first.StoreNow : TimeSpan.Zero
+        );
+        return _leaseScans.GetOrAdd(marker.IsolationGeneration, scan);
+    }
+
+    // Every live lease must have an acknowledgment, and the final batch holds all of them.
     private async ValueTask<bool> AddHolderConditionsAsync(
         IsolationMarker marker,
         List<ZLinkStoreCondition> conditions,
@@ -196,7 +234,67 @@ internal sealed partial class ZLinkProviderLocationRepository
         if (counter is not ZLinkStoreReadResult.Found issued)
             return false;
         conditions.Add(new ZLinkStoreCondition.Version(OwnerCounterKey, issued.Value.Version));
-        var acknowledgments = new HashSet<ZLinkLocationOwnerToken>();
+        if (
+            await ReadAcknowledgmentsAsync(marker, cancellationToken).ConfigureAwait(false)
+            is not { } acknowledged
+        )
+            return false;
+        foreach (var condition in acknowledged.Values)
+        {
+            conditions.Add(condition);
+            mutations.Add(new ZLinkStoreMutation.Delete(condition.Key));
+        }
+        ZLinkOwnerLeaseReleaseWait.Observation? started = null;
+        var lastExpiry = DateTimeOffset.MinValue;
+        var sawUnacknowledged = false;
+        await foreach (
+            var (key, value) in ScanIsolationRowsAsync(
+                    OpaqueRecordPrefix("owner-lease"),
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+        )
+        {
+            started ??= _ownerLeaseReleaseWait.Start(value.StoreNow);
+            if (ReadLiveLease(key, value) is not { } owner)
+                return false;
+            if (!acknowledged.ContainsKey(owner))
+            {
+                sawUnacknowledged = true;
+                if (value.ExpiresAt > lastExpiry)
+                    lastExpiry = value.ExpiresAt.Value;
+                continue;
+            }
+            if (sawUnacknowledged)
+                continue;
+            conditions.Add(new ZLinkStoreCondition.Version(key, value.Version));
+            if (conditions.Count > ZLinkLocationStoreLimits.MaximumUniqueKeys)
+                return false;
+        }
+        // Every scan that sees a live lease without its acknowledgment restarts the wait
+        // from that scan's Store time and the latest expiry among those leases.
+        if (sawUnacknowledged)
+        {
+            if (
+                started is { } first
+                && first.StoreNow.ToUnixTimeMilliseconds() >= IsolationTime(marker)
+            )
+                _leaseScans[marker.IsolationGeneration] = new LeaseScan(
+                    first,
+                    lastExpiry > first.StoreNow ? lastExpiry - first.StoreNow : TimeSpan.Zero
+                );
+            return false;
+        }
+        return acknowledged.Count > 0;
+    }
+
+    // Null when an acknowledgment is malformed or the set cannot fit one batch.
+    private async ValueTask<Dictionary<
+        ZLinkLocationOwnerToken,
+        ZLinkStoreCondition.Version
+    >?> ReadAcknowledgmentsAsync(IsolationMarker marker, CancellationToken cancellationToken)
+    {
+        var acknowledged = new Dictionary<ZLinkLocationOwnerToken, ZLinkStoreCondition.Version>();
         var prefix = OpaqueRecordPrefix(
             "authority-isolation-ack",
             marker.Kind,
@@ -219,73 +317,27 @@ internal sealed partial class ZLinkProviderLocationRepository
                 )
                 || generation <= 0
             )
-                return false;
+                return null;
             var owner = new ZLinkLocationOwnerToken(ack.OwnerId, generation);
             if (key != marker.AckKey(owner) || ack != Acknowledgment(marker, owner))
-                return false;
-            acknowledgments.Add(owner);
-            conditions.Add(new ZLinkStoreCondition.Version(key, value.Version));
-            mutations.Add(new ZLinkStoreMutation.Delete(key));
-            if (conditions.Count > ZLinkLocationStoreLimits.MaximumUniqueKeys)
-                return false;
+                return null;
+            acknowledged.Add(owner, new ZLinkStoreCondition.Version(key, value.Version));
+            if (acknowledged.Count > ZLinkLocationStoreLimits.MaximumUniqueKeys)
+                return null;
         }
-        if (acknowledgments.Count == 0)
-            return false;
-        var unconfirmed = new HashSet<ZLinkLocationOwnerToken>();
-        await foreach (
-            var (key, value) in ScanIsolationRowsAsync(
-                    OpaqueRecordPrefix("owner-lease"),
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
-        )
-        {
-            var lease = DecodeOwner(value.Bytes);
-            var owner = new ZLinkLocationOwnerToken(lease.OwnerId, lease.LeaseGeneration);
-            if (
-                key != OwnerKey(owner.OwnerId)
-                || value.ExpiresAt is null
-                || value.ExpiresAt <= value.StoreNow
-            )
-                return false;
-            if (!acknowledgments.Contains(owner))
-                unconfirmed.Add(owner);
-            conditions.Add(new ZLinkStoreCondition.Version(key, value.Version));
-            if (conditions.Count > ZLinkLocationStoreLimits.MaximumUniqueKeys)
-                return false;
-        }
-        foreach (var owner in unconfirmed)
-            _unconfirmedHolders.TryAdd((marker.IsolationGeneration, owner), 0);
-        if (_unconfirmedHolders.IsEmpty)
-            return true;
-        var ready = unconfirmed.Count == 0;
-        foreach (var holder in _unconfirmedHolders.Keys)
-        {
-            if (holder.Generation != marker.IsolationGeneration)
-                continue;
-            var owner = holder.Owner;
-            if (acknowledgments.Contains(owner))
-            {
-                _unconfirmedHolders.TryRemove(holder, out _);
-                continue;
-            }
-            if (unconfirmed.Contains(owner))
-                continue;
-            var key = OwnerKey(owner.OwnerId);
-            var read = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
-            if (IsOwnerLeaseLive(read, owner))
-                return false;
-            ready &= _ownerLeaseReleaseWait.HasElapsed(owner, _ownerLeaseFencingMargin);
-            AddCondition(
-                conditions,
-                read is ZLinkStoreReadResult.Found current
-                    ? new ZLinkStoreCondition.Version(key, current.Value.Version)
-                    : new ZLinkStoreCondition.Missing(key)
-            );
-            if (conditions.Count > ZLinkLocationStoreLimits.MaximumUniqueKeys)
-                return false;
-        }
-        return ready;
+        return acknowledged;
+    }
+
+    // Null when the row is not the live lease of the owner it names.
+    private static ZLinkLocationOwnerToken? ReadLiveLease(ZLinkStoreKey key, ZLinkStoreValue value)
+    {
+        var lease = DecodeOwner(value.Bytes);
+        return
+            key == OwnerKey(lease.OwnerId)
+            && value.ExpiresAt is { } expiresAt
+            && expiresAt > value.StoreNow
+            ? new ZLinkLocationOwnerToken(lease.OwnerId, lease.LeaseGeneration)
+            : null;
     }
 
     private async ValueTask AddIsolationCleanupAsync(
@@ -365,9 +417,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             var keepsRecord = ZLinkReservedObjectCreation.KindKeepsRecord(allocation.ObjectKind);
             if (
                 string.IsNullOrEmpty(pending.ReservationId)
-                || (!keepsRecord && string.IsNullOrEmpty(pending.RequestContentReference))
-                || pending.RequestSha256.Length != 32
-                || pending.RequestEncodedSize < 0
+                || keepsRecord
+                    && (pending.RequestSha256.Length != 32 || pending.RequestEncodedSize < 0)
             )
                 throw new InvalidDataException("The isolated reservation is incomplete.");
             if (keepsRecord)

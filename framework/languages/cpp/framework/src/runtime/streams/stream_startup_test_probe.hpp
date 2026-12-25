@@ -12,6 +12,7 @@ enum class stream_startup_event_t
 {
     before_bind,
     before_drain_listener,
+    before_socket_close,
     rollback_complete,
     accept_started
 };

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/actor_destroy_end.hpp"
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_location_store_fixtures.hpp"
@@ -13,6 +14,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include <zlink/framework.hpp>
@@ -508,6 +510,11 @@ void settlement_after_target_destroy (bool drain)
     }
     ASSERT_TRUE (
       target_services.get_required<fw::actor_manager_t> ().destroy (*current).result ().value ());
+    ASSERT_TRUE (destroy_completed (
+      fw::detail::mesh_node_runtime_t::registrations (target.app.advanced ().zlink ())
+        .front ()
+        ->spot_state,
+      *current, wait_budget));
     ASSERT_TRUE (std::holds_alternative<fw::authority_missing_t> (
       target_services.get_required<fw::location_repository_t> ()
         .read_authority (key)

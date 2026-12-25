@@ -3,6 +3,7 @@
 #include "runtime/locations/location_store_limits.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/relocation_completion_store.hpp"
 #include "../support/opaque_store_record_fixture.hpp"
