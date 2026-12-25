@@ -734,6 +734,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PYEOF'
           import glob
+          import http.client
           import json
           import sys
           import time
@@ -767,33 +768,53 @@ jobs:
 
           print("Waiting for NuGet indexing of:", ", ".join(f"{i} {v}" for i, v in packages))
 
+          deadline = time.monotonic() + 1800.0
+
           def is_indexed(pkg_id: str, pkg_ver: str) -> bool:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+              return False
             id_low = pkg_id.lower()
             ver_low = pkg_ver.lower()
             nuspec_url = f"https://api.nuget.org/v3-flatcontainer/{id_low}/{ver_low}/{id_low}.nuspec"
             index_url = f"https://api.nuget.org/v3-flatcontainer/{id_low}/index.json"
             try:
-              with urllib.request.urlopen(nuspec_url, timeout=15) as resp:
+              with urllib.request.urlopen(nuspec_url, timeout=min(15.0, remaining)) as resp:
                 if resp.status != 200:
                   return False
-              with urllib.request.urlopen(index_url, timeout=15) as resp:
+              remaining = deadline - time.monotonic()
+              if remaining <= 0:
+                return False
+              with urllib.request.urlopen(index_url, timeout=min(15.0, remaining)) as resp:
                 if resp.status != 200:
                   return False
                 versions = json.loads(resp.read().decode("utf-8")).get("versions", [])
                 return any(str(v).lower() == ver_low for v in versions)
-            except (urllib.error.URLError, TimeoutError, ValueError):
+            except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError):
               return False
 
           pending = list(packages)
-          for attempt in range(1, 61):
-            pending = [(i, v) for (i, v) in pending if not is_indexed(i, v)]
+          attempt = 0
+          while pending:
+            attempt += 1
+            next_pending = []
+            for idx, (pkg_id, pkg_ver) in enumerate(pending):
+              if time.monotonic() >= deadline:
+                next_pending.extend(pending[idx:])
+                break
+              if not is_indexed(pkg_id, pkg_ver):
+                next_pending.append((pkg_id, pkg_ver))
+            pending = next_pending
             if not pending:
               print(f"All {len(packages)} .NET framework packages are indexed on nuget.org")
               sys.exit(0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+              break
+            sleep_sec = min(30.0, remaining)
             missing = ", ".join(f"{i} {v}" for i, v in pending)
-            print(f"attempt {attempt}: still waiting for {missing}; waiting 30s")
-            if attempt < 60:
-              time.sleep(30)
+            print(f"attempt {attempt}: still waiting for {missing}; waiting {sleep_sec:.0f}s")
+            time.sleep(sleep_sec)
 
           missing = ", ".join(f"{i} {v}" for i, v in pending)
           print(f"::error::Packages not indexed on nuget.org after 30 minutes: {missing}", file=sys.stderr)
