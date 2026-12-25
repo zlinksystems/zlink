@@ -419,7 +419,8 @@ nodes at once, or rerunning it after an interruption, gives the same result.
    may still be writing; change nothing and stop with a startup configuration error (starting again after that
    lease expires proceeds).
 1. If `zlink:v12:generation-floor` is absent, Put the larger of `zlink:v11:object-counter` and
-   `zlink:v11:authority-owner-counter` (or `1` when both are absent) under a `Missing` condition.
+   `zlink:v11:authority-owner-counter` (or `1` when both are absent) under a `Missing` condition. On
+   `Conflict` or a lost response, read the key again: use its value when it exists, otherwise retry.
 2. For each remaining v11 MeshNode capacity record, one batch Puts its active and pending values into
    the §4.1 counter keys and Deletes the old record. Its conditions are `Value` on the old record (the
    bytes read) and `Missing` on every target counter key. On `Conflict` or a lost response, read that

@@ -54,7 +54,7 @@
     }
   },
   "storeFormatCases": {
-    "description": "Spec Location Store §8.1. Each case seeds the raw Store rows (UTF-8 key and value) into an empty Store, starts one host and checks the outcome. 'configurationError' means startup fails with a configuration error. When the seeded rows already hold the marker, the host writes no key at all, a Store ID included. 'value' is also the marker that a completed v11 conversion writes. 'writtenBeforeMarker' is written by an earlier version after the host found no marker and before it writes its own.",
+    "description": "Spec Location Store §8.1. Each case seeds the raw Store rows (UTF-8 key and value) into an empty Store, starts one host and checks the outcome. 'configurationError' means startup fails with a configuration error. When the seeded rows already hold such a marker, the host writes no key at all, a Store ID included. 'value' is also the marker that a completed v11 conversion writes. 'writtenBeforeMarker' is written by an earlier version after the host found no marker and before it writes its own.",
     "key": "zlink:v12:format",
     "value": "single-store",
     "earlierVersionError": "The Location Store was used by Framework 0.36 or earlier. Stop every server, empty the store, and start again.",
@@ -64,7 +64,10 @@
         "expected": { "startup": "started", "format": "single-store" }
       },
       "currentFormat": {
-        "rows": [{ "key": "zlink:v12:format", "value": "single-store" }],
+        "rows": [
+          { "key": "zlink:v12:generation-floor", "value": "1" },
+          { "key": "zlink:v12:format", "value": "single-store" }
+        ],
         "expected": { "startup": "started", "format": "single-store" }
       },
       "earlierVersion": {
