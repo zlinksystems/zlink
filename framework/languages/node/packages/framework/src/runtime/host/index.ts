@@ -1326,7 +1326,8 @@ export class ZLinkFrameworkRuntimeHost
   }
 
   private isRelocationShutdownRequested(stopStartingSignal: AbortSignal): boolean {
-    return stopStartingSignal.aborted || this.shutdownRequested.signal.aborted;
+    const shutdownRequested = this.shutdownRequested as AbortController | undefined;
+    return stopStartingSignal.aborted || shutdownRequested?.signal.aborted === true;
   }
 
   private clearRetiringPrepared(): void {
@@ -1478,8 +1479,9 @@ export class ZLinkFrameworkRuntimeHost
     result: ZLinkFrameworkRelocationResult
   ): ZLinkFrameworkRelocationResult {
     this.recordRelocationResult(result);
+    const shutdownRequested = this.shutdownRequested as AbortController | undefined;
     const shuttingDown =
-      this.shutdownRequested.signal.aborted || this.shutdownOperation !== undefined;
+      shutdownRequested?.signal.aborted === true || this.shutdownOperation !== undefined;
     if (!shuttingDown && this.runtimeState === ZLinkFrameworkRuntimeState.Relocating) {
       this.setRuntimeState(ZLinkFrameworkRuntimeState.Serving);
     }
