@@ -83,6 +83,11 @@ final class ZLinkActorLocationCoordinator {
         return lifecycle == null ? null : lifecycle.currentOwnerToken();
     }
 
+    boolean holdsOwnerLease(
+            systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken token) {
+        return lifecycle == null || lifecycle.holdsOwnerLease(token);
+    }
+
     systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker
             unconfirmedReservationTracker() {
         return lifecycle == null

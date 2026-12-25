@@ -513,11 +513,11 @@ public final class ZLinkActorCreationCoordinator
                         actors.locations.unconfirmedReservationTracker(),
                         reserveRequest,
                         () -> System.currentTimeMillis() >= intent.deadlineUnixMs(),
-                        snapshot ->
+                        () ->
                                 node.status().lifecycleGeneration() == nodeGeneration
-                                        && owner.ownerId().equals(snapshot.ownerId())
-                                        && owner.leaseGeneration()
-                                                == snapshot.ownerLeaseGeneration())
+                                        && (creation == null
+                                                ? actors.locations.holdsOwnerLease(owner)
+                                                : creation.isHeld(owner)))
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectOperationCompleted completed) {
@@ -560,6 +560,7 @@ public final class ZLinkActorCreationCoordinator
                                     return abortReserved(
                                             request,
                                             reservation,
+                                            creation,
                                             unavailable("Actor owner lease ended after reserve"));
                                 }
                             }
@@ -567,6 +568,7 @@ public final class ZLinkActorCreationCoordinator
                                 return abortReserved(
                                         request,
                                         reservation,
+                                        creation,
                                         ZLinkObjectCreationDeadline.exceeded(null));
                             }
                             return awaitRetirementAndCreate(
@@ -580,6 +582,10 @@ public final class ZLinkActorCreationCoordinator
                 .exceptionallyCompose(
                         failure -> {
                             Throwable cause = unwrap(failure);
+                            if (cause
+                                    instanceof ZLinkTargetReservation.OutcomeUnconfirmedException) {
+                                return CompletableFuture.failedFuture(cause);
+                            }
                             return replayAfterConflict(operation, cause);
                         });
     }
@@ -607,6 +613,7 @@ public final class ZLinkActorCreationCoordinator
                                     return abortReserved(
                                             request,
                                             reservation,
+                                            creation,
                                             unavailable("Actor owner lease ended after reserve"));
                                 }
                             }
@@ -614,10 +621,11 @@ public final class ZLinkActorCreationCoordinator
                                 return abortReserved(
                                         request,
                                         reservation,
+                                        creation,
                                         ZLinkObjectCreationDeadline.exceeded(null));
                             }
                             if (failure != null) {
-                                return abortReserved(request, reservation, failure);
+                                return abortReserved(request, reservation, creation, failure);
                             }
                             return createFromPayload(
                                     request,
@@ -638,7 +646,8 @@ public final class ZLinkActorCreationCoordinator
             long entrySpotGeneration) {
         var intent = request.intent();
         if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
-            return abortReserved(request, reservation, ZLinkObjectCreationDeadline.exceeded(null));
+            return abortReserved(
+                    request, reservation, creation, ZLinkObjectCreationDeadline.exceeded(null));
         }
         ZLinkMessage createRequest;
         try {
@@ -649,8 +658,9 @@ public final class ZLinkActorCreationCoordinator
                             ZLinkCodecRegistration.serializerForReceivedContentType(
                                     serializer, application.contentType()),
                             application.contentType());
-        } catch (IllegalArgumentException | ZLinkFrameworkException invalid) {
-            return failReserved(request, operation, reservation, actorCreateFailed(invalid));
+        } catch (RuntimeException invalid) {
+            // §7: pre-callback failure cancels the reservation without storing Failed.
+            return abortReserved(request, reservation, creation, invalid);
         }
         return ZLinkHandlerStages.fromStageSupplier(
                         () ->
@@ -672,6 +682,7 @@ public final class ZLinkActorCreationCoordinator
                                     return abortReserved(
                                             request,
                                             reservation,
+                                            creation,
                                             unavailable("Actor owner lease ended after reserve"));
                                 }
                             }
@@ -688,14 +699,19 @@ public final class ZLinkActorCreationCoordinator
                         failure -> {
                             var cause = unwrap(failure);
                             if (cause
+                                    instanceof ZLinkTargetReservation.OutcomeUnconfirmedException) {
+                                return CompletableFuture.failedFuture(cause);
+                            }
+                            if (cause
                                     instanceof ZLinkObjectCreationDeadline.ApplicationFailure app) {
                                 return failReserved(
                                         request,
                                         operation,
+                                        creation,
                                         reservation,
                                         actorCreateFailed(app.getCause()));
                             }
-                            return abortReserved(request, reservation, cause);
+                            return abortReserved(request, reservation, creation, cause);
                         });
     }
 
@@ -731,11 +747,19 @@ public final class ZLinkActorCreationCoordinator
                             ZLinkCreationTerminalState.REJECTED,
                             envelope,
                             request.intent().deadlineUnixMs());
+            if (creation != null && !creation.enterFinalWrite()) {
+                return abortReserved(
+                        request,
+                        reservation,
+                        creation,
+                        unavailable("Actor owner lease ended before rejection"));
+            }
             return ZLinkTargetReservation.settle(
                             locations,
                             reservation,
                             operation,
                             () -> ownsLive(reservation, creation),
+                            creation == null ? null : creation.lostSignal(),
                             current ->
                                     locations.reject(
                                             current,
@@ -747,14 +771,20 @@ public final class ZLinkActorCreationCoordinator
                     .thenCompose(
                             settled ->
                                     switch (settled.outcome()) {
-                                        case APPLIED -> response(envelope);
-                                        case TERMINAL_FOUND ->
-                                                verifiedResponse(settled.terminalEnvelope());
-                                        case STALE ->
+                                        case APPLIED -> {
+                                            finishReservation(reservation);
+                                            yield response(envelope);
+                                        }
+                                        case TERMINAL_FOUND -> {
+                                            finishReservation(reservation);
+                                            yield verifiedResponse(settled.terminalEnvelope());
+                                        }
+                                        case RESERVATION_ENDED ->
                                                 response(
                                                         staleEnvelope(
                                                                 "Actor rejection lost its"
                                                                         + " reservation"));
+                                        case LEASE_ENDED -> outcomeUnconfirmed(creation);
                                     });
         }
         ActorRef actor =
@@ -796,22 +826,25 @@ public final class ZLinkActorCreationCoordinator
                         meshName,
                         node.status().routingId(),
                         node.status().lifecycleGeneration());
-        actors.locations.ensureOwnerAdmissionOpen();
+        if (creation != null && !creation.enterFinalWrite()) {
+            return abortReserved(
+                    request,
+                    reservation,
+                    creation,
+                    unavailable("Actor owner lease ended before Ready commit"));
+        }
         return ZLinkTargetReservation.settle(
                         locations,
                         reservation,
                         operation,
                         () -> ownsLive(reservation, creation),
-                        current -> {
-                            Supplier<CompletionStage<ZLinkObjectCommitResult>> write =
-                                    () ->
-                                            locations.commit(
-                                                    current,
-                                                    ready,
-                                                    terminalFor(terminal, current),
-                                                    () -> !ownsLive(current, creation));
-                            return creation == null ? write.get() : creation.writeReady(write);
-                        },
+                        creation == null ? null : creation.lostSignal(),
+                        current ->
+                                locations.commit(
+                                        current,
+                                        ready,
+                                        terminalFor(terminal, current),
+                                        () -> !ownsLive(current, creation)),
                         status ->
                                 status == ZLinkObjectCommitResult.COMMITTED
                                         || status == ZLinkObjectCommitResult.ALREADY_COMMITTED)
@@ -823,6 +856,7 @@ public final class ZLinkActorCreationCoordinator
                                                             .TERMINAL_FOUND
                                             && java.util.Arrays.equals(
                                                     settled.terminalEnvelope(), envelope))) {
+                                finishReservation(reservation);
                                 var readySnapshot =
                                         new ZLinkAuthorityStored(
                                                         reservation.storeVersion(),
@@ -856,12 +890,20 @@ public final class ZLinkActorCreationCoordinator
                             }
                             if (settled.outcome()
                                     == ZLinkTargetReservation.SettleOutcome.TERMINAL_FOUND) {
+                                finishReservation(reservation);
                                 return actors.discardReservedActor(
                                                 actor.actorId(), reservation.objectGeneration())
                                         .thenCompose(
                                                 ignored ->
                                                         verifiedResponse(
                                                                 settled.terminalEnvelope()));
+                            }
+                            if (settled.outcome()
+                                    == ZLinkTargetReservation.SettleOutcome.LEASE_ENDED) {
+                                return actors.discardReservedActor(
+                                                actor.actorId(), reservation.objectGeneration())
+                                        .handle((ignored, cleanupFailure) -> (Void) null)
+                                        .thenCompose(ignored -> outcomeUnconfirmed(creation));
                             }
                             return actors.discardReservedActor(
                                             actor.actorId(), reservation.objectGeneration())
@@ -873,19 +915,25 @@ public final class ZLinkActorCreationCoordinator
                                                                             + " reservation")));
                         })
                 .exceptionallyCompose(
-                        failure ->
-                                actors.discardReservedActor(
-                                                actor.actorId(), reservation.objectGeneration())
-                                        .handle((ignored, cleanupFailure) -> (Void) null)
-                                        .thenCompose(
-                                                ignored ->
-                                                        CompletableFuture.failedFuture(
-                                                                unwrap(failure))));
+                        failure -> {
+                            Throwable cause = unwrap(failure);
+                            if (creation != null
+                                    && !(cause
+                                            instanceof
+                                            ZLinkTargetReservation.OutcomeUnconfirmedException)) {
+                                creation.abandonUnconfirmedReady();
+                            }
+                            return actors.discardReservedActor(
+                                            actor.actorId(), reservation.objectGeneration())
+                                    .handle((ignored, cleanupFailure) -> (Void) null)
+                                    .thenCompose(ignored -> CompletableFuture.failedFuture(cause));
+                        });
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> abortReserved(
             ZLinkInternalMeshNode.ActorCreateRequest request,
             ZLinkObjectReservation reservation,
+            Creation creation,
             Throwable failure) {
         return ZLinkHandlerStages.fromStageSupplier(
                         () ->
@@ -901,19 +949,22 @@ public final class ZLinkActorCreationCoordinator
                         })
                 .thenCompose(
                         cause ->
-                                (ownsLive(reservation, null)
+                                (ownsLive(reservation, creation)
                                                 ? ZLinkTargetReservation.settle(
                                                         locations,
                                                         reservation,
                                                         null,
-                                                        () -> ownsLive(reservation, null),
+                                                        () -> ownsLive(reservation, creation),
+                                                        creation == null
+                                                                ? null
+                                                                : creation.lostSignal(),
                                                         current ->
                                                                 locations.abort(
                                                                         current,
                                                                         () ->
                                                                                 !ownsLive(
                                                                                         current,
-                                                                                        null)),
+                                                                                        creation)),
                                                         status ->
                                                                 status
                                                                         != ZLinkObjectAbortResult
@@ -921,12 +972,23 @@ public final class ZLinkActorCreationCoordinator
                                                 : locations
                                                         .abort(reservation, OPEN)
                                                         .thenApply(
-                                                                ignored ->
-                                                                        ZLinkTargetReservation
-                                                                                .SettleResult
-                                                                                .STALE))
+                                                                result ->
+                                                                        result
+                                                                                        != ZLinkObjectAbortResult
+                                                                                                .STALE
+                                                                                ? ZLinkTargetReservation
+                                                                                        .SettleResult
+                                                                                        .APPLIED
+                                                                                : ZLinkTargetReservation
+                                                                                        .SettleResult
+                                                                                        .RESERVATION_ENDED))
                                         .thenCompose(
-                                                ignored -> {
+                                                settled -> {
+                                                    if (settled.outcome()
+                                                            == ZLinkTargetReservation.SettleOutcome
+                                                                    .APPLIED) {
+                                                        finishReservation(reservation);
+                                                    }
                                                     int[] result =
                                                             node.actorCreateFailure(
                                                                     request.intent().actorId(),
@@ -942,8 +1004,16 @@ public final class ZLinkActorCreationCoordinator
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> failReserved(
             ZLinkInternalMeshNode.ActorCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             ZLinkObjectReservation reservation,
             Throwable failure) {
+        if (creation != null && !creation.enterFinalWrite()) {
+            return abortReserved(
+                    request,
+                    reservation,
+                    creation,
+                    unavailable("Actor owner lease ended before failure write"));
+        }
         int[] result =
                 node.actorCreateFailure(
                         request.intent().actorId(), request.sourceNodeRid(), failure);
@@ -963,12 +1033,13 @@ public final class ZLinkActorCreationCoordinator
                                         locations,
                                         reservation,
                                         operation,
-                                        () -> ownsLive(reservation, null),
+                                        () -> ownsLive(reservation, creation),
+                                        creation == null ? null : creation.lostSignal(),
                                         current ->
                                                 locations.abort(
                                                         current,
                                                         terminalFor(terminal, current),
-                                                        () -> !ownsLive(current, null)),
+                                                        () -> !ownsLive(current, creation)),
                                         status ->
                                                 status == ZLinkObjectAbortResult.ABORTED
                                                         || status
@@ -977,14 +1048,33 @@ public final class ZLinkActorCreationCoordinator
                 .thenCompose(
                         settled ->
                                 switch (settled.outcome()) {
-                                    case APPLIED -> response(envelope);
-                                    case TERMINAL_FOUND ->
-                                            verifiedResponse(settled.terminalEnvelope());
-                                    case STALE ->
+                                    case APPLIED -> {
+                                        finishReservation(reservation);
+                                        yield response(envelope);
+                                    }
+                                    case TERMINAL_FOUND -> {
+                                        finishReservation(reservation);
+                                        yield verifiedResponse(settled.terminalEnvelope());
+                                    }
+                                    case RESERVATION_ENDED ->
                                             response(
                                                     staleEnvelope(
                                                             "Actor failure lost its reservation"));
+                                    case LEASE_ENDED -> outcomeUnconfirmed(creation);
                                 });
+    }
+
+    /** The target answers nothing, and a renewal removes what the Store may hold (§7). */
+    private static <T> CompletionStage<T> outcomeUnconfirmed(Creation creation) {
+        if (creation != null) creation.abandonUnconfirmedReady();
+        return CompletableFuture.failedFuture(
+                new ZLinkTargetReservation.OutcomeUnconfirmedException());
+    }
+
+    private void finishReservation(ZLinkObjectReservation reservation) {
+        actors.locations
+                .unconfirmedReservationTracker()
+                .finishReservation(reservation.reservationVersion());
     }
 
     private boolean ownsLive(ZLinkObjectReservation reservation, Creation creation) {
@@ -993,7 +1083,7 @@ public final class ZLinkActorCreationCoordinator
             return false;
         }
         return creation == null
-                ? reservation.targetOwner().equals(actors.locations.currentOwnerToken())
+                ? actors.locations.holdsOwnerLease(reservation.targetOwner())
                 : creation.isHeld(reservation.targetOwner());
     }
 

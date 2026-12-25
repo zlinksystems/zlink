@@ -8138,6 +8138,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         return;
                     }
                     if (failure != null
+                            && unwrap(failure)
+                                    instanceof
+                                    systems.zlink.framework.runtime.internal.locations
+                                            .ZLinkTargetReservation.OutcomeUnconfirmedException) {
+                        // §7: target sends no reply and leaves no terminal slot when its lease
+                        // ends after submitting an unconfirmed final-result write.
+                        closeUserSpotApplicationReply(result);
+                        removeUserSpotOperation(operationKey, admission.slot());
+                        admission.slot().terminal.complete(null);
+                        return;
+                    }
+                    if (failure != null
                             || result == null
                             || !result.spotId().equals(command.spotId())
                             || (result.result()
@@ -8230,6 +8242,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         }
         completion.whenComplete(
                 (response, failure) -> {
+                    if (failure != null
+                            && unwrap(failure)
+                                    instanceof
+                                    systems.zlink.framework.runtime.internal.locations
+                                            .ZLinkTargetReservation.OutcomeUnconfirmedException) {
+                        // §7: target sends no reply when its lease ends after submitting an
+                        // unconfirmed final-result write.
+                        return;
+                    }
                     if (failure != null || response == null) {
                         replyActorCreateFailure(
                                 inbound,
@@ -10262,6 +10283,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     UserSpotTerminalAdmission admitUserSpotOperation(
             UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs) {
         return admitUserSpotOperation(key, fingerprint, deadlineUnixMs, false);
+    }
+
+    private void removeUserSpotOperation(UserSpotOperationKey key, UserSpotTerminalSlot slot) {
+        inUserSpotTerminalStateLane(
+                () -> {
+                    userSpotTerminals.remove(key, slot);
+                    return null;
+                });
     }
 
     private UserSpotTerminalAdmission admitUserSpotOperation(

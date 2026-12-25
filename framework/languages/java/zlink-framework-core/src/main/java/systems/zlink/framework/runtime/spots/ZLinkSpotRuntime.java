@@ -2137,6 +2137,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return userSpotLocationRuntime == null ? null : userSpotLocationRuntime.currentOwnerToken();
     }
 
+    boolean holdsLocationOwnerLease(ZLinkLocationOwnerToken token) {
+        return userSpotLocationRuntime != null && userSpotLocationRuntime.holdsOwnerLease(token);
+    }
+
     ZLinkUnconfirmedReservationTracker unconfirmedReservationTracker() {
         return userSpotLocationRuntime == null
                 ? ZLinkUnconfirmedReservationTracker.NOOP
@@ -3630,6 +3634,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 ? null
                                                                 : userSpotLocationRuntime
                                                                         .unconfirmedReservationTracker();
+                                                var targetOwner =
+                                                        new ZLinkLocationOwnerToken(
+                                                                descriptor.ownerId(),
+                                                                descriptor.leaseGeneration());
                                                 return ZLinkTargetReservation.reserve(
                                                                 store,
                                                                 tracker,
@@ -3638,18 +3646,15 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         instanceSpotActivationExpired(
                                                                                 envelope
                                                                                         .deadlineUnixMs()),
-                                                                snapshot ->
+                                                                () ->
                                                                         local.lifecycleGeneration()
                                                                                         == envelope
                                                                                                 .targetNodeGeneration()
-                                                                                && snapshot.ownerId()
-                                                                                        .equals(
-                                                                                                descriptor
-                                                                                                        .ownerId())
-                                                                                && snapshot
-                                                                                                .ownerLeaseGeneration()
-                                                                                        == descriptor
-                                                                                                .leaseGeneration())
+                                                                                && (userSpotLocationRuntime
+                                                                                                == null
+                                                                                        || userSpotLocationRuntime
+                                                                                                .holdsOwnerLease(
+                                                                                                        targetOwner)))
                                                         .thenCompose(
                                                                 result -> {
                                                                     if (result
@@ -3754,6 +3759,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 .thenCompose(
                         ignored -> {
                             startInstanceIdleEviction(activation);
+                            if (committed != null) {
+                                rememberRecoveredSpot(committed, activation.context.spotId());
+                            }
                             return activation.context.confirmReady(committed);
                         })
                 .thenCompose(ignored -> activation.context.finishActivationPreparation());
@@ -3854,7 +3862,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                         first ->
                                 commitReady
                                         .get()
-                                        .thenCompose(activation.context::confirmReady)
+                                        .thenCompose(
+                                                committed -> {
+                                                    if (committed != null) {
+                                                        rememberRecoveredSpot(
+                                                                committed,
+                                                                activation.context.spotId());
+                                                    }
+                                                    return activation.context.confirmReady(
+                                                            committed);
+                                                })
                                         .thenRun(creation::tracked)
                                         .thenRun(() -> beforeInstanceRegistrationForTest.run())
                                         .thenCompose(
@@ -4213,9 +4230,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 failure ->
                         store.abort(reservation, () -> false)
                                 .thenCompose(
-                                        aborted ->
-                                                CompletableFuture.failedFuture(
-                                                        unwrapCompletion(failure)));
+                                        aborted -> {
+                                            if (aborted
+                                                    != systems.zlink.framework.runtime.internal
+                                                            .locations.ZLinkObjectAbortResult
+                                                            .STALE) {
+                                                unconfirmedReservationTracker()
+                                                        .finishReservation(
+                                                                reservation.reservationVersion());
+                                            }
+                                            return CompletableFuture.failedFuture(
+                                                    unwrapCompletion(failure));
+                                        });
         try {
             return createInstanceUnderRight(
                     reservation.targetOwner(),
@@ -4303,9 +4329,19 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         ensureOwnerAdmissionOpen();
         claimReadySubmission(readySubmission, deadlineUnixMs);
         // The submitted record decides the activation, so the deadline no longer cancels it.
-        Supplier<CompletionStage<ZLinkObjectCommitResult>> write =
-                () -> store.commit(reservation, ready, () -> false);
-        return (creation.right() == null ? write.get() : creation.right().writeReady(write))
+        return store.commit(reservation, ready, () -> false)
+                .whenComplete(
+                        (result, unanswered) -> {
+                            if (unanswered != null) {
+                                if (creation.right() != null) {
+                                    creation.right().abandonUnconfirmedReady();
+                                }
+                            } else if (result == ZLinkObjectCommitResult.COMMITTED
+                                    || result == ZLinkObjectCommitResult.ALREADY_COMMITTED) {
+                                unconfirmedReservationTracker()
+                                        .finishReservation(reservation.reservationVersion());
+                            }
+                        })
                 .thenApply(
                         result -> {
                             if (result != ZLinkObjectCommitResult.COMMITTED

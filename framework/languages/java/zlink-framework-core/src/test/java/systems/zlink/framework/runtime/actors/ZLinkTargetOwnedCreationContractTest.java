@@ -422,39 +422,64 @@ final class ZLinkTargetOwnedCreationContractTest {
                 };
         var op = new ZLinkCreationOperationIdentity(SRC_RID, 1, 30, 31);
         var req = actorRequest("actor-lost-reserve", owner, desc, op);
-        var settled = new AtomicBoolean();
+        var continued = new AtomicBoolean();
+        var finished = new AtomicBoolean();
+        var unanswered = new AtomicInteger();
         var tracker =
                 (ZLinkUnconfirmedReservationTracker)
                         (key, reservationId, token) ->
                                 new ZLinkUnconfirmedReservationTracker.Handle() {
                                     @Override
-                                    public void writeSubmitted() {}
+                                    public ZLinkUnconfirmedReservationTracker.Write
+                                            writeSubmitted() {
+                                        return new ZLinkUnconfirmedReservationTracker.Write() {
+                                            @Override
+                                            public void answered() {}
 
-                                    @Override
-                                    public void writeReturned() {}
-
-                                    @Override
-                                    public void settled() {
-                                        settled.set(true);
+                                            @Override
+                                            public void unanswered() {
+                                                unanswered.incrementAndGet();
+                                            }
+                                        };
                                     }
+
+                                    @Override
+                                    public boolean tryContinue() {
+                                        continued.set(true);
+                                        return true;
+                                    }
+
+                                    @Override
+                                    public void markCreationFinished() {
+                                        finished.set(true);
+                                    }
+
+                                    @Override
+                                    public void finishProcessing() {}
                                 };
         var result =
                 assertInstanceOf(
                         ZLinkObjectReserved.class,
                         ZLinkTargetReservation.reserve(
-                                        wrapper, tracker, req, () -> false, snap -> true)
+                                        wrapper, tracker, req, () -> false, () -> true)
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS));
         assertEquals(
                 1, reserveCalls.get(), "Must recover applied reservation without resubmitting");
         assertEquals(ids.getFirst(), result.reservation().reservationVersion());
-        assertTrue(settled.get());
+        assertEquals(1, unanswered.get());
+        assertTrue(continued.get());
+        assertTrue(
+                !finished.get(),
+                "Earlier unanswered Reserve write must remain tracked until creation finishes");
     }
 
     @Test
     void lostReserveResponseAfterDeadlineStaysTrackedForRenewalCleanup() throws Exception {
         var expired = new AtomicBoolean(false);
-        var settled = new AtomicBoolean(false);
+        var finished = new AtomicBoolean(false);
+        var processingEnded = new AtomicBoolean(false);
+        var unanswered = new AtomicInteger();
         var submitted = new AtomicInteger();
         var wrapper =
                 new ZLinkLocationStoreTestAdapter() {
@@ -481,24 +506,45 @@ final class ZLinkTargetOwnedCreationContractTest {
                         (key, reservationId, token) ->
                                 new ZLinkUnconfirmedReservationTracker.Handle() {
                                     @Override
-                                    public void writeSubmitted() {}
+                                    public ZLinkUnconfirmedReservationTracker.Write
+                                            writeSubmitted() {
+                                        return new ZLinkUnconfirmedReservationTracker.Write() {
+                                            @Override
+                                            public void answered() {}
+
+                                            @Override
+                                            public void unanswered() {
+                                                unanswered.incrementAndGet();
+                                            }
+                                        };
+                                    }
 
                                     @Override
-                                    public void writeReturned() {}
+                                    public boolean tryContinue() {
+                                        return true;
+                                    }
 
                                     @Override
-                                    public void settled() {
-                                        settled.set(true);
+                                    public void markCreationFinished() {
+                                        finished.set(true);
+                                    }
+
+                                    @Override
+                                    public void finishProcessing() {
+                                        processingEnded.set(true);
                                     }
                                 };
         var future =
-                ZLinkTargetReservation.reserve(wrapper, tracker, req, expired::get, snap -> true)
+                ZLinkTargetReservation.reserve(wrapper, tracker, req, expired::get, () -> true)
                         .toCompletableFuture();
         var failure = assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS));
         var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, framework.kind());
         assertEquals(1, submitted.get());
-        assertTrue(!settled.get(), "Unconfirmed reservation must stay tracked for renewal cleanup");
+        assertEquals(1, unanswered.get());
+        assertTrue(processingEnded.get());
+        assertTrue(
+                !finished.get(), "Unconfirmed reservation must stay tracked for renewal cleanup");
     }
 
     @Test
@@ -616,7 +662,7 @@ final class ZLinkTargetOwnedCreationContractTest {
                                         ZLinkUnconfirmedReservationTracker.NOOP,
                                         req,
                                         () -> false,
-                                        snap -> true)
+                                        () -> true)
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS));
         assertEquals(1, reserveCalls.get(), "Must not resubmit Reserve after Rejected terminal");
@@ -711,7 +757,7 @@ final class ZLinkTargetOwnedCreationContractTest {
                                         ZLinkUnconfirmedReservationTracker.NOOP,
                                         req,
                                         () -> false,
-                                        snap -> true)
+                                        () -> true)
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS));
         assertEquals(List.of("authority", "terminal"), readOrder);
@@ -1070,7 +1116,7 @@ final class ZLinkTargetOwnedCreationContractTest {
                                 status -> true)
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
-        assertEquals(ZLinkTargetReservation.SettleOutcome.STALE, staleResult.outcome());
+        assertEquals(ZLinkTargetReservation.SettleOutcome.LEASE_ENDED, staleResult.outcome());
         assertEquals(2, failedAttempts.get());
     }
 

@@ -1948,7 +1948,8 @@ final class ZLinkProviderAuthorityRepository {
                                             current,
                                             readyPayload,
                                             terminal,
-                                            opaqueCancellation)
+                                            opaqueCancellation,
+                                            ZLinkTargetReservation.RETRY_DELAY_MILLIS)
                                     .thenApply(
                                             outcome ->
                                                     switch (outcome) {
@@ -2001,7 +2002,8 @@ final class ZLinkProviderAuthorityRepository {
                                             current,
                                             null,
                                             terminal,
-                                            opaqueCancellation)
+                                            opaqueCancellation,
+                                            ZLinkTargetReservation.RETRY_DELAY_MILLIS)
                                     .thenApply(
                                             outcome ->
                                                     switch (outcome) {
@@ -2043,7 +2045,8 @@ final class ZLinkProviderAuthorityRepository {
             AuthorityRecord current,
             byte[] readyPayload,
             ZLinkCreationOperationTerminal terminal,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
+            long delayMillis) {
         if (cancellation.isCancellationRequested()) {
             return completed(CreationTransitionOutcome.STALE);
         }
@@ -2155,7 +2158,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                                                 readyPayload,
                                                                                                 terminal,
                                                                                                 owner,
-                                                                                                cancellation))
+                                                                                                cancellation,
+                                                                                                delayMillis))
                                                         .thenCompose(stage -> stage);
                                             });
                         });
@@ -2168,7 +2172,8 @@ final class ZLinkProviderAuthorityRepository {
             byte[] readyPayload,
             ZLinkCreationOperationTerminal terminal,
             ZLinkLocationOwnerToken owner,
-            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
+            long delayMillis) {
         if (cancellation.isCancellationRequested()) {
             return completed(CreationTransitionOutcome.STALE);
         }
@@ -2240,8 +2245,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                                             .isCancellationRequested(),
                                                                             ZLinkExecutionSubmission
                                                                                     .delayedExecutor(
-                                                                                            ZLinkTargetReservation
-                                                                                                    .RETRY_DELAY_MILLIS,
+                                                                                            delayMillis,
                                                                                             java
                                                                                                     .util
                                                                                                     .concurrent
@@ -2264,7 +2268,10 @@ final class ZLinkProviderAuthorityRepository {
                                                                                                             .record(),
                                                                                                     readyPayload,
                                                                                                     terminal,
-                                                                                                    cancellation)
+                                                                                                    cancellation,
+                                                                                                    ZLinkTargetReservation
+                                                                                                            .nextRetryDelayMillis(
+                                                                                                                    delayMillis))
                                                                                             : completed(
                                                                                                     CreationTransitionOutcome
                                                                                                             .STALE));

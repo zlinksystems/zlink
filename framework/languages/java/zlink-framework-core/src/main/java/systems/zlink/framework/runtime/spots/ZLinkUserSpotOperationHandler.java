@@ -51,7 +51,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 final class ZLinkUserSpotOperationHandler
         implements ZLinkInternalMeshNode.UserSpotOperationHandler {
@@ -209,11 +208,11 @@ final class ZLinkUserSpotOperationHandler
                         runtime.unconfirmedReservationTracker(),
                         reserveRequest,
                         () -> System.currentTimeMillis() >= intent.deadlineUnixMs(),
-                        snapshot ->
+                        () ->
                                 node.status().lifecycleGeneration() == nodeGeneration
-                                        && owner.ownerId().equals(snapshot.ownerId())
-                                        && owner.leaseGeneration()
-                                                == snapshot.ownerLeaseGeneration())
+                                        && (creation == null
+                                                ? runtime.holdsLocationOwnerLease(owner)
+                                                : creation.isHeld(owner)))
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectOperationCompleted completed) {
@@ -254,6 +253,7 @@ final class ZLinkUserSpotOperationHandler
                                 } catch (ZLinkFrameworkException lost) {
                                     return abortCreation(
                                             reservation,
+                                            creation,
                                             createMoving(
                                                     "User Spot owner lease ended after reserve"));
                                 }
@@ -267,7 +267,7 @@ final class ZLinkUserSpotOperationHandler
             ZLinkCreationOperationIdentity operation,
             Creation creation,
             Admission admission) {
-        var expired = abortIfExpired(request, admission);
+        var expired = abortIfExpired(request, creation, admission);
         if (expired != null) {
             return expired;
         }
@@ -276,6 +276,7 @@ final class ZLinkUserSpotOperationHandler
         } catch (ZLinkFrameworkException failure) {
             return abortCreation(
                     admission.reservation(),
+                    creation,
                     createMoving("User Spot owner admission closed after reserve"));
         }
         ZLinkMessage createRequest;
@@ -287,22 +288,29 @@ final class ZLinkUserSpotOperationHandler
                             ZLinkCodecRegistration.serializerForReceivedContentType(
                                     serializer, application.contentType()),
                             application.contentType());
-        } catch (IllegalArgumentException | ZLinkFrameworkException invalid) {
-            return failCreate(request, operation, admission.reservation(), invalid);
+        } catch (RuntimeException invalid) {
+            // §7: pre-callback failure cancels the reservation without storing Failed.
+            return abortCreation(admission.reservation(), creation, invalid);
         }
         return prepare(request, operation, creation, admission, createRequest);
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> abortIfExpired(
-            ZLinkInternalMeshNode.UserSpotCreateRequest request, Admission admission) {
+            ZLinkInternalMeshNode.UserSpotCreateRequest request,
+            Creation creation,
+            Admission admission) {
         return System.currentTimeMillis() >= request.intent().deadlineUnixMs()
-                ? abortCreation(admission.reservation(), ZLinkObjectCreationDeadline.exceeded(null))
+                ? abortCreation(
+                        admission.reservation(),
+                        creation,
+                        ZLinkObjectCreationDeadline.exceeded(null))
                 : null;
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> abortCreation(
-            ZLinkObjectReservation reservation, Throwable failure) {
-        return abort(reservation).thenCompose(ignored -> CompletableFuture.failedFuture(failure));
+            ZLinkObjectReservation reservation, Creation creation, Throwable failure) {
+        return abort(reservation, creation)
+                .thenCompose(ignored -> CompletableFuture.failedFuture(failure));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> prepare(
@@ -328,10 +336,15 @@ final class ZLinkUserSpotOperationHandler
                         failure -> {
                             var cause = unwrap(failure);
                             if (cause
+                                    instanceof ZLinkTargetReservation.OutcomeUnconfirmedException) {
+                                return CompletableFuture.failedFuture(cause);
+                            }
+                            if (cause
                                     instanceof ZLinkObjectCreationDeadline.ApplicationFailure app) {
                                 return failCreate(
                                         request,
                                         operation,
+                                        creation,
                                         admission.reservation(),
                                         app.getCause());
                             }
@@ -342,15 +355,22 @@ final class ZLinkUserSpotOperationHandler
                                                 "User Spot creation was cancelled",
                                                 cause);
                             }
-                            return abortCreation(admission.reservation(), cause);
+                            return abortCreation(admission.reservation(), creation, cause);
                         });
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> failCreate(
             ZLinkInternalMeshNode.UserSpotCreateRequest request,
             ZLinkCreationOperationIdentity operation,
+            Creation creation,
             ZLinkObjectReservation reservation,
             Throwable cause) {
+        if (creation != null && !creation.enterFinalWrite()) {
+            return abortCreation(
+                    reservation,
+                    creation,
+                    createMoving("User Spot owner lease ended before failure write"));
+        }
         var failure =
                 ZLinkRequestFailureMapping.receivedFailure(
                         ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
@@ -375,25 +395,43 @@ final class ZLinkUserSpotOperationHandler
                         authorityStore,
                         reservation,
                         operation,
-                        () -> ownsLive(reservation, null),
+                        () -> ownsLive(reservation, creation),
+                        creation == null ? null : creation.lostSignal(),
                         current ->
                                 authorityStore.abort(
                                         current,
                                         terminalFor(terminal, current),
-                                        () -> !ownsLive(current, null)),
+                                        () -> !ownsLive(current, creation)),
                         result ->
                                 result == ZLinkObjectAbortResult.ABORTED
                                         || result == ZLinkObjectAbortResult.ALREADY_ABORTED)
                 .thenCompose(
                         settled ->
                                 switch (settled.outcome()) {
-                                    case APPLIED -> CompletableFuture.failedFuture(failure);
-                                    case TERMINAL_FOUND ->
-                                            replayTerminal(request, settled.terminalEnvelope());
-                                    case STALE ->
+                                    case APPLIED -> {
+                                        finishReservation(reservation);
+                                        yield CompletableFuture.failedFuture(failure);
+                                    }
+                                    case TERMINAL_FOUND -> {
+                                        finishReservation(reservation);
+                                        yield replayTerminal(request, settled.terminalEnvelope());
+                                    }
+                                    case RESERVATION_ENDED ->
                                             CompletableFuture.failedFuture(
                                                     createMoving("User Spot reservation changed"));
+                                    case LEASE_ENDED -> outcomeUnconfirmed(creation);
                                 });
+    }
+
+    /** The target answers nothing, and a renewal removes what the Store may hold (§7). */
+    private static <T> CompletionStage<T> outcomeUnconfirmed(Creation creation) {
+        if (creation != null) creation.abandonUnconfirmedReady();
+        return CompletableFuture.failedFuture(
+                new ZLinkTargetReservation.OutcomeUnconfirmedException());
+    }
+
+    private void finishReservation(ZLinkObjectReservation reservation) {
+        runtime.unconfirmedReservationTracker().finishReservation(reservation.reservationVersion());
     }
 
     private boolean ownsLive(ZLinkObjectReservation reservation, Creation creation) {
@@ -402,7 +440,7 @@ final class ZLinkUserSpotOperationHandler
             return false;
         }
         return creation == null
-                ? reservation.targetOwner().equals(runtime.currentLocationOwnerToken())
+                ? runtime.holdsLocationOwnerLease(reservation.targetOwner())
                 : creation.isHeld(reservation.targetOwner());
     }
 
@@ -1119,6 +1157,18 @@ final class ZLinkUserSpotOperationHandler
                             envelope,
                             Instant.ofEpochMilli(request.intent().deadlineUnixMs())
                                     .plus(ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION));
+            if (creation != null && !creation.enterFinalWrite()) {
+                return lifecycle
+                        .discardReserved(prepared)
+                        .thenCompose(
+                                ignored ->
+                                        abortCreation(
+                                                reservation,
+                                                creation,
+                                                createMoving(
+                                                        "User Spot owner lease ended before"
+                                                                + " rejection")));
+            }
             return lifecycle
                     .discardReserved(prepared)
                     .thenCompose(
@@ -1128,6 +1178,7 @@ final class ZLinkUserSpotOperationHandler
                                             reservation,
                                             operation,
                                             () -> ownsLive(reservation, creation),
+                                            creation == null ? null : creation.lostSignal(),
                                             current ->
                                                     authorityStore.reject(
                                                             current,
@@ -1141,20 +1192,25 @@ final class ZLinkUserSpotOperationHandler
                     .thenCompose(
                             settled ->
                                     switch (settled.outcome()) {
-                                        case APPLIED ->
-                                                replayTerminal(
-                                                        request,
-                                                        envelope,
-                                                        reservation.objectGeneration());
-                                        case TERMINAL_FOUND ->
-                                                replayTerminal(
-                                                        request,
-                                                        settled.terminalEnvelope(),
-                                                        reservation.objectGeneration());
-                                        case STALE ->
+                                        case APPLIED -> {
+                                            finishReservation(reservation);
+                                            yield replayTerminal(
+                                                    request,
+                                                    envelope,
+                                                    reservation.objectGeneration());
+                                        }
+                                        case TERMINAL_FOUND -> {
+                                            finishReservation(reservation);
+                                            yield replayTerminal(
+                                                    request,
+                                                    settled.terminalEnvelope(),
+                                                    reservation.objectGeneration());
+                                        }
+                                        case RESERVATION_ENDED ->
                                                 CompletableFuture.failedFuture(
                                                         createMoving(
                                                                 "User Spot reservation changed"));
+                                        case LEASE_ENDED -> outcomeUnconfirmed(creation);
                                     });
         }
         byte[] ready =
@@ -1190,26 +1246,35 @@ final class ZLinkUserSpotOperationHandler
                         createdEnvelope,
                         Instant.ofEpochMilli(request.intent().deadlineUnixMs())
                                 .plus(ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION));
+        if (creation != null && !creation.enterFinalWrite()) {
+            return lifecycle
+                    .discardReserved(prepared)
+                    .thenCompose(
+                            ignored ->
+                                    abortCreation(
+                                            reservation,
+                                            creation,
+                                            createMoving(
+                                                    "User Spot owner lease ended before Ready"
+                                                            + " commit")));
+        }
         return ZLinkTargetReservation.settle(
                         authorityStore,
                         reservation,
                         operation,
                         () -> ownsLive(reservation, creation),
-                        current -> {
-                            Supplier<CompletionStage<ZLinkObjectCommitResult>> write =
-                                    () ->
-                                            authorityStore.commit(
-                                                    current,
-                                                    ready,
-                                                    terminalFor(createdTerminal, current),
-                                                    () -> !ownsLive(current, creation));
-                            return creation == null ? write.get() : creation.writeReady(write);
-                        },
+                        creation == null ? null : creation.lostSignal(),
+                        current ->
+                                authorityStore.commit(
+                                        current,
+                                        ready,
+                                        terminalFor(createdTerminal, current),
+                                        () -> !ownsLive(current, creation)),
                         result ->
                                 result == ZLinkObjectCommitResult.COMMITTED
                                         || result == ZLinkObjectCommitResult.ALREADY_COMMITTED)
                 // Whatever the Store has recorded when the terminal is found via recovery, this
-                // Spot never opens (§10).
+                // Spot never opens unless the stored terminal matches ours (§7, §10).
                 .thenCompose(
                         settled -> {
                             boolean confirmed =
@@ -1222,6 +1287,17 @@ final class ZLinkUserSpotOperationHandler
                                                             settled.terminalEnvelope(),
                                                             createdEnvelope));
                             if (!confirmed) {
+                                if (settled.outcome()
+                                        == ZLinkTargetReservation.SettleOutcome.TERMINAL_FOUND) {
+                                    finishReservation(reservation);
+                                }
+                                if (settled.outcome()
+                                        == ZLinkTargetReservation.SettleOutcome.LEASE_ENDED) {
+                                    return lifecycle
+                                            .discardReserved(prepared)
+                                            .handle((ignored, cleanupFailure) -> (Void) null)
+                                            .thenCompose(ignored -> outcomeUnconfirmed(creation));
+                                }
                                 return lifecycle
                                         .discardReserved(prepared)
                                         .handle((ignored, cleanupFailure) -> (Void) null)
@@ -1240,6 +1316,7 @@ final class ZLinkUserSpotOperationHandler
                                                                                         + " reservation"
                                                                                         + " changed")));
                             }
+                            finishReservation(reservation);
                             var readySnapshot =
                                     new ZLinkAuthorityStored(
                                                     reservation.storeVersion(),
@@ -1290,30 +1367,51 @@ final class ZLinkUserSpotOperationHandler
                                             });
                         })
                 .exceptionallyCompose(
-                        failure ->
-                                lifecycle
-                                        .discardReserved(prepared)
-                                        .handle((ignored, cleanupFailure) -> (Void) null)
-                                        .thenCompose(
-                                                ignored ->
-                                                        CompletableFuture.failedFuture(
-                                                                unwrap(failure))));
+                        failure -> {
+                            Throwable cause = unwrap(failure);
+                            if (creation != null
+                                    && !(cause
+                                            instanceof
+                                            ZLinkTargetReservation.OutcomeUnconfirmedException)) {
+                                creation.abandonUnconfirmedReady();
+                            }
+                            return lifecycle
+                                    .discardReserved(prepared)
+                                    .handle((ignored, cleanupFailure) -> (Void) null)
+                                    .thenCompose(ignored -> CompletableFuture.failedFuture(cause));
+                        });
     }
 
     private CompletionStage<ZLinkTargetReservation.SettleResult> abort(
-            ZLinkObjectReservation reservation) {
-        if (!ownsLive(reservation, null)) {
+            ZLinkObjectReservation reservation, Creation creation) {
+        if (!ownsLive(reservation, creation)) {
             return authorityStore
                     .abort(reservation, OPEN)
-                    .thenApply(ignored -> ZLinkTargetReservation.SettleResult.STALE);
+                    .thenApply(
+                            result -> {
+                                if (result != ZLinkObjectAbortResult.STALE) {
+                                    finishReservation(reservation);
+                                    return ZLinkTargetReservation.SettleResult.APPLIED;
+                                }
+                                return ZLinkTargetReservation.SettleResult.RESERVATION_ENDED;
+                            });
         }
         return ZLinkTargetReservation.settle(
-                authorityStore,
-                reservation,
-                null,
-                () -> ownsLive(reservation, null),
-                current -> authorityStore.abort(current, () -> !ownsLive(current, null)),
-                status -> status != ZLinkObjectAbortResult.STALE);
+                        authorityStore,
+                        reservation,
+                        null,
+                        () -> ownsLive(reservation, creation),
+                        creation == null ? null : creation.lostSignal(),
+                        current ->
+                                authorityStore.abort(current, () -> !ownsLive(current, creation)),
+                        status -> status != ZLinkObjectAbortResult.STALE)
+                .thenApply(
+                        settled -> {
+                            if (settled.outcome() == ZLinkTargetReservation.SettleOutcome.APPLIED) {
+                                finishReservation(reservation);
+                            }
+                            return settled;
+                        });
     }
 
     private ZLinkInternalMeshNode.UserSpotCreateResponse response(
