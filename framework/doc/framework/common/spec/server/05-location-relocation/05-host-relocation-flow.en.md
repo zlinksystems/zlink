@@ -328,7 +328,8 @@ If there's a unit to move but no target of the requested version exists, source 
 and admission are kept while waiting up to the deadline for the descriptor and Core peer
 table to converge. A process with multiple Meshes must satisfy the condition on every
 Mesh. If no target is secured by the deadline, tentative coordination is cleaned up and
-`Blocked/TargetUnavailable` is returned.
+`Blocked/TargetUnavailable` is returned. If every unit to move is gone while waiting, the wait
+stops and it ends with `Relocated/None`.
 
 ```mermaid
 sequenceDiagram
@@ -749,8 +750,8 @@ response isn't received, the runtime reads the authority again to settle it.
 | The `Closing` CAS failed. | The object stays `Ready` and is moved. |
 | The source seal is in place. | The source starts no new destroy or `Close`. [Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy) and [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary) define the result the call receives. The Framework doesn't resubmit the call automatically. |
 
-An Actor in a User Spot must leave before it can be destroyed, and `Close` of a User Spot that has members returns `false`.
-So a `SpotWide` aggregate isn't moved only when a Spot without members became `Closing`.
+`Close` of a User Spot that has members returns `false`, so a Spot without members becoming `Closing` is the only case in
+which a `SpotWide` aggregate isn't moved.
 
 The host becomes `Relocated` without waiting for the remaining cleanup of an object it doesn't move. That cleanup is work
 already accepted, and [§14](#14-the-race-between-shutdown-and-relocate) handles it if `Shutdown` starts meanwhile.
@@ -1041,9 +1042,11 @@ this section covers only items observable at the host level. Each item maps to o
 - No relocation-specific cap on unit count, participant count, or relay record count is
   required. Reaching the in-flight payload budget appears only as waiting before the
   seal, and doesn't fail a unit that already started.
-- While a unit of an earlier batch is still in progress, destroying an Actor of a later batch, or closing an empty User
-  Spot or an Instance Spot of a later batch, creates no such object on the target and releases its record. Moving every
-  other unit gives `Relocated/None`.
+- While a unit of an earlier batch is still in progress, a destroy of an Entry Spot Actor of a later batch, or a `Close` of
+  a `SpotWide` User Spot without members or of an Instance Spot, that returns `true` creates no such object on the target.
+  Moving every other unit gives `Relocated/None`.
+- Destroying or closing the last object while waiting for a target ends with `Relocated/None` without waiting for the
+  deadline.
 - While `Capture` runs for an Actor or a Spot that preserves its state, a destroy or `Close` called on the owner node ends
   with `Unavailable`. When the move then succeeds, the object is on the target.
 

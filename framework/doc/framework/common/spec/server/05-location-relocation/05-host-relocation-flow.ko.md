@@ -297,7 +297,8 @@ Instance Spot이 모두 없으면 옮길 것이 없으므로 target을 찾지 �
 이전할 unit이 있는데 요청한 version의 target이 없으면 source state와 admission을 유지한 채
 deadline까지 descriptor와 Core peer table의 수렴을 기다린다. 여러 Mesh를 가진 process는
 모든 Mesh에서 조건을 만족해야 한다. Deadline까지 target을 확보하지 못하면 tentative
-coordination을 정리하고 `Blocked/TargetUnavailable`을 반환한다.
+coordination을 정리하고 `Blocked/TargetUnavailable`을 반환한다. 기다리는 동안 이전할 unit이 모두 없어지면 더 기다리지 않고
+`Relocated/None`으로 끝낸다.
 
 ```mermaid
 sequenceDiagram
@@ -679,8 +680,8 @@ message를 임시 보관하는 구간을
 | `Closing` CAS가 실패했다. | Object는 `Ready`로 남고 이전한다. |
 | Source seal이 걸려 있다. | Source는 새 destroy나 `Close`를 시작하지 않는다. 호출이 받는 결과는 [Actor 모델 §6.8](../03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)과 [Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계)이 정한다. Framework는 이 호출을 자동으로 다시 제출하지 않는다. |
 
-User Spot에 속한 Actor는 먼저 leave해야 destroy할 수 있고, member가 있는 User Spot의 `Close`는 `false`다. 따라서
-`SpotWide` aggregate를 이전하지 않는 것은 member가 없는 Spot이 `Closing`이 됐을 때뿐이다.
+Member가 있는 User Spot의 `Close`는 `false`이므로, `SpotWide` aggregate를 이전하지 않는 것은 member가 없는 Spot이
+`Closing`이 됐을 때뿐이다.
 
 Host는 이전하지 않는 object의 남은 정리를 기다리지 않고 `Relocated`가 된다. 남은 정리는 이미 수락한 작업이며,
 그동안 `Shutdown`이 시작되면 [§14](#14-shutdown과-relocate의-경쟁)가 처리한다.
@@ -930,8 +931,10 @@ record 조회, metric·event)만으로 다음을 확인한다. Unit 하나의 ha
   In-flight payload 예산 도달은 seal 전 대기로만 나타나며, 이미 시작한 unit을 실패시키지
   않는다.
 
-- 앞 batch의 unit이 아직 끝나지 않은 동안 뒤 batch의 Actor를 destroy하거나 빈 User Spot·Instance Spot을 `Close`하면,
-  그 object는 target에 생기지 않고 record가 해제된다. 나머지 unit을 모두 이전하면 `Relocated/None`이다.
+- 앞 batch의 unit이 아직 끝나지 않은 동안 뒤 batch의 Entry Spot Actor를 destroy하거나, member가 없는 `SpotWide` User
+  Spot이나 Instance Spot을 `Close`해 `true`를 받으면 그 object는 target에 생기지 않는다. 나머지 unit을 모두 이전하면
+  `Relocated/None`이다.
+- Target을 기다리는 동안 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
 - 상태를 보존하는 Actor와 Spot의 `Capture`가 실행되는 동안 owner node에서 호출한 destroy와 `Close`는 `Unavailable`로
   끝난다. 이어서 이전이 성공하면 그 object는 target에 있다.
 
