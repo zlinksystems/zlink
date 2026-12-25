@@ -2138,7 +2138,11 @@ export class DefaultZLinkSpotManager {
         });
       await (admit === undefined ? dispatch() : admit(dispatch));
     } catch (error) {
-      if (record.kind !== ReceiveKind.SpotRequest) throw error;
+      if (record.kind !== ReceiveKind.SpotRequest) {
+        // The confirmation or the serial turn already reported this send.
+        if (relocationAdmission !== undefined) return;
+        throw error;
+      }
       if (relocationAdmission !== undefined && !(await relocationAdmission.confirmed)) return;
       requireMeshSpotReply(record.reply(encodeChannelErrorReplyParts(envelope.header, error)));
     }

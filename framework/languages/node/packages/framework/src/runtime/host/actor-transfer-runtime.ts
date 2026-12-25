@@ -228,7 +228,9 @@ export class ZLinkActorTransferRuntime {
 
   captureTargetRequest(
     meshName: string,
-    confirm: (signal?: AbortSignal) => Promise<boolean>,
+    confirm: (
+      signal?: AbortSignal
+    ) => Promise<import('../foundation/service-stateful-runtime').ServiceRelocationConfirmation>,
     ...[
       origin,
       message,
@@ -242,7 +244,7 @@ export class ZLinkActorTransferRuntime {
       import('../foundation/service-stateful-runtime').ServiceRelocationActorIngressRouter
     >
   ): boolean {
-    if (reply === undefined || buffers.length < 2) return false;
+    if (buffers.length < 2) return false;
     const { actorId, nodeRid, generation } = message.target.actor;
     const signal = localSignal ?? this.options.shutdownSignal?.() ?? new AbortController().signal;
     const rejected = (cause?: unknown) =>
@@ -254,11 +256,12 @@ export class ZLinkActorTransferRuntime {
         cause
       );
     const parts = buffers.map((part) => RuntimeMessage.fromOwned(part));
+    let confirmed = false;
     const captured = this.options.actorHandoff.capture(
       origin,
       actorId,
       parts,
-      true,
+      reply !== undefined,
       undefined,
       { actorId, nodeRid, objectGeneration: generation, meshName },
       undefined,
@@ -268,9 +271,10 @@ export class ZLinkActorTransferRuntime {
       undefined,
       async () => {
         try {
-          if (await confirm(signal)) {
+          if (typeof (await confirm(signal)) === 'bigint') {
             await prepareSource(signal);
             signal.throwIfAborted();
+            confirmed = true;
             return;
           }
         } catch (error) {
@@ -282,7 +286,7 @@ export class ZLinkActorTransferRuntime {
     if (captured === undefined) return false;
     void captured
       .then((response) => {
-        if (response !== RELOCATED_REQUEST_OWNED_BY_REQUESTER) {
+        if (reply !== undefined && response !== RELOCATED_REQUEST_OWNED_BY_REQUESTER) {
           reply(
             encodeActorReply(
               buffers[0]!,
@@ -294,7 +298,10 @@ export class ZLinkActorTransferRuntime {
           );
         }
       })
-      .catch(reject);
+      .catch((error) => {
+        // The handler of a confirmed send already reported its own failure.
+        if (reply !== undefined || !confirmed) reject(error);
+      });
     return true;
   }
 
