@@ -321,6 +321,14 @@ class UserSpotLateSend {
   }
 }
 
+class TestHostPublishedEvent {
+  constructor(value) { this.value = value; }
+}
+
+class TestHostProfileSend {
+  constructor(value) { this.value = value; }
+}
+
 class UserSpotDiscoveryProbeHandler {
   async handle(request) {
     return { marker: request.marker, nodeRid: require_('node-rid') };
@@ -533,6 +541,65 @@ nestjs.zlinkSpotActorSendHandler({
   packetName: 'UserSpotLateSend'
 })(TargetLateSendHandler);
 
+const publishTopic = args['publish-topic'];
+
+class SpotPublishHandler {
+  static messageType = () => TestHostPublishedEvent;
+
+  async handle(_spot, event, context) {
+    appendEvent(
+      `spot-publish-received|${event.value ?? event.Value}|metadata=${context.metadata.find('spot-publish-key') ?? 'missing'}`
+    );
+  }
+}
+if (publishTopic) {
+  nestjs.zlinkSpotSubscriptionHandler({
+    spot: () => RelocationUserSpot,
+    channelName: args['mesh-name'],
+    topic: publishTopic
+  })(SpotPublishHandler);
+}
+
+class SpotPublishMarkerHandler {
+  async handle(_spot, message) {
+    appendEvent(`spot-publish-marker|${message.value ?? message.Value}`);
+  }
+}
+nestjs.zlinkSpotPacketHandler({
+  spot: () => RelocationUserSpot,
+  packetName: 'TestHostProfileSend'
+})(SpotPublishMarkerHandler);
+
+// Each round is one publish and one Spot send to the subscribing Spot. A
+// later marker that arrives without the publish proves the publish was lost.
+async function publishToSpots(app, meshName, spotId) {
+  const publisher = app.get(nestjs.ZLINK_SPOT_PUBLISHER_CLIENT, { strict: false });
+  const spots = app.get(nestjs.ZLINK_SPOT_OUTBOUND, { strict: false });
+  const observe = async (marker, call) => {
+    try {
+      await call.submit();
+      appendEvent(`${marker}|ok`);
+    } catch (error) {
+      appendEvent(`${marker}|${errorKindName(error.kind)}:${error.message}`);
+    }
+  };
+  for (let round = 1; round <= 3; round += 1) {
+    const value = String(round);
+    await observe(
+      `spot-publish-sent|${value}`,
+      publisher.publish(meshName, meshName, publishTopic, new TestHostPublishedEvent(value)).metadata(
+        'spot-publish-key',
+        'spot-publish-value'
+      )
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await observe(
+      `spot-publish-marker-sent|${value}`,
+      spots.sendToSpot(spotId, new TestHostProfileSend(value))
+    );
+  }
+}
+
 async function probeSealedActor(actorClient, actorId, requestFile) {
   try {
     await actorClient.sendToActor(actorId, new UserSpotLateSend('late-send')).submit();
@@ -656,6 +723,11 @@ async function userSpotJoinSource(afterJoin) {
   const actorClient = app.get(nestjs.ZLINK_ACTOR_CLIENT, { strict: false });
   const startFile = require_('start-file');
   await waitForFile(startFile, 'the reciprocal discovery barrier', 60_000);
+
+  if (publishTopic) {
+    await publishToSpots(app, meshName, targetSpotId);
+    await new Promise(() => {});
+  }
 
   if (lateRequestTimeout) {
     await probeSealedActor(actorClient, actorId, `${startFile}.request`);
@@ -836,7 +908,8 @@ async function userSpotJoinTarget(afterProbe) {
       BeginEntrySpotJoinHandler,
       SourceProbeHandler,
       TargetProbeHandler,
-      ...(failJoinCompletion ? [TargetLateSendHandler] : [])
+      ...(failJoinCompletion ? [TargetLateSendHandler] : []),
+      ...(publishTopic ? [SpotPublishHandler, SpotPublishMarkerHandler] : [])
     ]
   })(UserSpotJoinTargetModule);
 
@@ -848,7 +921,7 @@ async function userSpotJoinTarget(afterProbe) {
   installCanonicalReceiverProbe(app, meshName);
   const spots = app.get(nestjs.ZLINK_SPOT_MANAGER, { strict: false });
   const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME, { strict: false });
-  if (failJoinCompletion) {
+  if (failJoinCompletion || publishTopic) {
     runtime.errorSink.onRuntimeTaskException(({ taskName, error }) => {
       appendEvent(
         `owner-runtime-task-error|task=${taskName}|type=${error.name}|message=${error.message}`

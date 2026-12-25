@@ -18,10 +18,10 @@
 | Binding Node | `@zlink-systems/zlink` (4개 지원 플랫폼의 prebuild 포함) | npm | `bindings-release.yml` | `node/v*` 태그 또는 `publish_registry=true` dispatch | npm Trusted Publishing(OIDC, provenance) |
 | Binding Java | `systems.zlink:zlink`(4개 지원 플랫폼의 Core 포함), `zlink-ext-netty` | Maven Central, GitHub Packages | `bindings-release.yml` | `java/v*` 태그 또는 `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*`(GPG) |
 | Binding .NET | `Zlink` nupkg (+snupkg) | nuget.org | `release-dotnet.yml` (target `binding`) | `dotnet/v*` 태그 또는 `publish_registry=true` dispatch | nuget Trusted Publishing(`NuGet/login`, 정책 `zlink-dotnet-release`) |
-| Framework C++ | source archive + sha256(`framework/languages/cpp/scripts/package-source.py`: `packaging/`을 뺀 `framework/languages/cpp` + `framework/runtime` + `framework/LICENSE`, 커밋에서 바이트 단위로 재현, generated protocol header를 `--check`로 검증, 해시는 태그의 레시피 값과 같아야 한다), 4개 지원 플랫폼의 shared prebuilt archive + sha256(Framework shared library·header·CMake config와 해당 플랫폼의 Core prebuilt·C++ binding 포함). 모든 자산은 하나로 결정한 릴리스 ref(태그 실행은 `framework/v*` 또는 `framework-cpp/v*`, 게시하는 dispatch는 `framework-cpp/vA.B.C`)에서 빌드하고, 모두 만들어진 뒤에 한 job이 GitHub Release에 올린다. 게시하지 않는 dispatch는 띄운 커밋을 쓰고 Release를 건드리지 않는다. 게시 전의 확인은 [§4](#4-채널별-동작-방식)에 있다. | 결정된 릴리스 ref의 GitHub Release | `framework-release.yml`, runner·compiler matrix는 `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework/v*`·`framework-cpp/v*` 태그 또는 `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
-| Framework Node | `@zlink-systems/*` 패키지 | npm | `framework-release.yml` | `framework/v*`·`framework-node/v*` 태그 또는 `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing(패키지별 등록) |
-| Framework JVM | `systems.zlink:zlink-framework-*` artifact (Kotlin 포함) | Maven Central | `framework-release.yml` | `framework/v*`·`framework-java/v*` 태그 또는 `target=java`, `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
-| Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector` 등 | nuget.org | `release-dotnet.yml` (target `framework`) | `framework/v*`·`framework-dotnet/v*` 태그 또는 `publish_registry=true` dispatch | nuget Trusted Publishing |
+| Framework C++ | source archive + sha256(`framework/languages/cpp/scripts/package-source.py`: `packaging/`을 뺀 `framework/languages/cpp` + `framework/runtime` + `framework/LICENSE`, 커밋에서 바이트 단위로 재현, generated protocol header를 `--check`로 검증, 해시는 태그의 레시피 값과 같아야 한다), 4개 지원 플랫폼의 shared prebuilt archive + sha256(Framework shared library·header·CMake config와 해당 플랫폼의 Core prebuilt·C++ binding 포함). 모든 자산은 하나로 결정한 릴리스 ref(태그 실행은 `framework-cpp/v*`, 게시하는 dispatch는 `framework-cpp/vA.B.C`)에서 빌드하고, 모두 만들어진 뒤에 한 job이 GitHub Release에 올린다. 게시하지 않는 dispatch는 띄운 커밋을 쓰고 Release를 건드리지 않는다. 게시 전의 확인은 [§4](#4-채널별-동작-방식)에 있다. | 결정된 릴리스 ref의 GitHub Release | `framework-release.yml`, runner·compiler matrix는 `framework/languages/cpp/packaging/prebuilt-platforms.json` | `framework-cpp/v*` 태그 또는 `target=cpp`, `publish_registry=true` dispatch | `GITHUB_TOKEN` |
+| Framework Node | `@zlink-systems/*` 패키지 | npm | `framework-release.yml` | `framework-node/v*` 태그 또는 `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing(패키지별 등록) |
+| Framework JVM | `systems.zlink:zlink-framework-*` artifact (Kotlin 포함) | Maven Central | `framework-release.yml` | `framework-java/v*` 태그 또는 `target=java`, `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
+| Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector` 등 | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` 태그 또는 `publish_registry=true` dispatch | nuget Trusted Publishing |
 | 문서 사이트 | mkdocs 정적 사이트 | GitHub Pages | `docs.yml` | dispatch | `GITHUB_TOKEN` |
 | Examples 미러 | `framework/languages/<lang>/{quickstart,tutorial,samples}`를 `scripts/tutorial/export_examples.py`로 내보낸 tree | 읽기 전용 저장소 열하나: 언어마다 `zlinksystems/zlink-<lang>-examples`(다섯)와 게임 엔진 쪽 여섯. Java와 Kotlin은 tree는 분리하지만 Java framework 릴리스를 함께 쓴다. `main` = 최신 릴리스 + 그 뒤의 수정, 태그 `vA.B.C` | `examples-mirror.yml` | 릴리스 워크플로(`framework-release.yml`·`release-dotnet.yml`)가 그 언어의 패키지 게시·tutorial 검증 뒤 `workflow_call`로 호출(미러에도 태그; 태그 push 자체는 이 워크플로를 돌리지 않는다 — 그 시점엔 패키지가 아직 없다, #884) 또는 `ref` dispatch. `main` push로는 돌지 않는다 — 릴리스 사이의 main 예제는 게시 전 API를 써서 smoke가 실패한다(#997). push 전에 `examples-smoke.yml`이 같은 tree를 checkout 없이 그 언어 lane만 빌드·실행한다 | 미러별 write deploy key(`EXAMPLES_MIRROR_KEY_<LANG>`) |
 
@@ -37,12 +37,12 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
 | Bindings 7언어 | `scripts/local-package/build-wsl.sh [cpp\|node\|java\|dotnet\|python\|go\|rust\|c]` (Windows `build-windows.ps1`); 언어별 테스트 `bindings/<lang>/tests/run_tests.sh` | `bindings-release.yml`·`release-dotnet.yml` 각 job의 "Build and test" 단계 | `.artifacts/wsl/{npm,nuget,maven,install}/` |
 | Framework C++ | `framework/languages/cpp/CMakePresets.json` preset, Windows `build-windows.ps1`(Ninja와 Visual Studio 2022의 컴파일러·vcpkg. `VCPKG_ROOT`가 없으면 개발자 셸의 설치 또는 `vswhere`가 찾은 설치를 사용한다); 샘플 `samples/<name>/run_sample.sh` | `framework-release.yml`이 source archive와 linux-x64·linux-arm64·macos-arm64·windows-x64 shared prebuilt archive를 만든다 | GitHub Release `framework-cpp/vA.B.C` |
 | Framework .NET | `dotnet build framework/languages/dotnet/Zlink.Framework.sln` (`ZLINK_LOCAL_PACKAGE_ROOT` 필요); 샘플 `samples/<name>/<name>.sln` | `framework-dotnet.yml`(검증), `release-dotnet.yml` target `framework`(pack·push) | nuget.org |
-| Framework JVM | `framework/languages/java/gradlew assemble` (테스트는 `test`); Central bundle `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java`(만들기), `publish-java`(서명·업로드) | Maven Central |
+| Framework JVM | `framework/languages/java/gradlew assemble` (테스트는 `test`); Central bundle `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java-udp-issuer`(`zlink-framework-core` JAR에 넣는 UDP issuer. linux-x64·linux-arm64·macos-arm64·windows-x64), `build-java`(만들기), `check-java-native`(그 JAR로 네 플랫폼에서 connect token 열기), `publish-java`(서명·업로드) | Maven Central |
 | Framework Node | `framework/languages/node`에서 `npm ci && npm run build`; http-client 로컬 tgz는 `scripts/local-package/http-client/build-wsl.sh node`; 게이트 `npm run verify:ci`, 릴리스 게이트 `verify:release` | `framework-node.yml`(검증), `framework-release.yml` `build-node`(pack), `publish-node`(publish) | npm |
 | 버전 동기화 | `scripts/local-package/sync-version.py --write` 또는 `build-wsl.sh --sync-versions` / `--verify-versions` | 각 릴리스 job이 태그·`VERSION`·manifest 일치를 검증 | — |
 | 통합 게이트 | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([설명](../../scripts/gate/README.md)) | CI 워크플로우는 이 가운데 일부만 플랫폼 matrix로 수행. C++의 언어 사이 시험(`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), 예제 프로젝트 안의 시험, .NET `SampleRegressionTests`는 로컬 게이트에만 있다 | `zlink-work/gates/<tag>/` |
 | 성능 측정 | `scripts/perf/perf-ticket.sh submit …` (티켓 큐, `perf-queue-runner.sh`) | CI에서는 하지 않음 | `.artifacts/perf-queue/`, `doc/perf/perf/` |
-| CI 보조 | `.github/actions/msvc-env`(Windows MSVC 환경), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py`(Windows와 macOS의 Core 시험. 제외 목록은 `core/tests/ci-exclusions.txt`) | 워크플로우가 호출 | — |
+| CI 보조 | `.github/actions/msvc-env`(Windows MSVC 환경), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py`(Linux, Windows, macOS의 Core 시험. 제외 목록은 `core/tests/ci-exclusions.txt`) | 워크플로우가 호출 | — |
 | 워크플로우 | `.github/workflows/`: `build.yml`, `bindings-release.yml`, `release-dotnet.yml`, `framework-release.yml`, `framework-cpp.yml`, `framework-node.yml`, `framework-dotnet.yml`, `pr-verify.yml`, `docs.yml`, (legacy) `core-conan-release.yml` | — | — |
 
 ## 3. 배포 순서
@@ -61,6 +61,9 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    정확히 같은지 검증하고, Core 릴리스 아카이브(`scripts/local-package/core/fetch-release.sh`)를 받아
    빌드·테스트·패키징한다. CI에서 Core를 다시 빌드하지 않는다.
 3. Framework: 대상 언어 VERSION을 갱신하고 `framework-<language>/vA.B.C` 태그를 push한다.
+   네 언어를 함께 낼 때도 언어마다 태그를 하나씩 push하고, 공통 태그 `framework/vA.B.C`는 쓰지 않는다.
+   workflow는 공통 태그를 받으면 C++도 함께 내는데, C++의 예제(`bootstrap.cmake`)와 설치 문서는
+   `framework-cpp/vA.B.C`의 GitHub Release에서만 묶음을 받기 때문이다.
    Framework Node의 릴리스 사전 검사는 `sync-unity-webgl-package.mjs --check`만 실행해 Unity WebGL jspre의 일치 여부를 확인한다.
    `npm ci` 전에 `bash scripts/local-package/build-wsl.sh node`와 `bash scripts/local-package/http-client/build-wsl.sh node`를 차례로 실행해 binding·http-client 로컬 tgz를 만든다.
    검사 전에 `framework/languages/node`에서 `npm ci && node scripts/esbuild-bundle.mjs packages/stream-connector/src/index.ts --bundle --format=iife --global-name=ZlinkStreamConnectorBundle --platform=browser --target=es2019 --supported:bigint=true --outfile=packages/stream-connector/dist/browser/index.global.js`로 브라우저 IIFE 번들을 만든다.
@@ -148,6 +151,8 @@ C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만�
   `publish-java`가 그 jar를 다시 만들지 않고 게시한다. 한 플랫폼이라도 실패하면 게시하지 않는다.
   검증을 통과하면 사람 클릭 없이 공개된다. 상태는
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`로 조회한다.
+  framework는 `publish-java` 전에 `check-java-native`가 만들어진 `zlink-framework-core` JAR로 네 플랫폼에서 connect
+  token을 연다. 한 플랫폼이라도 실패하면 게시하지 않는다.
 - **nuget.org**: `NuGet/login@v1`이 발급한 단기 토큰으로 push한다. 정책 `zlink-dotnet-release`는
   워크플로우 파일명 `release-dotnet.yml`에 묶여 있어 다른 워크플로우에서는 push할 수 없다.
   패키지 ID는 `Zlink`·`Zlink.*`다(`Systems.` 접두어는 nuget.org에서 타인에게 예약돼 있다).

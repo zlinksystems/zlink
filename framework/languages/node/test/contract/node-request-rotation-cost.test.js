@@ -79,15 +79,15 @@ test('unused rotation reservations return capacity to FIFO waiters and preserve 
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 4n }, () => 1n)
   );
-  const rotation = queue.createReceiveRotation(4, 'remote');
+  const rotation = queue.createReceiveRotation(4, 'unpausable');
   rotation.reserve();
   const retained = rotation.take();
   const order = [];
-  const first = queue.acquire(undefined, 'local').then((permit) => {
+  const first = queue.acquire(undefined, 'unpausable').then((permit) => {
     order.push(1);
     return permit;
   });
-  const second = queue.acquire(undefined, 'local').then((permit) => {
+  const second = queue.acquire(undefined, 'unpausable').then((permit) => {
     order.push(2);
     return permit;
   });
@@ -118,7 +118,7 @@ test('a single-record receive rotation touches one permit storage', (t) => {
   );
   const rotation = queue.createReceiveRotation(64, 'remote');
   let transitions = 0;
-  const methods = ['reserveStorage', 'releaseStorage', 'takeReleaseState'];
+  const methods = ['reserveStorage', 'releaseStorage', 'releaseAfterInternalProcessing'];
   const originals = methods.map((name) => ApplicationJobQueuePermit.prototype[name]);
   methods.forEach((name, index) => {
     ApplicationJobQueuePermit.prototype[name] = function (...args) {
@@ -137,7 +137,7 @@ test('a single-record receive rotation touches one permit storage', (t) => {
     }
     const perRecord = transitions / rounds;
     t.diagnostic(`permit storage transitions per record: ${perRecord}`);
-    // reserve storage, take the release state, return the storage.
+    // reserve storage, release the permit, return the storage.
     assert.ok(perRecord <= 3, `permit storage transitions per record: ${perRecord} > 3`);
     assert.equal(queue.snapshot().permitsInUse, 0n);
   } finally {

@@ -31,7 +31,8 @@ DOTNET_BUILD = ["test-dotnet", "build-framework-dotnet-windows-binding", "build-
                 "examples-dotnet"]
 BINDING_BUILD = ["resolve-dotnet-binding", "prepare-dotnet-native", "build-dotnet-binding", "check-dotnet-binding"]
 BINDING = [*BINDING_BUILD, "publish-dotnet-binding"]
-CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp", "examples-cpp"]
+CPP_BUILD = ["test-cpp", "source-cpp", "prebuilt-cpp"]
+CPP_ALL_PLATFORMS = ["examples-cpp", "packages-cpp"]
 CPP_TAG = ["wait-tutorial-cpp", "tutorial-cpp", "mirror-cpp"]
 
 
@@ -88,16 +89,16 @@ class RulesTest(unittest.TestCase):
                     problems("framework-release", jobs - {f"publish-{language}"}, language, tag_push=False))
 
     def test_tag_only_jobs_are_needed_only_on_a_tag_push(self):
-        run = ["resolve", "check-mirror-access", *CPP_BUILD, "publish-cpp"]
+        run = ["resolve", "check-mirror-access", *CPP_BUILD, *CPP_ALL_PLATFORMS, "publish-cpp"]
         self.assertEqual([], problems("framework-release", run, "cpp", tag_push=False))
         self.assertEqual([f"{job}: skipped, but this release needs it (cpp, tag pushes)" for job in CPP_TAG],
                          problems("framework-release", run, "cpp"))
 
     def test_the_tests_and_examples_are_needed_even_without_a_publication(self):
-        for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD]),
+        for workflow, target, build in (("framework-release", "cpp", ["resolve", *CPP_BUILD, *CPP_ALL_PLATFORMS]),
                                         ("framework-release", "node", ["resolve", *NODE_BUILD]),
                                         ("release-dotnet", "framework", DOTNET_BUILD)):
-            for job in (job for job in build if job.startswith(("test-", "examples-"))):
+            for job in (job for job in build if job.startswith(("test-", "examples-", "packages-"))):
                 with self.subTest(job):
                     run = [other for other in build if other != job]
                     found = problems(workflow, run, target, publishing=False, tag_push=False)
@@ -106,8 +107,8 @@ class RulesTest(unittest.TestCase):
                     self.assertEqual([f"{job}: failure"], problems(
                         workflow, run, target, publishing=False, tag_push=False, **{job: "failure"}))
 
-    def test_only_the_examples_may_be_skipped_when_one_cpp_platform_is_built(self):
-        run = ["resolve", *CPP_BUILD[:-1]]
+    def test_only_what_needs_every_platform_may_be_skipped_when_one_cpp_platform_is_built(self):
+        run = ["resolve", *CPP_BUILD]
         self.assertEqual([], problems("framework-release", run, "cpp", publishing=False, tag_push=False,
                                       cpp_single_platform=True))
         self.assertEqual(["test-cpp: skipped, but this release needs it (cpp, every run)"],
@@ -190,6 +191,8 @@ class WorkflowTest(unittest.TestCase):
                 ("framework-release", "publish-node",
                  ["check-mirror-access", "test-node", "build-node", "check-node-native",
                   "examples-node"]),
+                ("framework-release", "publish-java",
+                 ["check-mirror-access", "test-java", "build-java", "check-java-native", "examples-java"]),
                 ("release-dotnet", "publish-framework-dotnet", ["check-mirror-access", *DOTNET_BUILD]),
                 # The binding has no examples repository to write to.
                 ("release-dotnet", "publish-dotnet-binding", BINDING_BUILD)):
@@ -246,6 +249,7 @@ class WorkflowTest(unittest.TestCase):
                 "Add the Node binding of this commit to the examples packages": False,
                 "Materialize the published Java binding": True,
                 "Build the Java binding of this commit": False,
+                "Add the Java binding of this commit to the packages": False,
             },
             "release-dotnet": {
                 "Download the published .NET binding": True,
