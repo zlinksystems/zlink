@@ -160,6 +160,7 @@ class socket_inprocs_t
                   pipe_t *pipe_,
                   const std::shared_ptr<connection_attempt_result_t> &attempt_);
     bool has_endpoint (const std::string &) const;
+    bool has_other_endpoint (const std::string &) const;
     std::shared_ptr<connection_attempt_result_t> attempt_for_pipe (const pipe_t *) const;
     void collect_attempts (std::set<connection_attempt_result_t *> *) const;
     int erase_pipes (const std::string &endpoint_uri_str_,

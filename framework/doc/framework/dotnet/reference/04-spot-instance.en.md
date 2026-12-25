@@ -317,7 +317,7 @@ Entry Spot.
 
 ```csharp
 await Context.LeaveActorAsync(actor, ct);       // User Spot: removes only the member Actor
-bool closed = await Context.CloseAsync(ct);     // User·Instance Spot: receives the close result
+_ = Context.CloseAsync(ct);                     // User/Instance Spot: asks this Spot itself to close
 await entryContext.DestroyActorAsync(actor, ct); // Entry Spot: destroys the Actor entirely
 ```
 
@@ -328,9 +328,13 @@ take the target and a `CancellationToken`; `CloseAsync` takes a `CancellationTok
 membership and does not destroy the Actor itself. `CloseAsync` (`IZLinkSpotContext`/`IZLinkInstanceSpotContext`)
 returns the same close result as manager `CloseAsync(spotRef)` after the outcome is settled
 ([common Spot messaging §7](../../common/spec/server/03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)).
-The handler turn returns without waiting for this completion.
 `DestroyActorAsync` (`IZLinkEntrySpotContext` only) destroys the Actor entirely —
 unlike `LeaveActorAsync`, it does not just release membership, it removes the Actor itself.
+
+**Do not wait for `CloseAsync` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
+started end. Waiting for the result inside a handler or timer callback of the same Spot makes the two wait for each other
+forever, so request the close and let the handler end
+([Spot address messaging §7](../../common/spec/server/03-spot-actor/06-spot-address-messaging.en.md#self-close-wait)).
 
 **When `DestroyActorAsync` returns.** It returns once the Actor is recorded as being destroyed, wherever it is called. It does
 not wait for the remaining cleanup, whose failure is not visible through this call. Called in a callback, handler, or

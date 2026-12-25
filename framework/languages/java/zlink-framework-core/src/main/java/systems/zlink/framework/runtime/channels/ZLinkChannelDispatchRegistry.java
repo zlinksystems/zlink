@@ -148,14 +148,31 @@ final class ZLinkChannelDispatchRegistry {
             handlerDrains.release("channels");
             return null;
         }
-        return new ZLinkApplicationExecutionScheduler.ChannelRecord(
-                received,
-                permit,
-                handlerDrains,
-                "channels",
-                scheduler.executor(),
-                operation,
-                onFailure);
+        return clientServerRecord(serverState, received, permit, operation, onFailure);
+    }
+
+    private ZLinkApplicationExecutionScheduler.ChannelRecord clientServerRecord(
+            ZLinkClientServerServerState serverState,
+            Received received,
+            ZLinkApplicationJobQueue.Permit permit,
+            java.util.function.Function<
+                            ZLinkApplicationExecutionScheduler.ChannelRecord, CompletionStage<Void>>
+                    operation,
+            ZLinkApplicationExecutionScheduler.FailureHandler onFailure) {
+        var record =
+                new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                        received,
+                        permit,
+                        handlerDrains,
+                        "channels",
+                        scheduler.executor(),
+                        operation,
+                        onFailure);
+        ZLinkClientServerReplyQueue replies = serverState == null ? null : serverState.replies();
+        if (replies != null && received.replyToken().isPresent()) {
+            record.installOrigin(replies.connection(received), replies.arrival());
+        }
+        return record;
     }
 
     /**
@@ -218,15 +235,7 @@ final class ZLinkChannelDispatchRegistry {
             if (serverState != null && !serverState.isAcceptingWork()) {
                 return false;
             }
-            var record =
-                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
-                            received,
-                            permit,
-                            handlerDrains,
-                            "channels",
-                            scheduler.executor(),
-                            operation,
-                            onFailure);
+            var record = clientServerRecord(serverState, received, permit, operation, onFailure);
             accepted = owner.offerClientServer(record);
             return accepted;
         } finally {

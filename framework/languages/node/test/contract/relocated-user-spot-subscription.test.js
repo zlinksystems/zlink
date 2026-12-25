@@ -63,8 +63,8 @@ function matchedTopics(t) {
 /** The source takes its Spot back as soon as it waits for the authority result. */
 function preserveSource(source) {
   const settle = source.settleSourceAuthority.bind(source);
-  source.settleSourceAuthority = (envelope, primary, target, _deadlineReached, ...rest) =>
-    settle(envelope, primary, target, () => true, ...rest);
+  source.settleSourceAuthority = (envelope, primary, target, _deadlineAtMs, ...rest) =>
+    settle(envelope, primary, target, () => -Infinity, ...rest);
 }
 
 /** Hands the target extra saved and relayed records, as a source of another language does. */
