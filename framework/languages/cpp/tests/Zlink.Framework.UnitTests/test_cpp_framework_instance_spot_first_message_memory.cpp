@@ -351,7 +351,7 @@ struct first_message_world_t
             store = std::make_shared<rt::provider_location_repository_t> (*opaque);
         else
             store = std::make_shared<rt::in_memory_location_repository_t> ();
-        store->configure_reclaim_margin (5s);
+        store->configure_release_wait (5s);
         clock.bind (*store);
     }
 
