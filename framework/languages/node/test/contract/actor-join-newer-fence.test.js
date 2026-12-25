@@ -13,7 +13,6 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
-const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 
 function deferred() {
   let resolve;
@@ -157,7 +156,6 @@ for (const request of [false, true]) {
         packetName: 'Ask'
       })(AskHandler);
 
-      const hostClock = fixedRidHostClock(t);
       async function start(rid, peer) {
         const builder = nest
           .zlinkFramework()
@@ -169,7 +167,7 @@ for (const request of [false, true]) {
           .pollingIntervalMs(20)
           .ownerLeaseRenewIntervalMs(100)
           .ownerLeaseTtlMs(5000)
-          .ownerLeaseFencingMarginMs(500)
+          .ownerLeaseFencingMarginMs(1_100)
           .ownerLeaseRenewTimeoutMs(500);
         const route = builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(rid);
         route.channel(meshName).server();
@@ -201,7 +199,6 @@ for (const request of [false, true]) {
           abortOnError: false
         });
         t.after(() => app.close());
-        hostClock.passRidRelease(500);
         return app;
       }
 

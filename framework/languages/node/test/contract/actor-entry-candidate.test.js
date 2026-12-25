@@ -73,7 +73,7 @@ test('new Actor creation is limited to nodes whose Entry Spot accepts the Actor 
   async function start(node, withEntry) {
     const builder = nestjs.zlinkFramework().addLocationStore(provider);
     builder.configureLocations().pollingIntervalMs(POLL_MS).routeCacheMaxAgeMs(0);
-    builder.configureLocations().ownerLeaseFencingMarginMs(1);
+    builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
     const server = builder
       .addRouteMesh('play')
       .listen('tcp://127.0.0.1:0')
@@ -155,7 +155,7 @@ test('a target without the Entry Spot type refuses before the factory and the re
   async function start(node, withEntry) {
     const builder = nestjs.zlinkFramework().addLocationStore(provider);
     builder.configureLocations().pollingIntervalMs(POLL_MS).routeCacheMaxAgeMs(0);
-    builder.configureLocations().ownerLeaseFencingMarginMs(1);
+    builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
     const server = builder
       .addRouteMesh('play')
       .listen('tcp://127.0.0.1:0')

@@ -30,7 +30,7 @@ class SessionFactory {
 async function main() {
   const hostClock = fixedRidHostClock();
   const b = n.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   b.configureDispatch().messageFlow('normal');
   b.addRouteMesh('lobby-mesh')

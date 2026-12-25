@@ -29,7 +29,9 @@ export type ZLinkOwnerLeaseClaimResult =
       readonly storeNow: Date;
     }
   | { readonly kind: 'conflict' }
-  | { readonly kind: 'generationExhausted' };
+  | { readonly kind: 'generationExhausted' }
+  /** The Store no longer holds the Store ID this process remembers. */
+  | { readonly kind: 'storeChanged' };
 
 export type ZLinkOwnerLeaseRenewResult =
   | {

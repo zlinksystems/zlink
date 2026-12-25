@@ -55,12 +55,15 @@ export enum ZLinkInternalMeshNodeWriteIntent {
 
 export type ZLinkMeshNodeWriteIntent = ZLinkLocationWriteIntent | ZLinkInternalMeshNodeWriteIntent;
 
+/** `storeChanged`: the Store no longer holds the Store ID this process remembers (§5.1). */
+export type ZLinkStoreFormatResult = 'ready' | 'storeChanged';
+
 /**
  * Framework-private domain repository. Provider implementations never
  * implement this interface; the framework maps it to the opaque Store SPI.
  */
 export interface ZLinkDomainLocationStore {
-  ensureStoreFormat?(signal?: AbortSignal): Promise<void>;
+  ensureStoreFormat?(signal?: AbortSignal): Promise<ZLinkStoreFormatResult>;
   readonly relocationReplies?: RelocationReplyStore;
   confirmedCapacity?(
     key: ZLinkMeshNodeDescriptorKey,

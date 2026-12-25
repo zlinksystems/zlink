@@ -205,7 +205,7 @@ test(
     async function start(role, peer) {
       const builder = n.zlinkFramework();
       builder.configureDispatch().messageFlow('normal');
-      builder.configureLocations().ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
       builder.addLocationStore(
         new locations.ZLinkRedisLocationStore({
           url: redisUrl,
