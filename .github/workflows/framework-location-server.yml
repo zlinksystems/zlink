@@ -74,6 +74,9 @@ jobs:
             platform: linux/arm64
             target: linux-arm64
     runs-on: ${{ matrix.runner }}
+    env:
+      # The published image then lists its two platforms and nothing else.
+      BUILDX_NO_DEFAULT_ATTESTATIONS: '1'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -86,6 +89,15 @@ jobs:
           path: dist
       - name: Build a non-root image and verify a write and read
         run: bash scripts/location-server/image-smoke.sh "${{ matrix.platform }}" "dist/${{ matrix.target }}"
+      # location-server-release.yml publishes these files.
+      - name: Save the image that passed
+        shell: bash
+        run: docker save zlink-location-smoke | gzip > "${{ matrix.target }}.tar.gz"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: location-server-image-${{ matrix.target }}
+          path: ${{ matrix.target }}.tar.gz
+          if-no-files-found: error
 
   providers:
     needs: build
