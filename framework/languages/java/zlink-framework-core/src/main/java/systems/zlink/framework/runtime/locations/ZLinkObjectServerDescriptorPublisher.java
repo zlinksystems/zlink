@@ -24,16 +24,27 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Publishes MeshNode discovery descriptors under the host owner lease. */
 public final class ZLinkObjectServerDescriptorPublisher {
+    /**
+     * Learns of a descriptor that the Store holds. {@code whileOwned} runs a change unless that
+     * Store was replaced in the meantime.
+     */
+    @FunctionalInterface
+    public interface PublicationObserver {
+        CompletionStage<Void> observe(
+                ZLinkMeshNodeDescriptor descriptor,
+                Function<Runnable, CompletionStage<Boolean>> whileOwned);
+    }
+
     private final ZLinkLocationRepository store;
     private final ZLinkLocationRuntime runtime;
     private final ZLinkFrameworkRegistration registration;
     private final Map<String, ZLinkInternalMeshNode> nodes;
-    private final java.util.function.Function<ZLinkMeshNodeDescriptor, CompletionStage<Void>>
-            observePublication;
+    private final PublicationObserver observePublication;
     private final AtomicLong revision = new AtomicLong(1);
     private final Map<String, Claim> claims = new ConcurrentHashMap<>();
     // Guarded by itself. Records removal and in-flight updateMeshNode calls so remove() waits for
@@ -52,8 +63,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
             ZLinkLocationRuntime runtime,
             ZLinkFrameworkRegistration registration,
             Map<String, ZLinkInternalMeshNode> nodes,
-            java.util.function.Function<ZLinkMeshNodeDescriptor, CompletionStage<Void>>
-                    observePublication) {
+            PublicationObserver observePublication) {
         this.store = store;
         this.runtime = runtime;
         this.registration = registration;
@@ -177,7 +187,14 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                     .thenCompose(
                                             ran ->
                                                     ran
-                                                            ? observePublication.apply(descriptor)
+                                                            ? observePublication.observe(
+                                                                    descriptor,
+                                                                    work ->
+                                                                            runtime
+                                                                                    .runIfOwnerRemains(
+                                                                                            attempt
+                                                                                                    .owner(),
+                                                                                            work))
                                                             : CompletableFuture
                                                                     .<Void>completedFuture(null));
                         });

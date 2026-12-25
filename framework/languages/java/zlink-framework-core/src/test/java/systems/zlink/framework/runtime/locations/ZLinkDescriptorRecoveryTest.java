@@ -136,6 +136,9 @@ final class ZLinkDescriptorRecoveryTest {
                 backend.intents.clear();
 
                 assertFalse(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(first)));
+                // The rejection ended this host, and its end removes each row that names it. The
+                // row that this test writes for it below has to come after that.
+                await(first.shutdown());
                 assertEquals(competing, backend.descriptor());
                 assertEquals(List.of(ZLinkLocationWriteIntent.RENEW), backend.intents);
                 var newOwner =

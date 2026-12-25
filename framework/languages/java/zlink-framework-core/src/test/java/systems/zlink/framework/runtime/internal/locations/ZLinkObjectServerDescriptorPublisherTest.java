@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Verifies descriptor removal during shutdown: live leases with closed admission still remove their
@@ -53,6 +54,8 @@ final class ZLinkObjectServerDescriptorPublisherTest {
     private static final RoutingId NODE_RID = RoutingId.from("node-1");
     private static final Duration TTL = Duration.ofSeconds(30);
     private static final Duration RENEW_INTERVAL = Duration.ofSeconds(5);
+    private static final Supplier<CompletionStage<Void>> LEASE_READ =
+            () -> CompletableFuture.completedFuture(null);
 
     @Test
     void removeDeletesDescriptorWhileAdmissionIsClosedAndLeaseIsLive() throws Exception {
@@ -166,7 +169,7 @@ final class ZLinkObjectServerDescriptorPublisherTest {
             runtime.setStoreReplacedListener(fence::clear);
             await(runtime.start(NODE_RID));
             var published = new CopyOnWriteArrayList<String>();
-            var publisher = publisher(store, runtime, fence::add, published::add);
+            var publisher = publisher(store, runtime, fence::add, LEASE_READ, published::add);
             await(publisher.recoverAfterOwnerLease(ZLinkFrameworkRuntimeState.PREPARING, null));
             var before = runtime.descriptorPublicationOwnerToken();
             assertEquals(List.of(before.ownerId()), fence);
@@ -188,6 +191,42 @@ final class ZLinkObjectServerDescriptorPublisherTest {
         } finally {
             store.releaseRenew.complete(null);
             store.releaseRemove.complete(null);
+        }
+    }
+
+    /** The observer reads the lease first, and the Store can be replaced during that read. */
+    @Test
+    void aPublicationObservedAfterTheStoreWasReplacedChangesNothing() throws Exception {
+        var backing = new ZLinkReplaceableStore();
+        var store = new ZLinkProviderLocationRepository(backing);
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(store), TTL, RENEW_INTERVAL)) {
+            runtime.awaitDescriptorPublication();
+            await(runtime.start(NODE_RID));
+            var reading = new CompletableFuture<Void>();
+            var lease = new CompletableFuture<Void>();
+            var published = new CopyOnWriteArrayList<String>();
+            var publisher =
+                    publisher(
+                            store,
+                            runtime,
+                            ownerId -> {},
+                            () -> {
+                                reading.complete(null);
+                                return lease;
+                            },
+                            published::add);
+            var publication =
+                    publisher.recoverAfterOwnerLease(ZLinkFrameworkRuntimeState.PREPARING, null);
+            await(reading);
+            backing.empty();
+            await(runtime.renewOwnerLeaseOnce());
+
+            lease.complete(null);
+            await(publication.handle((ignored, failure) -> null));
+
+            assertEquals(List.of(), published);
         }
     }
 
@@ -236,13 +275,14 @@ final class ZLinkObjectServerDescriptorPublisherTest {
 
     private static ZLinkObjectServerDescriptorPublisher publisher(
             ZLinkLocationRepository store, ZLinkLocationRuntime runtime) {
-        return publisher(store, runtime, ownerId -> {}, ownerId -> {});
+        return publisher(store, runtime, ownerId -> {}, LEASE_READ, ownerId -> {});
     }
 
     private static ZLinkObjectServerDescriptorPublisher publisher(
             ZLinkLocationRepository store,
             ZLinkLocationRuntime runtime,
             Consumer<String> fence,
+            Supplier<CompletionStage<Void>> lease,
             Consumer<String> published) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addRouteMesh(MESH).listen("inproc://publisher-test").setRoutingId(NODE_RID);
@@ -251,10 +291,15 @@ final class ZLinkObjectServerDescriptorPublisherTest {
                 runtime,
                 options.registration(),
                 Map.of(MESH, stubMeshNode(fence)),
-                descriptor -> {
-                    published.accept(descriptor.ownerId());
-                    return CompletableFuture.completedFuture(null);
-                });
+                (descriptor, whileOwned) ->
+                        lease.get()
+                                .thenCompose(
+                                        ignored ->
+                                                whileOwned.apply(
+                                                        () ->
+                                                                published.accept(
+                                                                        descriptor.ownerId())))
+                                .thenApply(ignored -> null));
     }
 
     private static ZLinkMeshNodeDescriptor descriptor(ZLinkLocationOwnerToken owner) {

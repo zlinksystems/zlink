@@ -35,13 +35,16 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
 /** Resolves public handles from durable authority without legacy location rows. */
@@ -279,43 +282,69 @@ public final class ZLinkStoreLocationResolvers
     }
 
     private void updatePlacement(String meshName, UnaryOperator<PlacementObservation> update) {
-        PlacementObservation previous;
+        replacePlacement(meshName, update).ifPresent(replaced -> replaced.changed().complete(null));
+    }
+
+    /** Answers with the observation whose waiters the caller has to wake. */
+    private Optional<PlacementObservation> replacePlacement(
+            String meshName, UnaryOperator<PlacementObservation> update) {
         synchronized (placement) {
-            if (closed) return;
-            previous = placement.get(meshName);
+            if (closed) return Optional.empty();
+            PlacementObservation previous = placement.get(meshName);
             PlacementObservation next = update.apply(previous);
-            if (next == previous) return;
+            if (next == previous) return Optional.empty();
             placement.put(meshName, next);
+            return Optional.ofNullable(previous);
         }
-        if (previous != null) previous.changed().complete(null);
     }
 
     /** A confirmed local Store publication is another discovery observation, not a request read. */
     public CompletionStage<Void> observePublishedMeshNode(ZLinkMeshNodeDescriptor descriptor) {
+        return observePublishedMeshNode(
+                descriptor,
+                work -> {
+                    work.run();
+                    return CompletableFuture.completedFuture(true);
+                });
+    }
+
+    /**
+     * @param whileOwned runs the change unless the Store that holds the descriptor was replaced
+     */
+    public CompletionStage<Void> observePublishedMeshNode(
+            ZLinkMeshNodeDescriptor descriptor,
+            Function<Runnable, CompletionStage<Boolean>> whileOwned) {
+        var replaced = new AtomicReference<Optional<PlacementObservation>>(Optional.empty());
         return liveRows.meshNodes(List.of(descriptor))
-                .thenAccept(
+                .thenCompose(
                         live ->
-                                updatePlacement(
-                                        descriptor.meshName(),
-                                        previous -> {
-                                            List<ZLinkMeshNodeDescriptor> nodes = new ArrayList<>();
-                                            if (previous != null && previous.nodes() != null) {
-                                                for (var node : previous.nodes()) {
-                                                    if (!node.rid().equals(descriptor.rid()))
-                                                        nodes.add(node);
-                                                    else if (node.lifecycleGeneration()
-                                                                    == descriptor
-                                                                            .lifecycleGeneration()
-                                                            && node.descriptorRevision()
-                                                                    > descriptor
-                                                                            .descriptorRevision())
-                                                        return previous;
-                                                }
-                                            }
-                                            nodes.addAll(live);
-                                            return new PlacementObservation(
-                                                    List.copyOf(nodes), new CompletableFuture<>());
-                                        }));
+                                whileOwned.apply(
+                                        () -> replaced.set(placeOwnMeshNode(descriptor, live))))
+                .thenAccept(
+                        ignored ->
+                                replaced.get()
+                                        .ifPresent(
+                                                observation ->
+                                                        observation.changed().complete(null)));
+    }
+
+    private Optional<PlacementObservation> placeOwnMeshNode(
+            ZLinkMeshNodeDescriptor descriptor, List<ZLinkMeshNodeDescriptor> live) {
+        return replacePlacement(
+                descriptor.meshName(),
+                previous -> {
+                    List<ZLinkMeshNodeDescriptor> nodes = new ArrayList<>();
+                    if (previous != null && previous.nodes() != null) {
+                        for (var node : previous.nodes()) {
+                            if (!node.rid().equals(descriptor.rid())) nodes.add(node);
+                            else if (node.lifecycleGeneration() == descriptor.lifecycleGeneration()
+                                    && node.descriptorRevision() > descriptor.descriptorRevision())
+                                return previous;
+                        }
+                    }
+                    nodes.addAll(live);
+                    return new PlacementObservation(List.copyOf(nodes), new CompletableFuture<>());
+                });
     }
 
     /** MeshNode §5.2: placement consumes the observation owned by automatic discovery. */
