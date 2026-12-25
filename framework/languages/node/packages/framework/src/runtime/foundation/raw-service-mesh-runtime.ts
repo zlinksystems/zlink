@@ -819,7 +819,8 @@ export class RawServiceMeshRuntime {
       channelName,
       onAdmitted,
       observer,
-      operationKind
+      operationKind,
+      requestOperation
     );
   }
 

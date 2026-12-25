@@ -11,9 +11,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationReason;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableActorFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
@@ -23,7 +21,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 
@@ -268,8 +265,7 @@ public final class ZLinkUserSpotRetireRuntime {
                                     spots,
                                     registration.meshName()),
                             actorJoin,
-                            (request, generations) ->
-                                    installBoundSessions(node.spotNode(), request, generations));
+                            request -> new ZLinkMovingSessions(node.spotNode(), request));
             var relocationClient =
                     new ZLinkCanonicalRelocationStateMachine(
                             node,
@@ -349,36 +345,6 @@ public final class ZLinkUserSpotRetireRuntime {
         if (!actorLanes.isEmpty()) {
             actors.setActorJoinRelocationPort(actorJoin);
         }
-    }
-
-    static CompletionStage<Void> installBoundSessions(
-            ZLinkInternalSpotNode node,
-            ZLinkSpotRetireControl.StageRequest request,
-            Map<String, Long> actorOwnerGenerations) {
-        List<CompletableFuture<Void>> installed = new ArrayList<>();
-        for (var route : request.sessionRoutes()) {
-            installed.add(
-                    node.installRelocatingActorBoundSession(
-                                    new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                                            new ZLinkBackendActorRef(
-                                                    request.targetNodeRid(),
-                                                    route.actorId(),
-                                                    route.actorObjectGeneration()),
-                                            request.targetNodeGeneration(),
-                                            Objects.requireNonNull(
-                                                    actorOwnerGenerations.get(route.actorId()),
-                                                    "committed Actor owner generation"),
-                                            request.targetOwnerLeaseGeneration()),
-                                    new ZLinkServiceM6BWireCodec.SessionOwnerFence(
-                                            route.sessionOwnerNodeRid(),
-                                            route.sessionOwnerNodeGeneration(),
-                                            route.sessionOwnerId(),
-                                            route.sessionOwnerLeaseGeneration(),
-                                            route.sessionRid(),
-                                            route.bindingGeneration()))
-                            .toCompletableFuture());
-        }
-        return CompletableFuture.allOf(installed.toArray(CompletableFuture[]::new));
     }
 
     public CompletionStage<Void> renewReplyRows(Instant storeNow) {

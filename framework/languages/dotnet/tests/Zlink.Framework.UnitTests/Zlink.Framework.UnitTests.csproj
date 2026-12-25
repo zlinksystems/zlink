@@ -326,6 +326,7 @@
         <Compile Include="Runtime/MaintenanceRuntimeTests.cs"/>
         <Compile Include="Runtime/LogicalMulticastSubmitTests.cs"/>
         <Compile Include="Runtime/SharedAsyncDisposalTests.cs"/>
+        <Compile Include="Runtime/ForcedStopPublishTests.cs"/>
         <Compile Include="Runtime/FrameworkRuntimeForceStopDrainTests.cs"/>
         <Compile Include="Runtime/SubmitAdmissionRuntimeTests.cs"/>
         <Compile Include="Runtime/DirectRequestWaitCostTests.cs"/>
@@ -359,6 +360,7 @@
         <Compile Include="Runtime/MessageFlowDeliveryTests.cs"/>
         <Compile Include="Runtime/FrameworkDiagnosticLogTests.cs"/>
         <Compile Include="Runtime/MessageFlowFailureTests.cs"/>
+        <Compile Include="Runtime/MessageFlowFailureTests.Encode.cs"/>
         <Compile Include="Runtime/MessageFlowFailureTests.NodeSend.cs"/>
         <Compile Include="Runtime/MessageFollowSuppressionRegistryTests.cs"/>
         <Compile Include="Runtime/MessagePayloadOwnershipConvergenceTests.cs"/>

@@ -49,7 +49,7 @@ topology_state_t map_state (mesh::service_node_state_t state)
     return topology_state_t::failed;
 }
 
-bool capacity_available (const capacity_usage_t &usage)
+bool has_free_capacity (const capacity_usage_t &usage)
 {
     return usage.limit == 0
            || usage.active + usage.reserved < static_cast<std::uint64_t> (usage.limit);
@@ -596,7 +596,7 @@ mesh_placement_snapshot_t project_placement (const mesh::service_node_descriptor
                            && mapped_state == topology_state_t::ready && !location_unavailable
                            && descriptor.placement_weight > 0
                            && node.activation_admission ().has_headroom ()
-                           && (capacity_available (actors) || capacity_available (spots));
+                           && (has_free_capacity (actors) || has_free_capacity (spots));
     return {.is_available = available,
             .active_actor_count = static_cast<std::uint32_t> (actors.active),
             .active_spot_count = static_cast<std::uint32_t> (spots.active),
