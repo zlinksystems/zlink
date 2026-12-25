@@ -224,6 +224,7 @@ import { ZLinkLocationRuntimeOwner } from './location-runtime-owner';
 import { MeshRouterResolver } from './mesh-router-resolver';
 import {
   type ZLinkDrainForceReason,
+  type ZLinkMeshDrainOutcome,
   ZLinkDrainingStatePublishError,
   ZLinkRetiringRollbackError,
   ZLinkRouteMeshRuntimeCoordinator
@@ -2441,8 +2442,8 @@ export class ZLinkFrameworkRuntimeHost
     meshName: string,
     signal: AbortSignal,
     stopStartingSignal?: AbortSignal
-  ): Promise<void> {
-    await this.serviceRelocation.relocateMesh(
+  ): Promise<ZLinkMeshDrainOutcome> {
+    return this.serviceRelocation.relocateMesh(
       meshName,
       this.relocationTargetApplicationVersion,
       signal,

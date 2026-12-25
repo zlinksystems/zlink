@@ -35,7 +35,10 @@ import {
   MeshNodeRuntimeState,
   MeshPeerRuntimeState
 } from '../foundation/service-runtime-contracts';
-import { ServiceRelocationAuthorityError } from '../foundation/service-relocation-coordinator';
+import {
+  ServiceRelocationAuthorityError,
+  ServiceRelocationPostCommitError
+} from '../foundation/service-relocation-coordinator';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -57,6 +60,10 @@ type ZLinkMeshDrainResult =
       readonly error?: unknown;
     };
 
+export interface ZLinkMeshDrainOutcome {
+  readonly targetCommittedCount?: number;
+}
+
 export interface ZLinkRouteMeshRuntimeCoordinatorOptions {
   readonly diagnosticLease?: ZLinkDiagnosticLease;
   readonly meshNames: readonly string[];
@@ -76,7 +83,7 @@ export interface ZLinkRouteMeshRuntimeCoordinatorOptions {
     meshName: string,
     signal: AbortSignal,
     stopStartingSignal?: AbortSignal
-  ) => Promise<void>;
+  ) => Promise<void | ZLinkMeshDrainOutcome>;
   /** Waits for the results of the requests this host already sent. */
   readonly awaitSentRequests?: (signal: AbortSignal) => Promise<void>;
   readonly shutdownResources?: (meshName: string, signal: AbortSignal) => Promise<void>;
@@ -472,19 +479,65 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     const entries = [...this.states.entries()];
     const lease = this.options.diagnosticLease?.();
     const deadline = new AbortController();
+    const stopStarting = new AbortController();
+    const onStopStarting = () => stopStarting.abort(stopStartingSignal?.reason);
+    if (stopStartingSignal?.aborted === true) {
+      onStopStarting();
+    } else {
+      stopStartingSignal?.addEventListener('abort', onStopStarting, { once: true });
+    }
     const timer = scheduleDeadline(
       () => deadline.abort(createDeadlineExceededError('Relocation deadline exceeded.')),
       deadlineMs
     );
     try {
-      await Promise.all(
-        entries.map(([meshName]) =>
-          this.options.drainResources(meshName, deadline.signal, stopStartingSignal)
-        )
+      const settled = await Promise.allSettled(
+        entries.map(async ([meshName]) => {
+          try {
+            return await this.options.drainResources(
+              meshName,
+              deadline.signal,
+              stopStarting.signal
+            );
+          } catch (error) {
+            // Stop starting new units in sibling meshes without aborting already-started work.
+            if (!stopStarting.signal.aborted) {
+              stopStarting.abort(error);
+            }
+            throw error;
+          }
+        })
       );
-      this.hostRetiringPrepared = false;
-      return { kind: 'drained' };
-    } catch (error) {
+      const rejected = settled.filter(
+        (result): result is PromiseRejectedResult => result.status === 'rejected'
+      );
+      if (rejected.length === 0) {
+        this.hostRetiringPrepared = false;
+        return { kind: 'drained' };
+      }
+      const targetCommittedCount = settled.reduce((total, result) => {
+        if (result.status !== 'fulfilled') return total;
+        return total + Math.max(0, result.value?.targetCommittedCount ?? 0);
+      }, 0);
+      const authorityError = rejected.find(
+        (result) => result.reason instanceof ServiceRelocationAuthorityError
+      )?.reason as ServiceRelocationAuthorityError | undefined;
+      const firstError = authorityError ?? rejected[0]!.reason;
+      const hasPostCommitFailure = rejected.some(
+        (result) => result.reason instanceof ServiceRelocationPostCommitError
+      );
+      const hasOtherFailure = rejected.some(
+        (result) => !(result.reason instanceof ServiceRelocationPostCommitError)
+      );
+      const splitCommit =
+        authorityError === undefined &&
+        (targetCommittedCount > 0 || (hasPostCommitFailure && hasOtherFailure));
+      const error = splitCommit
+        ? new ServiceRelocationAuthorityError(
+            'Relocation units settled on both the source and the target.',
+            { cause: firstError }
+          )
+        : firstError;
       const classified = drainFailureReason(error, lease);
       if (isRelocationDebugEnabled()) {
         logDiagnostic(lease, 'error', 'relocation', '[zlink.runtime.relocation.drain_failed]', {
@@ -520,6 +573,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       return { kind: 'forceStopped', reason, error };
     } finally {
       timer.cancel();
+      stopStartingSignal?.removeEventListener('abort', onStopStarting);
     }
   }
 
