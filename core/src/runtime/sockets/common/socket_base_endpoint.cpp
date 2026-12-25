@@ -1207,7 +1207,8 @@ void zlink::socket_base_t::finish_inproc_endpoint_termination (
 }
 
 bool zlink::socket_base_t::has_dealer_candidate (
-  const std::string &excluded_endpoint_, endpoint_type_t excluded_type_) const
+  const std::string &excluded_endpoint_, endpoint_type_t excluded_type_,
+  const pipe_t *excluded_pipe_) const
 {
     {
         std::lock_guard<std::recursive_mutex> attempt_lock (
@@ -1217,7 +1218,8 @@ bool zlink::socket_base_t::has_dealer_candidate (
                                          end =
                endpoint_runtime ().endpoints.end ();
              it != end; ++it) {
-            if (it->first == excluded_endpoint_
+            if (!excluded_endpoint_.empty ()
+                && it->first == excluded_endpoint_
                 && it->second.local_type == excluded_type_)
                 continue;
             if (it->second.local_type == endpoint_type_connect)
@@ -1246,10 +1248,13 @@ bool zlink::socket_base_t::has_dealer_candidate (
     for (size_t i = 0, size = endpoint_runtime ().attached_pipe_count ();
          i != size; ++i) {
         const pipe_t *const pipe = endpoint_runtime ().attached_pipe (i);
-        if (!pipe || !pipe->is_lifecycle_active ())
+        if (!pipe || pipe == excluded_pipe_
+            || pipe->get_transport_lane () != transport_lane_application
+            || !pipe->is_lifecycle_active ())
             continue;
         const endpoint_uri_pair_t &pair = pipe->get_endpoint_pair ();
-        if (pair.identifier () == excluded_endpoint_
+        if (!excluded_endpoint_.empty ()
+            && pair.identifier () == excluded_endpoint_
             && pair.local_type == excluded_type_)
             continue;
         return true;

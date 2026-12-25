@@ -235,7 +235,7 @@ where the disconnect notification lands by
 
 ## 9. Running and Verifying
 
-One runner starts the Redis container, the server processes and the client scenario together.
+One runner starts the Location server container, the server processes and the client scenario together.
 
 ```bash
 framework/languages/node/samples/SupportChat.Ts/run_sample.sh

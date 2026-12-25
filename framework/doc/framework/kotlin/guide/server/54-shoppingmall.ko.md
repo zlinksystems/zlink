@@ -225,7 +225,8 @@ replay로 이어진다. Close와 generation은 [활성화와 수명](34-activati
 
 ## 8. 실행과 검증
 
-runner 하나가 Redis 컨테이너, 서버 process와 client 시나리오를 함께 띄운다.
+runner 하나가 Location 서버 컨테이너, 서버 process와 client 시나리오를 함께 띄운다. 업무 data를 Redis에 두는
+언어의 샘플이면 Redis 컨테이너도 따로 띄운다.
 
 ```bash
 framework/languages/java/samples/kotlin/ShoppingMall/run_sample.sh

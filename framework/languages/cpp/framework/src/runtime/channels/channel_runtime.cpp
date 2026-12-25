@@ -533,9 +533,9 @@ channel_runtime_t::dispatch_send (std::string channel_name,
     auto result =
       handlers.invoke (channel_name, topic, packet_name, services, serializers, message, inbound);
     if (!result) {
-        return result_t<void>::failure (result.error_kind (), result.error ()
-                                                                ? result.error ()->what ()
-                                                                : "channel dispatch failed");
+        return result_t<void>::failure (detail::failure_kind (result),
+                                        result.error () ? result.error ()->what ()
+                                                        : "channel dispatch failed");
     }
     return result_t<void>::success ();
 }
@@ -1480,9 +1480,9 @@ void route_client_t::submit_request_reply_message_erased (
                 auto reply_header = envelope.decode_header_view (reply.value (), false);
                 if (!reply_header) {
                     return result_t<encoded_payload_t>::failure (
-                      reply_header.error_kind (), reply_header.error ()
-                                                    ? reply_header.error ()->what ()
-                                                    : "route reply header decode failed");
+                      detail::failure_kind (reply_header), reply_header.error ()
+                                                             ? reply_header.error ()->what ()
+                                                             : "route reply header decode failed");
                 }
                 if (reply_header.value ().kind == runtime::messaging::message_kind_t::error) {
                     runtime::messaging::request_failure_mapper_t failure_mapper;
@@ -1739,7 +1739,7 @@ void route_client_t::submit_channel_request_reply_message_erased (
                   auto reply_header = envelope.decode_header_view (reply.value (), false);
                   if (!reply_header) {
                       return result_t<encoded_payload_t>::failure (
-                        reply_header.error_kind (),
+                        detail::failure_kind (reply_header),
                         reply_header.error () ? reply_header.error ()->what ()
                                               : "RouteMesh channel reply header decode failed");
                   }
@@ -1901,9 +1901,9 @@ void route_client_t::submit_spot_request_reply_message_erased (
                 auto reply_header = envelope.decode_header_view (reply.value (), false);
                 if (!reply_header) {
                     return result_t<encoded_payload_t>::failure (
-                      reply_header.error_kind (), reply_header.error ()
-                                                    ? reply_header.error ()->what ()
-                                                    : "route spot reply header decode failed");
+                      detail::failure_kind (reply_header),
+                      reply_header.error () ? reply_header.error ()->what ()
+                                            : "route spot reply header decode failed");
                 }
                 if (reply_header.value ().kind == runtime::messaging::message_kind_t::error) {
                     runtime::messaging::request_failure_mapper_t failure_mapper;
@@ -1925,8 +1925,9 @@ void route_client_t::submit_spot_request_reply_message_erased (
                 auto body = envelope.decode_body_view (reply.value ());
                 if (!body) {
                     return result_t<encoded_payload_t>::failure (
-                      body.error_kind (), body.error () ? body.error ()->what ()
-                                                        : "route spot reply body decode failed");
+                      detail::failure_kind (body), body.error ()
+                                                     ? body.error ()->what ()
+                                                     : "route spot reply body decode failed");
                 }
                 if (detail::message_flow_tracer_t (state->runtime->dispatch)
                       .enabled_for (message_flow_outcome_t::reply_received)) {

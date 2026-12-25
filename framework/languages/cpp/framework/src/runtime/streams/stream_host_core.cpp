@@ -211,9 +211,9 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
 
     auto encoded = _runtime.encode_frame (header, payload, byte_stream_unreliable);
     if (!encoded) {
-        throw framework_exception_t (encoded.error_kind (), encoded.error ()
-                                                              ? encoded.error ()->what ()
-                                                              : "STREAM frame encode failed");
+        throw framework_exception_t (detail::failure_kind (encoded),
+                                     encoded.error () ? encoded.error ()->what ()
+                                                      : "STREAM frame encode failed");
     }
     auto &encoded_frame = encoded.value ();
     const auto frame_bytes = encoded_frame.size ();
@@ -419,9 +419,20 @@ void stream_host_service_t::listener_t::run_core_stream ()
         poller.add (*_core_monitor, zlink::poll_event_flag_t::pollin, 2);
         _core_wake_timer.attach (poller);
         _core_application_supply = std::make_unique<application_supply_slot_t> (
-          _application_jobs, [this] { _core_wake_timer.signal (); });
+          _application_jobs, [this] { _core_wake_timer.signal (); },
+          application_job_queue_t::source_kind_t::unpausable);
         const short pollin = static_cast<short> (zlink::poll_event_flag_t::pollin);
         const short pollerr = static_cast<short> (zlink::poll_event_flag_t::pollerr);
+        const auto base_events =
+          zlink::poll_event_flag_t::pollout | zlink::poll_event_flag_t::pollcompletion;
+        bool pollin_armed = true;
+        const auto set_pollin_armed = [&] (bool armed) {
+            if (pollin_armed == armed)
+                return;
+            poller.modify (*_core_socket,
+                           armed ? (zlink::poll_event_flag_t::pollin | base_events) : base_events);
+            pollin_armed = armed;
+        };
         const auto poll_stream = [&] (std::chrono::milliseconds timeout) {
             std::array<zlink::poll_event_t, 3> events;
             const auto count = poller.wait (events.data (), events.size (), timeout);
@@ -456,13 +467,19 @@ void stream_host_service_t::listener_t::run_core_stream ()
                 if (wake_executor)
                     wake_scope.emplace (*wake_executor);
                 std::optional<application_job_queue_t::permit_batch_t> permits;
-                if ((revents & pollin) != 0) {
+                if (!pollin_armed && _core_application_supply->has_supply ()) {
+                    set_pollin_armed (true);
+                    permits = _core_application_supply->take_budget ();
+                    _core_reader_liveness.observe_permit (permits.has_value ());
+                } else if ((revents & pollin) != 0) {
                     // Request supply only after observing readability. Once the grant
                     // is spent, return to the poller before requesting more.
                     _core_application_supply->ensure_waiter (
                       static_cast<std::uint32_t> (batch.max_messages));
                     permits = _core_application_supply->take_budget ();
                     _core_reader_liveness.observe_permit (permits.has_value ());
+                    if (!permits)
+                        set_pollin_armed (false);
                 }
                 while (permits && *permits && !_stop->load (std::memory_order_acquire)) {
                     auto reserved = permits->take ();
@@ -754,7 +771,7 @@ stream_host_service_t::listener_t::get_or_create_core_session (
               self->request_core_peer_disconnect (rid, "transport_error");
       });
     if (!connected) {
-        throw framework_exception_t (connected.error_kind (),
+        throw framework_exception_t (detail::failure_kind (connected),
                                      connected.error () ? connected.error ()->what ()
                                                         : "STREAM connected dispatch failed");
     }
@@ -1052,7 +1069,8 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
                     std::string ("result=") + (result ? "success" : "failure")
                       + (result
                            ? std::string ()
-                           : " kind=" + std::to_string (static_cast<int> (result.error_kind ()))
+                           : " kind="
+                               + std::to_string (static_cast<int> (detail::failure_kind (result)))
                                + " error="
                                + (result.error () ? result.error ()->what () : "unknown")),
                     &_runtime.dispatch_options_ref ());
@@ -1089,7 +1107,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
         trace_stream_host (
           "core-dispatch-rejected", _stream, header,
           "rid=" + rid.to_hex ()
-            + " kind=" + std::to_string (static_cast<int> (rejected->error_kind ()))
+            + " kind=" + std::to_string (static_cast<int> (detail::failure_kind (*rejected)))
             + " error=" + (rejected->error () ? rejected->error ()->what () : "unknown"),
           &_runtime.dispatch_options_ref ());
         report_packet_dispatch_error (header, *rejected);
@@ -1100,7 +1118,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
          * continuation only records the close intent; the Core loop
          * executes it outside every session lock, and
          * begin_core_session_close keeps the duplicate a no-op. */
-        if (rejected->error_kind () == framework_error_kind_t::protocol_error) {
+        if (detail::failure_kind (*rejected) == framework_error_kind_t::protocol_error) {
             send_core_error_frame (
               rid, current->stream, header, *rejected, [this, rid] (bool sent) {
                   request_core_peer_disconnect (rid, sent ? "protocol_error" : "transport_error");
@@ -1183,7 +1201,10 @@ bool stream_host_service_t::listener_t::process_core_packet (
             return false;
 
         current->liveness->record_inbound (received_at, true);
-        permit.mark_queued ();
+        const auto packet_bytes = packet.header ().size () + packet.body ().size ();
+        permit.mark_queued (packet_bytes);
+        if (_application_jobs)
+            _application_jobs->publish_pressure ();
         auto queued = std::make_shared<application_job_queue_t::permit_t> (std::move (permit));
         auto submitted = _runtime.dispatch_infrastructure_async (
           current->stream,

@@ -636,7 +636,7 @@ Instance cold activation follows this order.
 1. Commit [`Ready`](../00-foundation/02-glossary.en.md#ready) — the state where object
    creation and initialization and the Location Store record are finished, so it can
    receive application messages. The first message stays at the local queue head.
-2. Apply the admission deadline computed from the lease of the
+2. Apply the [execution right](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage) of the
    [Owner](../00-foundation/02-glossary.en.md#owner) — the MeshNode that currently runs the
    Actor or Spot.
 3. Open the Framework activation barrier.

@@ -301,7 +301,9 @@ MeshNode descriptor를 게시할 때 Location Store는 같은 `(MeshName, RID)`�
 - **UUID 충돌은 정상적인 운영 상황으로 간주하지 않는다.** [Active conflict가 확인되면](../00-foundation/02-glossary.ko.md#routing-id-conflict)
   Framework는 기존 descriptor를 변경하지 않고 새 UUID claim을 시도하지 않으며
   startup configuration error로 즉시 끝낸다. 낡은 claim을 조용히 대체하면 이미
-  연결된 peer가 어느 descriptor가 유효한지 알 수 없기 때문이다.
+  연결된 peer가 어느 descriptor가 유효한지 알 수 없기 때문이다. 이미 실행 중인 host가 Location Store에 다시 참여하다가
+  충돌을 확인하면 startup 오류 대신 host를 `Error`로 바꾸고 게시를 중단한다
+  ([Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)).
 
 Automatic RID를 쓰는 replacement MeshNode는 endpoint가 같아도 새 lifecycle과 새 UUID RID를 사용한다. UUID는
 [lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation)을 대체하지 않는다. Generation은 stale
@@ -327,7 +329,7 @@ lifecycle에서는 같은 Entry Spot ID를 유지하고 replacement lifecycle에
 - **Entry Spot ID의 유일성은 Location Store에 따로 기록하지 않는다.** Framework만 발급하고 매 lifecycle마다
   새 UUID v4를 쓰며, caller가 User·Instance Spot ID로 아래 예약 형식을 쓰면 Store 전에 거부하므로 다른 Spot과
   겹치지 않는다. Store authority record와 MeshNode descriptor 쓰기는 Entry Spot ID 충돌을 판정하지 않으며,
-  in-memory provider와 Redis provider가 같은 판정을 한다(#4046). MeshNode descriptor는 lifecycle generation과 그 Entry Spot ID의
+  모든 provider에서 같다(#4046). MeshNode descriptor는 lifecycle generation과 그 Entry Spot ID의
   mapping을 게시한다. Actor placement, Entry Spot join과 relocation은 이 mapping을
   사용하며 Spot ID 문자열을 분석하지 않는다.
 
@@ -375,12 +377,12 @@ endpoint, 그리고 RID·Spot ID 발급 결과만으로 다음을 확인한다.
 - Core raw socket의 automatic RID가 16-byte binary UUID v4를 사용한다.
 - Framework automatic MeshNode RID가 prefix와 lowercase canonical UUID v4 형식을 사용한다.
 - Active RID 충돌이 발생하면 기존 descriptor를 유지하고 두 번째 claim 없이 startup
-  configuration error로 끝난다.
+  configuration error로 끝난다. 실행 중인 host가 다시 참여하다가 확인하면 host가 `Error`가 된다.
 - Automatic RID를 쓰는 replacement MeshNode는 새 RID를 사용한다.
 - Entry Spot ID가 같은 diagnostic prefix와 별도로 생성한 UUID v4를 사용한다.
 - Replacement MeshNode lifecycle이 새 Entry Spot ID를 발급하고 descriptor가 그
   mapping을 게시한다.
-- 예약 형식의 caller-provided Spot ID를 Store 접근 전에 거부하고, in-memory와 Redis provider가
+- 예약 형식의 caller-provided Spot ID를 Store 접근 전에 거부하고, 어느 provider에서도
   MeshNode descriptor 쓰기에서 Entry Spot ID 충돌을 판정하지 않는다.
 
 **Kubernetes 배포**

@@ -288,10 +288,20 @@ task_t<store_read_result_t> provider_location_repository_t::provider_boundary_t:
 task_t<store_write_result_t>
 provider_location_repository_t::provider_boundary_t::write (store_write_request_t request)
 {
-    return write_as (std::move (request), "compare_exchange");
+    return submit (std::move (request), "compare_exchange", {});
 }
 
 task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t::write_as (
+  store_write_request_t request, const char *operation, location_store_cancellation_t cancellation)
+{
+    // Location Store §8.1: nothing is written to a Store before its format is judged. A host that
+    // started without the Store gets here before its heartbeat has prepared the format.
+    if (_repository._generation_floor.load (std::memory_order_relaxed) == 0)
+        co_await _repository.ensure_store_format (cancellation.token);
+    co_return co_await submit (std::move (request), operation, cancellation);
+}
+
+task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t::submit (
   store_write_request_t request, const char *operation, location_store_cancellation_t cancellation)
 {
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())

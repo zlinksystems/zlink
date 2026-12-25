@@ -4,7 +4,7 @@ title: "JSON 저장 형식"
 
 # JSON 저장 형식
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 07. Location Store (etcd)](07-location-store-etcd.ko.md)
 
 > **이 장이 답하는 것** — Location Store에 오래 남는 값 가운데 protobuf로 옮기지 않은
 > 형식이 무엇이고, 각 형식을 어느 절이 소유하는가. Location Store authority key 형식, 저장 JSON 형식의
@@ -16,7 +16,7 @@ title: "JSON 저장 형식"
 > [07. Service wire protobuf schema](../02-channel-transport/07-service-wire-schema.ko.md)가 소유한다.
 >
 > **함께 보는 계약** — [01. Location runtime](01-location-runtime.ko.md) ·
-> [02. Location Store (Redis)](02-location-store-redis.ko.md) ·
+> [02. Location Store](02-location-store.ko.md) ·
 > [06. Service wire protocol](../02-channel-transport/06-wire-protocol.ko.md)
 
 | 절 | 다루는 내용 |
@@ -63,8 +63,8 @@ service wire 쪽 규범(multipart payload, relocation 전송 checksum, terminati
 
 ## 3. 형식을 바꾸지 않은 값
 
-service wire를 protobuf로 바꾼 뒤에도 다음 값은 형식이 그대로다. Location Store provider(Redis·etcd·PostgreSQL)에 남은 값은 배포보다 오래 살아
-같은 버전 배포만으로는 바꿀 수 없고, 옛 형식을 읽어 변환하는 경로도 두지 않기 때문이다([02. Location Store (Redis) §10](02-location-store-redis.ko.md#10-검증-요구)).
+service wire를 protobuf로 바꾼 뒤에도 다음 값은 형식이 그대로다. Location Store에 남은 값은 배포보다 오래 살아
+같은 버전 배포만으로는 바꿀 수 없고, 옛 형식을 읽어 변환하는 경로도 두지 않기 때문이다([02. Location Store §8](02-location-store.ko.md#8-generation-counter)).
 
 - **Location Store record와 Authority record.** canonical JSON이다. `recordVersion`은 JSON 안의 필드라 형식을 구분하는 데 쓰지 않는다
   ([01. Location runtime](01-location-runtime.ko.md)). authority record의 `pendingCreation`(`object-creation-intent`)은 독립한 Store 값이 아니라 이
@@ -76,7 +76,7 @@ service wire를 protobuf로 바꾼 뒤에도 다음 값은 형식이 그대로�
 - **participant ID 규칙.** 이동 대상 목록은 participant를 canonical authority key의 UTF-8 bytes 오름차순으로 정렬해 0부터 번호(`index`)를 붙인 것이며,
   saved-work의 participant ID는 `index + 1`이다. saved work 항목은 `(participantId, order)`로 정렬되고 유일하다.
 - **protobuf로 바뀐 Store 값은 이 장 밖이다.** `creation-operation-terminal-v2`처럼 protobuf로 바뀐 값의 형식은
-  [07 §10](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope)이 소유한다. Authority record의 `payload` 필드가 싣는 `ZLAU` envelope(`authority-payload-v1`, 바뀌지 않음)는 [Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)가 소유한다. 이 장은 `payload`를 opaque bytes로 취급한다.
+  [07 §10](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope)이 소유한다. Authority record의 `payload` 필드가 싣는 `ZLAU` envelope(`authority-payload-v1`, 바뀌지 않음)는 [Location runtime §3.4](01-location-runtime.ko.md#34-여러-언어가-같은-record를-읽고-쓰는-방법)가 소유한다. 이 장은 `payload`를 opaque bytes로 취급한다.
 
 ## 4. 기계가 읽는 literal
 
@@ -85,4 +85,4 @@ service wire schema JSON은 없다. `zlink-wire`는 이 장이 색인하는 저�
 
 ---
 
-[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)
+[Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 07. Location Store (etcd)](07-location-store-etcd.ko.md)

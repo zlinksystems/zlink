@@ -269,7 +269,7 @@ Entry Spot으로 돌아가는 순서와 destroy는
 
 ## 10. 실행과 검증
 
-runner 하나가 Redis 컨테이너, 서버 process와 client 시나리오를 함께 띄운다.
+runner 하나가 Location 서버 컨테이너, 서버 process와 client 시나리오를 함께 띄운다.
 
 ```bash
 framework/languages/java/samples/kotlin/TicTacToe/run_sample.sh

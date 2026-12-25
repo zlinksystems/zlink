@@ -316,7 +316,7 @@ internal abstract partial class ZLinkSpotActivation
         return new ZLinkIoWorkerCall<TResult>(_runtime.WorkerPool.ShutdownToken, work);
     }
 
-    internal Task<ZLinkSpotRelocationSeal> WaitForRelocationReadyTurnAsync(
+    internal async Task<ZLinkSpotRelocationSeal?> WaitForRelocationReadyTurnAsync(
         CancellationToken cancellationToken
     )
     {
@@ -325,18 +325,34 @@ internal abstract partial class ZLinkSpotActivation
                 "Only ApplicationSignaled readiness waits for an application turn."
             );
 
-        var signal = AwaitStateLane(
-            _lane.RunAsync(() =>
+        while (true)
+        {
+            var decision = GetRelocationDecision();
+            if (decision.Eligibility == ZLinkRelocationEligibility.Skip)
+                return null;
+            if (decision.Eligibility == ZLinkRelocationEligibility.PendingClosing)
             {
-                if (_relocationReadyRequest is not null)
-                    throw new InvalidOperationException(
-                        "A relocation-ready turn is already pending."
-                    );
-                _relocationReadyRequest = new RelocationReadySealRequest(cancellationToken);
-                return _relocationReadyRequest.Completion.Task;
-            })
-        );
-        return signal.WaitAsync(cancellationToken);
+                await decision.PendingClosing!.WaitAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            var signal = AwaitStateLane(
+                _lane.RunAsync(() =>
+                {
+                    if (_relocationReadyRequest is not null)
+                        throw new InvalidOperationException(
+                            "A relocation-ready turn is already pending."
+                        );
+                    if (GetRelocationDecision().Eligibility != ZLinkRelocationEligibility.Move)
+                        return (Task<ZLinkSpotRelocationSeal?>?)null;
+                    _relocationReadyRequest = new RelocationReadySealRequest(cancellationToken);
+                    return _relocationReadyRequest.Completion.Task;
+                })
+            );
+            if (signal is null)
+                continue;
+            return await signal.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     internal void CompleteRelocationReadyTurn()
@@ -356,7 +372,10 @@ internal abstract partial class ZLinkSpotActivation
 
         if (pending is not null)
         {
-            var seal = SealRelocationAsync(allowActorClaims: false, pending.CancellationToken)
+            var seal = SealRelocationForRetireAsync(
+                    allowActorClaims: false,
+                    pending.CancellationToken
+                )
                 .AsTask();
             _ = CompleteRelocationReadySealAsync(pending, seal);
             return;
@@ -372,14 +391,19 @@ internal abstract partial class ZLinkSpotActivation
         );
     }
 
-    private static async Task CompleteRelocationReadySealAsync(
+    private async Task CompleteRelocationReadySealAsync(
         RelocationReadySealRequest request,
-        Task<ZLinkSpotRelocationSeal> seal
+        Task<ZLinkSpotRelocationSeal?> seal
     )
     {
         try
         {
-            request.Completion.TrySetResult(await seal.ConfigureAwait(false));
+            var result = await seal.ConfigureAwait(false);
+            if (result is null)
+                await _lane
+                    .RunAsync(() => _relocationReadyCompletionPending = false)
+                    .ConfigureAwait(false);
+            request.Completion.TrySetResult(result);
         }
         catch (OperationCanceledException) when (request.CancellationToken.IsCancellationRequested)
         {
@@ -473,13 +497,16 @@ internal abstract partial class ZLinkSpotActivation
 
     internal void CancelRelocationReadyWait()
     {
+        RelocationReadySealRequest? pending = null;
         AwaitStateLane(
             _lane.RunAsync(() =>
             {
+                pending = _relocationReadyRequest;
                 _relocationReadyRequest = null;
                 _relocationReadyCompletionPending = false;
             })
         );
+        pending?.Completion.TrySetResult(null);
     }
 
     private ValueTask InvokeRelocationReadyCompletedAsync(
@@ -1108,9 +1135,38 @@ internal abstract partial class ZLinkSpotActivation
             ? (SpotId, (string)completion.AsyncState!, completion)
             : null;
 
+    internal ZLinkRelocationDecision GetRelocationDecision(ZLinkAuthoritySnapshot? authority = null)
+    {
+        if (
+            IsDisposed
+            || HasCommittedClose
+            || authority is not null && ZLinkUserSpotAuthorityPayloadCodec.IsSpotClosing(authority)
+        )
+            return new(ZLinkRelocationEligibility.Skip);
+        if (_serial.PendingClosingDecision is { } pending)
+            return new(ZLinkRelocationEligibility.PendingClosing, pending);
+        return new(ZLinkRelocationEligibility.Move);
+    }
+
+    internal async ValueTask<ZLinkRelocationEligibility> WaitForRelocationDecisionAsync(
+        CancellationToken cancellationToken,
+        ZLinkAuthoritySnapshot? authority = null
+    )
+    {
+        while (true)
+        {
+            var decision = GetRelocationDecision(authority);
+            if (decision.Eligibility != ZLinkRelocationEligibility.PendingClosing)
+                return decision.Eligibility;
+            await decision.PendingClosing!.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     internal void BeginCommittedClose(string source)
     {
         _successor = new(source, TaskCreationOptions.RunContinuationsAsynchronously);
+        CancelRelocationReadyWait();
+        _serial.CompleteClosingDecision(committed: true);
         _serial.SchedulePendingApplications();
     }
 
@@ -1969,8 +2025,24 @@ internal abstract partial class ZLinkSpotActivation
     ) =>
         await SealRelocationAsync(allowActorClaims: false, cancellationToken).ConfigureAwait(false);
 
+    internal ValueTask<ZLinkSpotRelocationSeal?> SealRelocationForRetireAsync(
+        bool allowActorClaims,
+        CancellationToken cancellationToken
+    ) => SealRelocationCoreAsync(allowActorClaims, waitForClosing: true, cancellationToken);
+
     internal async ValueTask<ZLinkSpotRelocationSeal> SealRelocationAsync(
         bool allowActorClaims,
+        CancellationToken cancellationToken
+    ) =>
+        await SealRelocationCoreAsync(allowActorClaims, waitForClosing: false, cancellationToken)
+            .ConfigureAwait(false)
+        ?? throw new InvalidOperationException(
+            "SPOT execution lanes are already sealed for relocation."
+        );
+
+    private async ValueTask<ZLinkSpotRelocationSeal?> SealRelocationCoreAsync(
+        bool allowActorClaims,
+        bool waitForClosing,
         CancellationToken cancellationToken
     )
     {
@@ -1986,33 +2058,55 @@ internal abstract partial class ZLinkSpotActivation
         var capturedMembers = new List<ZLinkActorRuntimeState>();
         try
         {
+            if (waitForClosing)
+            {
+                if (
+                    await WaitForRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+                    == ZLinkRelocationEligibility.Skip
+                )
+                    return null;
+            }
             if (!allowActorClaims)
                 foreach (var member in _actors.Snapshot())
                 {
                     var state = _runtime.GetOrCreateActorState(member.Context.ActorId);
-                    state.Handoff.BeginCapture();
+                    if (waitForClosing)
+                    {
+                        if (
+                            !await state
+                                .TryBeginMemberHandoffCaptureAsync(cancellationToken)
+                                .ConfigureAwait(false)
+                        )
+                            continue;
+                    }
+                    else
+                        state.Handoff.BeginCapture();
                     capturedMembers.Add(state);
                 }
-            queueSeal = await _serial
-                .SealRelocationAsync(
-                    allowActorClaims,
-                    () =>
-                    {
-                        boundaryTimers = _timers.FreezeRelocation();
-                        if (allowActorClaims)
-                            return 0;
-                        // Reserve pending-tick sequences at the same queue
-                        // boundary. A dispatch that finishes immediately after
-                        // the freeze may remove its pending tick, but the
-                        // frozen timer cannot create another pending tick and
-                        // no later held ingress can overtake a retained tick.
-                        return boundaryTimers.Count(static timer =>
-                            ZLinkSpotTimerRelocationCodec.Decode(timer).Timer.PendingTick.HasValue
-                        );
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            queueSeal = waitForClosing
+                ? await _serial
+                    .SealRelocationForRetireAsync(
+                        allowActorClaims,
+                        ReserveBoundarySequences,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+                : await _serial
+                    .SealRelocationAsync(
+                        allowActorClaims,
+                        ReserveBoundarySequences,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            if (queueSeal is null)
+            {
+                _timers.Resume();
+                foreach (var state in capturedMembers)
+                    await _runtime
+                        .RestoreStandaloneActorRelocationSourceAsync(state, MeshName)
+                        .ConfigureAwait(false);
+                return null;
+            }
             _ =
                 boundaryTimers
                 ?? throw new InvalidOperationException(
@@ -2055,6 +2149,21 @@ internal abstract partial class ZLinkSpotActivation
                     .RestoreStandaloneActorRelocationSourceAsync(state, MeshName)
                     .ConfigureAwait(false);
             throw;
+        }
+
+        int ReserveBoundarySequences()
+        {
+            boundaryTimers = _timers.FreezeRelocation();
+            if (allowActorClaims)
+                return 0;
+            // Reserve pending-tick sequences at the same queue
+            // boundary. A dispatch that finishes immediately after
+            // the freeze may remove its pending tick, but the
+            // frozen timer cannot create another pending tick and
+            // no later held ingress can overtake a retained tick.
+            return boundaryTimers.Count(static timer =>
+                ZLinkSpotTimerRelocationCodec.Decode(timer).Timer.PendingTick.HasValue
+            );
         }
     }
 

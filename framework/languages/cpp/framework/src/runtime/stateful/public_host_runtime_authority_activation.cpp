@@ -172,10 +172,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         detail::observe_task_terminal (
           *running, [host, running, completion] (const result_t<void> &result) {
               if (!result)
-                  completion->complete (result_t<zlink::message_t>::failure (
-                    result.error_kind (), result.error ()
-                                            ? result.error ()->what ()
-                                            : "Instance Spot Missing placement failed"));
+                  completion->complete (detail::propagate_failure<zlink::message_t> (
+                    result, "Instance Spot Missing placement failed"));
           });
         return output;
     };

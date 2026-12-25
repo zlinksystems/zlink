@@ -27,7 +27,7 @@ headless runner는 server별 self-check를 실행하며, 브라우저 client는 
 
 - 좌표 범위와 네 zone의 ID가 고정되어 있다.
 - Gateway, ZoneNode 두 개와 Ops의 readiness가 완료되어 있다.
-- Location Store, Relocation Store와 maintenance store가 실행별로 준비되어 있다.
+- Location Store와 maintenance store가 실행별로 준비되어 있다.
 - X 순찰 bot 네 마리와 Y 순찰 bot 네 마리가 deterministic seed로 생성된다.
 
 범위는 입장, 이동, 경계 동기화, relocation, bot, node 관찰, 전 node 공지와 점검 변경까지다.
@@ -88,7 +88,7 @@ headless runner는 server별 self-check를 실행하며, 브라우저 client는 
 
 ## 3. 시스템 구성과 topology
 
-기본 topology는 Client와 server component의 배치와 연결만 표현한다. Redis와 maintenance
+기본 topology는 Client와 server component의 배치와 연결만 표현한다. Location Store와 maintenance
 store는 resource 표에서 설명하며 이동·publish 시간 순서는 §7 sequence diagram에서 설명한다.
 
 <iframe class="zlink-diagram" src="/common/diagrams/sample-zoneworld-topology.html" title="ZoneWorld topology — Client · Server 배치와 연결" style="width:100%;border:0"></iframe>
@@ -139,9 +139,8 @@ store는 resource 표에서 설명하며 이동·publish 시간 순서는 §7 se
 
 | Resource | 책임 | 준비 |
 |---|---|---|
-| Location Store | peer descriptor, ZoneId Spot authority와 Actor location | 실행별 공유 Redis |
-| Relocation Store | Player Actor relocation의 operation recovery record(relocation 뒤 pending request terminal 기록) | Location Store와 분리한 provider·key prefix를 사용하는 실행별 Redis keyspace |
-| Maintenance store | NodeId별 desired state | 실행별 공유 Redis keyspace |
+| Location Store | peer descriptor, ZoneId Spot authority와 Actor location | 실행별 Location 서버 container |
+| Maintenance store | NodeId별 desired state | Application이 사용하는 실행별 Redis container |
 | Zone state | actor 좌표 사본, border snapshot과 tick | Zone Spot |
 | Player actor state | 좌표, zone, bot 방향 | Player Actor relocation adapter |
 | Runtime evidence | node status, alert와 relocation probe | Ops runner |
@@ -607,8 +606,7 @@ builder로 같은 handler 집합을 명시 등록한다. 이 차이는 등록 �
 
 ## 10. Smoke 실행
 
-1. 실행별 Location Store, Relocation Store와 maintenance store를 준비한다. 두 Framework store는 같은
-   Redis deployment를 사용할 수 있지만 provider와 key prefix를 분리한다.
+1. 실행별 Location 서버 container와 maintenance store용 Redis container를 준비한다.
 2. Ops를 시작하고 control STREAM readiness를 확인한다.
 3. ZoneNode A/B를 시작하고 zone capability, mesh peer와 fanout readiness를 확인한다.
 4. Gateway를 시작하고 game STREAM readiness를 확인한다.

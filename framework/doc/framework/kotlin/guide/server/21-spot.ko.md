@@ -50,7 +50,7 @@ Spot은 id를 가진다. 같은 id로 보낸 메시지는 언제나 같은 Spot�
 Spot은 host가 아니라 id로 호출된다. 그래서 **지금 어느 node에 있는지를 적어 둘 곳**이
 필요하다. 그것이 Location Store이고, Spot을 하나라도 등록하면 반드시 있어야 한다.
 
-[Location의 Store plugin 설정](25-location.ko.md#store-setup)에서 Redis 또는 Redis with etcd를 선택하고 필요한 Store를 등록한다. 이 장의 tutorial은 Redis 구성을 사용한다. Instance Spot factory가 있거나 `RecreateOnRelocation`·`PreserveStateWith` policy를 쓰는 factory가 하나라도 있는 node는 Relocation Store를 등록해야 한다. Instance Spot factory가 없고 모든 factory가 `DisableRelocation`이면 Relocation Store를 생략할 수 있다.
+[Location 서버와 Store 등록](25-location.ko.md#store-setup)대로 서버를 켜고 Store를 등록한다. Spot을 실행하는 node와 호출만 하는 node가 같은 Store 하나를 쓴다.
 
 호출만 하는 node에는 Location Store만 있으면 된다 —
 [호출하는 쪽 — Spot을 호출하는 node](#4-호출하는-쪽--spot을-호출하는-node).
@@ -107,7 +107,7 @@ mesh node가 Object Server 역할을 한 번 고르고, 그 위에 Spot factory�
     이 절의 코드는 방을 만들고 **호출하는** 다른 process에 들어간다. 앞 절과 짝을 이룬다.
 
 호출하는 node는 Spot을 실행하지 않으므로 factory를 등록하지 않는다. 대신 그 mesh에서
-client 역할을 고르고, 위치를 읽을 Location Store를 같은 prefix로 등록한다.
+client 역할을 고르고, 위치를 읽을 Location Store를 같은 namespace로 등록한다.
 
 ```kotlin
 --8<-- "framework/languages/java/tutorial/kotlin/Client/src/main/kotlin/systems/zlink/tutorial/client/ClientApplication.kt:location-store-client"

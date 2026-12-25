@@ -305,8 +305,8 @@ re-invocation errors of `Create` and `GetOrCreate` calls.
 [Actor model](../../../03-spot-actor/04-actor-model.en.md), [Object lifecycle](../../../03-spot-actor/09-object-lifecycle.en.md), and [Framework API](../../../00-foundation/06-framework-api.en.md) define Create/GetOrCreate outcomes and terminal replay. .NET projects `AlreadyExists`, `TypeMismatch`, `Existing`, and `DeadlineExceeded`.
 
 The creation request and semantic terminal envelope are each at most 1
-MiB. The creation request records an immutable reference and hash before
-reservation. The factory must be retry-safe for the same ID,
+MiB. The creation request is sent to the target and isn't stored in the
+Location Store. The factory must be retry-safe for the same ID,
 ObjectGeneration, and creation attempt.
 
 `FindAsync(actorId)` only returns the current Ready `ActorRef`.

@@ -2,6 +2,9 @@
 
 # Copy this helper into each language sample runner area and keep the behavior
 # equivalent across languages.
+#
+# For samples whose application keeps its own data in Redis, such as the Bingo match
+# reservation. The Location Store does not use it; see location-common.template.sh.
 
 # Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
 # docker create/start/rm of a sample Redis container waits at most this many seconds.
@@ -180,22 +183,4 @@ zlink_redis_start_scoped_assign() {
 
   printf -v "${container_var}" '%s' "${container_id}"
   printf -v "${host_port_var}" '%s' "${host_port}"
-}
-
-zlink_redis_wait_ready() {
-  local container_id="$1"
-  local timeout_seconds="${2:-${ZLINK_REDIS_READY_TIMEOUT_SECONDS:-60}}"
-  local poll_seconds="${3:-1}"
-  local deadline=$((SECONDS + timeout_seconds))
-
-  while (( SECONDS < deadline )); do
-    if timeout -k 2s 5s docker exec "${container_id}" redis-cli ping 2>/dev/null | grep -qx PONG; then
-      printf 'redis_ready container=%s ready_at=%s\n' "${container_id}" "$(date -Is)" >&2
-      return 0
-    fi
-    sleep "${poll_seconds}"
-  done
-
-  echo "Timed out waiting ${timeout_seconds}s for Redis container readiness: ${container_id}" >&2
-  return 1
 }

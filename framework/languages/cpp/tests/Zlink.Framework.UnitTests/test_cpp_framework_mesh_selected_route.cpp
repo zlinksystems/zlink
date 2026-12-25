@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace wire_pb = ::zlink::framework::service::v1;
@@ -623,6 +624,8 @@ INSTANTIATE_TEST_SUITE_P (WithAndWithoutRemoteHello,
                                            remote_hello_t::before_update,
                                            remote_hello_t::after_update));
 
+// Spec server 06-wire-protocol §4 DescriptorRevision ordering: HELLO, ADMIT and
+// UPDATE of one lifecycle follow the same rule.
 TEST (CppFrameworkMeshSelectedRoute, AdmissionRevisionIntegrity)
 {
     auto baseline = options ("guard-peer", 201).descriptor;
@@ -636,31 +639,139 @@ TEST (CppFrameworkMeshSelectedRoute, AdmissionRevisionIntegrity)
     --lower.descriptor_revision;
     auto immutable = higher;
     immutable.advertised_endpoint = "tcp://127.0.0.1:7071";
-    for (const auto &[command, incoming, expected] :
-         std::vector<std::tuple<protocol::service_command_t, mesh::service_node_descriptor_t,
-                                mesh::peer_admission_result_t>>{
-           {protocol::service_command_t::kHello, higher,
-            mesh::peer_admission_result_t::stale_descriptor},
-           {protocol::service_command_t::kAdmit, higher,
-            mesh::peer_admission_result_t::stale_descriptor},
-           {protocol::service_command_t::kUpdate, higher, mesh::peer_admission_result_t::admitted},
-           {protocol::service_command_t::kHello, baseline,
-            mesh::peer_admission_result_t::duplicate_connection},
-           {protocol::service_command_t::kHello, equal_mutated,
-            mesh::peer_admission_result_t::stale_descriptor},
-           {protocol::service_command_t::kHello, lower,
-            mesh::peer_admission_result_t::stale_descriptor},
-           {protocol::service_command_t::kHello, immutable,
-            mesh::peer_admission_result_t::stale_descriptor}}) {
-        SCOPED_TRACE (static_cast<int> (command));
+    for (const auto command :
+         {protocol::service_command_t::kHello, protocol::service_command_t::kAdmit,
+          protocol::service_command_t::kUpdate}) {
+        for (const auto &[name, incoming, expected] :
+             std::vector<std::tuple<std::string, mesh::service_node_descriptor_t,
+                                    mesh::peer_admission_result_t>>{
+               {"higher", higher, mesh::peer_admission_result_t::admitted},
+               {"same", baseline, mesh::peer_admission_result_t::duplicate_connection},
+               {"equal_mutated", equal_mutated, mesh::peer_admission_result_t::stale_descriptor},
+               {"lower", lower, mesh::peer_admission_result_t::stale_descriptor},
+               {"immutable", immutable, mesh::peer_admission_result_t::stale_descriptor}}) {
+            SCOPED_TRACE (static_cast<int> (command));
+            SCOPED_TRACE (name);
+            zlink::framework::runtime::state_lane_t topology_lane;
+            mesh::service_topology_registry_t topology (topology_lane,
+                                                        options ("guard-local", 101).descriptor);
+            ASSERT_EQ (mesh::peer_admission_result_t::admitted, topology.admit (baseline, {1}));
+            EXPECT_EQ (expected, topology.admit (incoming, {1},
+                                                 mesh::service_liveness_registry_t::clock_t::now (),
+                                                 command));
+            const auto peer = topology.peer (baseline.node_routing_id);
+            ASSERT_TRUE (peer);
+            EXPECT_EQ (expected == mesh::peer_admission_result_t::admitted ? incoming : baseline,
+                       peer->descriptor);
+            EXPECT_TRUE (peer->ready);
+        }
+    }
+}
+
+TEST (CppFrameworkMeshSelectedRoute, UpdateAfterNewerHelloOrAdmitChangesNothing)
+{
+    const auto first = options ("guard-peer", 201).descriptor;
+    auto newer = first;
+    ++newer.descriptor_revision;
+    newer.state = mesh::service_node_state_t::serving;
+    const auto now = mesh::service_liveness_registry_t::clock_t::now ();
+    for (const auto &[established_by, raised_by] :
+         {std::pair{protocol::service_command_t::kHello, protocol::service_command_t::kAdmit},
+          std::pair{protocol::service_command_t::kAdmit, protocol::service_command_t::kHello}}) {
+        SCOPED_TRACE (static_cast<int> (raised_by));
         zlink::framework::runtime::state_lane_t topology_lane;
         mesh::service_topology_registry_t topology (topology_lane,
                                                     options ("guard-local", 101).descriptor);
-        ASSERT_EQ (mesh::peer_admission_result_t::admitted, topology.admit (baseline, {1}));
-        EXPECT_EQ (expected,
-                   topology.admit (incoming, {1},
-                                   mesh::service_liveness_registry_t::clock_t::now (), command));
+        ASSERT_EQ (mesh::peer_admission_result_t::admitted,
+                   topology.admit (first, {1}, now, established_by));
+        EXPECT_EQ (mesh::peer_admission_result_t::admitted,
+                   topology.admit (newer, {1}, now, raised_by));
+        const auto raised = topology.peer (first.node_routing_id);
+        ASSERT_TRUE (raised);
+        EXPECT_EQ (newer, raised->descriptor);
+        EXPECT_TRUE (raised->ready);
+
+        EXPECT_EQ (mesh::peer_admission_result_t::duplicate_connection,
+                   topology.admit (newer, {1}, now, protocol::service_command_t::kUpdate));
+        const auto updated = topology.peer (first.node_routing_id);
+        ASSERT_TRUE (updated);
+        EXPECT_EQ (newer, updated->descriptor);
+        EXPECT_TRUE (updated->ready);
+        EXPECT_EQ (raised->admission_epoch, updated->admission_epoch);
     }
+}
+
+// Two real nodes. The node that raises its revision answers a HELLO before it
+// sends any UPDATE, so its ADMIT is the first record that carries the revision.
+// Each owner runs only when the test pumps it, which fixes the record order.
+TEST (CppFrameworkMeshSelectedRoute, AdmitWithNewerRevisionBeforeUpdateKeepsPeerReady)
+{
+    const auto changing_rid = bytes ("revision-changing");
+    const auto observer_rid = bytes ("revision-observer");
+    mesh::raw_mesh_node_owner_t changing (options ("revision-changing", 101));
+    mesh::raw_mesh_node_owner_t observer (options ("revision-observer", 201));
+    changing.start ();
+    observer.start ();
+    const auto first = changing.topology ().local_descriptor ();
+    ASSERT_TRUE (observer.connect_peer (changing.endpoint ()));
+
+    // The observer submits its HELLO but reads nothing. The changing node
+    // answers with its own HELLO and an ADMIT, both at the first revision.
+    ASSERT_TRUE (pump_until ({&changing}, [&] {
+        (void) observer.observe_routes ();
+        return changing.topology ().peer (observer_rid) != nullptr;
+    }));
+    ASSERT_FALSE (changing.topology ().peer (observer_rid)->ready);
+
+    // The observer reads that HELLO and answers it. The ADMIT stays unread, so
+    // the admission tick submits a second HELLO behind the observer's ADMIT.
+    ASSERT_TRUE (pump_until ({&observer},
+                             [&] { return observer.topology ().peer (changing_rid) != nullptr; }));
+    ASSERT_FALSE (observer.topology ().peer (changing_rid)->ready);
+    const auto next_activity = observer.liveness ().next_activity ();
+    ASSERT_TRUE (next_activity);
+    ASSERT_TRUE (observer.tick_liveness (*next_activity).result ());
+
+    // The observer's ADMIT ends the exchange of the changing node. Its second
+    // HELLO is still unread when the revision rises without an UPDATE.
+    ASSERT_TRUE (
+      pump_until ({&changing}, [&] { return changing.topology ().peer (observer_rid)->ready; }));
+    auto raised = first;
+    ++raised.descriptor_revision;
+    raised.channels.front ().weight = 50;
+    changing.topology ().publish_local (raised);
+
+    ASSERT_TRUE (
+      pump_until ({&observer}, [&] { return observer.topology ().peer (changing_rid)->ready; }));
+    const auto before = observer.topology ().peer (changing_rid);
+    ASSERT_EQ (first, before->descriptor);
+
+    EXPECT_TRUE (pump_until ({&changing, &observer},
+                             [&] {
+                                 const auto peer = observer.topology ().peer (changing_rid);
+                                 return peer && peer->descriptor == raised;
+                             }))
+      << "the ADMIT with the newer revision was not accepted";
+    const auto after = observer.topology ().peer (changing_rid);
+    ASSERT_TRUE (after);
+    EXPECT_TRUE (after->ready);
+    EXPECT_EQ (before->connection_id, after->connection_id);
+
+    // A REJECT would have ended the admission on the changing node, and an
+    // UPDATE is accepted only from an admitted peer. It follows any REJECT on
+    // the same route, so its arrival also proves that no REJECT was sent.
+    const auto observer_latest = observer.publish_descriptor_update ([] (auto &descriptor) {
+        ++descriptor.descriptor_revision;
+        descriptor.channels.front ().weight = 60;
+    });
+    EXPECT_TRUE (pump_until ({&changing, &observer},
+                             [&] {
+                                 const auto peer = changing.topology ().peer (observer_rid);
+                                 return peer && peer->ready && peer->descriptor == observer_latest;
+                             }))
+      << "the changing node lost its admission";
+    observer.close ();
+    changing.close ();
 }
 
 TEST (CppFrameworkMeshSelectedRoute, UpdateRequiresAdmittedLifecycle)

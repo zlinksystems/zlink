@@ -440,36 +440,44 @@ public final class ZLinkUserSpotRetireRuntime {
                         cancellationSignal,
                         ZLinkExecutionSubmission.infrastructureExecutor())
                 .run()
-                .thenApply(RelocationUnit::plan)
                 .thenCompose(
-                        plan ->
-                                onPreflightPassed
-                                        .get()
-                                        .thenCompose(
-                                                ignored ->
-                                                        executePlan(
-                                                                plan,
-                                                                stopBeforeNextUnit,
-                                                                spot ->
-                                                                        relocateOne(
-                                                                                spot,
-                                                                                deadline,
-                                                                                cancellation,
-                                                                                targetPolicy,
-                                                                                cancellationSignal),
-                                                                actorId ->
-                                                                        relocateActor(
-                                                                                        actorId,
-                                                                                        deadline,
-                                                                                        cancellation,
-                                                                                        targetPolicy)
-                                                                                .thenApply(
-                                                                                        moved ->
-                                                                                                true),
-                                                                () ->
-                                                                        closeSourceShells(
-                                                                                plan.shellSpotIds(),
-                                                                                deadline))));
+                        units -> {
+                            Map<String, String> actorMeshes =
+                                    units.stream()
+                                            .filter(unit -> unit.spot() == null)
+                                            .map(unit -> unit.actors().getFirst())
+                                            .collect(
+                                                    Collectors.toMap(
+                                                            RelocationActor::actorId,
+                                                            RelocationActor::meshName));
+                            var plan = RelocationUnit.plan(units);
+                            return onPreflightPassed
+                                    .get()
+                                    .thenCompose(
+                                            ignored ->
+                                                    executePlan(
+                                                            plan,
+                                                            stopBeforeNextUnit,
+                                                            spot ->
+                                                                    relocateOne(
+                                                                            spot,
+                                                                            deadline,
+                                                                            cancellation,
+                                                                            targetPolicy,
+                                                                            cancellationSignal),
+                                                            actorId ->
+                                                                    relocateActor(
+                                                                            actorId,
+                                                                            actorMeshes.get(
+                                                                                    actorId),
+                                                                            deadline,
+                                                                            cancellation,
+                                                                            targetPolicy),
+                                                            () ->
+                                                                    closeSourceShells(
+                                                                            plan.shellSpotIds(),
+                                                                            deadline)));
+                        });
     }
 
     /** Lets only a host without a workload relocate, because nothing here can move a unit. */
@@ -580,9 +588,14 @@ public final class ZLinkUserSpotRetireRuntime {
                             activation.context.executionMode()
                                     == ZLinkUserSpotExecutionMode.PER_ACTOR;
                     var inSpot = membersBySpot.getOrDefault(spotId, List.of());
+                    if (activation.hasCommittedClose()) {
+                        continue;
+                    }
                     if (!shell) aggregateSpotIds.add(spotId);
+                    var closingDecision = activation.closingDecision();
                     if (settledOnly
-                            && (activation.runningClose() != null
+                            && (closingDecision != null
+                                            && !closingDecision.toCompletableFuture().isDone()
                                     || !shell
                                             && !inSpot.stream()
                                                     .allMatch(RelocationActorState::settled))) {
@@ -597,9 +610,15 @@ public final class ZLinkUserSpotRetireRuntime {
                                                     .map(RelocationActorState::actor)
                                                     .toList()));
                 }
-                // Close owns settlement once it commits (Host relocation §12).
+                // Close owns settlement once its Closing CAS commits (Host relocation §12).
                 for (var activation : spots.instanceSpotActivations.values()) {
                     if (activation.hasCommittedClose() || !activation.hasExpectedNodeGeneration()) {
+                        continue;
+                    }
+                    var closingDecision = activation.closingDecision();
+                    if (settledOnly
+                            && closingDecision != null
+                            && !closingDecision.toCompletableFuture().isDone()) {
                         continue;
                     }
                     aggregates.add(
@@ -920,12 +939,12 @@ public final class ZLinkUserSpotRetireRuntime {
                         });
     }
 
-    private CompletionStage<Void> relocateActor(
+    private CompletionStage<Boolean> relocateActor(
             String actorId,
+            String meshName,
             Instant deadline,
             ZLinkStoreCancellation cancellation,
             ZLinkRelocationTargetPolicy targetPolicy) {
-        String meshName = spots.actorSessions().actorMeshName(actorId);
         ActorLane lane = actorLanes.get(meshName);
         if (lane == null) {
             return CompletableFuture.failedFuture(
@@ -940,7 +959,11 @@ public final class ZLinkUserSpotRetireRuntime {
         return lane.awaitUnitAdmission()
                 .thenCompose(admitted -> lane.source().prepare(actorId, targetPolicy, cancellation))
                 .thenCompose(
-                        source -> {
+                        prepared -> {
+                            if (prepared.isEmpty()) {
+                                return CompletableFuture.completedFuture(false);
+                            }
+                            var source = prepared.orElseThrow();
                             var blocked = targetUnavailable(lane.node(), source.stageRequest());
                             if (blocked.isPresent()) {
                                 return ZLinkRelocationHandOff.failAfter(
@@ -954,7 +977,8 @@ public final class ZLinkUserSpotRetireRuntime {
                                                     ? timeout
                                                     : CONTROL_TIMEOUT,
                                             deadline,
-                                            cancellation);
+                                            cancellation)
+                                    .thenApply(ignored -> true);
                         });
     }
 

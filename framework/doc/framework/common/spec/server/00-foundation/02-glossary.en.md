@@ -262,12 +262,6 @@ so exactly one target is decided when a Spot is newly created.
 | Public composition | Manages descriptor, host owner lease, Spot/Actor location, durable authority, placement reservation, and generation counters. |
 | Lifetime | One provider instance is registered per host. Ephemeral descriptor and durable authority follow different lifetime rules. |
 
-<a id="relocation-store"></a>
-### Relocation Store
-
-The old registration surface of a provider that keeps payloads as opaque bytes. The framework stores nothing in it and
-doesn't require its registration ([Location runtime §2](../05-location-relocation/01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework)).
-
 <a id="object-role"></a>
 ### Object Client and Object Server Role
 
@@ -352,7 +346,7 @@ still the same logical incarnation continuing.
 | Shape | An increasing generation value |
 | .NET notation | `ulong` |
 | Public composition | A single integer in the range `1..long.MaxValue`. Represented as a decimal string in JSON. |
-| Creation/management | Issued by the Location Store provider from that Actor or Spot ID's counter ([Location Store §8](../05-location-relocation/02-location-store-redis.en.md)). Values of different IDs are not compared. |
+| Creation/management | Issued by the Framework from that Actor or Spot ID's counter in the Location Store ([Location Store §8](../05-location-relocation/02-location-store.en.md#8-generation-counters)). Values of different IDs are not compared. |
 | Lifetime | Kept for the duration of the same logical incarnation. Unchanged across same-node Join, cross-node relocation, and `RecreateOnRelocation`. A new value is issued when a new object is created after ending the logical incarnation. Doesn't wrap past the maximum value — fails with `GenerationExhausted` instead. |
 
 <a id="owner"></a>
@@ -510,7 +504,7 @@ it's stale.
 | .NET notation | No public type |
 | Public composition | Holds the Ready object key, current owner route, and the generation fence needed for admission. The internal storage format isn't part of the public contract. |
 | Creation/management | Created by the framework from a successful Ready authority lookup result and managed by the source runtime. |
-| Lifetime | Doesn't exceed `RouteCacheMaxAge`, the owner admission deadline, or the [Message Follow duration](#message-follow-duration) limit. Missing, Creating, and Store failure aren't stored as a positive cache. |
+| Lifetime | Follows the limits of `RouteCacheMaxAge` and the [Message Follow duration](#message-follow-duration). [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner) defines the exception while the Store can't be reached. Missing, Creating, and Store failure aren't stored as a positive cache. |
 
 <a id="creation-attempt"></a>
 ### Creation Attempt
@@ -527,7 +521,7 @@ result of an attempt that started earlier.
 | Identifying value | [Reservation ID](#reservation-id) |
 | Start state | `Reserved` |
 | Terminal state | Authority ends in a Ready commit or Creating cleanup. The operation result is recorded in a separate terminal record as `Created`, `Rejected`, or `Failed`. |
-| Creation execution | Only the caller that wins the reservation CAS runs the factory and creation callback. |
+| Creation execution | Only the target whose `Reserve` succeeded runs the factory and creation callback. |
 | Lifetime | The reservation is kept until Ready commit or Creating cleanup. The operation terminal is kept for 5 minutes after the original deadline. |
 
 <a id="reservation-id"></a>
@@ -539,8 +533,8 @@ use separate namespaces. Resending the same request with the same ID returns the
 previously issued result. Sending a request with different content under the same ID
 is a `Conflict`.
 
-For creation, it can be used to continue the same work after a process restart, or to
-cancel exactly that work. For relocation, it's used only to distinguish duplicate
+For creation, the target that lost a `Reserve` response uses it to tell whether the reservation is its own,
+and to continue or cancel exactly that one. For relocation, it's used only to distinguish duplicate
 requests within the running source and target processes, and doesn't carry work over
 after process termination. It isn't an identifier that merges different operations
 into the same application result.
@@ -855,7 +849,7 @@ reservation from changing the current creation.
 |---|---|
 | Shape | A provider-issued, composite reservation record |
 | .NET notation | `ZLinkObjectReservation` |
-| Creation/management | Issued by the Location Store provider on a successful `Reserve`. Commit and Abort compare the same fence for equality. |
+| Creation/management | Issued by the Location Store provider on a successful `Reserve`. Only the target that reserved uses it, and it isn't sent to another node. Commit and Abort compare the same fence for equality. |
 | Lifetime | Closes when the corresponding Creating authority commits to Ready or is cleaned up via that abort. |
 
 ```csharp
@@ -2134,7 +2128,7 @@ role.
 | Shape | A composite lease record of an owner token and expiry |
 | .NET notation | `ZLinkLocationOwnerToken`, `ZLinkOwnerLeaseReadResult.Found` |
 | Creation/management | The Location Store provider issues a generation on claim, and the host renews it on a fixed schedule. |
-| Lifetime | Valid until `LeaseExpiresAt`; the default TTL is 30 seconds. Stale if the stored owner token differs or Store-relative expiry has passed. [Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops) owns local execution rights during Store outages without extending the Store lease. |
+| Lifetime | Valid until `LeaseExpiresAt`; the default TTL is 30 seconds. Stale if the stored owner token differs or Store-relative expiry has passed. [Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage) owns local execution rights during Store outages without extending the Store lease. |
 
 Owner identity is bundled into the following `ZLinkLocationOwnerToken`.
 
@@ -2162,19 +2156,21 @@ public abstract record ZLinkOwnerLeaseReadResult
 }
 ```
 
-<a id="fencing-deadline"></a>
-### Fencing Deadline
+<a id="owner-isolation-timeout"></a>
+### Owner Isolation Timeout
 
-The ordinary new-work cutoff derived from the owner lease.
-[Location runtime §5](../05-location-relocation/01-location-runtime.en.md#5-blocking-a-previous-owners-new-work-when-the-store-connection-drops) defines retained execution during Store outages.
+The time until a host closes new work when it can't reach the Location Store and isn't connected
+to any other host that can tell it the Store time. The release wait before another host takes an
+object is this time plus the fencing margin, minus the owner lease TTL.
+[Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin) defines the decision rules.
 
 | Item | Content |
 |---|---|
-| Shape | Absolute lease-derived deadline |
-| .NET notation | No public standalone type. The computed result is a `DateTimeOffset` time point. |
-| Public composition | A single time point reflecting the fencing margin against the last valid owner lease deadline. |
-| Creation/management | Computed by the framework from the last confirmed valid lease and location options. |
-| Lifetime | Refreshed whenever a new valid lease is confirmed. With the default 30-second TTL and 5-second margin, it is at most 25 seconds under Location runtime §5's request-start formula. Ordinary new-work blocking and retained execution after this deadline follow Location runtime §5. |
+| Shape | A duration set at startup |
+| .NET notation | `OwnerIsolationTimeout` |
+| Public composition | A single duration value. |
+| Creation/management | Set by the application as a location option. If omitted, it is `owner lease TTL + 30 seconds`. |
+| Lifetime | Doesn't change while the host runs. It is measured from the request start of the last successful renewal. |
 
 ## 9. Network Listener
 
