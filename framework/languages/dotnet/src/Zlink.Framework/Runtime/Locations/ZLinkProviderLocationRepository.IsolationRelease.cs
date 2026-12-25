@@ -412,34 +412,8 @@ internal sealed partial class ZLinkProviderLocationRepository
         )
             throw new InvalidDataException("The isolated Spot still has members.");
 
-        if (meta.ReservedCreation is { } pending)
-        {
-            var keepsRecord = ZLinkReservedObjectCreation.KindKeepsRecord(allocation.ObjectKind);
-            if (
-                string.IsNullOrEmpty(pending.ReservationId)
-                || keepsRecord
-                    && (pending.RequestSha256.Length != 32 || pending.RequestEncodedSize < 0)
-            )
-                throw new InvalidDataException("The isolated reservation is incomplete.");
-            if (keepsRecord)
-            {
-                var key = CreationRequestKey(pending.ReservationId);
-                var read = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
-                if (
-                    read is ZLinkStoreReadResult.Found foundRequest
-                    && !pending.MatchesRequest(foundRequest.Value.Bytes)
-                )
-                    throw new InvalidDataException(
-                        "The creation request does not match the isolated reservation."
-                    );
-                conditions.Add(
-                    read is ZLinkStoreReadResult.Found request
-                        ? new ZLinkStoreCondition.Version(key, request.Value.Version)
-                        : new ZLinkStoreCondition.Missing(key)
-                );
-                mutations.Add(new ZLinkStoreMutation.Delete(key));
-            }
-        }
+        if (meta.ReservedCreation is { } pending && string.IsNullOrEmpty(pending.ReservationId))
+            throw new InvalidDataException("The isolated reservation is incomplete.");
 
         var descriptor = MeshKey(allocation.Descriptor.MeshName, allocation.Descriptor.Rid);
         var state = await _provider.ReadAsync(descriptor, cancellationToken).ConfigureAwait(false);

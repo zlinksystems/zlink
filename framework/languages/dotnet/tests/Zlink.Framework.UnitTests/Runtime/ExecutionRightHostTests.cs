@@ -2361,11 +2361,6 @@ public sealed class ExecutionRightHostTests
             CancellationToken cancellationToken = default
         ) => inner.ReserveAsync(request, cancellationToken);
 
-        public ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
-            string reservationId,
-            CancellationToken cancellationToken = default
-        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
-
         public ValueTask<ZLinkObjectCommitResult> CommitAsync(
             ZLinkObjectReservation reservation,
             ReadOnlyMemory<byte> readyPayload,

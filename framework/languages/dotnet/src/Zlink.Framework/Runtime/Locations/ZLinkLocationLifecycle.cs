@@ -116,6 +116,13 @@ internal sealed class ZLinkLocationLifecycle : IAsyncDisposable
             ? token
             : throw _runtime.OwnerAdmissionClosed();
 
+    internal TimeSpan OwnerLeaseRenewTimeout => _runtime.OwnerLeaseRenewTimeout;
+
+    internal TimeProvider TimeProvider => _runtime.TimeProvider;
+
+    internal bool TryGetLiveOwnerToken(out ZLinkLocationOwnerToken token) =>
+        _runtime.TryGetLiveOwnerToken(out token);
+
     internal bool IsOwnerAdmissionOpen => _runtime.IsOwnerAdmissionOpen;
 
     internal bool HasOwnerLease => _runtime.HasOwnerLease;

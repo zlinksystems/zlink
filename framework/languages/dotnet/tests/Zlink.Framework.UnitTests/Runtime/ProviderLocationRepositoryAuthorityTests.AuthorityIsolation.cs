@@ -16,11 +16,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData("object-generation", false)]
     [InlineData("owner-generation", false)]
     [InlineData("capacity", false)]
-    [InlineData("request-length", false)]
-    [InlineData("request-digest", false)]
-    [InlineData("request-missing", true)]
-    [InlineData("actor-reference", true)]
-    [InlineData("spot-reference", true)]
     [InlineData("instance", true)]
     public async Task IsolationChecksReservationInputsBeforeReleasingCapacity(
         string scenario,
@@ -52,9 +47,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             await repository.ReserveAsync(request)
         );
         var raw = ZLinkProviderLocationRepository.AuthorityMetaKey(request.Key);
-        var creation = ZLinkProviderLocationRepository.CreationRequestKey(
-            reserved.Reservation.ReservationVersion
-        );
         var descriptor = ZLinkProviderLocationRepository.MeshKey(node.MeshName, node.Rid);
         var incarnation = ObjectCounterKey(request.Key);
         var generation = AuthorityOwnerCounterKey(request.Key);
@@ -88,17 +80,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     null
                 )
             );
-        if (scenario == "request-missing")
-            writes.Add(new ZLinkStoreMutation.Delete(creation));
-        if (scenario is "request-length" or "request-digest")
-        {
-            var bytes = (await ReadAsync(creation)).Bytes.ToArray();
-            if (scenario == "request-length")
-                bytes = bytes[1..];
-            else
-                bytes[0] ^= 1;
-            writes.Add(new ZLinkStoreMutation.Put(creation, bytes, null));
-        }
         var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await store.WriteAsync(new([], writes))
         );
@@ -106,7 +87,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             repository.ReadTypedAuthorityAsync(request.Key).AsTask()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
-        var before = await store.ReadAsync(creation);
         Assert.Equal("1", await ReadCounterAsync(store, pending));
         ZLinkStoreWriteRequest? release = null;
         observed.Inspect = batch =>
@@ -132,10 +112,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Null(release);
             Assert.Equal(corrupt.PutVersions[raw], (await ReadAsync(raw)).Version);
             Assert.Single(await ScanKeysAsync(store, "authority-isolation\0"));
-            Assert.Equal(
-                Assert.IsType<ZLinkStoreReadResult.Found>(before).Value.Version,
-                (await ReadAsync(creation)).Version
-            );
             Assert.Equal("1", await ReadCounterAsync(store, pending));
             return;
         }
@@ -145,14 +121,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 new ZLinkStoreCondition.Version(key, (await ReadAsync(key)).Version),
                 release.Conditions
             );
-        if (before is ZLinkStoreReadResult.Found found)
-            Assert.Contains(
-                new ZLinkStoreCondition.Version(creation, found.Value.Version),
-                release.Conditions
-            );
-        else if (kind != ZLinkPlacementObjectKind.InstanceSpot)
-            Assert.Contains(new ZLinkStoreCondition.Missing(creation), release.Conditions);
-        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(creation));
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(raw));
         Assert.Equal("0", await ReadCounterAsync(store, pending));
         async Task<ZLinkStoreValue> ReadAsync(ZLinkStoreKey key) =>
@@ -928,7 +896,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData("checksum", true)]
     [InlineData("wrong-magic", true)]
     [InlineData("reserved", true)]
-    [InlineData("reserved-request-changed", false)]
     [InlineData("unacknowledged-lease", false)]
     [InlineData("missing-allocation", false)]
     [InlineData("changed-version", false)]
@@ -950,28 +917,17 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var marker = new ZLinkStoreKey("authority-isolation\0actor\0release");
         var revision = new ZLinkStoreKey("authority-isolation-revision");
         var corrupt = "{"u8.ToArray();
-        ZLinkStoreKey? creation = null;
         if (damage == "unacknowledged-lease")
             await ClaimAsync(repository, "silent-host", TimeSpan.FromMinutes(5));
         if (
-            damage
-            is "payload"
-                or "checksum"
-                or "wrong-magic"
-                or "missing-allocation"
-                or "reserved"
-                or "reserved-request-changed"
+            damage is "payload" or "checksum" or "wrong-magic" or "missing-allocation" or "reserved"
         )
         {
             await repository.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
             var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(request)
             );
-            if (damage is "reserved" or "reserved-request-changed")
-                creation = ZLinkProviderLocationRepository.CreationRequestKey(
-                    reserved.Reservation.ReservationVersion
-                );
-            else
+            if (damage != "reserved")
                 Assert.IsType<ZLinkObjectCommitResult.Committed>(
                     await repository.CommitAsync(
                         reserved.Reservation,
@@ -1029,13 +985,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             release = batch;
             if (damage == "changed-version")
                 await store.WriteAsync(put);
-            if (damage == "reserved-request-changed")
-                await store.WriteAsync(
-                    new(
-                        [],
-                        [new ZLinkStoreMutation.Put(creation!.Value, "changed"u8.ToArray(), null)]
-                    )
-                );
             if (damage == "new-claim")
             {
                 var claimant = new ZLinkProviderLocationRepository(store, time);
@@ -1059,7 +1008,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(marker));
             Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(authority));
-            if (damage is "changed-version" or "new-claim" or "reserved-request-changed")
+            if (damage is "changed-version" or "new-claim")
                 Assert.NotNull(release);
             else
                 Assert.Null(release);
@@ -1107,12 +1056,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 descriptor.MeshName,
                 descriptor.Rid.ToHex(),
                 "actors",
-                creation is not null
+                damage == "reserved"
             );
             var row = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(capacity));
             Assert.Equal("0"u8.ToArray(), row.Value.Bytes.ToArray());
-            if (creation is { } requestKey)
-                Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(requestKey));
         }
     }
 

@@ -3,6 +3,7 @@ using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -88,65 +89,101 @@ public sealed class ActorCreateCommandRuntimeTests
             source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
         );
 
-        var fence = new ObjectReservationFence(
-            "reservation-actor",
-            "store-actor",
-            17,
-            19,
-            target.RoutingId,
-            target.Status().LifecycleGeneration,
-            "owner",
-            23,
-            1
-        );
         var deadline = checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds());
+        var releaseFirst = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        operationTarget.HoldFirst(releaseFirst.Task);
         Assert.Equal(
             SubmitResult.Ok,
             source.CreateActorRemote(
                 target.RoutingId,
+                target.Status().LifecycleGeneration,
                 "actor-1",
                 "player",
-                fence,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 out var firstOperation,
                 TimeSpan.FromSeconds(5)
             )
         );
-        await WaitUntilAsync(() => source.Status().PendingInfrastructureMessages > 0);
-        var first = DrainCompletion(source, firstOperation);
-        Assert.Equal(ActorCreateResult.Rejected, first.ActorCreateCompletion!.Result);
-        Assert.Equal(1, operationTarget.Count);
+        await operationTarget.FirstEntered.WaitAsync(TimeSpan.FromSeconds(5));
 
+        // Same operationId arriving while in flight coalesces into the single active execution.
+        var duplicateCorrelation = new MeshOperationId(firstOperation.High, firstOperation.Low + 1);
         Assert.Equal(
             SubmitResult.Ok,
             source.CreateActorRemote(
                 target.RoutingId,
+                target.Status().LifecycleGeneration,
                 "actor-1",
                 "player",
-                fence,
                 new ZLinkCreationOperationId(
                     source.RoutingId,
                     source.Status().LifecycleGeneration,
                     firstOperation.High,
                     firstOperation.Low
                 ),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
+                deadline,
+                duplicateCorrelation,
+                TimeSpan.FromSeconds(5)
+            )
+        );
+        await Task.Delay(50);
+        releaseFirst.TrySetResult();
+
+        var completions = new Dictionary<MeshOperationId, MeshReceiveRecord>();
+        await WaitUntilAsync(() =>
+        {
+            DrainCompletions(source, completions);
+            return completions.ContainsKey(firstOperation)
+                && completions.ContainsKey(duplicateCorrelation);
+        });
+        var first = completions[firstOperation];
+        var coalesced = completions[duplicateCorrelation];
+        Assert.Equal(ActorCreateResult.Rejected, first.ActorCreateCompletion!.Result);
+        Assert.Equal(ActorCreateResult.Rejected, coalesced.ActorCreateCompletion!.Result);
+        Assert.Equal(1, operationTarget.Count);
+
+        // Once settled, transport removes the creation entry before replying so a subsequent
+        // retry re-enters the target (where stored creation terminals handle Store-backed replay).
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.CreateActorRemote(
+                target.RoutingId,
+                target.Status().LifecycleGeneration,
+                "actor-1",
+                "player",
+                new ZLinkCreationOperationId(
+                    source.RoutingId,
+                    source.Status().LifecycleGeneration,
+                    firstOperation.High,
+                    firstOperation.Low
+                ),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 firstOperation,
                 TimeSpan.FromSeconds(5)
             )
         );
         await WaitUntilAsync(() => source.Status().PendingInfrastructureMessages > 0);
-        var replay = DrainCompletion(source, firstOperation);
-        Assert.Equal(ActorCreateResult.Rejected, replay.ActorCreateCompletion!.Result);
-        Assert.Equal(1, operationTarget.Count);
+        var reentered = DrainCompletion(source, firstOperation);
+        Assert.Equal(ActorCreateResult.Rejected, reentered.ActorCreateCompletion!.Result);
+        Assert.Equal(2, operationTarget.Count);
 
         Assert.Equal(
             SubmitResult.Ok,
             source.CreateActorRemote(
                 target.RoutingId,
+                target.Status().LifecycleGeneration,
                 "actor-1",
                 "player",
-                fence,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 out var secondOperation,
                 TimeSpan.FromSeconds(5)
@@ -156,7 +193,7 @@ public sealed class ActorCreateCommandRuntimeTests
         var second = DrainCompletion(source, secondOperation);
         Assert.Equal(ActorCreateResult.Rejected, second.ActorCreateCompletion!.Result);
         Assert.NotEqual(firstOperation, secondOperation);
-        Assert.Equal(2, operationTarget.Count);
+        Assert.Equal(3, operationTarget.Count);
     }
 
     [Fact]
@@ -198,11 +235,12 @@ public sealed class ActorCreateCommandRuntimeTests
         return node;
     }
 
-    private static MeshReceiveRecord DrainCompletion(
+    private static Dictionary<MeshOperationId, MeshReceiveRecord> DrainCompletions(
         ZLinkManagedMeshNode node,
-        MeshOperationId operationId
+        Dictionary<MeshOperationId, MeshReceiveRecord>? target = null
     )
     {
+        var results = target ?? new Dictionary<MeshOperationId, MeshReceiveRecord>();
         using var ready = new MeshReadyBatch();
         node.DrainReady(MeshReadyDomains.All, ready, RecvFlags.DontWait);
         for (var index = 0; index < ready.Count; index++)
@@ -211,14 +249,19 @@ public sealed class ActorCreateCommandRuntimeTests
             using var received = new MeshReceiveBatch();
             while (claim.Receive(received, RecvFlags.DontWait))
                 for (var record = 0; record < received.Count; record++)
-                    if (
-                        received[record].Kind == MeshRecordKind.Completion
-                        && received[record].OperationId == operationId
-                    )
-                        return received[record];
+                    if (received[record].Kind == MeshRecordKind.Completion)
+                        results[received[record].OperationId] = received[record];
         }
-        throw new InvalidOperationException("Actor completion was not queued.");
+        return results;
     }
+
+    private static MeshReceiveRecord DrainCompletion(
+        ZLinkManagedMeshNode node,
+        MeshOperationId operationId
+    ) =>
+        DrainCompletions(node).TryGetValue(operationId, out var completion)
+            ? completion
+            : throw new InvalidOperationException("Actor completion was not queued.");
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
@@ -229,19 +272,33 @@ public sealed class ActorCreateCommandRuntimeTests
 
     private sealed class RejectingTarget : IActorCreateOperationTarget
     {
-        public int Count { get; private set; }
+        private readonly TaskCompletionSource _firstEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private Task? _firstHold;
 
-        public ValueTask<ActorCreateOperationTerminal> CreateAsync(
+        public int Count { get; private set; }
+        public Task FirstEntered => _firstEntered.Task;
+
+        public void HoldFirst(Task hold) => _firstHold = hold;
+
+        public async ValueTask<ActorCreateOperationTerminal> CreateAsync(
             ActorCreateOperation operation,
             CancellationToken cancellationToken
         )
         {
-            Count++;
-            return ValueTask.FromResult(
-                new ActorCreateOperationTerminal(
-                    RequestResult.Ok,
-                    Pb.FrameworkErrorCode.Unspecified,
-                    new ActorCreateCompletion(ActorCreateResult.Rejected, default)
+            var count = ++Count;
+            if (count == 1 && _firstHold is { } hold)
+            {
+                _firstEntered.TrySetResult();
+                await hold.ConfigureAwait(false);
+            }
+            return new ActorCreateOperationTerminal(
+                RequestResult.Ok,
+                Pb.FrameworkErrorCode.Unspecified,
+                new ActorCreateCompletion(
+                    ActorCreateResult.Rejected,
+                    new ActorRef(operation.ActorId, (ulong)count, "mesh", operation.TargetNodeRid)
                 )
             );
         }

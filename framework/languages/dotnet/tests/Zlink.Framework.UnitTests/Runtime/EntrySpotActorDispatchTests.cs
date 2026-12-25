@@ -1223,17 +1223,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         node.NativeIngressOnStart = () =>
         {
             var targetRid = RoutingId.From("entry-node");
-            var reservation = new ObjectReservationFence(
-                "startup-reservation",
-                "startup-store-version",
-                1,
-                1,
-                targetRid,
-                1,
-                "startup-owner",
-                1,
-                1
-            );
             actorIngress = node.ActorCreateOperationTarget!.CreateAsync(
                     new ActorCreateOperation(
                         1,
@@ -1242,8 +1231,11 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         1,
                         "startup-actor",
                         "startup-actor-type",
-                        reservation,
-                        ulong.MaxValue
+                        ulong.MaxValue,
+                        targetRid,
+                        1,
+                        ZLinkEnvelopeCodec.DefaultContentType,
+                        ReadOnlyMemory<byte>.Empty
                     ),
                     CancellationToken.None
                 )
@@ -1256,8 +1248,11 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                         1,
                         "startup-spot",
                         typeof(EmptyUserSpot).FullName!,
-                        reservation,
-                        ulong.MaxValue
+                        ulong.MaxValue,
+                        targetRid,
+                        1,
+                        ZLinkEnvelopeCodec.DefaultContentType,
+                        ReadOnlyMemory<byte>.Empty
                     ),
                     CancellationToken.None
                 )
@@ -12940,15 +12935,12 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         ZLinkCapacityVector capacity
     )
     {
-        var intent = Encoding.UTF8.GetBytes($"create:{key.Value}");
         var reserve = await store.ReserveAsync(
             new ZLinkObjectReservationRequest(
                 objectKind,
                 key,
                 stableType,
-                objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                    ? ReadOnlyMemory<byte>.Empty
-                    : intent,
+                ReadOnlyMemory<byte>.Empty,
                 new ZLinkMeshNodeDescriptorKey("entry", nodeRid),
                 1,
                 owner,
@@ -14325,10 +14317,14 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         }
         else
         {
+            var seedOwner =
+                actorRef.NodeRid == RoutingId.From("entry-node")
+                    ? locationRuntime.OwnerToken.OwnerId
+                    : locationOwnerId;
             Assert.NotNull(
                 await AuthorityLocationTestFixture.PublishActorAsync(
                     locationStore,
-                    InMemoryLocationStoreTests.Actor(locationOwnerId, actorRef.ActorId) with
+                    InMemoryLocationStoreTests.Actor(seedOwner, actorRef.ActorId) with
                     {
                         MeshName = "entry",
                         ActorRef = new ActorRef(
@@ -15017,11 +15013,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             int limit,
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
-
-        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
-            string reservationId,
-            CancellationToken cancellationToken = default
-        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
 
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
@@ -17057,10 +17048,12 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
         public Func<
             RoutingId,
+            ulong,
             string,
             string,
-            ObjectReservationFence,
             ZLinkCreationOperationId,
+            string,
+            ReadOnlyMemory<byte>,
             ulong,
             TimeSpan,
             CancellationToken,
@@ -17072,20 +17065,24 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             IReadOnlyList<Message> Reply
         )> CreateActorRemoteAsync(
             RoutingId targetNodeRid,
+            ulong targetNodeGeneration,
             string actorId,
             string stableType,
-            ObjectReservationFence reservation,
             ZLinkCreationOperationId operation,
+            string contentType,
+            ReadOnlyMemory<byte> payload,
             ulong deadlineUnixMs,
             TimeSpan timeout,
             CancellationToken cancellationToken
         ) =>
             ActorCreateRemoteHandler?.Invoke(
                 targetNodeRid,
+                targetNodeGeneration,
                 actorId,
                 stableType,
-                reservation,
                 operation,
+                contentType,
+                payload,
                 deadlineUnixMs,
                 timeout,
                 cancellationToken

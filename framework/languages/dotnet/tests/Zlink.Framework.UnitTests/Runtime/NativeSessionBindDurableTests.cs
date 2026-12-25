@@ -394,24 +394,15 @@ public sealed partial class StatefulServiceRuntimeTests
                 )
             );
         var timeout = TimeSpan.FromSeconds(2);
-        var reservation = new ObjectReservationFence(
-            "descriptor-reservation",
-            "descriptor-store",
-            11,
-            13,
-            target.RoutingId,
-            generation,
-            "descriptor-owner",
-            7,
-            1
-        );
         Assert.Equal(
             SubmitResult.Ok,
             source.CreateActorRemote(
                 target.RoutingId,
+                generation,
                 "descriptor-actor",
                 "Sample.Actor",
-                reservation,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 checked((ulong)time.GetUtcNow().Add(timeout).ToUnixTimeMilliseconds()),
                 out var operation,
                 timeout
@@ -958,17 +949,6 @@ public sealed partial class StatefulServiceRuntimeTests
         var endpoint = $"inproc://bind-pending-{Guid.NewGuid():N}";
         source.SetPeerExpectation(target, endpoint, ZLinkServiceSecurityIdentity.Plaintext, 7);
         source.Start();
-        var reservation = new ObjectReservationFence(
-            "bind-reservation",
-            "bind-store",
-            11,
-            13,
-            target,
-            7,
-            "bind-owner",
-            17,
-            1
-        );
         // Intent retirement fixes the outcome immediately; the durable owner
         // publishes its record asynchronously. Keep the deadline clock frozen
         // and wait for that record's ready edge before consuming it.
@@ -985,9 +965,11 @@ public sealed partial class StatefulServiceRuntimeTests
             SubmitResult.Ok,
             source.CreateActorRemote(
                 target,
+                7,
                 "pending-actor",
                 "Sample.Actor",
-                reservation,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 checked((ulong)deadlineTime.GetUtcNow().Add(timeout).ToUnixTimeMilliseconds()),
                 out var operation,
                 timeout

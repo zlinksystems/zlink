@@ -113,7 +113,7 @@ public sealed class AuthorityAggregateRelocationTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    "intent"u8.ToArray(),
+                    ReadOnlyMemory<byte>.Empty,
                     new("mesh", source.Rid),
                     source.LifecycleGeneration,
                     owner,

@@ -1303,14 +1303,12 @@ public sealed class RuntimeConformanceFixtureTests
                     var ended = await Task.WhenAny(preparingRead.Task, creation)
                         .WaitAsync(TimeSpan.FromSeconds(5));
                     await ended;
-                    Assert.Same(preparingRead.Task, ended);
-                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(
-                        Assert.IsType<ZLinkObjectReserveResult.Conflict>(first).Current
+                    var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                        creation.WaitAsync(TimeSpan.FromSeconds(5))
                     );
-
-                    await writeAsync(ZLinkFrameworkRuntimeState.Serving);
-                    await creation.WaitAsync(TimeSpan.FromSeconds(5));
-                    Assert.Equal(2, reservations);
+                    Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+                    Assert.True(preparingRead.Task.IsCompleted);
+                    Assert.Equal(1, reservations);
                 }
                 finally
                 {

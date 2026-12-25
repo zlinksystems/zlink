@@ -2670,9 +2670,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     public SubmitResult CreateUserSpot(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string spotId,
         string stableType,
-        ObjectReservationFence reservation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         out MeshOperationId operationId,
         TimeSpan timeout = default
@@ -2683,14 +2685,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 "Command 47 is reserved for a remote User Spot target.",
                 nameof(targetNodeRid)
             );
-        if (reservation.TargetNodeRid != targetNodeRid)
-            throw new ArgumentException(
-                "The reservation target must match the command target.",
-                nameof(reservation)
-            );
         return SubmitInfrastructureOperation(
             targetNodeRid,
-            reservation.TargetNodeGeneration,
+            targetNodeGeneration,
             MeshOperationKind.UserSpotCreate,
             (correlation, operation) =>
                 ZLinkServiceWireCodec.EncodeUserSpotCreate(
@@ -2701,20 +2698,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         _lifecycleGeneration,
                         spotId,
                         stableType,
-                        reservation,
-                        deadlineUnixMs
+                        deadlineUnixMs,
+                        targetNodeRid,
+                        targetNodeGeneration,
+                        contentType,
+                        payload
                     )
                 ),
             out operationId,
-            timeout
+            timeout,
+            payload: payload
         );
     }
 
     internal SubmitResult CreateUserSpot(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string spotId,
         string stableType,
-        ObjectReservationFence reservation,
+        ZLinkCreationOperationId creationOperation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         MeshOperationId correlationId,
         TimeSpan timeout = default
@@ -2725,33 +2729,43 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 "Command 47 is reserved for a remote User Spot target.",
                 nameof(targetNodeRid)
             );
-        if (reservation.TargetNodeRid != targetNodeRid)
+        if (
+            creationOperation.SourceNodeRid != _routingId
+            || creationOperation.SourceNodeGeneration != _lifecycleGeneration
+            || creationOperation.OperationIdHigh == 0 && creationOperation.OperationIdLow == 0
+        )
             throw new ArgumentException(
-                "The reservation target must match the command target.",
-                nameof(reservation)
+                "The creation operation identity must belong to this source node.",
+                nameof(creationOperation)
             );
-        var result = SubmitInfrastructureOperation(
+        return SubmitInfrastructureOperation(
             targetNodeRid,
-            reservation.TargetNodeGeneration,
+            targetNodeGeneration,
             MeshOperationKind.UserSpotCreate,
-            (correlation, operation) =>
+            (correlation, _) =>
                 ZLinkServiceWireCodec.EncodeUserSpotCreate(
                     new UserSpotCreateOperation(
                         correlation,
-                        operation,
-                        _routingId,
-                        _lifecycleGeneration,
+                        new MeshOperationId(
+                            creationOperation.OperationIdHigh,
+                            creationOperation.OperationIdLow
+                        ),
+                        creationOperation.SourceNodeRid,
+                        creationOperation.SourceNodeGeneration,
                         spotId,
                         stableType,
-                        reservation,
-                        deadlineUnixMs
+                        deadlineUnixMs,
+                        targetNodeRid,
+                        targetNodeGeneration,
+                        contentType,
+                        payload
                     )
                 ),
             out _,
             timeout,
-            correlationId
+            correlationId,
+            payload: payload
         );
-        return result;
     }
 
     public SubmitResult CloseUserSpot(
@@ -2833,9 +2847,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     public SubmitResult CreateActorRemote(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string actorId,
         string stableType,
-        ObjectReservationFence reservation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         out MeshOperationId operationId,
         TimeSpan timeout = default
@@ -2846,14 +2862,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 "Command 49 is reserved for a remote Actor target.",
                 nameof(targetNodeRid)
             );
-        if (reservation.TargetNodeRid != targetNodeRid)
-            throw new ArgumentException(
-                "The reservation target must match the command target.",
-                nameof(reservation)
-            );
         return SubmitInfrastructureOperation(
             targetNodeRid,
-            reservation.TargetNodeGeneration,
+            targetNodeGeneration,
             MeshOperationKind.ActorCreate,
             (correlation, operation) =>
                 ZLinkServiceWireCodec.EncodeActorCreate(
@@ -2864,21 +2875,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         _lifecycleGeneration,
                         actorId,
                         stableType,
-                        reservation,
-                        deadlineUnixMs
+                        deadlineUnixMs,
+                        targetNodeRid,
+                        targetNodeGeneration,
+                        contentType,
+                        payload
                     )
                 ),
             out operationId,
-            timeout
+            timeout,
+            payload: payload
         );
     }
 
     internal SubmitResult CreateActorRemote(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string actorId,
         string stableType,
-        ObjectReservationFence reservation,
         ZLinkCreationOperationId creationOperation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         MeshOperationId correlationId,
         TimeSpan timeout = default
@@ -2888,11 +2905,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             throw new ArgumentException(
                 "Command 49 is reserved for a remote Actor target.",
                 nameof(targetNodeRid)
-            );
-        if (reservation.TargetNodeRid != targetNodeRid)
-            throw new ArgumentException(
-                "The reservation target must match the command target.",
-                nameof(reservation)
             );
         if (
             creationOperation.SourceNodeRid != _routingId
@@ -2905,7 +2917,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
         return SubmitInfrastructureOperation(
             targetNodeRid,
-            reservation.TargetNodeGeneration,
+            targetNodeGeneration,
             MeshOperationKind.ActorCreate,
             (correlation, _) =>
                 ZLinkServiceWireCodec.EncodeActorCreate(
@@ -2919,13 +2931,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         creationOperation.SourceNodeGeneration,
                         actorId,
                         stableType,
-                        reservation,
-                        deadlineUnixMs
+                        deadlineUnixMs,
+                        targetNodeRid,
+                        targetNodeGeneration,
+                        contentType,
+                        payload
                     )
                 ),
             out _,
             timeout,
-            correlationId
+            correlationId,
+            payload: payload
         );
     }
 
@@ -8036,7 +8052,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     generation,
                     received.Reply(),
                     ownership.TakeApplicationOwner(),
-                    ZLinkServiceWireCodec.ProjectActorCreateOperation(actorCreate)
+                    ZLinkServiceWireCodec.ProjectActorCreateOperation(
+                        actorCreate,
+                        recordView.Payload.ToArray()
+                    )
                 );
             else
                 ProcessUserSpotOperation(
@@ -8044,7 +8063,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     generation,
                     received.Reply(),
                     ownership.TakeApplicationOwner(),
-                    ZLinkServiceWireCodec.ProjectUserSpotOperation(wire)
+                    ZLinkServiceWireCodec.ProjectUserSpotOperation(
+                        wire,
+                        wire.UserSpotCreate is not null
+                            ? recordView.Payload.ToArray()
+                            : ReadOnlyMemory<byte>.Empty
+                    )
                 );
             return true;
         }
@@ -9973,11 +9997,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     : record.Close.DeadlineUnixMs;
             var targetNodeRid =
                 record.Command == WireCommand.UserSpotCreate
-                    ? record.Create.Reservation.TargetNodeRid
+                    ? record.Create.TargetNodeRid
                     : record.Close.Target.TargetNodeRid;
             var targetNodeGeneration =
                 record.Command == WireCommand.UserSpotCreate
-                    ? record.Create.Reservation.TargetNodeGeneration
+                    ? record.Create.TargetNodeGeneration
                     : record.Close.Target.TargetNodeGeneration;
 
             if (sourceNodeRid != sourceRid || sourceNodeGeneration != sourceGeneration)
@@ -10000,7 +10024,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     correlation,
                     record.Command,
                     RequestResult.Conflict,
-                    Pb.FrameworkErrorCode.SpotGenerationStale
+                    record.Command == WireCommand.UserSpotCreate
+                        ? Pb.FrameworkErrorCode.RouteNotConnected
+                        : Pb.FrameworkErrorCode.SpotGenerationStale
                 );
                 return;
             }
@@ -10065,10 +10091,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
 
             RemoteUserSpotInvocation invocation;
-            var candidate = new RemoteUserSpotInvocation(
+            RemoteUserSpotInvocation? candidate = null;
+            candidate = new RemoteUserSpotInvocation(
                 record,
                 localDeadline,
-                () => ExecuteUserSpotOperationAsync(target, record, localDeadline)
+                () => ExecuteUserSpotOperationAsync(target, record, localDeadline, key, candidate!)
             );
             RegisterRemoteUserSpotOperation(key, candidate, out invocation);
             if (!ReferenceEquals(invocation, candidate))
@@ -10110,10 +10137,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
-    private async Task<UserSpotOperationTerminal> ExecuteUserSpotOperationAsync(
+    private async Task<UserSpotOperationTerminal?> ExecuteUserSpotOperationAsync(
         IUserSpotOperationTarget target,
         ZLinkServiceWireCodec.UserSpotOperationRecord record,
-        TimeSpan localDeadline
+        TimeSpan localDeadline,
+        RemoteUserSpotOperationKey key,
+        RemoteUserSpotInvocation invocation
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
@@ -10128,6 +10157,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     ? await target.CreateAsync(record.Create, deadline.Token).ConfigureAwait(false)
                     : await target.CloseAsync(record.Close, deadline.Token).ConfigureAwait(false);
             return ValidateUserSpotTerminal(record, terminal);
+        }
+        catch (ZLinkTargetReservation.OutcomeUnconfirmedException)
+        {
+            // Location runtime §7: owner lease or lifecycle ended before the final result
+            // could be confirmed; send no reply so the requester treats the answer as lost.
+            return null;
         }
         catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
@@ -10147,6 +10182,20 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 Pb.FrameworkErrorCode.RequestFailed
             );
         }
+        finally
+        {
+            // Location runtime §7: User Spot creation deduplicates only while in flight; remove
+            // before sending the reply so a retry after a transient rejection re-enters cleanly.
+            if (record.Command == WireCommand.UserSpotCreate)
+                RunRemoteUserSpotState(() =>
+                    _remoteUserSpotOperations.TryRemove(
+                        new KeyValuePair<RemoteUserSpotOperationKey, RemoteUserSpotInvocation>(
+                            key,
+                            invocation
+                        )
+                    )
+                );
+        }
     }
 
     private static bool SameUserSpotOperation(
@@ -10157,7 +10206,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (left.Command != right.Command)
             return false;
         return left.Command == WireCommand.UserSpotCreate
-            ? left.Create with { Correlation = 0 } == right.Create with { Correlation = 0 }
+            ? (left.Create with { Correlation = 0, Payload = default })
+                == (right.Create with { Correlation = 0, Payload = default })
+                && left.Create.Payload.Span.SequenceEqual(right.Create.Payload.Span)
             : left.Close with { Correlation = 0 } == right.Close with { Correlation = 0 };
     }
 
@@ -10200,10 +10251,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (
                 terminal.Completion is not UserSpotCreateCompletion create
                 || create.SpotId != operation.Create.SpotId
-                || create.ObjectGeneration != operation.Create.Reservation.ObjectGeneration
+                || create.ObjectGeneration == 0
             )
                 throw new InvalidOperationException(
-                    "The User Spot create completion does not match its reservation."
+                    "The User Spot create completion does not match its operation."
                 );
         }
         else if (terminal.Completion is not UserSpotCloseCompletion)
@@ -10226,6 +10277,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         try
         {
             var terminal = await invocation.Task.ConfigureAwait(false);
+            if (terminal is null)
+                return;
             var replyParts = ReencodeActorCreateReply(
                 terminal.ReplyParts,
                 correlation,
@@ -10254,7 +10307,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ReadOnlyMemory<byte>[] wire = payload is null ? [head] : [head, payload];
             if (SendNativeInfrastructureTerminal(sourceRid, nativeReply, wire) != SubmitResult.Ok)
                 Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-            StartDetached(() => ExpireRemoteUserSpotOperationAsync(key, invocation));
+            if (command == WireCommand.UserSpotClose)
+                StartDetached(() => ExpireRemoteUserSpotOperationAsync(key, invocation));
         }
         finally
         {
@@ -10431,8 +10485,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 return;
             }
             if (
-                operation.Reservation.TargetNodeRid != _routingId
-                || operation.Reservation.TargetNodeGeneration != _lifecycleGeneration
+                operation.TargetNodeRid != _routingId
+                || operation.TargetNodeGeneration != _lifecycleGeneration
             )
             {
                 SendActorCreateFailure(
@@ -10440,7 +10494,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     nativeReply,
                     operation.Correlation,
                     RequestResult.Conflict,
-                    Pb.FrameworkErrorCode.ActorLocationStale
+                    Pb.FrameworkErrorCode.RouteNotConnected
                 );
                 return;
             }
@@ -10506,10 +10560,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
 
             RemoteActorCreateInvocation invocation;
-            var candidate = new RemoteActorCreateInvocation(
+            RemoteActorCreateInvocation? candidate = null;
+            candidate = new RemoteActorCreateInvocation(
                 record,
                 localDeadline,
-                () => ExecuteActorCreateOperationAsync(target, operation, localDeadline)
+                () =>
+                    ExecuteActorCreateOperationAsync(
+                        target,
+                        operation,
+                        localDeadline,
+                        key,
+                        candidate!
+                    )
             );
             RegisterRemoteActorCreateOperation(key, candidate, out invocation);
             if (
@@ -10587,10 +10649,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         });
     }
 
-    private async Task<ActorCreateOperationTerminal> ExecuteActorCreateOperationAsync(
+    private async Task<ActorCreateOperationTerminal?> ExecuteActorCreateOperationAsync(
         IActorCreateOperationTarget target,
         ActorCreateOperation operation,
-        TimeSpan localDeadline
+        TimeSpan localDeadline,
+        RemoteActorCreateOperationKey key,
+        RemoteActorCreateInvocation invocation
     )
     {
         var remaining = (localDeadline - _deadlineClock.Elapsed).TotalMilliseconds;
@@ -10604,6 +10668,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 .CreateAsync(operation, deadline.Token)
                 .ConfigureAwait(false);
             return ValidateActorCreateTerminal(operation, terminal);
+        }
+        catch (ZLinkTargetReservation.OutcomeUnconfirmedException)
+        {
+            // Location runtime §7: owner lease or lifecycle ended before the final result
+            // could be confirmed; send no reply so the requester treats the answer as lost.
+            return null;
         }
         catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
@@ -10625,12 +10695,28 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 Pb.FrameworkErrorCode.ActorCreateFailed
             );
         }
+        finally
+        {
+            // Location runtime §7: Actor creation deduplicates only while in flight; remove
+            // before sending the reply so a retry after a transient rejection re-enters cleanly.
+            RunRemoteActorCreateState(() =>
+                _remoteActorCreateOperations.TryRemove(
+                    new KeyValuePair<RemoteActorCreateOperationKey, RemoteActorCreateInvocation>(
+                        key,
+                        invocation
+                    )
+                )
+            );
+        }
     }
 
     private static bool SameActorCreateOperation(
         ZLinkServiceWireCodec.ActorCreateOperationRecord left,
         ZLinkServiceWireCodec.ActorCreateOperationRecord right
-    ) => left.Operation with { Correlation = 0 } == right.Operation with { Correlation = 0 };
+    ) =>
+        (left.Operation with { Correlation = 0, Payload = default })
+            == (right.Operation with { Correlation = 0, Payload = default })
+        && left.Operation.Payload.Span.SequenceEqual(right.Operation.Payload.Span);
 
     private ActorCreateOperationTerminal ValidateActorCreateTerminal(
         ActorCreateOperation operation,
@@ -10660,29 +10746,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 "A successful Actor create operation requires one completion and no failure code."
             );
 
-        if (completion.Result is ActorCreateResult.Existing or ActorCreateResult.Created)
-        {
-            if (
-                completion.Actor.ActorId != operation.ActorId
-                || completion.Actor.ObjectGeneration != operation.Reservation.ObjectGeneration
-                || !string.Equals(completion.Actor.MeshName, _meshName, StringComparison.Ordinal)
-                || completion.Actor.NodeRid != operation.Reservation.TargetNodeRid
-            )
-                throw new InvalidOperationException(
-                    "The Actor create completion does not match its reservation."
-                );
-        }
-        else if (
-            !string.IsNullOrEmpty(completion.Actor.ActorId)
-            || completion.Actor.ObjectGeneration != 0
-            || !string.IsNullOrEmpty(completion.Actor.MeshName)
-            || !completion.Actor.NodeRid.IsEmpty
+        if (
+            completion.Actor.ActorId != operation.ActorId
+            || completion.Actor.ObjectGeneration == 0
+            || !string.Equals(completion.Actor.MeshName, _meshName, StringComparison.Ordinal)
+            || completion.Actor.NodeRid != operation.TargetNodeRid
         )
-        {
             throw new InvalidOperationException(
-                "A rejected Actor create completion cannot select an Actor."
+                "The Actor create completion does not match its operation."
             );
-        }
         return terminal;
     }
 
@@ -10698,6 +10770,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         try
         {
             var terminal = await invocation.Task.ConfigureAwait(false);
+            if (terminal is null)
+                return;
             byte[]? payload = null;
             if (terminal.Reply is { } reply)
             {
@@ -10729,40 +10803,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ReadOnlyMemory<byte>[] wire = payload is null ? [head] : [head, payload];
             if (SendNativeInfrastructureTerminal(sourceRid, nativeReply, wire) != SubmitResult.Ok)
                 Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
-            StartDetached(() => ExpireRemoteActorCreateOperationAsync(key, invocation));
         }
         finally
         {
             ingressOwner.Dispose();
         }
-    }
-
-    private async Task ExpireRemoteActorCreateOperationAsync(
-        RemoteActorCreateOperationKey key,
-        RemoteActorCreateInvocation invocation
-    )
-    {
-        try
-        {
-            var retentionDeadline = invocation.Deadline + _remoteUserSpotTerminalRetention;
-            await DelayUntilRemoteOperationExpiryAsync(
-                    retentionDeadline,
-                    _stop?.Token ?? CancellationToken.None
-                )
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        RunRemoteActorCreateState(() =>
-            _remoteActorCreateOperations.TryRemove(
-                new KeyValuePair<RemoteActorCreateOperationKey, RemoteActorCreateInvocation>(
-                    key,
-                    invocation
-                )
-            )
-        );
     }
 
     private async Task DelayUntilRemoteOperationExpiryAsync(
@@ -13281,7 +13326,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<ulong, MeshOperationId, byte[]> encode,
         out MeshOperationId operationId,
         TimeSpan timeout,
-        MeshOperationId correlationId = default
+        MeshOperationId correlationId = default,
+        ReadOnlyMemory<byte> payload = default
     )
     {
         if (
@@ -13328,7 +13374,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             targetRid,
             targetNodeGeneration,
             pending,
-            [ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head)]
+            [ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head, payload.Span)]
         );
         if (submit != SubmitResult.Ok)
         {
@@ -15620,17 +15666,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private sealed class RemoteUserSpotInvocation
     {
-        private readonly Lazy<Task<UserSpotOperationTerminal>> _task;
+        private readonly Lazy<Task<UserSpotOperationTerminal?>> _task;
 
         internal RemoteUserSpotInvocation(
             ZLinkServiceWireCodec.UserSpotOperationRecord record,
             TimeSpan deadline,
-            Func<Task<UserSpotOperationTerminal>> execute
+            Func<Task<UserSpotOperationTerminal?>> execute
         )
         {
             Record = record;
             Deadline = deadline;
-            _task = new Lazy<Task<UserSpotOperationTerminal>>(
+            _task = new Lazy<Task<UserSpotOperationTerminal?>>(
                 () =>
                 {
                     using (ExecutionContext.SuppressFlow())
@@ -15642,7 +15688,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
         internal TimeSpan Deadline { get; }
         internal ZLinkServiceWireCodec.UserSpotOperationRecord Record { get; }
-        internal Task<UserSpotOperationTerminal> Task => _task.Value;
+        internal Task<UserSpotOperationTerminal?> Task => _task.Value;
     }
 
     private readonly record struct RemoteActorCreateOperationKey(
@@ -15653,17 +15699,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private sealed class RemoteActorCreateInvocation
     {
-        private readonly Lazy<Task<ActorCreateOperationTerminal>> _task;
+        private readonly Lazy<Task<ActorCreateOperationTerminal?>> _task;
 
         internal RemoteActorCreateInvocation(
             ZLinkServiceWireCodec.ActorCreateOperationRecord record,
             TimeSpan deadline,
-            Func<Task<ActorCreateOperationTerminal>> execute
+            Func<Task<ActorCreateOperationTerminal?>> execute
         )
         {
             Record = record;
             Deadline = deadline;
-            _task = new Lazy<Task<ActorCreateOperationTerminal>>(
+            _task = new Lazy<Task<ActorCreateOperationTerminal?>>(
                 () =>
                 {
                     using (ExecutionContext.SuppressFlow())
@@ -15675,7 +15721,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
         internal TimeSpan Deadline { get; }
         internal ZLinkServiceWireCodec.ActorCreateOperationRecord Record { get; }
-        internal Task<ActorCreateOperationTerminal> Task => _task.Value;
+        internal Task<ActorCreateOperationTerminal?> Task => _task.Value;
     }
 }
 

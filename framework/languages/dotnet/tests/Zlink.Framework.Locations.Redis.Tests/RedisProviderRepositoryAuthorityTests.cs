@@ -111,47 +111,6 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         Assert.Equal(targetDescriptor.Rid, observed.Allocation.Descriptor.Rid);
     }
 
-    /// <summary>Stores a creation request at the provider value limit.</summary>
-    [SkippableFact]
-    public async Task ReserveStoresOneMiBCreationRequest()
-    {
-        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
-        await using var store = fixture.CreateStore(out _);
-        var repository = new ZLinkProviderLocationRepository(store);
-        var owner = await ClaimAsync(repository, "one-mib-owner");
-        var node = Descriptor("source", owner);
-        Assert.Equal(
-            ZLinkLocationWriteStatus.Stored,
-            (await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim)).Status
-        );
-
-        var request = new byte[ZLinkLocationStoreLimits.MaximumValueBytes];
-        new Random(19).NextBytes(request);
-        var actorId = $"actor:redis:{Guid.NewGuid():N}";
-        var create = Reservation(actorId, node, owner) with { CreationRequest = request };
-        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, create.CreationRequest.Length);
-
-        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
-            await repository.ReserveAsync(create)
-        );
-        var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
-            await repository.ReadAuthorityAsync(create.Key)
-        );
-        var pending = Assert.IsType<ZLinkReservedObjectCreation>(read.Snapshot.ReservedCreation);
-        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, pending.RequestEncodedSize);
-        Assert.Equal("record-v1", pending.RequestContentReference);
-        Assert.Equal(reserved.Reservation.ReservationVersion, pending.ReservationId);
-        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(pending.ReservationId);
-        var stored = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(requestKey));
-        Assert.Equal(request, stored.Value.Bytes.ToArray());
-        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, stored.Value.Bytes.Length);
-        Assert.Equal(SHA256.HashData(request), pending.RequestSha256.ToArray());
-        Assert.IsType<ZLinkObjectCommitResult.Committed>(
-            await repository.CommitAsync(reserved.Reservation, new byte[] { 0x41 })
-        );
-        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(requestKey));
-    }
-
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
@@ -395,21 +354,18 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         string actorId,
         ZLinkMeshNodeDescriptor descriptor,
         ZLinkLocationOwnerToken owner
-    )
-    {
-        var intent = Encoding.UTF8.GetBytes($"create:{actorId}");
-        return new ZLinkObjectReservationRequest(
+    ) =>
+        new(
             ZLinkPlacementObjectKind.Actor,
             ZLinkAuthorityKeyCodec.EncodeActor(actorId),
             "player",
-            intent,
+            ReadOnlyMemory<byte>.Empty,
             new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
             descriptor.LifecycleGeneration,
             owner,
             new byte[] { 0x11 },
             new ZLinkCapacityVector(1, 0, null)
         );
-    }
 
     /// <summary>Moves the Store time of every response ahead of the Redis server time.</summary>
     private sealed class StoreTimeAhead(IZLinkLocationStore inner) : IZLinkLocationStore

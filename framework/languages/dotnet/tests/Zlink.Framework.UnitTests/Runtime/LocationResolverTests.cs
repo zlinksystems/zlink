@@ -1224,7 +1224,7 @@ public sealed class LocationResolverTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     actor.ActorType,
-                    intent,
+                    ReadOnlyMemory<byte>.Empty,
                     new ZLinkMeshNodeDescriptorKey(actor.MeshName, actor.OwnerNodeRid),
                     actor.OwnerNodeGeneration,
                     owner,

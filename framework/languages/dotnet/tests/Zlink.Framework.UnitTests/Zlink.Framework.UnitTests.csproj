@@ -90,6 +90,9 @@
         <Compile Include="Runtime/ActorCreateLateStoreReplyTests.cs"/>
         <Compile Include="Runtime/ActorRecreateAfterLeaseLossTests.cs"/>
         <Compile Include="Runtime/CreationCommitSettlementTests.cs"/>
+        <Compile Include="Runtime/StoredCreationResultLookupTests.cs"/>
+        <Compile Include="Runtime/TargetOwnedCreationTests.cs"/>
+        <Compile Include="Runtime/RealHostCreationStoredResultTests.cs"/>
         <Compile Include="Runtime/EntrySpotActorDispatchTests.FailedSpotPublication.cs"/>
         <Compile Include="AssemblyInfo.cs"/>
         <Compile Include="Support/PerCallAllocation.cs"/>

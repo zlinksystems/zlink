@@ -903,7 +903,7 @@ public sealed class RedisOpaqueProviderTests(RedisTestFixture fixture)
             ZLinkPlacementObjectKind.Actor,
             authorityKey,
             "player",
-            intent,
+            ReadOnlyMemory<byte>.Empty,
             new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
             descriptor.LifecycleGeneration,
             owner,

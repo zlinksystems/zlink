@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Configuration;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
@@ -290,6 +291,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 locationLifecycle
             );
             node.SetUserSpotOperationTarget(_userSpotOperationTarget);
+            if (services.GetService<ZLinkLocationRuntime>() is { } userSpotLocations)
+                userSpotLocations.OwnerLeaseRenewed += _userSpotOperationTarget.OnOwnerLeaseRenewed;
         }
         if (
             registration.ActorFactories.Count > 0
@@ -302,10 +305,13 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 node,
                 spotChannelName,
                 registration,
-                frameworkRegistration.Codecs
+                frameworkRegistration.Codecs,
+                locationLifecycle
             );
             node.SetActorCreateOperationTarget(_actorOperationTarget);
             node.SetActorDestroyOperationTarget(_actorOperationTarget);
+            if (services.GetService<ZLinkLocationRuntime>() is { } actorLocations)
+                actorLocations.OwnerLeaseRenewed += _actorOperationTarget.OnOwnerLeaseRenewed;
         }
         if (
             registration.InstanceSpotFactories.Count > 0
@@ -383,7 +389,10 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     )> CreateUserSpotLocalAsync(
         string spotId,
         string stableType,
-        ObjectReservationFence reservation,
+        ulong targetNodeGeneration,
+        ZLinkCreationOperationId creationOperation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         CancellationToken cancellationToken
     )
@@ -394,9 +403,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 $"MeshNode '{Name}' does not host User Spot factories."
             );
-        var operationId = Node.AllocateOperationId();
-        var correlation = operationId.Low;
-        var status = Node.MeshStatus();
+        var correlation = Node.AllocateOperationId().Low;
         // The caller's token carries the one deadline of the creation.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
@@ -406,13 +413,19 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             .CreateAsync(
                 new UserSpotCreateOperation(
                     correlation,
-                    operationId,
-                    Node.RoutingId,
-                    status.LifecycleGeneration,
+                    new MeshOperationId(
+                        creationOperation.OperationIdHigh,
+                        creationOperation.OperationIdLow
+                    ),
+                    creationOperation.SourceNodeRid,
+                    creationOperation.SourceNodeGeneration,
                     spotId,
                     stableType,
-                    reservation,
-                    deadlineUnixMs
+                    deadlineUnixMs,
+                    Node.RoutingId,
+                    targetNodeGeneration,
+                    contentType,
+                    payload
                 ),
                 stop.Token,
                 preserveApplicationException: true
@@ -423,9 +436,15 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             || terminal.Completion is not UserSpotCreateCompletion completion
         )
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InternalFailure,
+                ZLinkBackendSpotNodeWrapper.MapLifecycleFailure(
+                    (int)terminal.Result,
+                    (int)terminal.FailureCode
+                ),
                 "Local User Spot create failed."
-            );
+            )
+            {
+                FrameworkFailureCode = (int)terminal.FailureCode,
+            };
 
         var reply = terminal.ReplyParts is null
             ? Array.Empty<Message>()
@@ -542,8 +561,10 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     )> CreateActorLocalAsync(
         string actorId,
         string stableType,
-        ObjectReservationFence reservation,
+        ulong targetNodeGeneration,
         ZLinkCreationOperationId creationOperation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         CancellationToken cancellationToken
     )
@@ -582,18 +603,27 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     creationOperation.SourceNodeGeneration,
                     actorId,
                     stableType,
-                    reservation,
-                    deadlineUnixMs
+                    deadlineUnixMs,
+                    Node.RoutingId,
+                    targetNodeGeneration,
+                    contentType,
+                    payload
                 ),
                 stop.Token
             )
             .ConfigureAwait(false);
         if (terminal.Result != RequestResult.Ok || terminal.Completion is null)
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.InternalFailure,
+                ZLinkBackendSpotNodeWrapper.MapLifecycleFailure(
+                    (int)terminal.Result,
+                    (int)terminal.FailureCode
+                ),
                 $"Local Actor create failed with '{terminal.Result}'/"
                     + $"'{terminal.FailureCode}'."
-            );
+            )
+            {
+                FrameworkFailureCode = (int)terminal.FailureCode,
+            };
 
         var reply = terminal.Reply is { } retained
             ? ZLinkMessage.FromEncoded(
@@ -979,11 +1009,15 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     {
         var failures = new ZLinkFailureCollector();
         failures.Capture(DetachManualConnections);
-        if (
-            _instanceSpotActivationTarget is not null
-            && _services.GetService<ZLinkLocationRuntime>() is { } locations
-        )
-            locations.OwnerLeaseRenewed -= _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
+        if (_services.GetService<ZLinkLocationRuntime>() is { } locations)
+        {
+            if (_userSpotOperationTarget is not null)
+                locations.OwnerLeaseRenewed -= _userSpotOperationTarget.OnOwnerLeaseRenewed;
+            if (_actorOperationTarget is not null)
+                locations.OwnerLeaseRenewed -= _actorOperationTarget.OnOwnerLeaseRenewed;
+            if (_instanceSpotActivationTarget is not null)
+                locations.OwnerLeaseRenewed -= _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
+        }
         await CaptureAsync(async () =>
             {
                 try
