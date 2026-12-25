@@ -70,44 +70,6 @@ class relocation_store_port_t
     virtual void remove (const std::string &reference) = 0;
 };
 
-struct durable_session_journal_record_t
-{
-    std::uint64_t relocation_id_high = 0;
-    std::uint64_t relocation_id_low = 0;
-    object_ref_t actor;
-    std::uint64_t binding_generation = 0;
-    std::uint64_t last_accepted_session_sequence = 0;
-    std::vector<std::uint8_t> accepted_journal;
-
-    friend bool operator== (const durable_session_journal_record_t &,
-                            const durable_session_journal_record_t &) = default;
-};
-
-struct durable_session_journal_root_t
-{
-    std::string reference;
-    std::uint32_t checksum_crc32c = 0;
-
-    friend bool operator== (const durable_session_journal_root_t &,
-                            const durable_session_journal_root_t &) = default;
-};
-
-class durable_session_journal_store_t
-{
-  public:
-    explicit durable_session_journal_store_t (std::shared_ptr<relocation_store_port_t> store);
-
-    durable_session_journal_root_t
-    prepare (const durable_session_journal_record_t &record,
-             std::chrono::steady_clock::time_point operation_deadline);
-    std::optional<durable_session_journal_record_t>
-    recover (const durable_session_journal_root_t &root) const;
-    void cleanup (const durable_session_journal_root_t &root);
-
-  private:
-    std::shared_ptr<relocation_store_port_t> _store;
-};
-
 enum class authority_publish_status_t
 {
     published,
@@ -774,7 +736,6 @@ class maintenance_runtime_t
     stateful_object_runtime_t &_objects;
     std::shared_ptr<authority_relocation_port_t> _authority;
     std::shared_ptr<aggregate_authority_port_t> _aggregate_authority;
-    std::shared_ptr<relocation_store_port_t> _relocations;
     relocation_limits_t _limits;
     observer_t _observer;
     detail::delay_owner_t *_delay_owner = nullptr;

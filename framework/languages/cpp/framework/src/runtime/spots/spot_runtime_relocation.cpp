@@ -641,12 +641,6 @@ void spot_node_runtime_t::set_message_follow_duration (std::chrono::milliseconds
     _state->lane.run ([&] { _state->message_follow_duration = duration; }).get ();
 }
 
-void spot_node_runtime_t::bind_relocation_store (
-  std::shared_ptr<runtime::stateful::relocation_store_port_t> store)
-{
-    _state->lane.run ([&] { _state->relocation_store = std::move (store); }).get ();
-}
-
 void spot_node_runtime_t::bind_relocation_authority (
   std::shared_ptr<runtime::stateful::authority_relocation_port_t> authority)
 {

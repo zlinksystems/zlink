@@ -153,18 +153,6 @@ void public_host_runtime_t::configure_session_route_owner (
       [&] { _session_route_owner_resolver = std::move (owner_resolver); });
 }
 
-void public_host_runtime_t::configure_session_relocation_store (
-  std::shared_ptr<stateful::relocation_store_port_t> relocations)
-{
-    if (!relocations)
-        throw std::invalid_argument ("Session relocation Store is required");
-    _lifecycle_configuration_lane.run_sync ([&] {
-        if (_started)
-            throw std::logic_error ("Session relocation Store must be configured before start");
-        _session_relocations = std::move (relocations);
-    });
-}
-
 std::pair<bool, std::optional<protocol::session_relocation_sealed_t>>
 public_host_runtime_t::admit_session_relocation_seal (
   const protocol::session_relocation_seal_t &seal,
@@ -307,20 +295,17 @@ public_host_runtime_t::admit_session_relocation_seal (
     return {true, std::move (immediate)};
 }
 
-task_t<bool> public_host_runtime_t::seal_session_remote (
-  zlink::routing_id_t session_owner_node,
-  protocol::session_relocation_seal_t seal,
-  std::chrono::milliseconds timeout,
-  std::chrono::steady_clock::time_point operation_deadline,
-  session_relocation_journal_capture_t capture_journal,
-  session_relocation_seal_completion_t completion)
+task_t<bool>
+public_host_runtime_t::seal_session_remote (zlink::routing_id_t session_owner_node,
+                                            protocol::session_relocation_seal_t seal,
+                                            std::chrono::milliseconds timeout,
+                                            std::chrono::steady_clock::time_point,
+                                            session_relocation_seal_completion_t completion)
 {
-    if (!capture_journal || !completion)
-        throw std::invalid_argument (
-          "Session relocation seal requires journal capture and completion callbacks");
+    if (!completion)
+        throw std::invalid_argument ("Session relocation seal requires a completion callback");
     const auto relocation_key = session_relocation_key (seal);
     std::optional<session_relocation_seal_result_t> cached_result;
-    std::shared_ptr<stateful::relocation_store_port_t> relocations;
     const auto journal_admitted = co_await _relocation_session_terminal_lane.run_task ([&] {
         const auto cached = _session_journal_terminals.find (relocation_key);
         if (cached != _session_journal_terminals.end ()) {
@@ -328,7 +313,6 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
                 return false;
             cached_result = cached->second.second;
         }
-        relocations = _session_relocations;
         return true;
     });
     if (!journal_admitted)
@@ -337,15 +321,11 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
         completion (foundation::operation_terminal_t::completed, std::move (cached_result));
         co_return true;
     }
-    if (!relocations)
-        co_return false;
     const auto expected = seal;
     const auto weak_host = weak_from_this ();
     auto response = std::make_shared<std::function<void (
       foundation::operation_terminal_t, std::optional<protocol::session_relocation_sealed_t>)>> (
-      [weak_host, expected, relocation_key, operation_deadline,
-       relocations = std::move (relocations), capture_journal = std::move (capture_journal),
-       completion = std::move (completion)] (
+      [weak_host, expected, relocation_key, completion = std::move (completion)] (
         foundation::operation_terminal_t terminal,
         std::optional<protocol::session_relocation_sealed_t> reply) mutable {
           if (terminal != foundation::operation_terminal_t::completed) {
@@ -372,38 +352,16 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
                   return;
               }
               if (sealed.seal_result == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT) {
-                  completion (terminal, session_relocation_seal_result_t{sealed, {}});
+                  completion (terminal, session_relocation_seal_result_t{sealed});
                   return;
               }
-              stateful::durable_session_journal_record_t record{
-                expected.relocation.high,
-                expected.relocation.low,
-                stateful::object_ref_t{
-                  stateful::object_kind_t::actor,
-                  expected.actor.actor_id,
-                  expected.actor.object_generation,
-                  expected.actor.authority_owner_generation,
-                  {},
-                  zlink::routing_id_t::from (expected.actor.target_node_routing_id).to_string ()},
-                expected.binding_generation,
-                0,
-                capture_journal ()};
-              stateful::durable_session_journal_store_t journal_store (relocations);
-              const auto root = journal_store.prepare (record, operation_deadline);
-              const auto recovered = journal_store.recover (root);
-              if (!recovered || *recovered != record) {
-                  journal_store.cleanup (root);
-                  completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
-                  return;
-              }
-              const session_relocation_seal_result_t result{sealed, root};
+              const session_relocation_seal_result_t result{sealed};
               std::optional<session_relocation_seal_result_t> existing_result;
               bool conflicting_terminal = false;
               host->_relocation_session_terminal_lane.run_sync ([&] {
                   const auto [stored, inserted] = host->_session_journal_terminals.emplace (
                     relocation_key, std::pair{expected, result});
                   if (!inserted) {
-                      journal_store.cleanup (root);
                       conflicting_terminal = stored->second.first != expected;
                       if (!conflicting_terminal)
                           existing_result = stored->second.second;
@@ -420,7 +378,6 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
               completion (terminal, result);
           }
           catch (...) {
-              // The seal reply arrived. A journal failure still requires recovery.
               completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
           }
       });
@@ -509,8 +466,17 @@ task_t<bool>
 public_host_runtime_t::route_session_remote (const zlink::routing_id_t &session_owner_node,
                                              protocol::session_relocation_route_t route)
 {
-    co_return co_await _transport->send_session_relocation_route (session_owner_node.to_bytes (),
-                                                                  route);
+    const auto abort_key =
+      route.route.action == protocol::session_relocation_route_action_t::abort
+        ? std::optional<session_relocation_key_t>{session_relocation_key (route)}
+        : std::nullopt;
+    const bool sent =
+      co_await _transport->send_session_relocation_route (session_owner_node.to_bytes (), route);
+    if (abort_key) {
+        co_await _relocation_session_terminal_lane.run_task (
+          [&] { _session_journal_terminals.erase (*abort_key); });
+    }
+    co_return sent;
 }
 
 spot_handle_t public_host_runtime_t::bind_relocation_spot (stateful::object_ref_t object)
@@ -1106,11 +1072,9 @@ task_t<void> public_host_runtime_t::submit_relocation_session_routes (relocation
         }
         /* Whether the one-way send succeeded or failed, this route will
          * never be attempted again (Finding 8), so the source-local
-         * journal-terminal bookkeeping this route's seal prepared is done
+         * in-memory seal-terminal bookkeeping this route prepared is done
          * either way and must be released now -- there is no future retry
          * left to release it on. */
-        std::optional<stateful::durable_session_journal_root_t> completed_journal;
-        std::shared_ptr<stateful::relocation_store_port_t> session_relocations;
         const auto route_current = co_await _relocation_session_terminal_lane.run_task ([&] {
             const auto found = _relocation_target_attempts.find (key);
             if (found == _relocation_target_attempts.end ()
@@ -1131,25 +1095,11 @@ task_t<void> public_host_runtime_t::submit_relocation_session_routes (relocation
             }
             const auto journal =
               _session_journal_terminals.find (session_relocation_key (state.route));
-            if (journal != _session_journal_terminals.end ()) {
-                completed_journal = journal->second.second.journal_root;
-                session_relocations = _session_relocations;
+            if (journal != _session_journal_terminals.end ())
                 _session_journal_terminals.erase (journal);
-            }
             return true;
         });
-        if (!route_current)
-            continue;
-        if (completed_journal && session_relocations) {
-            try {
-                stateful::durable_session_journal_store_t journal_store (
-                  std::move (session_relocations));
-                journal_store.cleanup (*completed_journal);
-            }
-            catch (...) {
-                _options.mesh.runtime_failures->report (std::current_exception ());
-            }
-        }
+        (void) route_current;
     }
     co_return;
 }

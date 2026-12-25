@@ -140,11 +140,6 @@ mesh_node_runtime_t::seal_bound_sessions (
         try {
             submitted = co_await _node->seal_session_remote (
               session->session_owner_node, seal, timeout, operation_deadline,
-              [seal] {
-                  // The durable record keeps the exact seal request so
-                  // recovery can reject a different binding or coordinator.
-                  return runtime::protocol::encode_session_relocation_seal (seal);
-              },
               [completion] (operation_terminal_t terminal,
                             std::optional<host::session_relocation_seal_result_t> result) {
                   completion->complete (

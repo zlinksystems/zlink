@@ -343,6 +343,12 @@ struct public_host_runtime_test_access_t
     static void set_dispatch (public_host_runtime_t &host, dispatch_options_t options);
     static bool post_terminal_turn (public_host_runtime_t &host, std::function<void ()> work);
     static bool on_terminal_lane (public_host_runtime_t &host);
+    static std::size_t session_journal_terminal_count (public_host_runtime_t &host)
+    {
+        return host._relocation_session_terminal_lane
+          .run ([&] { return host._session_journal_terminals.size (); })
+          .get ();
+    }
     static void enqueue_lifetime_probe (public_host_runtime_t &host);
 
     static bool restore_saved (public_host_runtime_t &host,

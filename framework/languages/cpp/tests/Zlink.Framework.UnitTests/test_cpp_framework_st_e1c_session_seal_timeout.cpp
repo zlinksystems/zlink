@@ -132,7 +132,6 @@ TEST (SessionSealTimeout, st_e1c_reconnect_rebinds_the_same_actor)
                    ->seal_session_remote (
                      route->node_rid, seal, wait_limit,
                      std::chrono::steady_clock::now () + wait_limit,
-                     [seal] { return protocol::encode_session_relocation_seal (seal); },
                      [seal_reply] (terminal_t terminal, std::optional<seal_result_t> result) {
                          if (terminal != terminal_t::completed)
                              result.reset ();
