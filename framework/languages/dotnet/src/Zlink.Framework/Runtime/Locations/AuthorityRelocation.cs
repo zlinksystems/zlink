@@ -30,61 +30,15 @@ internal sealed record ZLinkPlacementAllocation(
     [property: JsonPropertyName("capacity")] ZLinkCapacityVector Capacity
 );
 
-// requestSha256 is lowercase hex on the wire (21-location-runtime.md#2.4's
-// pendingCreation table), not System.Text.Json's byte[]/ReadOnlyMemory<byte>
-// default of base64.
+// Location runtime §3.4: pendingCreation holds only reservationId for Actor, User Spot, and
+// Instance Spot. Any other field is an unreadable authority record (DataLost).
 [JsonConverter(typeof(ZLinkReservedObjectCreationJsonConverter))]
-internal sealed record ZLinkReservedObjectCreation(
-    string ReservationId,
-    string? RequestContentReference,
-    ReadOnlyMemory<byte> RequestSha256,
-    int RequestEncodedSize
-)
-{
-    internal const string RecordReference = "record-v1";
-
-    // Location runtime section 3.4: an Instance Spot reservation names nothing but itself.
-    internal ZLinkReservedObjectCreation(string reservationId)
-        : this(reservationId, null, ReadOnlyMemory<byte>.Empty, 0) { }
-
-    // Single owner of "does this creation keep a creation request record" (Location runtime
-    // section 7): Actor and User Spot reserve a record-v1 record; Instance Spot has none.
-    internal static bool KindKeepsRecord(ZLinkPlacementObjectKind kind) =>
-        kind != ZLinkPlacementObjectKind.InstanceSpot;
-
-    private bool HasRecord =>
-        string.Equals(RequestContentReference, RecordReference, StringComparison.Ordinal);
-
-    // Reads the creation request record and verifies its length and SHA-256 against this
-    // reservation. Null means the record is missing or corrupt; the caller records that as a
-    // Failed terminal, never as Corrupt.
-    internal async ValueTask<ReadOnlyMemory<byte>?> ReadRecordAsync(
-        IZLinkLocationRepository repository,
-        CancellationToken cancellationToken
-    )
-    {
-        if (!HasRecord)
-            return null;
-        var content = await repository
-            .ReadCreationRequestAsync(ReservationId, cancellationToken)
-            .ConfigureAwait(false);
-        if (content is not { } bytes || !MatchesRequest(bytes))
-            return null;
-        return bytes;
-    }
-
-    internal bool MatchesRequest(ReadOnlyMemory<byte> bytes) =>
-        bytes.Length == RequestEncodedSize
-        && CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes.Span), RequestSha256.Span);
-}
+internal sealed record ZLinkReservedObjectCreation(string ReservationId);
 
 internal sealed class ZLinkReservedObjectCreationJsonConverter
     : JsonConverter<ZLinkReservedObjectCreation>
 {
     private const string ReservationId = "reservationId";
-    private const string RequestContentReference = "requestContentReference";
-    private const string RequestSha256 = "requestSha256";
-    private const string RequestEncodedSize = "requestEncodedSize";
 
     public override ZLinkReservedObjectCreation Read(
         ref Utf8JsonReader reader,
@@ -94,26 +48,17 @@ internal sealed class ZLinkReservedObjectCreationJsonConverter
     {
         using var document = JsonDocument.ParseValue(ref reader);
         var fields = document.RootElement;
-        try
-        {
-            var reservationId = fields.GetProperty(ReservationId).GetString() ?? string.Empty;
-            // A record with any other field is never the Instance Spot form.
-            return fields.EnumerateObject().Count() == 1
-                ? new(reservationId)
-                : new(
-                    reservationId,
-                    fields.GetProperty(RequestContentReference).GetString() ?? string.Empty,
-                    Convert.FromHexString(
-                        fields.GetProperty(RequestSha256).GetString() ?? string.Empty
-                    ),
-                    fields.GetProperty(RequestEncodedSize).GetInt32()
-                );
-        }
-        catch (Exception error)
-            when (error is KeyNotFoundException or InvalidOperationException or FormatException)
-        {
-            throw new JsonException("The pending creation is invalid.", error);
-        }
+        if (
+            fields.ValueKind != JsonValueKind.Object
+            || fields.EnumerateObject().Count() != 1
+            || !fields.TryGetProperty(ReservationId, out var idElement)
+            || idElement.ValueKind != JsonValueKind.String
+        )
+            throw new JsonException("The pending creation is invalid.");
+        var reservationId = idElement.GetString();
+        if (string.IsNullOrEmpty(reservationId))
+            throw new JsonException("The pending creation is invalid.");
+        return new(reservationId);
     }
 
     public override void Write(
@@ -122,17 +67,10 @@ internal sealed class ZLinkReservedObjectCreationJsonConverter
         JsonSerializerOptions options
     )
     {
+        if (string.IsNullOrEmpty(value.ReservationId))
+            throw new JsonException("The pending creation is invalid.");
         writer.WriteStartObject();
         writer.WriteString(ReservationId, value.ReservationId);
-        if (value.RequestContentReference is { } reference)
-        {
-            writer.WriteString(RequestContentReference, reference);
-            writer.WriteString(
-                RequestSha256,
-                Convert.ToHexString(value.RequestSha256.Span).ToLowerInvariant()
-            );
-            writer.WriteNumber(RequestEncodedSize, value.RequestEncodedSize);
-        }
         writer.WriteEndObject();
     }
 }
@@ -329,6 +267,13 @@ internal sealed record ZLinkObjectReservationRequest(
     internal string? ReservationId { get; init; }
 
     /// <summary>
+    /// Set for Actor and User Spot creation so Reserve atomically checks that the creation
+    /// terminal record for this operation is still Missing (Location runtime §7). Null for
+    /// Instance Spot cold activation.
+    /// </summary>
+    internal ZLinkCreationOperationId? OperationId { get; init; }
+
+    /// <summary>
     /// Runs with the object generation before the reservation is written to a Store whose answer
     /// can be lost. A failure without this call, such as a refused release, has reserved nothing.
     /// </summary>
@@ -336,22 +281,12 @@ internal sealed record ZLinkObjectReservationRequest(
 
     internal void ValidateCreationContent()
     {
-        if (
-            CreationRequest.Length > ZLinkLocationStoreLimits.MaximumValueBytes
-            || !CreationRequest.IsEmpty && !ZLinkReservedObjectCreation.KindKeepsRecord(ObjectKind)
-        )
+        if (!CreationRequest.IsEmpty)
             throw new ArgumentOutOfRangeException(nameof(CreationRequest));
     }
 
     internal ZLinkReservedObjectCreation DescribeCreation(string reservationId) =>
-        ZLinkReservedObjectCreation.KindKeepsRecord(ObjectKind)
-            ? new(
-                reservationId,
-                ZLinkReservedObjectCreation.RecordReference,
-                SHA256.HashData(CreationRequest.Span),
-                CreationRequest.Length
-            )
-            : new(reservationId);
+        new(reservationId);
 }
 
 internal readonly record struct ZLinkCreationAuthorityRecovery(

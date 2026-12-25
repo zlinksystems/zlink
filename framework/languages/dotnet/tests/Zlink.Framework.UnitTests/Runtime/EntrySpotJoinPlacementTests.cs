@@ -252,7 +252,7 @@ public sealed partial class EntrySpotActorDispatchTests
                                 ZLinkPlacementObjectKind.Actor,
                                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(pending),
                                 "probe",
-                                payload,
+                                ReadOnlyMemory<byte>.Empty,
                                 new(local.MeshName, local.Rid),
                                 local.LifecycleGeneration,
                                 new(local.OwnerId, local.LeaseGeneration),

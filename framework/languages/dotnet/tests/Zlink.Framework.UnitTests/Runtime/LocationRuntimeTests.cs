@@ -490,11 +490,6 @@ public sealed partial class LocationRuntimeTests
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
 
-        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
-            string reservationId,
-            CancellationToken cancellationToken = default
-        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
-
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
             CancellationToken cancellationToken = default
@@ -823,11 +818,7 @@ public sealed partial class LocationRuntimeTests
             ZLinkPlacementObjectKind.Actor,
             "player"
         );
-        var requestB = requestA with
-        {
-            CreationRequest = "intent:actor:play:actor-1:b"u8.ToArray(),
-            TargetOwner = runtimeB.OwnerToken,
-        };
+        var requestB = requestA with { TargetOwner = runtimeB.OwnerToken };
 
         var winner = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await store.ReserveAsync(requestA)
@@ -1367,12 +1358,11 @@ public sealed partial class LocationRuntimeTests
         string stableType
     )
     {
-        var encoded = System.Text.Encoding.UTF8.GetBytes(key);
         return new ZLinkObjectReservationRequest(
             kind,
             new ZLinkAuthorityKey(key),
             stableType,
-            kind == ZLinkPlacementObjectKind.InstanceSpot ? ReadOnlyMemory<byte>.Empty : encoded,
+            ReadOnlyMemory<byte>.Empty,
             new ZLinkMeshNodeDescriptorKey("play", RoutingId.From("node-1")),
             1,
             runtime.OwnerToken,
@@ -1793,11 +1783,6 @@ public sealed partial class LocationRuntimeTests
             int limit,
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
-
-        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
-            string reservationId,
-            CancellationToken cancellationToken = default
-        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
 
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,

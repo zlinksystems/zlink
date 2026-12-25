@@ -3405,33 +3405,21 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 $"authority-isolation\0{(userSpot ? "spot" : "actor")}\0creation-actor"
             )
         );
-        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(
-            reservation.ReservationVersion
-        );
         foreach (var write in writes)
         {
             Assert.Contains(isolation, write.Conditions);
             Assert.Equal(
-                transition == "Reserve" ? (userSpot ? 8 : 7) : 3,
+                transition == "Reserve" ? (userSpot ? 7 : 6) : 3,
                 write.Conditions.Count(condition => condition != isolation)
             );
             if (transition == "Reserve")
             {
-                Assert.Contains(new ZLinkStoreCondition.Missing(requestKey), write.Conditions);
-                var put = Assert.Single(
+                Assert.DoesNotContain(
                     write.Mutations.OfType<ZLinkStoreMutation.Put>(),
-                    p => p.Key == requestKey
+                    p => p.Key.Value.StartsWith("creation-request\0", StringComparison.Ordinal)
                 );
-                Assert.Equal(request.CreationRequest.ToArray(), put.Bytes.ToArray());
-                Assert.Null(put.Retention);
-            }
-            else
-            {
-                Assert.Contains(new ZLinkStoreMutation.Delete(requestKey), write.Mutations);
             }
         }
-        if (transition != "Reserve")
-            Assert.IsType<ZLinkStoreReadResult.Missing>(await inner.ReadAsync(requestKey));
         Assert.Equal(
             transition == "Reserve" ? (userSpot ? 2 : 1) : 0,
             writes[0].Conditions.OfType<ZLinkStoreCondition.SumAtMost>().Count()
@@ -3950,19 +3938,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(expected.Allocation, actual.Allocation);
         if (expected.ReservedCreation is { } expectedCreation)
         {
-            var actualCreation = Assert.IsType<ZLinkReservedObjectCreation>(
+            var expectedReservation = Assert.IsType<ZLinkReservedObjectCreation>(
                 actual.ReservedCreation
             );
-            Assert.Equal(expectedCreation.ReservationId, actualCreation.ReservationId);
-            Assert.Equal(
-                expectedCreation.RequestContentReference,
-                actualCreation.RequestContentReference
-            );
-            Assert.Equal(expectedCreation.RequestEncodedSize, actualCreation.RequestEncodedSize);
-            Assert.Equal(
-                expectedCreation.RequestSha256.ToArray(),
-                actualCreation.RequestSha256.ToArray()
-            );
+            Assert.Equal(expectedCreation.ReservationId, expectedReservation.ReservationId);
         }
         else
         {
@@ -4135,7 +4114,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     ZLinkPlacementObjectKind.UserSpot,
                     ZLinkAuthorityKeyCodec.EncodeSpot("spot-canonical"),
                     "방&<>",
-                    reservationIntent,
+                    ReadOnlyMemory<byte>.Empty,
                     new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
                     descriptor.LifecycleGeneration,
                     owner,
@@ -10014,16 +9993,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         ZLinkPlacementObjectKind objectKind = ZLinkPlacementObjectKind.Actor
     )
     {
-        var intent = Encoding.UTF8.GetBytes($"create:{actorId}");
         return new ZLinkObjectReservationRequest(
             objectKind,
             objectKind == ZLinkPlacementObjectKind.Actor
                 ? ZLinkAuthorityKeyCodec.EncodeActor(actorId)
                 : ZLinkAuthorityKeyCodec.EncodeSpot(actorId),
             "player",
-            objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                ? ReadOnlyMemory<byte>.Empty
-                : intent,
+            ReadOnlyMemory<byte>.Empty,
             new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
             descriptor.LifecycleGeneration,
             owner,

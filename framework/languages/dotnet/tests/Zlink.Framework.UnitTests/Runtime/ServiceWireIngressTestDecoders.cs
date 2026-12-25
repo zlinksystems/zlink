@@ -34,7 +34,7 @@ internal static class ServiceWireIngressTestDecoders
             error = DecodeError.UnknownCommand;
             return false;
         }
-        record = ProjectActorCreateOperation(body);
+        record = ProjectActorCreateOperation(body, ReadOnlyMemory<byte>.Empty);
         return true;
     }
 
@@ -52,7 +52,7 @@ internal static class ServiceWireIngressTestDecoders
             error = DecodeError.UnknownCommand;
             return false;
         }
-        record = ProjectUserSpotOperation(wire);
+        record = ProjectUserSpotOperation(wire, ReadOnlyMemory<byte>.Empty);
         return true;
     }
 

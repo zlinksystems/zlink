@@ -640,20 +640,64 @@ public sealed partial class EntrySpotActorDispatchTests
             ulong submittedObjectGeneration = 0;
             node.ActorCreateRemoteHandler = async (
                 _,
+                targetGeneration,
                 submittedActorId,
                 stableType,
-                fence,
                 operation,
+                _,
+                _,
                 deadlineUnixMs,
                 _,
                 _
             ) =>
             {
                 submittedOperation = operation;
-                submittedObjectGeneration = fence.ObjectGeneration;
+                var targetDescriptor = Assert.Single(
+                    (await store.ListMeshNodesAsync("entry", default)).Items,
+                    item => item.Rid == targetRid
+                );
+                var targetOwner = new ZLinkLocationOwnerToken(
+                    targetDescriptor.OwnerId,
+                    targetDescriptor.LeaseGeneration
+                );
+                var reservation = Assert
+                    .IsType<ZLinkObjectReserveResult.Reserved>(
+                        await store.ReserveAsync(
+                            new ZLinkObjectReservationRequest(
+                                ZLinkPlacementObjectKind.Actor,
+                                ZLinkActorAuthorityPayloadCodec.AuthorityKey(submittedActorId),
+                                stableType,
+                                ReadOnlyMemory<byte>.Empty,
+                                new ZLinkMeshNodeDescriptorKey("entry", targetRid),
+                                targetGeneration,
+                                targetOwner,
+                                ZLinkActorAuthorityPayloadCodec.Encode(
+                                    new ZLinkActorAuthorityPayload(
+                                        ZLinkActorAuthorityState.Creating,
+                                        stableType,
+                                        submittedActorId,
+                                        "entry:test",
+                                        1,
+                                        ZLinkSpotKind.Entry,
+                                        targetOwner.OwnerId,
+                                        checked((ulong)targetOwner.LeaseGeneration),
+                                        "entry",
+                                        targetRid,
+                                        targetGeneration
+                                    )
+                                ),
+                                new ZLinkCapacityVector(1, 0, null)
+                            )
+                            {
+                                OperationId = operation,
+                            }
+                        )
+                    )
+                    .Reservation;
+                submittedObjectGeneration = reservation.ObjectGeneration;
                 var actor = new ActorRef(
                     submittedActorId,
-                    fence.ObjectGeneration,
+                    reservation.ObjectGeneration,
                     "entry",
                     targetRid
                 );
@@ -664,19 +708,6 @@ public sealed partial class EntrySpotActorDispatchTests
                         new ActorCreateCompletion(ActorCreateResult.Created, actor)
                     )
                 );
-                var reservation = new ZLinkObjectReservation(
-                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(submittedActorId),
-                    fence.ExpectedStoreVersion,
-                    fence.ObjectGeneration,
-                    fence.AuthorityOwnerGeneration,
-                    fence.ReservationId,
-                    new ZLinkMeshNodeDescriptorKey("entry", targetRid),
-                    fence.TargetNodeGeneration,
-                    new ZLinkLocationOwnerToken(
-                        fence.TargetOwnerId,
-                        fence.TargetOwnerLeaseGeneration
-                    )
-                );
                 var ready = ZLinkActorAuthorityPayloadCodec.Encode(
                     new ZLinkActorAuthorityPayload(
                         ZLinkActorAuthorityState.Ready,
@@ -685,11 +716,11 @@ public sealed partial class EntrySpotActorDispatchTests
                         "entry:test",
                         1,
                         ZLinkSpotKind.Entry,
-                        fence.TargetOwnerId,
-                        fence.TargetOwnerLeaseGeneration,
+                        targetOwner.OwnerId,
+                        checked((ulong)targetOwner.LeaseGeneration),
                         "entry",
                         targetRid,
-                        fence.TargetNodeGeneration
+                        targetGeneration
                     )
                 );
                 var completed = await store.CompleteCreationAsync(

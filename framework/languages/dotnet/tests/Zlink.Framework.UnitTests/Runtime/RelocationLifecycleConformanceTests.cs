@@ -1563,7 +1563,8 @@ public sealed class RelocationLifecycleConformanceTests
         try
         {
             await createWriteEntered.Task.WaitAsync(DefaultTimeout);
-            Assert.Equal(1, source.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
+            // Caller admission and target-side creation admission are both held.
+            Assert.Equal(2, source.Runtime.DrainAdmission.SnapshotActorAdmissions().ActiveCount);
 
             var relocateTask = source
                 .Services.GetRequiredService<IZLinkFrameworkRuntime>()

@@ -553,9 +553,12 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         IReadOnlyList<Message> Reply
     )> CreateUserSpotAsync(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string spotId,
         string stableType,
-        ObjectReservationFence reservation,
+        ZLinkCreationOperationId operation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -592,9 +595,12 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             id =>
                 _node.CreateUserSpot(
                     targetNodeRid,
+                    targetNodeGeneration,
                     spotId,
                     stableType,
-                    reservation,
+                    operation,
+                    contentType,
+                    payload,
                     deadlineUnixMs,
                     id,
                     timeout
@@ -619,10 +625,12 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         IReadOnlyList<Message> Reply
     )> CreateActorRemoteAsync(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string actorId,
         string stableType,
-        ObjectReservationFence reservation,
         ZLinkCreationOperationId operation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -637,15 +645,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             {
                 if (record.TerminalResult == (int)RequestResult.Ok)
                 {
-                    var completion = record.ActorCreateCompletion;
-                    var actor = completion?.Result
-                        is ActorCreateResult.Existing
-                            or ActorCreateResult.Created
-                        ? completion.Actor
-                        : default;
-                    terminal.TrySetResult(
-                        (completion is null ? null : completion with { Actor = actor }, parts)
-                    );
+                    terminal.TrySetResult((record.ActorCreateCompletion, parts));
                 }
                 else
                 {
@@ -667,10 +667,12 @@ internal sealed class ZLinkBackendSpotNodeWrapper
             id =>
                 _node.CreateActorRemote(
                     targetNodeRid,
+                    targetNodeGeneration,
                     actorId,
                     stableType,
-                    reservation,
                     operation,
+                    contentType,
+                    payload,
                     deadlineUnixMs,
                     id,
                     timeout

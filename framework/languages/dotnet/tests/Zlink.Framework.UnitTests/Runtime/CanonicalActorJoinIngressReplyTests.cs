@@ -1654,17 +1654,6 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         runtime.Target.SetActorCreateOperationTarget(operationTarget);
         const ulong correlation = 58;
         var targetGeneration = runtime.Target.Status().LifecycleGeneration;
-        var reservation = new ObjectReservationFence(
-            "actor-reservation",
-            "actor-store-version",
-            71,
-            73,
-            runtime.TargetRid,
-            targetGeneration,
-            "target-owner",
-            79,
-            1
-        );
         var operation = new ActorCreateOperation(
             correlation,
             new MeshOperationId(83, 89),
@@ -1672,8 +1661,11 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             1,
             "remote-actor",
             "Sample.RemoteActor",
-            reservation,
-            checked((ulong)DateTimeOffset.UtcNow.AddSeconds(30).ToUnixTimeMilliseconds())
+            checked((ulong)DateTimeOffset.UtcNow.AddSeconds(30).ToUnixTimeMilliseconds()),
+            runtime.TargetRid,
+            targetGeneration,
+            ZLinkEnvelopeCodec.DefaultContentType,
+            ReadOnlyMemory<byte>.Empty
         );
 
         var replyTask = SendActorCreateRequestAsync(runtime.Source, operation);
@@ -1688,25 +1680,22 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             await runtime.EndPriorSourceAsync();
         else
             Assert.False(replyTask.IsCompleted);
+        var currentRouteReplyTask = SendActorCreateRequestAsync(runtime.Source, operation);
+        await Task.Delay(50);
         operationTarget.Complete(
             new ActorCreateOperationTerminal(
                 RequestResult.Ok,
                 Pb.FrameworkErrorCode.Unspecified,
                 new ActorCreateCompletion(
                     ActorCreateResult.Created,
-                    new ActorRef(
-                        operation.ActorId,
-                        reservation.ObjectGeneration,
-                        "mesh",
-                        runtime.TargetRid
-                    )
+                    new ActorRef(operation.ActorId, 71, "mesh", runtime.TargetRid)
                 )
             )
         );
 
         if (!requestConnectionEnded)
             await AssertCreatedAsync(replyTask);
-        await AssertCreatedAsync(SendActorCreateRequestAsync(runtime.Source, operation));
+        await AssertCreatedAsync(currentRouteReplyTask);
         Assert.Equal(1, operationTarget.Calls);
         if (requestConnectionEnded)
             Assert.False(replyTask.IsCompletedSuccessfully);
@@ -1733,7 +1722,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                 var created = Assert.IsType<ActorCreateCompletion>(completion);
                 Assert.Equal(ActorCreateResult.Created, created.Result);
                 Assert.Equal("remote-actor", created.Actor.ActorId);
-                Assert.Equal(reservation.ObjectGeneration, created.Actor.ObjectGeneration);
+                Assert.Equal(71UL, created.Actor.ObjectGeneration);
                 Assert.Equal(runtime.TargetRid, created.Actor.NodeRid);
             }
             finally
@@ -1908,7 +1897,8 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
     {
         using var head = ZLinkRecordCodec.Encode(
             ZLinkRecordKind.Service,
-            ZLinkServiceWireCodec.EncodeActorCreate(operation)
+            ZLinkServiceWireCodec.EncodeActorCreate(operation),
+            operation.Payload.Span
         );
         return source
             .Request()

@@ -430,30 +430,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
         });
     }
 
-    private readonly Dictionary<string, byte[]> _creationRequests = new(StringComparer.Ordinal);
-
-    public ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
-        string reservationId,
-        CancellationToken cancellationToken = default
-    )
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return _lane.RunAsync<ReadOnlyMemory<byte>?>(() =>
-            _creationRequests.TryGetValue(reservationId, out var bytes)
-                ? new ReadOnlyMemory<byte>(bytes.ToArray())
-                : (ReadOnlyMemory<byte>?)null
-        );
-    }
-
-    private void RemoveCreationRequest(ZLinkAuthoritySnapshot snapshot)
-    {
-        if (
-            ZLinkReservedObjectCreation.KindKeepsRecord(snapshot.Allocation.ObjectKind)
-            && snapshot.ReservedCreation is { } pending
-        )
-            _creationRequests.Remove(pending.ReservationId);
-    }
-
     public ValueTask<ZLinkObjectReserveResult> ReserveAsync(
         ZLinkObjectReservationRequest request,
         CancellationToken cancellationToken = default
@@ -517,6 +493,13 @@ internal sealed partial class ZLinkInMemoryLocationStore
             if (!HasPlacementCapacity(targetDescriptor, request.Capacity))
                 return new ZLinkObjectReserveResult.PlacementCapacityExhausted();
             if (
+                request.OperationId is { } operationId
+                && _creationTerminals.ContainsKey(operationId)
+            )
+                return new ZLinkObjectReserveResult.Conflict(
+                    new ZLinkAuthorityReadResult.Missing(now)
+                );
+            if (
                 !CanIncrement(_authorityRevision)
                 || !CanIncrement(_authorityObjectGeneration)
                 || !CanIncrement(_authorityOwnerGeneration)
@@ -524,10 +507,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 return new ZLinkObjectReserveResult.GenerationExhausted();
 
             var reservationVersion = request.ReservationId ?? Guid.NewGuid().ToString("N");
-            var creationRequest = request.CreationRequest.ToArray();
-            var pending = (request with { CreationRequest = creationRequest }).DescribeCreation(
-                reservationVersion
-            );
+            var pending = request.DescribeCreation(reservationVersion);
             var snapshot = new ZLinkAuthoritySnapshot(
                 checked(_authorityRevision + 1).ToString(),
                 request.CreatingPayload.ToArray(),
@@ -551,8 +531,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
             Next(ref _authorityRevision);
             Next(ref _authorityObjectGeneration);
             Next(ref _authorityOwnerGeneration);
-            if (ZLinkReservedObjectCreation.KindKeepsRecord(request.ObjectKind))
-                _creationRequests.Add(reservationVersion, creationRequest);
             _authorities[request.Key.Value] = snapshot;
             AdjustAllocationCapacity(_pendingPlacementCapacity, snapshot.Allocation, 1);
             var reservation = new ZLinkObjectReservation(
@@ -635,7 +613,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 AdjustAllocationCapacity(_pendingPlacementCapacity, current.Allocation, -1);
                 AdjustAllocationCapacity(_activePlacementCapacity, stored.Allocation, 1);
                 _authorities[reservation.Key.Value] = stored;
-                RemoveCreationRequest(current);
                 state.Status = ReservationStatus.Created;
                 state.Snapshot = stored;
                 return new ZLinkObjectCommitResult.Committed(stored);
@@ -668,11 +645,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
         {
             var now = _time.GetUtcNow();
             RemoveExpiredCreationTerminals(now);
-            if (publication.ExpiresAt <= now)
-                throw new ArgumentOutOfRangeException(
-                    nameof(completion),
-                    "The creation terminal must expire after StoreNow."
-                );
             if (_creationTerminals.TryGetValue(publication.Operation, out var completed))
                 return new ZLinkObjectCreationCompleteResult.AlreadyCompleted(
                     completed with
@@ -722,6 +694,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 publication.ExpiresAt,
                 now
             );
+            var retainTerminal = publication.ExpiresAt > now;
 
             ZLinkAuthoritySnapshot? stored = null;
             if (completion is ZLinkObjectCreationCompletion.Created accepted)
@@ -741,13 +714,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
                 _authorityRevision++;
                 AdjustAllocationCapacity(_activePlacementCapacity, stored.Allocation, 1);
                 _authorities[reservation.Key.Value] = stored;
-                RemoveCreationRequest(current);
                 state.Status = ReservationStatus.Created;
                 state.Snapshot = stored;
             }
             else
             {
-                RemoveCreationRequest(current);
                 _authorities.Remove(reservation.Key.Value);
                 state.Status =
                     completion is ZLinkObjectCreationCompletion.Rejected
@@ -755,8 +726,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
                         : ReservationStatus.Failed;
             }
             AdjustAllocationCapacity(_pendingPlacementCapacity, current.Allocation, -1);
-            state.Terminal = terminal;
-            _creationTerminals[publication.Operation] = terminal;
+            if (retainTerminal)
+            {
+                state.Terminal = terminal;
+                _creationTerminals[publication.Operation] = terminal;
+            }
 
             return completion switch
             {
@@ -908,7 +882,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
             current.Allocation,
             -1
         );
-        RemoveCreationRequest(current);
         _authorities.Remove(key.Value);
         foreach (var (memberKey, member) in members)
         {
@@ -1033,7 +1006,6 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
             Next(ref _authorityRevision);
             AdjustAllocationCapacity(_pendingPlacementCapacity, current.Allocation, -1);
-            RemoveCreationRequest(current);
             _authorities.Remove(reservation.Key.Value);
             state.Status = ReservationStatus.Aborted;
             return new ZLinkObjectAbortResult.Aborted();
@@ -1849,6 +1821,8 @@ internal sealed partial class ZLinkInMemoryLocationStore
         ValidateAuthorityKey(request.Key);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.StableType);
         request.ValidateCreationContent();
+        if (request.OperationId is { } operationId)
+            ValidateCreationOperation(operationId);
         if (
             request.CreatingPayload.Length
                 > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes

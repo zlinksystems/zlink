@@ -168,20 +168,6 @@ public sealed class StoreRecordGoldenTests
                 .AuthorityMetaKey(ZLinkAuthorityKeyCodec.EncodeSpot("room:1"))
                 .Value
         );
-        Assert.True(
-            byRecord.TryGetValue("creation-request", out var creationRequestKey),
-            "Missing creation-request golden key vector."
-        );
-        var requestKeyDigest = AssertPreimage(
-            creationRequestKey,
-            ZLinkProviderLocationRepository.CreationRequestKey("r1").Value
-        );
-        var prefix = root.GetProperty("prefixExample").GetString();
-        var namespaceTag = root.GetProperty("namespace").GetString();
-        Assert.Equal(
-            creationRequestKey.GetProperty("redisKey").GetString(),
-            $"{prefix}:{namespaceTag}:{requestKeyDigest}"
-        );
         AssertPreimage(
             byRecord["creation-terminal"],
             ZLinkProviderLocationRepository

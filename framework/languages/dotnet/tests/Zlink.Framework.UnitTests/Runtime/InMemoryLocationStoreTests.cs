@@ -59,31 +59,9 @@ public sealed class InMemoryLocationStoreTests
         Assert.Equal(snapshotNow, page3.StoreNow);
     }
 
-    [Fact]
-    public async Task EmptyCreationRequestExistsUntilAbort()
-    {
-        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
-        var reservation = Assert
-            .IsType<ZLinkObjectReserveResult.Reserved>(
-                await ReserveAuthorityAsync(
-                    store,
-                    OwnerA,
-                    "empty-request",
-                    ReadOnlyMemory<byte>.Empty
-                )
-            )
-            .Reservation;
-        var empty = await store.ReadCreationRequestAsync(reservation.ReservationVersion);
-        Assert.True(empty.HasValue);
-        Assert.True(empty.Value.IsEmpty);
-
-        Assert.IsType<ZLinkObjectAbortResult.Aborted>(await store.AbortAsync(reservation));
-        Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
-    }
-
     /// <summary>
-    /// Location runtime section 7: every batch that clears pendingCreation also deletes the
-    /// creation request record (Actor and User Spot), whichever way the reservation ends.
+    /// Location runtime section 7: every reservation exit clears pendingCreation (Actor and User
+    /// Spot) without leaving a pending reservation record behind.
     /// </summary>
     [Theory]
     [InlineData("commit")]
@@ -104,7 +82,9 @@ public sealed class InMemoryLocationStoreTests
         var owner = Assert
             .IsType<ZLinkOwnerLeaseReadResult.Found>(await store.ReadOwnerLeaseAsync(OwnerA))
             .Token;
-        Assert.NotNull(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+        Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await store.ReadAuthorityAsync(AuthorityKey("exit-actor"))
+        );
         var ready = new byte[] { 0x22 };
         var terminal = new ZLinkCreationTerminalPublication(
             new ZLinkCreationOperationId(RoutingId.From("node-1"), 1, 0, 1),
@@ -168,7 +148,20 @@ public sealed class InMemoryLocationStoreTests
                 throw new ArgumentOutOfRangeException(nameof(exit));
         }
 
-        Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+        if (exit is "commit" or "created")
+        {
+            var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await store.ReadAuthorityAsync(AuthorityKey("exit-actor"))
+            );
+            Assert.Null(found.Snapshot.ReservedCreation);
+            Assert.Equal(ZLinkPlacementAllocationState.Active, found.Snapshot.Allocation.State);
+        }
+        else
+        {
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await store.ReadAuthorityAsync(AuthorityKey("exit-actor"))
+            );
+        }
     }
 
     /// <summary>
@@ -274,10 +267,6 @@ public sealed class InMemoryLocationStoreTests
             .Snapshot;
         Assert.Equal(before.StoreVersion, after.StoreVersion);
         Assert.Equal(before.Payload.ToArray(), after.Payload.ToArray());
-        Assert.Equal(
-            before.ReservedCreation is not null,
-            (await store.ReadCreationRequestAsync(reservation.ReservationVersion)).HasValue
-        );
         Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
             await store.ReadCreationTerminalAsync(operation)
         );
@@ -691,13 +680,13 @@ public sealed class InMemoryLocationStoreTests
             ],
         };
         _ = await store.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
-        var intent = creationRequest ?? System.Text.Encoding.UTF8.GetBytes($"create:{objectId}");
+        var intent = creationRequest ?? ReadOnlyMemory<byte>.Empty;
         return await store.ReserveAsync(
             new ZLinkObjectReservationRequest(
                 ZLinkPlacementObjectKind.Actor,
                 AuthorityKey(objectId),
                 "player",
-                intent,
+                ReadOnlyMemory<byte>.Empty,
                 new ZLinkMeshNodeDescriptorKey("play", nodeRid),
                 descriptor.LifecycleGeneration,
                 owner,
@@ -1033,16 +1022,13 @@ internal static class AuthorityLocationTestFixture
         ZLinkCapacityVector capacity
     )
     {
-        var intent = System.Text.Encoding.UTF8.GetBytes($"create:{key.Value}");
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await store.ReserveAsync(
                 new ZLinkObjectReservationRequest(
                     objectKind,
                     key,
                     stableType,
-                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                        ? ReadOnlyMemory<byte>.Empty
-                        : intent,
+                    ReadOnlyMemory<byte>.Empty,
                     descriptor,
                     nodeGeneration,
                     owner,

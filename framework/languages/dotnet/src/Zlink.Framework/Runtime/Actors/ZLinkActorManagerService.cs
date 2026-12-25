@@ -325,7 +325,10 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         await runtime
             .EnsureActorNotDestroyedInCurrentTurnAsync(actorId, createOnly)
             .ConfigureAwait(false);
-        var deadlineAt = DateTimeOffset.UtcNow.Add(timeout);
+        var timeProvider =
+            runtime.Services.GetService<ZLinkLocationRuntime>()?.TimeProvider
+            ?? runtime.Registration.TimeProvider;
+        var deadlineAt = timeProvider.GetUtcNow().Add(timeout);
         var started = Stopwatch.GetTimestamp();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
@@ -397,17 +400,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             ),
             runtime.Registration.Codecs
         );
-        var applicationPayload = ZLinkApplicationPayloadEnvelopeCodec.Encode(
-            ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
-            encoded.ContentType,
-            encoded.Payload.Bytes.Span
-        );
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var resolver =
             runtime.Services.GetService<ZLinkStoreLocationResolvers>()
             ?? throw new ZLinkConfigurationException(
                 "Actor creation requires the live MeshNode resolver."
             );
+        var locationRuntime = runtime.Services.GetService<ZLinkLocationRuntime>();
+        var ownerLeaseRenewTimeout =
+            locationRuntime?.OwnerLeaseRenewTimeout
+            ?? runtime.Registration.Locations.Options.OwnerLeaseRenewTimeout;
+        var timeProvider = locationRuntime?.TimeProvider ?? runtime.Registration.TimeProvider;
         var excluded = new ZLinkPlacementExclusions();
         var joinRetryAttempt = 0;
         while (true)
@@ -450,142 +453,61 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     $"No compatible Actor target is available for '{actorType}'.",
                     ZLinkRetryAdvice.RetryAfterBackoff
                 );
-            var owner = new ZLinkLocationOwnerToken(target.OwnerId, target.LeaseGeneration);
-            var creating = ZLinkActorAuthorityPayloadCodec.Encode(
-                new ZLinkActorAuthorityPayload(
-                    ZLinkActorAuthorityState.Creating,
-                    actorType,
-                    actorId,
-                    target.EntrySpotId!,
-                    target.LifecycleGeneration,
-                    ZLinkSpotKind.Entry,
-                    owner.OwnerId,
-                    checked((ulong)owner.LeaseGeneration),
-                    selectedMesh,
-                    target.Rid,
-                    target.LifecycleGeneration
-                )
-            );
-            var reserve = await store
-                .ReserveAsync(
-                    new ZLinkObjectReservationRequest(
-                        ZLinkPlacementObjectKind.Actor,
-                        key,
-                        actorType,
-                        applicationPayload,
-                        new ZLinkMeshNodeDescriptorKey(selectedMesh, target.Rid),
-                        target.LifecycleGeneration,
-                        owner,
-                        creating,
-                        new ZLinkCapacityVector(1, 0, null)
-                    ),
-                    deadlineToken
-                )
-                .ConfigureAwait(false);
-            if (reserve is ZLinkObjectReserveResult.PlacementCapacityExhausted)
-            {
-                excluded.ExcludeNode(target);
-                continue;
-            }
-            if (reserve is ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Missing))
-            {
-                excluded.ExcludeRecord(target);
-                continue;
-            }
-            if (reserve is ZLinkObjectReserveResult.TypeMismatch)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.TypeMismatch,
-                    $"Actor '{actorId}' is not registered as '{actorType}'."
-                );
-            var competing = reserve switch
-            {
-                ZLinkObjectReserveResult.AlreadyExists existing => existing.Current,
-                ZLinkObjectReserveResult.Conflict(ZLinkAuthorityReadResult.Found found) =>
-                    found.Snapshot,
-                _ => null,
-            };
-            if (competing is not null)
-            {
-                var joined = await JoinExistingAsync(
-                        store,
-                        key,
-                        actorId,
-                        actorType,
-                        createOnly,
-                        competing,
-                        SelectTargetAsync,
-                        deadlineToken
-                    )
-                    .ConfigureAwait(false);
-                if (joined is not null)
-                    return joined;
-                await DelayJoinRetryAsync(actorId, joinRetryAttempt++, deadlineToken)
-                    .ConfigureAwait(false);
-                continue;
-            }
-            if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
-                throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.Unavailable,
-                    $"Actor '{actorId}' creation reservation changed.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
 
-            var reservation = reserved.Reservation;
-            ZLinkCreationOperationId? creationOperation = null;
+            var deadlineUnixMs = checked((ulong)deadlineAt.ToUnixTimeMilliseconds());
+            var operationId = CreateOperationId();
+            var creationOperation = new ZLinkCreationOperationId(
+                source.Node.RoutingId,
+                source.Node.MeshStatus().LifecycleGeneration,
+                operationId.High,
+                operationId.Low
+            );
+            var isLocal = target.Rid == source.Node.RoutingId;
             try
             {
-                var fence = new ObjectReservationFence(
-                    reservation.ReservationVersion,
-                    reservation.StoreVersion,
-                    reservation.ObjectGeneration,
-                    reservation.AuthorityOwnerGeneration,
-                    target.Rid,
-                    target.LifecycleGeneration,
-                    owner.OwnerId,
-                    checked((ulong)owner.LeaseGeneration),
-                    1
-                );
-                var deadlineUnixMs = checked((ulong)deadlineAt.ToUnixTimeMilliseconds());
-                var operationId = CreateOperationId();
-                creationOperation = new ZLinkCreationOperationId(
-                    source.Node.RoutingId,
-                    source.Node.MeshStatus().LifecycleGeneration,
-                    operationId.High,
-                    operationId.Low
-                );
-                if (target.Rid == source.Node.RoutingId)
+                if (isLocal)
                 {
                     ZLinkFrameworkDebugLog.SpotDiscovery(
                         $"actor_create_local actor={actorId} target={target.Rid} generation={target.LifecycleGeneration}"
                     );
-                    var local = await source
+                    var localTask = source
                         .CreateActorLocalAsync(
                             actorId,
                             actorType,
-                            fence,
-                            creationOperation.Value,
+                            target.LifecycleGeneration,
+                            creationOperation,
+                            encoded.ContentType,
+                            encoded.Payload.Bytes,
                             deadlineUnixMs,
                             deadlineToken
                         )
-                        .ConfigureAwait(false);
+                        .AsTask();
+                    _ = localTask.ContinueWith(
+                        static t => _ = t.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted
+                            | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default
+                    );
+                    var local = await localTask.WaitAsync(deadlineToken).ConfigureAwait(false);
                     return ProjectCreateResult(local.Completion, local.Reply);
                 }
 
                 var remaining = timeout - Stopwatch.GetElapsedTime(started);
                 if (remaining <= TimeSpan.Zero || deadlineToken.IsCancellationRequested)
                     throw CreateActorCreationDeadlineException(actorId);
-                // The mesh durable sender keeps this reservation's encoded
-                // OperationId until a terminal or the original deadline.
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"actor_create_remote actor={actorId} source={source.Node.RoutingId} target={target.Rid} generation={target.LifecycleGeneration}"
                 );
                 var remote = await source
                     .Node.CreateActorRemoteAsync(
                         target.Rid,
+                        target.LifecycleGeneration,
                         actorId,
                         actorType,
-                        fence,
-                        creationOperation.Value,
+                        creationOperation,
+                        encoded.ContentType,
+                        encoded.Payload.Bytes,
                         deadlineUnixMs,
                         remaining,
                         cancellationToken
@@ -595,43 +517,99 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     return DecodeRemoteResult(completion, remote.Reply);
                 ZLinkMessageParts.DisposeAll(remote.Reply);
                 throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.InternalFailure,
+                    ZLinkFrameworkErrorKind.Unavailable,
                     "Remote Actor create returned an incomplete response.",
-                    ZLinkRetryAdvice.DoNotRetry
+                    ZLinkRetryAdvice.RetryAfterBackoff
                 );
             }
             catch (Exception error)
             {
-                if (creationOperation is { } operationIdentity)
+                // Location runtime §7: routeNotConnected means no reservation was created on this
+                // target host run generation; exclude it and try another candidate before deadline.
+                if (
+                    IsTargetHostRunUnavailable(error) || (!isLocal && error is ZlinkSubmitException)
+                )
                 {
-                    var retained = await ReadCreationTerminalAsync(
+                    excluded.ExcludeNode(target);
+                    continue;
+                }
+                // Location runtime §7: actorLocationStale means another authority record or
+                // reservation exists; re-read without excluding this candidate.
+                if (IsActorLocationStale(error))
+                {
+                    await DelayJoinRetryAsync(actorId, joinRetryAttempt++, deadlineToken)
+                        .ConfigureAwait(false);
+                    continue;
+                }
+                if (cancellationToken.IsCancellationRequested)
+                    throw;
+                if (deadlineToken.IsCancellationRequested)
+                    throw CreateActorCreationDeadlineException(actorId, error);
+                if (isLocal)
+                {
+                    if (error is not ZLinkTargetReservation.OutcomeUnconfirmedException)
+                        throw;
+                    var fallbackFailure = new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        $"Actor '{actorId}' creation outcome could not be confirmed.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    );
+                    var localRetained = await ZLinkObjectCreationDeadline
+                        .ReadStoredResultAfterLostReplyAsync(
                             store,
-                            operationIdentity,
+                            creationOperation,
+                            fallbackFailure,
+                            deadlineAt,
+                            ownerLeaseRenewTimeout,
+                            timeProvider,
+                            deadlineToken,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    if (localRetained is not null)
+                        return DecodeCreationTerminal(
+                            localRetained,
                             actorId,
                             selectedMesh,
                             target.Rid
-                        )
-                        .ConfigureAwait(false);
-                    if (retained is not null)
-                        return retained;
+                        );
+                    throw fallbackFailure;
                 }
+                // Explicit remote failure replies (not lost answers) end the call without
+                // reading a stored result or trying another target.
                 if (
-                    error
-                    is ZlinkSubmitException
-                        or OperationCanceledException
-                        or TimeoutException
-                        or ZLinkFrameworkException
+                    error is ZLinkFrameworkException
+                    {
+                        Kind: ZLinkFrameworkErrorKind.TypeMismatch
+                            or ZLinkFrameworkErrorKind.AlreadyExists
+                            or ZLinkFrameworkErrorKind.DataLost
+                            or ZLinkFrameworkErrorKind.DeadlineExceeded
+                            or ZLinkFrameworkErrorKind.InternalFailure
+                            or ZLinkFrameworkErrorKind.ProtocolError
+                            or ZLinkFrameworkErrorKind.InvalidOperation
+                            or ZLinkFrameworkErrorKind.ShuttingDown,
+                    }
                 )
-                    await store
-                        .AbortAsync(reservation, CancellationToken.None)
-                        .ConfigureAwait(false);
-                if (!IsTargetHostRunUnavailable(error))
                     throw;
+
+                // Answer was lost while deadline remains: read the stored creation result once,
+                // bounded by ownerLeaseRenewTimeout and the caller's own deadline token (§7).
+                var retained = await ZLinkObjectCreationDeadline
+                    .ReadStoredResultAfterLostReplyAsync(
+                        store,
+                        creationOperation,
+                        error,
+                        deadlineAt,
+                        ownerLeaseRenewTimeout,
+                        timeProvider,
+                        deadlineToken,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                if (retained is not null)
+                    return DecodeCreationTerminal(retained, actorId, selectedMesh, target.Rid);
+                throw;
             }
-            //  The target cannot host this creation in the host run generation
-            //  the requester selected (Location runtime §7): exclude it and
-            //  choose another candidate before the deadline.
-            excluded.ExcludeNode(target);
         }
     }
 
@@ -643,6 +621,13 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             is ZLinkFrameworkException
             {
                 FrameworkFailureCode: (int)Pb.FrameworkErrorCode.RouteNotConnected,
+            };
+
+    private static bool IsActorLocationStale(Exception error) =>
+        error
+            is ZLinkFrameworkException
+            {
+                FrameworkFailureCode: (int)Pb.FrameworkErrorCode.ActorLocationStale,
             };
 
     private static MeshOperationId CreateOperationId()
@@ -873,22 +858,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             )
             : null;
         return ProjectCreateResult(completion, reply);
-    }
-
-    private async ValueTask<ZLinkActorCreateResult?> ReadCreationTerminalAsync(
-        IZLinkLocationRepository store,
-        ZLinkCreationOperationId operation,
-        string actorId,
-        string meshName,
-        RoutingId targetNodeRid
-    )
-    {
-        var replay = await store
-            .ReadCreationTerminalAsync(operation, CancellationToken.None)
-            .ConfigureAwait(false);
-        return replay is ZLinkCreationTerminalReadResult.Found found
-            ? DecodeCreationTerminal(found.Record, actorId, meshName, targetNodeRid)
-            : null;
     }
 
     //  A join that observes an existing authority it can neither join (dead

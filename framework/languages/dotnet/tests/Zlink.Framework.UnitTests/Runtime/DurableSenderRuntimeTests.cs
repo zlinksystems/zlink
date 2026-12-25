@@ -74,17 +74,6 @@ public sealed partial class StatefulServiceRuntimeTests
         await WaitUntilAsync(() =>
             source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
         );
-        var reservation = new ObjectReservationFence(
-            "lifecycle-reservation",
-            "lifecycle-store",
-            11,
-            13,
-            target.RoutingId,
-            target.Status().LifecycleGeneration,
-            "lifecycle-owner",
-            7,
-            1
-        );
         var deadlineUnixMs = checked(
             (ulong)deadlineTime.GetUtcNow().Add(timeout).ToUnixTimeMilliseconds()
         );
@@ -92,9 +81,11 @@ public sealed partial class StatefulServiceRuntimeTests
             SubmitResult.Ok,
             source.CreateActorRemote(
                 target.RoutingId,
+                target.Status().LifecycleGeneration,
                 "lifecycle-actor",
                 "Sample.LifecycleActor",
-                reservation,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadlineUnixMs,
                 out var operation,
                 timeout
@@ -304,17 +295,6 @@ public sealed partial class StatefulServiceRuntimeTests
             (ulong)timeProvider.GetUtcNow().Add(timeout).ToUnixTimeMilliseconds()
         );
         var started = timeProvider.GetTimestamp();
-        var reservation = new ObjectReservationFence(
-            "matrix-reservation",
-            "matrix-store",
-            11,
-            13,
-            target.RoutingId,
-            target.Status().LifecycleGeneration,
-            "matrix-owner",
-            7,
-            1
-        );
         var operation = source.AllocateOperationId();
         var completed = new TaskCompletionSource<MeshReceiveRecord>(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -364,24 +344,34 @@ public sealed partial class StatefulServiceRuntimeTests
             ),
             MeshOperationKind.ActorCreate => source.CreateActorRemote(
                 target.RoutingId,
+                target.Status().LifecycleGeneration,
                 "matrix-actor",
                 "Sample.MatrixActor",
-                reservation,
                 new ZLinkCreationOperationId(
                     source.RoutingId,
                     source.Status().LifecycleGeneration,
                     41,
                     43
                 ),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 operation,
                 timeout
             ),
             MeshOperationKind.UserSpotCreate => source.CreateUserSpot(
                 target.RoutingId,
+                target.Status().LifecycleGeneration,
                 "matrix-user-spot",
                 "Sample.MatrixSpot",
-                reservation,
+                new ZLinkCreationOperationId(
+                    source.RoutingId,
+                    source.Status().LifecycleGeneration,
+                    47,
+                    53
+                ),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 operation,
                 timeout
