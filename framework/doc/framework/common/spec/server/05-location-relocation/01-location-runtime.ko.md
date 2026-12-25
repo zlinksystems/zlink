@@ -2204,8 +2204,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 실행권이 열려 있는 동안, 멈추기 전에 owner 값을 검증한 peer가 보낸 request와 one-way는 Store가 멈춘 지 `PollingInterval`보다 오래 지나도 각각
   한 번 실행된다. 자동으로 연결한 peer와 수동으로 연결한 peer가 같고, 그 전에 message를 한 번도 보내지 않은 peer도 같다. Message 때문에 늘어난
   Store 읽기는 0건이고, 응답하지 않는 읽기를 기다리지 않는다.
-- Message가 없는 동안 peer가 같은 token을 갱신하고 확인한 Store 시각이 옛 `ExpiresAt`과 새 `ExpiresAt` 사이로 나아간 뒤 Store가 멈춰도, 그
-  peer의 request는 실행된다.
+- Message가 없는 동안 peer가 같은 token을 갱신하고, 받는 host가 `PollingInterval`의 확인으로 새 `ExpiresAt`을 기억한 다음, 확인한 Store 시각이
+  옛 `ExpiresAt`과 새 `ExpiresAt` 사이로 나아간 뒤 Store가 멈춘다. 그 peer의 request는 실행된다.
 - 다른 Store ID의 소식으로는 기억한 owner 값을 버리지 않는다. 같은 Store ID의 소식이나 직접 받은 응답이 기억한 `ExpiresAt`에 닿으면 그 값을 쓰지
   않는다. 그 뒤의 request는 다시 검증해 성공하면 수락하고, 실패하면 `Unavailable`로 끝낸다.
 - 검증한 값이 없는 peer의 request는 Store를 읽지 못하면 `Unavailable`이다. 같은 peer의 동시 request는 읽기 하나를 함께 기다리고, 그동안 다른

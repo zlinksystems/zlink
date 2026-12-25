@@ -2582,8 +2582,9 @@ store record golden fixture. Each item maps to one test.
   Store stopped each run once, even after the Store has been stopped for longer than `PollingInterval`. This holds for
   automatically and manually connected peers, and for a peer that had sent no message before. Messages add 0 Store reads and
   don't wait for a read that doesn't answer.
-- When a peer renews the same token while it sends no message, the confirmed Store time advances to between the old and the new
-  `ExpiresAt`, and then the Store stops, that peer's request still runs.
+- A peer renews the same token while it sends no message, the receiving host remembers the new `ExpiresAt` through the check that
+  runs every `PollingInterval`, the confirmed Store time then advances to between the old and the new `ExpiresAt`, and the Store
+  stops. That peer's request still runs.
 - News with a different Store ID doesn't drop a remembered owner value. When news with the same Store ID or a directly received
   answer reaches the remembered `ExpiresAt`, the value is no longer used. A later request is validated again: it is accepted on
   success and ends with `Unavailable` on failure.
