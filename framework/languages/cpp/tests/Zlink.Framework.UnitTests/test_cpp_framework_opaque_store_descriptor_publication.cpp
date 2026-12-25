@@ -9,6 +9,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/execution/infrastructure_wait_guard.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"

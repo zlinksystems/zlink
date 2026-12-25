@@ -64,7 +64,7 @@ public sealed class OrderedBoundSessionSendTests
             await probe.FirstStarted.Task.WaitAsync(token);
             await actor.Send(new OrderedSend(2)).Async();
             while (
-                !runtime.TryGetActorBoundSessionForOutbound(actorId, out var accepted)
+                !runtime.TryGetActorBoundSession(actorId, out var accepted)
                 || accepted.AcceptedHighWater < 2
             )
                 await Task.Delay(1, token);
@@ -75,7 +75,7 @@ public sealed class OrderedBoundSessionSendTests
             Assert.Equal(1, await probe.Handled.Reader.ReadAsync(token));
             Assert.Equal(2, await probe.Handled.Reader.ReadAsync(token));
 
-            Assert.True(runtime.TryGetActorBoundSessionForOutbound(actorId, out var binding));
+            Assert.True(runtime.TryGetActorBoundSession(actorId, out var binding));
             Assert.Equal(2UL, binding.AcceptedHighWater);
             var gatewayRuntime = gateway.Services.GetRequiredService<ZLinkFrameworkRuntime>();
             var source = gatewayRuntime.GetMeshNodeRuntime("disconnect").LocalRequestSource;
@@ -339,7 +339,7 @@ public sealed class OrderedBoundSessionSendTests
             await client.Connect.Async().AsTask().WaitAsync(token);
             await client.Request(new DLogin(actorId)).Async<Pong>().AsTask().WaitAsync(token);
             var runtime = owner.Services.GetRequiredService<ZLinkFrameworkRuntime>();
-            Assert.True(runtime.TryGetActorBoundSessionForOutbound(actorId, out var route));
+            Assert.True(runtime.TryGetActorBoundSession(actorId, out var route));
             var target = runtime.GetMeshNodeRuntime("disconnect").Node;
             var source = gateway
                 .Services.GetRequiredService<ZLinkFrameworkRuntime>()

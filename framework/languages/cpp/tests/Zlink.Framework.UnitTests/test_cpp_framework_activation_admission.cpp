@@ -4,6 +4,7 @@
 // rejects new activations while it is full.
 
 #include "../support/committed_authority_fixture.hpp"
+#include "runtime/spots/activation_admission.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 
 #include <zlink/framework.hpp>

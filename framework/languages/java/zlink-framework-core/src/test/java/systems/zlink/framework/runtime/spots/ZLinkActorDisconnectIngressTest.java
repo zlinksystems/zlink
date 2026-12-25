@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -36,6 +37,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 final class ZLinkActorDisconnectIngressTest {
     private static final String ACTOR_ID = "player-1";
@@ -570,61 +572,7 @@ final class ZLinkActorDisconnectIngressTest {
                 ACTOR_TYPE, Player.class, Factory.class, factory -> factory.disableRelocation());
         var replyFrame = new CompletableFuture<Message>();
         try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.startHost(
-                        options,
-                        ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
-                                new ZLinkJavaBackendAdapterFactory(),
-                                originalMeshNode -> {
-                                    var originalSpotNode = originalMeshNode.spotNode();
-                                    var captureSpotNode =
-                                            (ZLinkInternalSpotNode)
-                                                    Proxy.newProxyInstance(
-                                                            getClass().getClassLoader(),
-                                                            new Class<?>[] {
-                                                                ZLinkInternalSpotNode.class
-                                                            },
-                                                            (proxy, method, args) -> {
-                                                                if (method.getName()
-                                                                        .equals(
-                                                                                "replyActorNoBind")) {
-                                                                    @SuppressWarnings("unchecked")
-                                                                    var frames =
-                                                                            (List<Message>) args[5];
-                                                                    replyFrame.complete(
-                                                                            Message.from(
-                                                                                    frames
-                                                                                            .getFirst()));
-                                                                    return null;
-                                                                }
-                                                                try {
-                                                                    return method.invoke(
-                                                                            originalSpotNode, args);
-                                                                } catch (
-                                                                        java.lang.reflect
-                                                                                        .InvocationTargetException
-                                                                                failure) {
-                                                                    throw failure.getCause();
-                                                                }
-                                                            });
-                                    return (ZLinkInternalMeshNode)
-                                            Proxy.newProxyInstance(
-                                                    getClass().getClassLoader(),
-                                                    new Class<?>[] {ZLinkInternalMeshNode.class},
-                                                    (proxy, method, args) -> {
-                                                        if (method.getName().equals("spotNode")) {
-                                                            return captureSpotNode;
-                                                        }
-                                                        try {
-                                                            return method.invoke(
-                                                                    originalMeshNode, args);
-                                                        } catch (
-                                                                java.lang.reflect
-                                                                                .InvocationTargetException
-                                                                        failure) {
-                                                            throw failure.getCause();
-                                                        }
-                                                    });
-                                }))) {
+                ZLinkFrameworkRuntimeTestAccess.startHost(options, captureActorReply(replyFrame))) {
             runtime.actorManager()
                     .create(ACTOR_ID, ACTOR_TYPE)
                     .submit()
@@ -713,5 +661,42 @@ final class ZLinkActorDisconnectIngressTest {
                 spots.setClosingForTest(false);
             }
         }
+    }
+
+    /** Real nodes whose first Actor reply completes {@code reply} instead of leaving the node. */
+    static ZLinkBackendAdapterProvider captureActorReply(CompletableFuture<Message> reply) {
+        return ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                new ZLinkJavaBackendAdapterFactory(),
+                mesh -> {
+                    var spotNode =
+                            decorate(
+                                    ZLinkInternalSpotNode.class,
+                                    mesh.spotNode(),
+                                    "replyActorNoBind",
+                                    args -> {
+                                        reply.complete(
+                                                Message.from(
+                                                        (Message) ((List<?>) args[5]).getFirst()));
+                                        return null;
+                                    });
+                    return decorate(
+                            ZLinkInternalMeshNode.class, mesh, "spotNode", args -> spotNode);
+                });
+    }
+
+    private static <T> T decorate(
+            Class<T> type, T original, String method, Function<Object[], Object> replacement) {
+        return type.cast(
+                Proxy.newProxyInstance(
+                        ZLinkActorDisconnectIngressTest.class.getClassLoader(),
+                        new Class<?>[] {type},
+                        (proxy, called, args) -> {
+                            if (called.getName().equals(method)) return replacement.apply(args);
+                            try {
+                                return called.invoke(original, args);
+                            } catch (java.lang.reflect.InvocationTargetException failure) {
+                                throw failure.getCause();
+                            }
+                        }));
     }
 }

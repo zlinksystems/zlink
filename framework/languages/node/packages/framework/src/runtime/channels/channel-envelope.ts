@@ -284,8 +284,7 @@ export function encodeChannelPublishEnvelopeParts(
   packetName: string | undefined,
   payload: unknown,
   codecs?: ZLinkChannelEnvelopeCodecRegistry,
-  createFlow = true,
-  metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA
+  createFlow = true
 ): readonly MessageLike[] {
   const messageName = resolveFrameworkPacketName(payload, packetName, 'Channel');
   return encodePayload(
@@ -299,7 +298,7 @@ export function encodeChannelPublishEnvelopeParts(
     undefined,
     topic,
     createFlow,
-    metadata
+    EMPTY_OUTBOUND_METADATA
   );
 }
 

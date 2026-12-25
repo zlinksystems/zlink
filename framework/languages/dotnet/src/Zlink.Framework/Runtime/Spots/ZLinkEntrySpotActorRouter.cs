@@ -195,45 +195,30 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
     public async ValueTask NotifyJoinedAsync(
         ZLinkFrameworkComponentState state,
         IZLinkActor actor,
-        RoutingId? targetNodeRid,
-        CancellationToken cancellationToken
-    )
-    {
-        await NotifyLifecycleAsync(
-                state,
-                actor,
-                targetNodeRid,
-                static (
-                    ZLinkEntrySpotActivation activation,
-                    Type actorType,
-                    out ZLinkSpotActorLifecycleDescriptor? descriptor
-                ) => activation.TryResolveActorJoined(actorType, out descriptor),
-                throwOnFailure: false,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-    }
-
-    public async ValueTask NotifyJoinedForRelocationAsync(
-        ZLinkFrameworkComponentState state,
-        IZLinkActor actor,
         RoutingId targetNodeRid,
-        CancellationToken cancellationToken
+        ZLinkDispatchErrorSurface surface,
+        CancellationToken? stopToken = null
     )
     {
-        await NotifyLifecycleAsync(
-                state,
-                actor,
-                targetNodeRid,
-                static (
-                    ZLinkEntrySpotActivation activation,
-                    Type actorType,
-                    out ZLinkSpotActorLifecycleDescriptor? descriptor
-                ) => activation.TryResolveActorJoined(actorType, out descriptor),
-                throwOnFailure: true,
-                cancellationToken
+        foreach (var node in state.SpotNodes.Values)
+        {
+            if (
+                node.Node.RoutingId != targetNodeRid
+                || node.EntrySpotActivation is not { } activation
+                || !activation.TryResolveActorJoined(actor.GetType(), out var descriptor)
+                || descriptor is null
             )
-            .ConfigureAwait(false);
+                continue;
+
+            await activation
+                .InvokeActorJoinedAsync(
+                    descriptor,
+                    actor,
+                    surface,
+                    stopToken ?? runtime.ShutdownToken
+                )
+                .ConfigureAwait(false);
+        }
     }
 
     public async ValueTask<ZLinkActorCreateResponse> NotifyCreatedAsync(
@@ -270,28 +255,6 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
         return ZLinkActorCreateResponse.Accept();
     }
 
-    public async ValueTask NotifyLeftAsync(
-        ZLinkFrameworkComponentState state,
-        IZLinkActor actor,
-        RoutingId? targetNodeRid,
-        CancellationToken cancellationToken
-    )
-    {
-        await NotifyLifecycleAsync(
-                state,
-                actor,
-                targetNodeRid,
-                static (
-                    ZLinkEntrySpotActivation activation,
-                    Type actorType,
-                    out ZLinkSpotActorLifecycleDescriptor? descriptor
-                ) => activation.TryResolveActorLeft(actorType, out descriptor),
-                throwOnFailure: true,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-    }
-
     public async ValueTask<bool> TryNotifyDisconnectedAsync(
         ZLinkFrameworkComponentState state,
         IZLinkActor actor,
@@ -321,70 +284,4 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
 
         return handled;
     }
-
-    private static async ValueTask NotifyLifecycleAsync(
-        ZLinkFrameworkComponentState state,
-        IZLinkActor actor,
-        RoutingId? targetNodeRid,
-        TryResolveLifecycle resolve,
-        bool throwOnFailure,
-        CancellationToken cancellationToken
-    )
-    {
-        await NotifyLifecycleAsync(
-                state,
-                actor,
-                null,
-                targetNodeRid,
-                resolve,
-                throwOnFailure,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-    }
-
-    private static async ValueTask NotifyLifecycleAsync(
-        ZLinkFrameworkComponentState state,
-        IZLinkActor actor,
-        ZLinkMessage? request,
-        RoutingId? targetNodeRid,
-        TryResolveLifecycle resolve,
-        bool throwOnFailure,
-        CancellationToken cancellationToken
-    )
-    {
-        foreach (var node in state.SpotNodes.Values)
-        {
-            if (targetNodeRid is not null && node.Node.RoutingId != targetNodeRid)
-                continue;
-            if (node.EntrySpotActivation is not { } activation)
-                continue;
-
-            try
-            {
-                if (
-                    resolve(activation, actor.GetType(), out var descriptor)
-                    && descriptor is not null
-                )
-                    await activation
-                        .InvokeActorLifecycleAsync(descriptor, actor, request, cancellationToken)
-                        .ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                if (throwOnFailure)
-                    throw;
-            }
-        }
-    }
-
-    private delegate bool TryResolveLifecycle(
-        ZLinkEntrySpotActivation activation,
-        Type actorType,
-        out ZLinkSpotActorLifecycleDescriptor? descriptor
-    );
 }

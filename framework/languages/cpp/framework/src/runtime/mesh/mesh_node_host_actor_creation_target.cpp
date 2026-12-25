@@ -8,6 +8,8 @@
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/spots/activation_admission.hpp"
 
 
 #include <algorithm>

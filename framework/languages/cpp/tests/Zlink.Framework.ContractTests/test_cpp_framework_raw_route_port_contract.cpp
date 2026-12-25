@@ -4,6 +4,7 @@
 
 #include "../support/allocation_counter.hpp"
 
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/backend/raw_dealer_port.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/backend/raw_route_port.hpp"

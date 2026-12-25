@@ -10,14 +10,17 @@ import {
 import type { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
 import { inspectRuntime } from '../internal-observation';
+import { readActorReply } from '../actors/actor-client';
 import { encodeActorReply } from '../actors/actor-reply';
-import { decodeActorRequestDeadlineUnixMs, ZLinkStreamMessageKind } from '../streams/protocol';
+import type { ZLinkDispatchErrorReporter } from '../channels';
+import { dispatchReasonFromError } from '../diagnostics/dispatch-error-details';
+import { boundSessionErrorPayload } from '../streams/bound-session-response-target';
 import {
-  decodeApplicationPayload,
-  encodeMultipartPayload,
-  decodeMultipartParts,
-  encodeMultipartApplicationPayload
-} from '../foundation/service-wire-m6a-codec';
+  decodeActorRequestDeadlineUnixMs,
+  decodeStreamHeader,
+  ZLinkStreamMessageKind
+} from '../streams/protocol';
+import { encodeMultipartPayload, decodeMultipartParts } from '../foundation/service-wire-m6a-codec';
 import {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
@@ -49,6 +52,7 @@ import {
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind,
+  ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 
@@ -58,6 +62,7 @@ import type { ZLinkActivationAdmission } from '../activation-admission';
 import type { DefaultZLinkActorManager } from '../actors';
 import { decodeActorAuthorityIdentity } from '../actors/actor-authority-publication';
 import {
+  handoffFailure,
   originalHandoffRequestSource,
   type ZLinkActorHandoffPacket,
   type ZLinkActorHandoffResult
@@ -303,6 +308,7 @@ interface ZLinkHostRelocationOptions {
   readonly requests: RequestRuntime;
   readonly flowCreationEnabled?: () => boolean;
   readonly messageFlow?: () => ZLinkMessageFlowTracer | undefined;
+  readonly dispatchErrors?: () => ZLinkDispatchErrorReporter;
   readonly registration: ZLinkFrameworkRegistration;
   readonly providerResolver?: ZLinkProviderResolver;
   readonly shutdownSignal?: () => AbortSignal | undefined;
@@ -322,7 +328,9 @@ interface ZLinkHostRelocationOptions {
   readonly meshNode: (meshName: string) => ZLinkBackendMeshNode | undefined;
   readonly completions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
-  readonly acquireSpotReplayPermit?: ServiceSpotTargetAdmission['preparePermit'];
+  readonly acquireSpotReplayPermit?: (
+    payloadBytes: number
+  ) => ReturnType<NonNullable<ServiceSpotTargetAdmission['preparePermit']>>;
   readonly ensureEntryActivation?: (meshName: string) => Promise<void>;
   readonly actorManager: () => DefaultZLinkActorManager | undefined;
   readonly actorTransfer: ZLinkActorTransferRuntime;
@@ -4857,20 +4865,54 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       result
     };
     const source = handoffSourceFence(packet.source);
-    const relay = maintenanceReplyRelay(
-      stage,
-      coordinator,
-      participantId,
-      completion,
-      packet,
-      this.options.registration.messageSerializers,
-      this.options.flowCreationEnabled?.() ?? false
-    );
+    const reply = result.ok ? this.encodeTerminalReply(packet, result.response) : undefined;
+    const relay = maintenanceReplyRelay(stage, coordinator, participantId, completion, reply);
     const participant = stage.staging.envelope.participants.find(
       (_value, index) => BigInt(index + 1) === participantId
     );
     if (participant === undefined) return relocationReplyDataLost('Reply participant is missing.');
     await this.publishReplayReply(meshName, stage, participant.key, source, relay);
+  }
+
+  /** A reply that cannot be encoded becomes the error reply of an Actor that did not move. */
+  private encodeTerminalReply(
+    packet: ZLinkActorHandoffPacket,
+    response: unknown
+  ): readonly Buffer[] {
+    const header = Buffer.from(packet.header, 'base64');
+    const flowEnabled = this.options.flowCreationEnabled?.() ?? false;
+    const encode = (
+      kind: ZLinkStreamMessageKind.Response | ZLinkStreamMessageKind.Error,
+      payload: unknown
+    ) =>
+      encodeActorReply(
+        header,
+        kind,
+        payload,
+        this.options.registration.messageSerializers,
+        flowEnabled
+      );
+    try {
+      return encode(ZLinkStreamMessageKind.Response, response);
+    } catch (error) {
+      const { name, correlationId, requestSeq, flowId, flowOrigin } = decodeStreamHeader(
+        header,
+        flowEnabled
+      );
+      this.options.dispatchErrors?.().report({
+        surface: ZLinkDispatchErrorSurface.SpotActor,
+        messageKind: ZLinkDispatchMessageKind.ActorRequest,
+        reason: dispatchReasonFromError(error),
+        action: ZLinkDispatchErrorAction.ReplyError,
+        packetName: name,
+        actorId: packet.fallbackActorRef?.actorId,
+        correlationId: correlationId ?? requestSeq?.toString(),
+        flowId,
+        flowOrigin,
+        error
+      });
+      return encode(ZLinkStreamMessageKind.Error, boundSessionErrorPayload(error));
+    }
   }
 
   private async publishReplayReply(
@@ -6761,9 +6803,9 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
     const manager = this.requireSpotManager();
     const admission = {
       activation: hidden.activation,
-      confirmed: Promise.resolve(true),
-      preparePermit: this.options.acquireSpotReplayPermit
+      confirmed: Promise.resolve(true)
     };
+    const acquirePermit = this.options.acquireSpotReplayPermit;
     const owner = {
       ownerKind: ReadyOwnerKind.Spot,
       domain: ReadyDomain.Application,
@@ -6781,7 +6823,16 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
             void terminal.catch(() => undefined);
             return true;
           },
-          admission
+          {
+            ...admission,
+            preparePermit:
+              acquirePermit === undefined
+                ? undefined
+                : () =>
+                    acquirePermit(
+                      (record.recordBytes?.byteLength ?? 0) + (record.rawPayload?.byteLength ?? 0)
+                    )
+          }
         );
         await manager.dispatchMeshInstance(this.meshName, owner, replay);
         await terminal;
@@ -7474,33 +7525,13 @@ function maintenanceReplyRelay(
   coordinator: ServiceWireRelocationCoordinatorFence,
   participantId: bigint,
   completion: RelocationTerminalCompletion,
-  packet: ZLinkActorHandoffPacket,
-  serializers: Parameters<typeof encodeActorReply>[3],
-  flowEnabled: boolean
+  reply: readonly Buffer[] | undefined
 ): ServiceMaintenanceReplyRelay {
-  const value = completion.result.ok ? completion.result.response : undefined;
   const terminal = completion.result.ok
     ? { terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none }
     : internalFrameworkWireReply(
         completion.result.errorKind ?? ZLinkFrameworkInternalErrorKind.RequestFailed
       );
-  const direct = packet.messageFollowOrigin?.requestSource !== undefined;
-  const application =
-    direct && completion.result.ok
-      ? decodeApplicationPayload(
-          encodeMultipartApplicationPayload(
-            encodeActorReply(
-              Buffer.from(packet.header, 'base64'),
-              ZLinkStreamMessageKind.Response,
-              value,
-              serializers,
-              flowEnabled
-            ),
-            SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-            SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-          )
-        )
-      : undefined;
   return {
     relocation: relocationWireId(stage.staging.envelope.aggregateId),
     targetAttemptGeneration: stage.offer.prepare.targetAttemptGeneration,
@@ -7510,23 +7541,15 @@ function maintenanceReplyRelay(
     participantId,
     sequence: BigInt(completion.index + 1),
     ...terminal,
-    ...(application !== undefined
-      ? {
+    ...(reply === undefined
+      ? {}
+      : {
           payload: {
-            packetName: application.packetName,
-            contentType: application.contentType,
-            bytes: application.payload
+            packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+            contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+            bytes: encodeMultipartPayload(reply)
           }
-        }
-      : value === undefined
-        ? {}
-        : {
-            payload: {
-              packetName: SERVICE_RELOCATION_REPLY_PACKET_NAME,
-              contentType: ZlinkStreamContentType.Json,
-              bytes: Buffer.from(JSON.stringify(value), 'utf8')
-            }
-          })
+        })
   };
 }
 
@@ -7534,28 +7557,33 @@ function handoffResultFromRelay(relay: ServiceMaintenanceReplyRelay): ZLinkActor
   if (relay.sequence > BigInt(Number.MAX_SAFE_INTEGER)) {
     throw new TypeError('Relocation terminal sequence exceeds the Node index range.');
   }
-  let value: unknown;
-  if (relay.payload !== undefined) {
-    if (
-      relay.terminalResult !== RequestResult.Ok ||
-      relay.payload.packetName !== SERVICE_RELOCATION_REPLY_PACKET_NAME ||
-      relay.payload.contentType !== ZlinkStreamContentType.Json
-    ) {
+  const { payload, terminalResult, failureCode } = relay;
+  const index = Number(relay.sequence - 1n);
+  if (terminalResult !== RequestResult.Ok) {
+    if (payload !== undefined) {
       throw new TypeError('Relocation terminal payload boundary is invalid.');
     }
-    value = JSON.parse(Buffer.from(relay.payload.bytes).toString('utf8')) as unknown;
+    return {
+      index,
+      ok: false,
+      error: `Actor handoff failed with framework code ${failureCode}.`,
+      errorKind:
+        internalFrameworkErrorKindFromWireFailureCode(failureCode) ??
+        requestResultToPublicErrorKind(terminalResult)
+    };
   }
-  const index = Number(relay.sequence - 1n);
-  return relay.terminalResult === RequestResult.Ok
-    ? { index, ok: true, ...(value === undefined ? {} : { response: value }) }
-    : {
-        index,
-        ok: false,
-        error: `Actor handoff failed with framework code ${relay.failureCode}.`,
-        errorKind:
-          internalFrameworkErrorKindFromWireFailureCode(relay.failureCode) ??
-          requestResultToPublicErrorKind(relay.terminalResult)
-      };
+  if (
+    payload?.packetName !== SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME ||
+    payload.contentType !== SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+  ) {
+    throw new TypeError('Relocation terminal payload boundary is invalid.');
+  }
+  try {
+    const parts = decodeMultipartParts(payload.bytes, ZLinkBufferMessage.fromOwned);
+    return { index, ok: true, response: readActorReply(parts) };
+  } catch (error) {
+    return handoffFailure(index, error);
+  }
 }
 
 function wireIdText(value: { readonly high: bigint; readonly low: bigint }): string {
@@ -8071,7 +8099,6 @@ function toServiceTimer(
 }
 
 const ACTOR_SESSION_JOURNAL_VERSION = 1;
-const SERVICE_RELOCATION_REPLY_PACKET_NAME = 'zlink.relocation.reply';
 
 function attachCanonicalBoundSessions(
   envelope: ServiceRelocationEnvelope,

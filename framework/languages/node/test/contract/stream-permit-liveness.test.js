@@ -229,8 +229,8 @@ for (const transport of transports) {
       // Hold all capacity for the paused read. After release, the second slot
       // lets the reader drain readiness while the control reply owns its permit.
       const held = await Promise.all([
-        queue.acquire(undefined, 'remote'),
-        queue.acquire(undefined, 'remote')
+        queue.acquire(undefined, 'unpausable'),
+        queue.acquire(undefined, 'unpausable')
       ]);
       let releasedAt;
       try {

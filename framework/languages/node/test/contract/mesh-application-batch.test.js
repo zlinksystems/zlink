@@ -139,7 +139,7 @@ test('raw MeshNode drains 130 pre-admitted records as 64, 64, 2 and re-arms from
   }
 });
 
-test('raw MeshNode keeps pre-admitted batch depth within the fixed permit limit', async () => {
+test('raw MeshNode admits same-host jobs past the maximum and dispatches them in order', async () => {
   const fixture = createFixture(3);
   const thirdPermit = deferred();
   const firstHandler = deferred();
@@ -177,18 +177,19 @@ test('raw MeshNode keeps pre-admitted batch depth within the fixed permit limit'
     await thirdPermit.promise;
     await firstHandler.promise;
 
-    const saturated = fixture.queue.snapshot();
-    assert.equal(saturated.effectiveMaxQueuedApplicationJobs, 3n);
-    assert.equal(saturated.permitsInUse, 3n);
-    assert.equal(saturated.peakPermitsInUse, 3n);
+    // The handlers hold their permits, so every admitted job still counts.
+    await Promise.all(submissions);
+    const waiting = fixture.queue.snapshot();
+    assert.equal(waiting.effectiveMaxQueuedApplicationJobs, 3n);
+    assert.equal(waiting.queuedApplicationJobs, 128n);
+    assert.equal(waiting.capacityWaitCount, 0n);
 
     releaseHandlers.resolve();
-    await Promise.all(submissions);
     await complete.promise;
     await pump.dispose();
     assert.deepEqual(received, Array.from({ length: 128 }, (_, index) => index));
     const drained = fixture.queue.snapshot();
-    assert.equal(drained.peakPermitsInUse, 3n);
+    assert.equal(drained.peakPermitsInUse, 128n);
     assert.equal(drained.permitsInUse, 0n);
     assert.equal(drained.queuedApplicationJobs, 0n);
   } finally {

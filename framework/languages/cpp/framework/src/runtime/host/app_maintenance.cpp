@@ -15,6 +15,8 @@
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/utils/poll_interval_wait.hpp"
+#include "runtime/spots/spot_runtime.hpp"
+#include "runtime/channels/channel_runtime.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <exception>
