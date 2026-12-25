@@ -47,6 +47,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAc
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
@@ -4463,6 +4464,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     CompletionStage<Void> deliverActorJoinCompletion(
             DefaultActorContext context, ZLinkActorJoinCompletion completion) {
         ZLinkActor actor = context.actor();
+        ZLinkJoinDiag.record(
+                "deliver.actorRuntime",
+                "actor="
+                        + context.actorId()
+                        + " node="
+                        + (context.actorRef() == null ? "null" : context.actorRef().nodeRid())
+                        + " outcome="
+                        + completion.getClass().getSimpleName());
         CompletionStage<Void> callback =
                 ZLinkSerialExecutionQueue.manageCurrent(
                         invokeActorLifecycle(
@@ -4512,6 +4521,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     CompletionStage<Void> submitDeferredJoinBarrier(
             String actorId, Supplier<CompletionStage<Void>> operation) {
         if (!actorRegistry.contains(actorId)) {
+            ZLinkJoinDiag.record("discard.submitBarrierUnregistered", "actor=" + actorId);
             return CompletableFuture.failedFuture(
                     new ZLinkConfigurationException(
                             "actor is not managed by this runtime: " + actorId));

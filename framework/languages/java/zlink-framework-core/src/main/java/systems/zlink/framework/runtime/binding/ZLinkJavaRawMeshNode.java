@@ -58,6 +58,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSu
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchFailure;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowResult;
@@ -4316,6 +4317,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                                     .requestProgress()
                                                                     .replyDecoder(decodeReply),
                                                             mapFailure);
+                                                    ZLinkJoinDiag.record(
+                                                            "reply.registerRoute",
+                                                            "node="
+                                                                    + routingId
+                                                                    + " op="
+                                                                    + operationId
+                                                                    + " route="
+                                                                    + Long.toUnsignedString(
+                                                                            correlation)
+                                                                    + " to="
+                                                                    + actor.nodeRid());
                                                     BiConsumer<T, Throwable> receiver =
                                                             (value, failure) ->
                                                                     terminal.accept(
@@ -4834,6 +4846,26 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             "command 33 destination differs from request source"));
         }
         var relay = reply.relay();
+        String opId = new UUID(relay.operation().high(), relay.operation().low()).toString();
+        String routeStr = Long.toUnsignedString(relay.replyRouteId());
+        String relocId =
+                new UUID(relay.relocation().high(), relay.relocation().low()).toString();
+        ZLinkJoinDiag.record(
+                "reply.wireSendStart",
+                "node="
+                        + routingId
+                        + " to="
+                        + requesterNodeRid
+                        + " op="
+                        + opId
+                        + " route="
+                        + routeStr
+                        + " reloc="
+                        + relocId
+                        + " local="
+                        + requesterNodeRid.equals(routingId)
+                        + " timeoutMs="
+                        + timeout.toMillis());
         if (requesterNodeRid.equals(routingId)) {
             return acceptRelocationReply(routingId, null, reply)
                     .thenApply(
@@ -4846,6 +4878,23 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 validateReplyRelayAck(relay, expectedSource, ack);
                                 return ack;
                             })
+                    .whenComplete(
+                            (ack, failure) ->
+                                    ZLinkJoinDiag.record(
+                                            "reply.wireRelayResult",
+                                            "node="
+                                                    + routingId
+                                                    + " to="
+                                                    + requesterNodeRid
+                                                    + " op="
+                                                    + opId
+                                                    + " route="
+                                                    + routeStr
+                                                    + " local=true"
+                                                    + " ack="
+                                                    + (ack == null ? "null" : ack.status())
+                                                    + " err="
+                                                    + ZLinkJoinDiag.describeError(failure)))
                     .exceptionallyCompose(
                             failure -> CompletableFuture.failedFuture(requestFailure(failure)));
         }
@@ -4853,6 +4902,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         ReplyRelayPendingKey key = ReplyRelayPendingKey.from(requesterNodeRid, relay);
         var pending = new ReplyRelayPending(relay, expectedSource);
         if (pendingReplyRelays.putIfAbsent(key, pending) != null) {
+            ZLinkJoinDiag.record(
+                    "reply.wireSendDuplicate",
+                    "node="
+                            + routingId
+                            + " to="
+                            + requesterNodeRid
+                            + " op="
+                            + opId
+                            + " route="
+                            + routeStr);
             return CompletableFuture.failedFuture(
                     new IllegalStateException("command 33 pending fence already exists"));
         }
@@ -4867,6 +4926,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     ZLinkExecutionSubmission.scheduleAfter(
                             () -> {
                                 if (pendingReplyRelays.remove(key, pending)) {
+                                    ZLinkJoinDiag.record(
+                                            "reply.wireAckTimeout",
+                                            "node="
+                                                    + routingId
+                                                    + " to="
+                                                    + requesterNodeRid
+                                                    + " op="
+                                                    + opId
+                                                    + " route="
+                                                    + routeStr);
                                     pending.completion.completeExceptionally(
                                             new TimeoutException(
                                                     "command 46 ACK was not received"));
@@ -4892,19 +4961,61 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 if (failure == null) {
                                     return;
                                 }
+                                ZLinkJoinDiag.record(
+                                        "reply.wireSendFailed",
+                                        "node="
+                                                + routingId
+                                                + " to="
+                                                + requesterNodeRid
+                                                + " op="
+                                                + opId
+                                                + " route="
+                                                + routeStr
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(failure));
                                 if (pendingReplyRelays.remove(key, pending)) {
                                     pending.cancelTimeout();
                                     pending.completion.completeExceptionally(unwrap(failure));
                                 }
                             });
         } catch (RuntimeException failure) {
+            ZLinkJoinDiag.record(
+                    "reply.wireSendThrew",
+                    "node="
+                            + routingId
+                            + " to="
+                            + requesterNodeRid
+                            + " op="
+                            + opId
+                            + " route="
+                            + routeStr
+                            + " err="
+                            + ZLinkJoinDiag.describeError(failure));
             if (pendingReplyRelays.remove(key, pending)) {
                 pending.cancelTimeout();
                 pending.completion.completeExceptionally(failure);
             }
         }
-        return pending.completion.exceptionallyCompose(
-                failure -> CompletableFuture.failedFuture(requestFailure(failure)));
+        return pending.completion
+                .whenComplete(
+                        (ack, failure) ->
+                                ZLinkJoinDiag.record(
+                                        "reply.wireRelayResult",
+                                        "node="
+                                                + routingId
+                                                + " to="
+                                                + requesterNodeRid
+                                                + " op="
+                                                + opId
+                                                + " route="
+                                                + routeStr
+                                                + " local=false"
+                                                + " ack="
+                                                + (ack == null ? "null" : ack.status())
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(failure)))
+                .exceptionallyCompose(
+                        failure -> CompletableFuture.failedFuture(requestFailure(failure)));
     }
 
     @Override
@@ -6052,6 +6163,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         // Spec 08 §4.1–4.2: readiness blocks between rotations on the same receive owner.
         // Yield to permit grants on this executor; completion and management keep progressing
         // on receive turns even when ordinary capacity is exhausted.
+        long waitSeq = 0;
         do {
             if (logicalClose.get() != null) return;
             boolean waitingForPermit = pendingReceiveAcquire.get() != null;
@@ -6067,11 +6179,28 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             // even when nothing signals that it is readable.
             boolean endingPause = !waitingForPermit && liveness.isReceivePaused();
             long waitStartedAt = nanoTime.getAsLong();
+            long seq = ++waitSeq;
+            String nodeLabel = String.valueOf(routingId);
+            double enterMs = ZLinkJoinDiag.elapsedMs();
+            ZLinkJoinDiag.recordPump(
+                    nodeLabel,
+                    "phase=waitEnter seq="
+                            + seq
+                            + " waitingForPermit="
+                            + waitingForPermit
+                            + " endingPause="
+                            + endingPause);
             int ready =
                     port.waitForManagementReady(
                             pumpSocket,
                             endingPause ? waitStartedAt : managementDeadlineNanos(waitStartedAt),
                             waitStartedAt);
+            double exitMs = ZLinkJoinDiag.elapsedMs();
+            ZLinkJoinDiag.recordPump(
+                    nodeLabel,
+                    String.format(
+                            "phase=waitExit seq=%d durMs=%.3f ready=0x%x waitingForPermit=%s",
+                            seq, exitMs - enterMs, ready, waitingForPermit));
             // The existing pump observes both snapshots before waking logical admission.
             if ((ready
                             & (ZLinkJavaSocketReceivePoller.ROUTE_CHANGED
@@ -6383,6 +6512,24 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     currentSource = peer;
             }
             if (acceptedCommand == CommandCase.COMMAND_NOT_SET) {
+                if (wireRecord != null
+                        && (wireRecord.getCommandCase() == CommandCase.REPLY_RELAY
+                                || wireRecord.getCommandCase() == CommandCase.REPLY_RELAY_ACK)) {
+                    ZLinkJoinDiag.record(
+                            "reply.claimDropped",
+                            "node="
+                                    + routingId
+                                    + " from="
+                                    + sourceRid
+                                    + " cmd="
+                                    + wireRecord.getCommandCase()
+                                    + " routeGen="
+                                    + generation
+                                    + " currentSourceNull="
+                                    + (currentSource == null)
+                                    + " violation="
+                                    + violation);
+                }
                 if (currentSource != null) {
                     rejectProtocolRecord(inbound, protocolSurface(wireRecord), wireRecord);
                 } else if (wireRecord == null && !isRouterProbe(inbound)) {
@@ -7139,14 +7286,69 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         record.wireRecord.getReplyRelay().hasPayloadDescriptor()
                                 ? inbound.payloadBytes()
                                 : null);
+        var relay = reply.relay();
+        String opId = new UUID(relay.operation().high(), relay.operation().low()).toString();
+        String routeStr = Long.toUnsignedString(relay.replyRouteId());
+        String relocId =
+                new UUID(relay.relocation().high(), relay.relocation().low()).toString();
+        ZLinkJoinDiag.record(
+                "reply.wireRecv",
+                "node="
+                        + routingId
+                        + " from="
+                        + inbound.source()
+                        + " op="
+                        + opId
+                        + " route="
+                        + routeStr
+                        + " reloc="
+                        + relocId
+                        + " hasPeer="
+                        + (record.currentSource != null)
+                        + " peerGen="
+                        + (record.currentSource == null
+                                ? -1
+                                : record.currentSource.descriptor().lifecycleGeneration()));
         acceptRelocationReply(inbound.source(), record.currentSource, reply)
-                .thenAccept(
-                        ack -> {
-                            if (ack != null) {
+                .whenComplete(
+                        (ack, failure) -> {
+                            ZLinkJoinDiag.record(
+                                    "reply.wireRecvResult",
+                                    "node="
+                                            + routingId
+                                            + " from="
+                                            + inbound.source()
+                                            + " op="
+                                            + opId
+                                            + " route="
+                                            + routeStr
+                                            + " ack="
+                                            + (ack == null ? "null" : ack.status())
+                                            + " err="
+                                            + ZLinkJoinDiag.describeError(failure));
+                            if (failure == null && ack != null) {
                                 port.send(
-                                        requireStarted(),
-                                        inbound.source(),
-                                        List.of(relocationWire.encodeReplyRelayAck(ack)));
+                                                requireStarted(),
+                                                inbound.source(),
+                                                List.of(relocationWire.encodeReplyRelayAck(ack)))
+                                        .whenComplete(
+                                                (ignored, sendErr) ->
+                                                        ZLinkJoinDiag.record(
+                                                                "reply.wireAckSendEnd",
+                                                                "node="
+                                                                        + routingId
+                                                                        + " to="
+                                                                        + inbound.source()
+                                                                        + " op="
+                                                                        + opId
+                                                                        + " route="
+                                                                        + routeStr
+                                                                        + " ack="
+                                                                        + ack.status()
+                                                                        + " err="
+                                                                        + ZLinkJoinDiag
+                                                                                .describeError(
+                                                                                        sendErr)));
                             }
                         });
     }
@@ -7157,14 +7359,51 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             ZLinkServiceRelocationWireCodec.StoredReply reply) {
         var coordinator = reply.relay().coordinator();
         var local = requestSourceFence();
-        if (local == null
-                || !coordinator.nodeRid().equals(transportSource)
-                || !matchesRelocationCoordinator(
-                        transportSource,
-                        peer,
-                        coordinator.nodeGeneration(),
-                        coordinator.ownerId(),
-                        coordinator.leaseGeneration())) {
+        boolean matched =
+                local != null
+                        && coordinator.nodeRid().equals(transportSource)
+                        && matchesRelocationCoordinator(
+                                transportSource,
+                                peer,
+                                coordinator.nodeGeneration(),
+                                coordinator.ownerId(),
+                                coordinator.leaseGeneration());
+        if (!matched) {
+            var authority = peerAdmissionExpectations.get(transportSource);
+            ZLinkJoinDiag.record(
+                    "reply.acceptRejectedFence",
+                    "node="
+                            + routingId
+                            + " from="
+                            + transportSource
+                            + " op="
+                            + new UUID(
+                                    reply.relay().operation().high(),
+                                    reply.relay().operation().low())
+                            + " route="
+                            + Long.toUnsignedString(reply.relay().replyRouteId())
+                            + " localPresent="
+                            + (local != null)
+                            + " coordMatch="
+                            + coordinator.nodeRid().equals(transportSource)
+                            + " peerPresent="
+                            + (peer != null)
+                            + " peerReady="
+                            + (peer != null && isReadyPeer(peer))
+                            + " peerGen="
+                            + (peer == null ? -1 : peer.descriptor().lifecycleGeneration())
+                            + " coordGen="
+                            + coordinator.nodeGeneration()
+                            + " authPresent="
+                            + (authority != null)
+                            + " authOwner="
+                            + (authority == null ? "null" : authority.ownerId())
+                            + " coordOwner="
+                            + coordinator.ownerId()
+                            + " authLease="
+                            + (authority == null ? -1 : authority.leaseGeneration())
+                            + " coordLease="
+                            + coordinator.leaseGeneration());
             return CompletableFuture.completedFuture(null);
         }
         return operations.acceptRelocationReply(reply, local);
@@ -7260,14 +7499,52 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         .projectReplyRelayAck(record.wireRecord.getReplyRelayAck());
         var source = ack.requestSource();
         var peer = record.currentSource;
-        if (!source.nodeRid().equals(inbound.source())
-                || peer == null
-                || !isReadyPeer(peer)
-                || peer.descriptor().lifecycleGeneration() != source.nodeGeneration()) {
+        String opId = new UUID(ack.operation().high(), ack.operation().low()).toString();
+        String routeStr = Long.toUnsignedString(ack.replyRouteId());
+        boolean peerOk =
+                source.nodeRid().equals(inbound.source())
+                        && peer != null
+                        && isReadyPeer(peer)
+                        && peer.descriptor().lifecycleGeneration() == source.nodeGeneration();
+        if (!peerOk) {
+            ZLinkJoinDiag.record(
+                    "reply.wireAckRecvRejected",
+                    "node="
+                            + routingId
+                            + " from="
+                            + inbound.source()
+                            + " op="
+                            + opId
+                            + " route="
+                            + routeStr
+                            + " status="
+                            + ack.status()
+                            + " peerPresent="
+                            + (peer != null)
+                            + " peerReady="
+                            + (peer != null && isReadyPeer(peer))
+                            + " peerGen="
+                            + (peer == null ? -1 : peer.descriptor().lifecycleGeneration())
+                            + " srcGen="
+                            + source.nodeGeneration());
             return;
         }
         ReplyRelayPendingKey key = ReplyRelayPendingKey.from(inbound.source(), ack);
         ReplyRelayPending pending = pendingReplyRelays.get(key);
+        ZLinkJoinDiag.record(
+                "reply.wireAckRecv",
+                "node="
+                        + routingId
+                        + " from="
+                        + inbound.source()
+                        + " op="
+                        + opId
+                        + " route="
+                        + routeStr
+                        + " status="
+                        + ack.status()
+                        + " pendingFound="
+                        + (pending != null));
         if (pending == null) {
             return;
         }
@@ -7277,8 +7554,32 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 return;
             }
             pending.cancelTimeout();
+            ZLinkJoinDiag.record(
+                    "reply.wireAckMatched",
+                    "node="
+                            + routingId
+                            + " from="
+                            + inbound.source()
+                            + " op="
+                            + opId
+                            + " route="
+                            + routeStr
+                            + " status="
+                            + ack.status());
             pending.completion.complete(ack);
         } catch (RuntimeException invalid) {
+            ZLinkJoinDiag.record(
+                    "reply.wireAckInvalid",
+                    "node="
+                            + routingId
+                            + " from="
+                            + inbound.source()
+                            + " op="
+                            + opId
+                            + " route="
+                            + routeStr
+                            + " err="
+                            + ZLinkJoinDiag.describeError(invalid));
             // A forged or stale ACK cannot close or poison a valid pending
             // relay. A later exact ACK may still complete it before timeout.
         }

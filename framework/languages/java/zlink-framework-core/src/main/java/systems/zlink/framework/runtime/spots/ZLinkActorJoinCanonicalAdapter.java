@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAc
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -289,8 +290,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             InstantSource sourceClock) {
         var prepared = attempt.prepared();
         return switch (settlement) {
-            case TARGET_COMMITTED ->
-                    leaveSourceMembership(attempt)
+            case TARGET_COMMITTED -> {
+                ZLinkJoinDiag.record(
+                        "commit.settleSource",
+                        "actor=" + attempt.goal().sourceActor().actorId() + " TARGET_COMMITTED");
+                yield leaveSourceMembership(attempt)
                             .thenCompose(
                                     leave ->
                                             attempt.receipt()
@@ -301,10 +305,14 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                                                 armAuthorityLossCleanup(
                                                                         attempt, sourceClock);
                                                             }));
+            }
             //  The source Preserve fence won at the Join deadline: the Actor stays on
             //  the source and the location change missed its deadline (spec 15).
-            case SOURCE_PRESERVED ->
-                    restoreSource(
+            case SOURCE_PRESERVED -> {
+                ZLinkJoinDiag.record(
+                        "discard.settleSource",
+                        "actor=" + attempt.goal().sourceActor().actorId() + " SOURCE_PRESERVED");
+                yield restoreSource(
                             attempt,
                             prepared::resumePreserved,
                             new ZLinkFrameworkException(
@@ -312,7 +320,11 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                                     "Actor Join target commit was not confirmed before its"
                                             + " deadline; the source Preserve fence won"),
                             settlement);
+            }
             case SOURCE_LEASE_EXPIRED -> {
+                ZLinkJoinDiag.record(
+                        "discard.settleSource",
+                        "actor=" + attempt.goal().sourceActor().actorId() + " SOURCE_LEASE_EXPIRED");
                 var expired =
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -851,9 +863,21 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             Admission admission,
             ZLinkStandaloneActorRelocationStagingOwner.Staged staged,
             Throwable lifecycleFailure) {
-        if (!admission.completionRequested()) return CompletableFuture.completedFuture(null);
+        if (!admission.completionRequested()) {
+            ZLinkJoinDiag.record(
+                    "discard.targetCompletionNotRequested", "actor=" + admission.actorId());
+            return CompletableFuture.completedFuture(null);
+        }
         ZLinkActorRuntime.PreparedTransferredActor prepared = prepared(staged);
         ZLinkActor actor = prepared.actor();
+        ZLinkJoinDiag.record(
+                "deliver.targetCompletion",
+                "actor="
+                        + admission.actorId()
+                        + " node="
+                        + prepared.actorRef().nodeRid()
+                        + " err="
+                        + ZLinkJoinDiag.describeError(lifecycleFailure));
         ZLinkActorJoinCompletion completion;
         if (lifecycleFailure == null) {
             ActorRef actorRef =

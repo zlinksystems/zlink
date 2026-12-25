@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkJoinDiag;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -51,41 +52,105 @@ final class ZLinkTargetRelocationReplies {
             Supplier<ZLinkRelocationReplyRow> failure,
             Function<ZLinkRelocationReplyRow, CompletionStage<State>> send) {
         var bounded = result.boundedResult(failure);
-        return retry(() -> locations.updateRelocationReply(bounded, OPEN))
-                .thenCompose(stored -> retry(() -> deliver(stored, send)));
+        String label =
+                "op="
+                        + bounded.operationId()
+                        + " route="
+                        + bounded.replyRouteId()
+                        + " reloc="
+                        + bounded.relocationId();
+        ZLinkJoinDiag.record("reply.storePendingStart", label + " state=" + bounded.state());
+        return retry(() -> locations.updateRelocationReply(bounded, OPEN), label + " step=pending")
+                .whenComplete(
+                        (stored, err) ->
+                                ZLinkJoinDiag.record(
+                                        "reply.storePendingEnd",
+                                        label
+                                                + " state="
+                                                + (stored == null ? "null" : stored.state())
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(err)))
+                .thenCompose(
+                        stored ->
+                                retry(() -> deliver(stored, send, label), label + " step=deliver"));
     }
 
     private CompletionStage<Void> deliver(
             ZLinkRelocationReplyRow stored,
-            Function<ZLinkRelocationReplyRow, CompletionStage<State>> send) {
-        if (stored.terminal()) return CompletableFuture.completedFuture(null);
+            Function<ZLinkRelocationReplyRow, CompletionStage<State>> send,
+            String label) {
+        if (stored.terminal()) {
+            ZLinkJoinDiag.record(
+                    "reply.deliverAlreadyTerminal", label + " state=" + stored.state());
+            return CompletableFuture.completedFuture(null);
+        }
         var source = stored.source();
         return locations
                 .readOwnerLease(source.ownerId())
                 .thenCompose(
-                        lease ->
-                                lease instanceof ZLinkOwnerLeaseFound found
-                                                && found.isLiveFor(
-                                                        source.ownerId(), source.leaseGeneration())
-                                        ? send.apply(stored)
-                                        : CompletableFuture.completedFuture(
-                                                State.SOURCE_LEASE_EXPIRED))
+                        lease -> {
+                            boolean live =
+                                    lease instanceof ZLinkOwnerLeaseFound found
+                                            && found.isLiveFor(
+                                                    source.ownerId(), source.leaseGeneration());
+                            ZLinkJoinDiag.record(
+                                    "reply.sourceLeaseCheck",
+                                    label
+                                            + " srcOwner="
+                                            + source.ownerId()
+                                            + " srcGen="
+                                            + source.leaseGeneration()
+                                            + " lease="
+                                            + (lease == null
+                                                    ? "null"
+                                                    : lease.getClass().getSimpleName())
+                                            + " live="
+                                            + live);
+                            return live
+                                    ? send.apply(stored)
+                                    : CompletableFuture.completedFuture(State.SOURCE_LEASE_EXPIRED);
+                        })
+                .whenComplete(
+                        (state, err) ->
+                                ZLinkJoinDiag.record(
+                                        "reply.deliverSendResult",
+                                        label
+                                                + " nextState="
+                                                + state
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(err)))
                 .thenCompose(
                         state ->
                                 retry(
                                         () ->
                                                 locations.updateRelocationReply(
-                                                        stored.withState(state), OPEN)))
+                                                        stored.withState(state), OPEN),
+                                        label + " step=store:" + state)
+                                        .whenComplete(
+                                                (updated, err) ->
+                                                        ZLinkJoinDiag.record(
+                                                                "reply.storeStateEnd",
+                                                                label
+                                                                        + " state="
+                                                                        + state
+                                                                        + " err="
+                                                                        + ZLinkJoinDiag
+                                                                                .describeError(
+                                                                                        err))))
                 .thenAccept(ignored -> {});
     }
 
-    private <T> CompletionStage<T> retry(Supplier<CompletionStage<T>> operation) {
+    private <T> CompletionStage<T> retry(Supplier<CompletionStage<T>> operation, String label) {
         var result = new CompletableFuture<T>();
-        attempt(operation, result);
+        attempt(operation, result, label, 1);
         return result;
     }
 
-    private <T> void attempt(Supplier<CompletionStage<T>> operation, CompletableFuture<T> result) {
+    private <T> void attempt(
+            Supplier<CompletionStage<T>> operation,
+            CompletableFuture<T> result,
+            String label,
+            int attemptNo) {
         CompletableFuture.completedFuture(null)
                 .thenCompose(ignored -> operation.get())
                 .whenComplete(
@@ -99,19 +164,46 @@ final class ZLinkTargetRelocationReplies {
                                     && cause.getCause() != null) {
                                 cause = cause.getCause();
                             }
-                            if (cause instanceof ZLinkFrameworkException framework
-                                    && (framework.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE
-                                            || framework.kind()
-                                                    == ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)) {
+                            boolean retriable =
+                                    cause instanceof ZLinkFrameworkException framework
+                                            && (framework.kind()
+                                                            == ZLinkFrameworkErrorKind.UNAVAILABLE
+                                                    || framework.kind()
+                                                            == ZLinkFrameworkErrorKind
+                                                                    .DEADLINE_EXCEEDED);
+                            if (retriable) {
+                                ZLinkFrameworkException framework = (ZLinkFrameworkException) cause;
+                                boolean leaseValid = coordinator.isTargetLeaseValid(writer);
+                                ZLinkJoinDiag.record(
+                                        "reply.retryDecision",
+                                        label
+                                                + " attempt="
+                                                + attemptNo
+                                                + " retry="
+                                                + leaseValid
+                                                + " kind="
+                                                + framework.kind()
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(framework));
                                 resubmit.accept(
                                         () -> {
                                             if (coordinator.isTargetLeaseValid(writer)) {
-                                                attempt(operation, result);
+                                                attempt(operation, result, label, attemptNo + 1);
                                             } else {
+                                                ZLinkJoinDiag.record(
+                                                        "reply.retryStoppedLeaseInvalid",
+                                                        label + " attempt=" + attemptNo);
                                                 result.completeExceptionally(framework);
                                             }
                                         });
                             } else {
+                                ZLinkJoinDiag.record(
+                                        "reply.retryStoppedNonRetriable",
+                                        label
+                                                + " attempt="
+                                                + attemptNo
+                                                + " err="
+                                                + ZLinkJoinDiag.describeError(cause));
                                 result.completeExceptionally(cause);
                             }
                         });
