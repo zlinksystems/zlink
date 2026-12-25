@@ -10,6 +10,9 @@ import kotlin.concurrent.thread
 
 private const val DOCKER_CLEANUP_SECONDS = 120L
 
+// The namespace that the Location server image serves by default.
+private const val LOCATION_NAMESPACE = "zlink"
+
 private class Node(
     val id: String,
     module: String,
@@ -129,6 +132,7 @@ class Nodes(
     private val nodes = mutableMapOf<String, Node>()
     private val configs = mutableMapOf<String, Path>()
     private var composeStarted = false
+    private var location: DockerRuntime.LocationServer? = null
     var endpoint: String = ""
         private set
 
@@ -158,22 +162,37 @@ class Nodes(
         return output.trim()
     }
 
+    private fun startLocation(): String {
+        if (!DockerRuntime.enabled) return "http://" + compose("port", "location", "2379")
+        return DockerRuntime.startLocation().also { location = it }.endpoint
+    }
+
+    private fun stopInfrastructure() {
+        location?.stop(logs.resolve("location.log"))
+        if (composeStarted) {
+            compose("down", "--volumes", "--remove-orphans")
+        }
+    }
+
     fun start() {
         if (!DockerRuntime.enabled) {
             composeStarted = true
-            compose("up", "-d", "--wait", "redis")
+            compose("up", "-d", "--wait")
         }
+        val locationEndpoint = startLocation()
         val redis = if (DockerRuntime.enabled) "redis:6379" else compose("port", "redis", "6379")
         for (id in listOf(Names.API, "tableA", "tableB", Names.MATCHMAKER, "session")) {
             val config =
                 NodeConfig(
                     id,
-                    redis,
-                    "my-game:$runId:",
+                    locationEndpoint,
+                    LOCATION_NAMESPACE,
                     "tcp://127.0.0.1:0",
                     if (id == "session") "ws://127.0.0.1:0" else null,
                     tableCapacity,
                     apiEndpoint = if (id == Names.API) "tcp://127.0.0.1:0" else null,
+                    redisEndpoint = if (id == Names.API) redis else null,
+                    keyPrefix = if (id == Names.API) "my-game:$runId:" else null,
                 )
             val path = logs.resolve("$id.json")
             Json.mapper.writeValue(path.toFile(), config)
@@ -230,12 +249,10 @@ class Nodes(
                 if (failure == null) failure = error else failure.addSuppressed(error)
             }
         }
-        if (composeStarted) {
-            try {
-                compose("down", "--volumes", "--remove-orphans")
-            } catch (error: Exception) {
-                if (failure == null) failure = error else failure.addSuppressed(error)
-            }
+        try {
+            stopInfrastructure()
+        } catch (error: Exception) {
+            if (failure == null) failure = error else failure.addSuppressed(error)
         }
         failure?.let { throw it }
     }

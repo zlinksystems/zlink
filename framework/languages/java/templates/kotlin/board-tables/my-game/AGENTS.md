@@ -24,9 +24,9 @@ Details: [Stateful game nodes and the HTTP lobby](https://docs.zlink.systems/kot
 
 ## Project overview
 
-This Kotlin project (Kotlin 2.3.21 on a Java 25 toolchain, built with Gradle) is a four-player board table server. It runs a Session gateway for connections, two Table hosts (`tableA` and `tableB`), a Matchmaker node, an API node, and Redis for location, relocation, and player data. `build.gradle.kts` pins the ZLink Framework packages to `0.34.2` (`frameworkVersion`) and the ZLink binding to `1.26.0` (`bindingVersion`).
+This Kotlin project (Kotlin 2.3.21 on a Java 25 toolchain, built with Gradle) is a four-player board table server. It runs a Session gateway for connections, two Table hosts (`tableA` and `tableB`), a Matchmaker node, an API node, a Location server for object locations, and Redis for player data. `build.gradle.kts` pins the ZLink Framework packages to `0.34.2` (`frameworkVersion`) and the ZLink binding to `1.26.0` (`bindingVersion`).
 
-The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and the scenario assertions. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and the scenario assertions. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the Location server manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [Kotlin guide](https://docs.zlink.systems/kotlin/guide/server/), [API reference](https://docs.zlink.systems/kotlin/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the packages pinned in `build.gradle.kts`.
 
@@ -34,7 +34,7 @@ The project layout and feature procedure below describe where to add gameplay. T
 
 Run one scenario with `./run-e2e.sh --scenario reconnect`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-Run these commands from this directory. Install JDK 25 for the foreground server. It prints the Session WebSocket address once Redis and all nodes are ready. Stop it with Ctrl+C. From another terminal, run e2e to attach through `.logs/server.json`. The attached run leaves the server running and exercises the scenarios that leave the running deployment intact. Stop the server before running `update` or `persist`. The default isolated mode uses Docker without a host JDK.
+Run these commands from this directory. Install JDK 25 for the foreground server. It prints the Session WebSocket address once the Location server, Redis, and all nodes are ready. Stop it with Ctrl+C. From another terminal, run e2e to attach through `.logs/server.json`. The attached run leaves the server running and exercises the scenarios that leave the running deployment intact. Stop the server before running `update` or `persist`. The default isolated mode uses Docker without a host JDK.
 
 ```powershell
 .\run-server.cmd
@@ -54,7 +54,7 @@ Bash provides the same workflow:
 ./run-e2e.sh --check-structure
 ```
 
-For host process debugging, install JDK 25 and add `--local` or `-Local`. Add `--no-build` or `-NoBuild` only together with `--local`/`-Local` and an existing local build. Keep canonical scenario order and assertions; compare first failures with the README. Run the build and e2e on both Windows and Linux. The runner validates the structure before it starts nodes, and each run uses its own Redis key prefix, Compose project, and OS-assigned ports; keep that isolation when changing the runner.
+For host process debugging, install JDK 25 and add `--local` or `-Local`. Add `--no-build` or `-NoBuild` only together with `--local`/`-Local` and an existing local build. Keep canonical scenario order and assertions; compare first failures with the README. Run the build and e2e on both Windows and Linux. The runner validates the structure before it starts nodes, and each run uses its own Location server, Redis key prefix, Compose project, and OS-assigned ports; keep that isolation when changing the runner.
 
 ## Project layout and extension points
 
@@ -80,7 +80,7 @@ An Actor is a game state object addressed by ID; `Player` in `server/table/src/m
 
 ### Shared contracts and hosting
 
-`server/shared/src/main/kotlin/MyGame/Contracts.kt` defines names, game constants, and the messages shared by processes. `Hosting.kt` defines `NodeConfig` (process settings), the Redis stores, `configure` for hosting and diagnostics, and `runNode`, which starts a node and handles the stdin control commands; `Control.kt` defines the control and readiness strings. `Names` and `Rules` hold the node names, the rejection reasons, and the game constants. Keep hosting and the control protocol here instead of duplicating them per role. Add contracts used by several processes in `Contracts.kt`, and keep game state in `Table` so one Spot owns it.
+`server/shared/src/main/kotlin/MyGame/Contracts.kt` defines names, game constants, and the messages shared by processes. `Hosting.kt` defines `NodeConfig` (process settings), the Location Store, `configure` for hosting and diagnostics, and `runNode`, which starts a node and handles the stdin control commands; `Control.kt` defines the control and readiness strings. `Names` and `Rules` hold the node names, the rejection reasons, and the game constants. Keep hosting and the control protocol here instead of duplicating them per role. Add contracts used by several processes in `Contracts.kt`, and keep game state in `Table` so one Spot owns it.
 
 ### E2E client
 
@@ -102,7 +102,7 @@ With [STREAM](https://docs.zlink.systems/kotlin/guide/server/23-stream/), which 
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project uses its Redis implementation (`ZLinkRedisLocationStore` in `Hosting.kt`). Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/kotlin/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses the ZLink Location server through `ZLinkEtcdLocationStore` in `Hosting.kt`, and `docker-compose.yml` names the server image. One server holds one namespace, so every e2e deployment starts its own server. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/kotlin/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 
@@ -169,7 +169,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. The runner prints `Logs: <path>` at start. `.logs/run-<id>/` contains the effective settings that `Nodes.kt` writes at node startup (`session.json`, `tableA.json`, `tableB.json`) and one directory per node start, `<node>-<uuid>/`, with `<node>-stdout.log` (readiness and control lines) and `<node>-stderr.log` (Framework logs and message flow). A replaced node reuses its settings file and starts a new directory.
 
-In local mode, `compose.log` records the Compose commands, and the local build output is `.logs/build.log`. In Docker mode, the build, Redis, and outer cleanup logs are in `.logs/docker-<project>/` (`build.log`, `redis-start.log`, `redis.log`, `cleanup.log`).
+In local mode, `compose.log` records the Compose commands, and the local build output is `.logs/build.log`. In Docker mode, the build, Redis, and outer cleanup logs are in `.logs/docker-<project>/` (`build.log`, `redis-start.log`, `redis.log`, `cleanup.log`), and `location.log` next to the node logs holds the Location server log.
 
 ### Diagnostic levels
 

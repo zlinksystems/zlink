@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Bean
 import systems.zlink.framework.actors.ZLinkActor
 import systems.zlink.framework.handlers.ZLinkSpotRequest
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.redis.*
+import systems.zlink.framework.locations.etcd.*
 import systems.zlink.framework.spots.*
 import systems.zlink.framework.spring.*
 
@@ -18,10 +18,9 @@ class Program {
     @Bean
     fun framework(
         config: NodeConfig,
-        locations: ZLinkRedisLocationStore,
-        relocations: ZLinkRedisRelocationStore,
+        locations: ZLinkEtcdLocationStore,
     ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations, relocations)
+        configure(options, locations)
         options.addHandlersFromPackageOf<Program>()
         options
             .addRouteMesh(Names.MESH)

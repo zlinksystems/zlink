@@ -6,7 +6,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.context.annotation.Bean
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.redis.*
+import systems.zlink.framework.locations.etcd.*
 import systems.zlink.framework.spring.*
 
 @EnableZLinkFramework
@@ -15,11 +15,10 @@ class Program {
     @Bean
     fun framework(
         config: NodeConfig,
-        locations: ZLinkRedisLocationStore,
-        relocations: ZLinkRedisRelocationStore,
+        locations: ZLinkEtcdLocationStore,
     ) = ZLinkFrameworkConfigurer { options ->
         require(config.dungeonCapacity > 0) { "Dungeon capacity must be positive" }
-        configure(options, locations, relocations)
+        configure(options, locations)
         options.addHandlersFromPackageOf<Program>()
         options.addHandlersFromPackageOf<EnterWorld>()
         options

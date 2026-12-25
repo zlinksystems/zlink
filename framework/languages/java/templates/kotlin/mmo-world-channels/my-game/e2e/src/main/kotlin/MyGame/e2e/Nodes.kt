@@ -21,6 +21,7 @@ class Nodes(
     private val configs = mutableMapOf<String, Path>()
     private val modules = mutableMapOf<String, String>()
     private var composeStarted = false
+    private val locations = linkedMapOf<String, DockerRuntime.LocationServer>()
     val endpoints = mutableMapOf<String, String>()
     lateinit var accountsEndpoint: String
 
@@ -49,13 +50,34 @@ class Nodes(
         return output.trim()
     }
 
+    private fun startLocations(): Map<String, String> {
+        if (DockerRuntime.enabled) {
+            for (world in listOf(Names.WORLD_A, Names.WORLD_B))
+                locations[world] = DockerRuntime.startLocation()
+            return locations.mapValues { it.value.endpoint }
+        }
+        return mapOf(
+            Names.WORLD_A to "http://" + compose("port", "locationA", "2379"),
+            Names.WORLD_B to "http://" + compose("port", "locationB", "2379"),
+        )
+    }
+
+    private fun stopInfrastructure() {
+        for ((world, server) in locations) server.stop(logs.resolve("location-$world.log"))
+        if (composeStarted) {
+            compose("down", "--volumes", "--remove-orphans")
+            if (foreground) println("[Infrastructure] Stopped")
+        }
+    }
+
     fun start() {
         if (!DockerRuntime.enabled) {
-            if (foreground) println("[Redis] Starting")
+            if (foreground) println("[Infrastructure] Starting")
             composeStarted = true
             compose("up", "-d", "--wait")
-            if (foreground) println("[Redis] Ready")
+            if (foreground) println("[Infrastructure] Ready")
         }
+        val locationEndpoints = startLocations()
         val redis =
             mapOf(
                 Names.WORLD_A to
@@ -91,8 +113,11 @@ class Nodes(
                 else emptyList()
             val config =
                 declared.copy(
-                    redisEndpoint = redis[declared.worldId],
-                    keyPrefix = "my-game:$runId:${declared.worldId}:",
+                    locationEndpoint =
+                        if (role == Roles.ACCOUNTS) null else locationEndpoints[declared.worldId],
+                    redisEndpoint = if (role == Roles.CHANNEL) redis[declared.worldId] else null,
+                    keyPrefix =
+                        if (role == Roles.CHANNEL) "my-game:$runId:${declared.worldId}:" else null,
                     meshEndpoint = "tcp://127.0.0.1:0",
                     streamEndpoint = if (role == Roles.SESSION) "ws://127.0.0.1:0" else null,
                     worlds = worlds,
@@ -145,11 +170,7 @@ class Nodes(
             }
         }
         nodes.values.toList().asReversed().forEach { node -> cleanup { node.cleanup() } }
-        if (composeStarted)
-            cleanup {
-                compose("down", "--volumes", "--remove-orphans")
-                if (foreground) println("[Redis] Stopped")
-            }
+        cleanup { stopInfrastructure() }
         failure?.let { throw it }
     }
 }
