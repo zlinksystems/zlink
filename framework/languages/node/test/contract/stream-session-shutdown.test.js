@@ -742,6 +742,7 @@ test(
   'STREAM host shutdown limits linger before disconnecting a session',
   { timeout: 15000 },
   async (t) => {
+    const { Worker } = require('node:worker_threads');
     const create = binding.createStreamSocket;
     const observed = [];
     t.mock.method(binding, 'createStreamSocket', function (...args) {
@@ -754,7 +755,31 @@ test(
       return socket;
     });
     const { host, endpoint, submitted } = await startDrainNode(t, 'tcp');
-    await primeDrainClient(t, endpoint);
+    const url = new URL(endpoint);
+    const worker = new Worker(
+      `
+      const net = require('node:net');
+      const { workerData, parentPort } = require('node:worker_threads');
+      const sock = net.createConnection(workerData.port, workerData.host);
+      sock.on('connect', () => {
+        sock.write(Buffer.from(workerData.payload));
+        parentPort.postMessage('connected');
+      });
+      sock.on('data', () => {});
+      sock.on('end', () => sock.end());
+      sock.on('close', () => parentPort.postMessage('closed'));
+      `,
+      {
+        eval: true,
+        workerData: {
+          host: url.hostname,
+          port: Number(url.port),
+          payload: [...drainRequest()]
+        }
+      }
+    );
+    t.after(() => worker.terminate());
+    await once(worker, 'message');
     await submitted.promise;
     const result = await host.shutdown({ deadlineMs: 350 });
     assert.deepEqual(result, {
