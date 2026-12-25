@@ -752,6 +752,14 @@ export interface ZLinkBackendRouterSocket extends ZLinkBackendConnectableSocket 
     receiver: import('../../foundation/operation-registry').OperationObserver<unknown, unknown>
   ): void;
   disconnectPeer(routingId: RoutingId): void;
+  /** Moves reply parts to storage that repeated submits share instead of copying. */
+  retainReply?(
+    parts: readonly (Message | Buffer | Uint8Array | string)[]
+  ): readonly (Message | Buffer | Uint8Array | string)[];
+  /** Calls `handler` while a refused reply may have room; undefined ends the watch. */
+  setWritableHandler?(handler: (() => void) | undefined): void;
+  /** Ends the peer connection unless the RID already has another one or none. */
+  disconnectRoute?(routingId: unknown, routeGeneration: bigint | undefined): boolean;
   reply(routingId: RoutingId, replyToken: unknown): ZLinkBackendReplyOperation;
   reply(routingId: RoutingId, replyToken: unknown, message: Message | readonly Message[]): void;
 }
