@@ -4,10 +4,17 @@
 
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
+#include "../support/raw_stateful_dispatch_test_access.hpp"
+#include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/stateful_object_sync.hpp"
+#include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
+#include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 #include "runtime/timers/async_delay.hpp"
 
@@ -20,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -30,6 +38,8 @@ namespace zlink::framework
 namespace
 {
 using namespace std::chrono_literals;
+namespace mesh = runtime::mesh;
+namespace messaging = runtime::messaging;
 namespace protocol = runtime::protocol;
 namespace stateful = runtime::stateful;
 
@@ -581,6 +591,92 @@ TEST (RelocationMissingAuthority, ObserveTargetActorLeaveValidatesAllFenceFields
     EXPECT_FALSE (observe ("transfer-1", "spot-a", 3, 11).has_value ());
     EXPECT_FALSE (observe ("transfer-1", "spot-a", 3, 10, unused_rid).has_value ());
     EXPECT_FALSE (observe ("transfer-1", "spot-a", 3, 10, target_rid, 99).has_value ());
+}
+
+TEST (RelocationMissingAuthority, ThrowingLocalFailureCallbackStillReleasesClaimsAndOwner)
+{
+    mesh::raw_mesh_node_owner_t transport (mesh::raw_mesh_node_options_t{
+      .descriptor = framework_relocation_seal_fixture::test_descriptor ("throwing-local-failure"),
+      .runtime_failures = std::make_shared<runtime::runtime_failure_collector_t> ()});
+    stateful::stateful_object_runtime_t objects;
+    const stateful::object_ref_t owner{
+      stateful::object_kind_t::actor, "actor-throw", 1, 1, "mesh", "source"};
+    const auto created = test::begin_reserved_object (objects, owner, "actor", {});
+    ASSERT_EQ (created.error, stateful::stateful_error_t::none);
+    ASSERT_EQ (objects.commit_create (created.attempt), stateful::stateful_error_t::none);
+    stateful::raw_stateful_dispatch_t dispatch (objects, transport);
+
+    const auto enqueue_and_accept =
+      [&] (std::uint64_t sequence, std::uint64_t correlation,
+           stateful::raw_stateful_dispatch_t::relocated_failure_t failure_terminal) {
+          const auto mailbox_owner = "owner-" + std::to_string (correlation);
+          std::vector<zlink::message_t> parts;
+          const std::vector<std::uint8_t> payload{1};
+          parts.push_back (zlink::message_t::from (payload));
+          EXPECT_TRUE (transport.mailbox ().try_enqueue (
+            mesh::service_mailbox_record_t::from_parts (mailbox_owner,
+                                                        mesh::service_mailbox_domain_t::application,
+                                                        std::move (parts), {}, correlation)));
+          auto claim = transport.mailbox ().try_claim_owner (
+            mesh::service_mailbox_domain_t::application, mailbox_owner, 1, 1024);
+          EXPECT_TRUE (claim && claim->claimed_messages == 1);
+          auto taken = transport.mailbox ().take ({claim, 0});
+          EXPECT_TRUE (taken.has_value ());
+          auto settlement = std::exchange (taken->transferred, {});
+
+          protocol::actor_message_header_t header;
+          header.target = {owner.key, 1, {1}, 1, 1, 1};
+          header.operation = {77, correlation};
+          header.correlation = correlation;
+          auto accepted = std::make_shared<runtime::serial_application_record_t> ();
+          accepted->payload ().emplace ();
+          accepted->payload ()->application_record = stateful::accepted_actor_record (
+            header, {"producer", 1, {1}, 1}, {"payload", "application/json", {1}}, true);
+          std::optional<mesh::service_mailbox_record_t> taken_original;
+          EXPECT_EQ (dispatch
+                       .accept_local (owner, accepted, mesh::service_mailbox_record_t{},
+                                      taken_original, {}, nullptr, std::move (failure_terminal))
+                       .result ()
+                       .value (),
+                     stateful::stateful_error_t::none);
+          EXPECT_TRUE (stateful::raw_stateful_dispatch_test_access_t::set_pending_claim (
+            dispatch, owner, sequence, settlement));
+          return std::pair{claim, settlement};
+      };
+
+    int first_calls = 0;
+    int second_calls = 0;
+    std::uint32_t second_terminal = 0;
+    std::uint32_t second_code = 0;
+    auto [claim1, settlement1] =
+      enqueue_and_accept (1, 101, [&] (std::uint32_t, std::uint32_t) -> bool {
+          ++first_calls;
+          throw std::runtime_error ("failure callback threw");
+      });
+    auto [claim2, settlement2] =
+      enqueue_and_accept (2, 102, [&] (std::uint32_t terminal_result, std::uint32_t failure_code) {
+          ++second_calls;
+          second_terminal = terminal_result;
+          second_code = failure_code;
+          return true;
+      });
+
+    ASSERT_EQ (claim1->outstanding (), 1u);
+    ASSERT_EQ (claim2->outstanding (), 1u);
+
+    const auto expected = messaging::request_failure_mapper_t{}
+                            .target_failure_reply (framework_error_kind_t::unavailable)
+                            .value ();
+    EXPECT_EQ (dispatch.fail_pending_unavailable (owner), stateful::stateful_error_t::none);
+    EXPECT_EQ (first_calls, 1);
+    EXPECT_EQ (second_calls, 1);
+    EXPECT_EQ (second_terminal, expected.terminal_result);
+    EXPECT_EQ (second_code, expected.failure_code);
+    EXPECT_EQ (claim1->outstanding (), 0u);
+    EXPECT_EQ (claim2->outstanding (), 0u);
+    EXPECT_FALSE (settlement1 ());
+    EXPECT_FALSE (settlement2 ());
+    EXPECT_EQ (dispatch.fail_pending_unavailable (owner), stateful::stateful_error_t::none);
 }
 
 } // namespace

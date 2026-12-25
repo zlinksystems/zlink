@@ -150,6 +150,20 @@ void reply_failure_then_release_claim (mesh::raw_mesh_node_owner_t &transport,
     }
 }
 
+void invoke_relocated_failure_then_release_claim (
+  const raw_stateful_dispatch_t::relocated_failure_t &failure_callback,
+  std::uint32_t terminal_result,
+  std::uint32_t failure_code,
+  accepted_mailbox_reservation_t claim)
+{
+    mailbox_claim_release_guard_t release (std::move (claim));
+    try {
+        (void) failure_callback (terminal_result, failure_code);
+    }
+    catch (...) {
+    }
+}
+
 bool nonzero (const protocol::wire_operation_id_t &value) noexcept
 {
     return value.high != 0 || value.low != 0;
@@ -1636,8 +1650,9 @@ stateful_error_t raw_stateful_dispatch_t::discard_owner_pending (const object_re
             const auto failure = messaging::request_failure_mapper_t{}
                                    .target_failure_reply (framework_error_kind_t::unavailable)
                                    .value ();
-            (void) item.relocated_failure (failure.terminal_result, failure.failure_code);
-            mailbox_claim_release_guard_t release (std::move (item.claim));
+            invoke_relocated_failure_then_release_claim (
+              item.relocated_failure, failure.terminal_result, failure.failure_code,
+              std::move (item.claim));
         } else if (item.request) {
             const auto failure = messaging::request_failure_mapper_t{}
                                    .target_failure_reply (framework_error_kind_t::unavailable)
