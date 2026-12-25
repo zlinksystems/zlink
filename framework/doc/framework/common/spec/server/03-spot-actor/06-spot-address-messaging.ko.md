@@ -456,6 +456,7 @@ source와 연결에서 온 message, 같은 host에서 보낸 message에 같은 �
 - **기다림의 끝:** Request는 자기 deadline을 쓴다. Source는 `spotRequest`의 `ChannelHeader.deadline`에 그 request의 timeout이
   끝나는 UTC 시각을 [ClientServer Channel §5.4](../02-channel-transport/03-client-server-channel.ko.md#54-보낼-자리를-기다리는-reply)와
   같은 형식으로 적는다. Target은 값이 없거나, 읽을 수 없거나, 받은 때 이미 지난 값이면 deadline이 없는 request로 다룬다.
+  받은 때 유효했던 deadline이 기다리는 동안 지나면 그 request를 만료로 끝내고, 그 request를 위한 Store 읽기를 새로 시작하지 않는다.
   Deadline이 없는 request와 one-way send를 위한 Store 읽기에는 target MeshNode의 기본
   request timeout을 쓴다. 그 안에 읽지 못하면 그 message를 실패로 끝내고 diagnostics에 남긴다. 이 시한은
   factory가 local Spot을 준비하는 시간에는 적용하지 않으며, 준비 시간에는 따로 정한 상한이 없다.

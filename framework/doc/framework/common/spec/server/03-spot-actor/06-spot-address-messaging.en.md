@@ -543,7 +543,8 @@ before a message received after the Spot became `Ready`.
   timeout ends into `ChannelHeader.deadline` of the `spotRequest`, in the same format as
   [ClientServer Channel §5.4](../02-channel-transport/03-client-server-channel.en.md#54-replies-waiting-for-room-to-send).
   When the value is absent, cannot be read, or has already passed on receipt, the target treats the request
-  as having no deadline. The Store read for a request without a deadline or for a one-way send uses the
+  as having no deadline. When a deadline that was valid on receipt passes during the wait, the target ends
+  that request as expired and starts no new Store read for it. The Store read for a request without a deadline or for a one-way send uses the
   target MeshNode's default request timeout. If the read doesn't finish within it, that
   message ends as a failure and is recorded in diagnostics. This limit doesn't apply to the time the factory
   takes to prepare the local Spot, which has no limit of its own.
