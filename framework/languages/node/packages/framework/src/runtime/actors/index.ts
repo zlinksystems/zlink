@@ -339,6 +339,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     }
     requireActorMeshName(meshName);
     this.ensureActorTypeBelongsToMesh(meshName, actorType);
+    this.options.admission?.requireActorCreate(actorId, meshName);
     if (this.options.placementCreate !== undefined) {
       return await this.options.placementCreate(actorId, actorType, failIfExists, options, signal);
     }
@@ -904,7 +905,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         continue;
       }
       if (existingState?.hasActorOrCreation !== true) {
-        this.options.admission?.requireActorCreate(
+        this.options.admission?.requireAcceptedActorCreate(
           actorId,
           this.options.actorMeshNameProvider?.(actorType)
         );
