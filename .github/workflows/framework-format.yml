@@ -11,6 +11,9 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -20,9 +23,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  select-runner:
+    name: Select Linux runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+      reason: ${{ steps.select.outputs.reason }}
+    steps:
+      - name: Checkout runner selector script
+        uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
+      - name: Choose Linux runner
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
+          ZLINK_LINUX_RUNNER: ${{ vars.ZLINK_LINUX_RUNNER }}
+          ZLINK_LINUX_OVERFLOW_RUNNER: ${{ vars.ZLINK_LINUX_OVERFLOW_RUNNER }}
+          ZLINK_LINUX_QUEUED_THRESHOLD: ${{ vars.ZLINK_LINUX_QUEUED_THRESHOLD || '1' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SINGLE_WORKER: 'false'
+        run: python3 scripts/ci/select_linux_runner.py
+
   framework-format:
     name: Framework source format
-    runs-on: ${{ vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    needs: select-runner
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner) }}
     timeout-minutes: 20
     steps:
       - name: Checkout

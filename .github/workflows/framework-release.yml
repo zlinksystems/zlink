@@ -328,8 +328,11 @@ jobs:
     name: Test the Node framework
     needs: resolve
     permissions:
+      actions: read
       contents: read
     uses: ./.github/workflows/framework-node.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       full: true
       concurrency_key: release-node-${{ github.run_id }}
@@ -736,8 +739,11 @@ jobs:
     name: Test the Java framework
     needs: resolve
     permissions:
+      actions: read
       contents: read
     uses: ./.github/workflows/framework-java.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       full: true
       # Without a key of its own, the tests of every language in this run would share one
@@ -1041,6 +1047,8 @@ jobs:
       actions: write
       contents: read
     uses: ./.github/workflows/framework-cpp.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       full: true
       # Batch the daily scheduled Windows C++ test build to cut build time; keep release and

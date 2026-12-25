@@ -14,13 +14,20 @@ jobs:
       actions: write
       contents: read
     uses: ./.github/workflows/framework-cpp.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: nightly-stress-framework-cpp
       single_worker: true
 
   framework-dotnet:
     name: Framework .NET one-worker tests
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-dotnet.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: nightly-stress-framework-dotnet
       single_worker: true
@@ -28,7 +35,12 @@ jobs:
 
   framework-java:
     name: Framework Java one-worker tests
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-java.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: nightly-stress-framework-java
       full: true
@@ -36,7 +48,12 @@ jobs:
 
   framework-node:
     name: Framework Node one-worker tests
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/framework-node.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       concurrency_key: nightly-stress-framework-node
       single_worker: true
