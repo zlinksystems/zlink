@@ -1364,11 +1364,52 @@ export class ZLinkSpotNodeRuntimeManager {
     if (publisher === undefined) {
       throw new ZLinkConfigurationException(`RouteMesh '${meshName}' publisher is not started.`);
     }
-    return this.executePublish(publisher, channelName, topic, packetName, event, metadata);
+    return this.executePublish(
+      publisher,
+      meshName,
+      channelName,
+      topic,
+      packetName,
+      event,
+      metadata
+    );
+  }
+
+  private encodePublish(
+    meshName: string,
+    channelName: string,
+    topic: string,
+    packetName: string | undefined,
+    event: unknown
+  ): ReturnType<typeof encodeChannelPublishEnvelopeParts> {
+    const { dispatchErrors } = this.options;
+    const createFlow = dispatchErrors?.flow.flowCreationEnabled() ?? true;
+    return runWithOutboundFlow(createFlow, () => {
+      try {
+        return encodeChannelPublishEnvelopeParts(
+          channelName,
+          topic,
+          packetName,
+          event,
+          { serializers: this.options.registration.messageSerializers },
+          createFlow
+        );
+      } catch (error) {
+        dispatchErrors?.reportEncodeFailure(error, event, packetName, {
+          surface: ZLinkDispatchErrorSurface.SpotSubscription,
+          messageKind: ZLinkDispatchMessageKind.Send,
+          meshName,
+          channelName,
+          topic
+        });
+        throw error;
+      }
+    });
   }
 
   private async executePublish(
     publisher: ReturnType<ZLinkBackendMeshNode['createPublisher']>,
+    meshName: string,
     channelName: string,
     topic: string,
     packetName: string | undefined,
@@ -1376,18 +1417,7 @@ export class ZLinkSpotNodeRuntimeManager {
     metadata: ReadonlyMap<string, string>
   ): Promise<ZLinkSubmitResult> {
     const applicationMetadata = createServiceMetadata(metadata);
-    const parts = runWithOutboundFlow(
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
-      () =>
-        encodeChannelPublishEnvelopeParts(
-          channelName,
-          topic,
-          packetName,
-          event,
-          { serializers: this.options.registration.messageSerializers },
-          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-        )
-    );
+    const parts = this.encodePublish(meshName, channelName, topic, packetName, event);
     const processing = publisher.publishAsync(
       channelName,
       topic,
@@ -1435,18 +1465,7 @@ export class ZLinkSpotNodeRuntimeManager {
       throw new ZLinkConfigurationException(`RouteMesh '${meshName}' publisher is not started.`);
     }
     const applicationMetadata = createServiceMetadata(metadata);
-    const parts = runWithOutboundFlow(
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
-      () =>
-        encodeChannelPublishEnvelopeParts(
-          channelName,
-          topic,
-          packetName,
-          event,
-          { serializers: this.options.registration.messageSerializers },
-          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-        )
-    );
+    const parts = this.encodePublish(meshName, channelName, topic, packetName, event);
     try {
       const processing = publisher.publish(channelName, topic, parts, {
         flags,

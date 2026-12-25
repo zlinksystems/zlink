@@ -146,7 +146,9 @@ export class ZLinkBoundSessionService {
       undefined,
       message,
       undefined,
-      this.actorSlot(route)
+      this.actorSlot(route),
+      route.context.sessionId,
+      actorId
     );
     try {
       const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) =>
@@ -179,7 +181,9 @@ export class ZLinkBoundSessionService {
       const frame = this.frameMessages.createJsonSendFrame(
         resolvePacketName(message, packetName),
         metadata,
-        message
+        message,
+        route.context.sessionId,
+        actorId
       );
       const result = await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
         throwIfAborted(signal);
@@ -198,7 +202,9 @@ export class ZLinkBoundSessionService {
       undefined,
       message,
       undefined,
-      this.actorSlot(route)
+      this.actorSlot(route),
+      route.context.sessionId,
+      actorId
     );
     try {
       return (
@@ -477,7 +483,9 @@ export class ZLinkBoundSessionService {
       requestSeq,
       payload,
       undefined,
-      this.actorSlot(route)
+      this.actorSlot(route),
+      route.context.sessionId,
+      actorId
     );
     return await this.submitLocalBoundSessionFrame(actorId, route, frame, operationName);
   }
@@ -552,7 +560,11 @@ export class ZLinkBoundSessionService {
       metadata,
       compressPayload,
       requestSeq,
-      payload
+      payload,
+      undefined,
+      undefined,
+      undefined,
+      actorRef.actorId
     );
     try {
       return await this.submitNativeBoundSessionFrame(node, actorRef, frame, signal);

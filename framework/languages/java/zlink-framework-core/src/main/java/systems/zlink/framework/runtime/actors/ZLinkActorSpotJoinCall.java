@@ -172,12 +172,6 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                     ZLinkFrameworkErrorKind.INVALID_OPERATION,
                     "Actor join call was already deferred");
         }
-        services.actors().requireDeferredJoinRegistration(context);
-        validateTimeout(timeout);
-        long timeoutNanos = timeout.toNanos();
-        long now = System.nanoTime();
-        long deadline = saturatedDeadline(now, timeoutNanos);
-        ZLinkActorJoinOperationId operationId = newOperationId();
         if (!context.tryClaimDeferredJoin(deferred)) {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -186,6 +180,12 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         // Set when the barrier turn starts, before the Join that it owns.
         var barrierTurn = new AtomicReference<ZLinkActorCallbackTurn>();
         try {
+            // The claim comes first. Host relocation refuses Joins before it waits for the claimed
+            // ones, so it waits for every Join that passes this check.
+            services.actors().requireDeferredJoinRegistration(context);
+            validateTimeout(timeout);
+            long deadline = saturatedDeadline(System.nanoTime(), timeout.toNanos());
+            ZLinkActorJoinOperationId operationId = newOperationId();
             ZLinkDeferredActorJoinScope.registerWithActorBarrier(
                     services.actors().deferredJoinRuntimeScope(),
                     services.actors().deferredJoinIncarnation(context),
