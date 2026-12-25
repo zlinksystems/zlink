@@ -51,7 +51,8 @@ task_t<void> admit_remote_actor_task (spot_node_runtime_t runtime,
         spot_id_t (request.source_spot_id), spot_id_t (request.target_spot_id),
         zlink::message_t::from (request.payload), request.completion_operation_id_high,
         request.completion_operation_id_low, request.actor_authority_owner_generation,
-        request.actor_node_generation, request.expected_owner_lease_generation));
+        request.actor_node_generation, request.expected_owner_lease_generation, false,
+        request.target_spot_generation, request.target_spot_authority_owner_generation));
     if (!result) {
         completion (
           detail::propagate_failure<zlink::message_t> (result, "remote actor admission failed"));
@@ -61,7 +62,8 @@ task_t<void> admit_remote_actor_task (spot_node_runtime_t runtime,
       .accepted = result.value ().accepted,
       .payload = result.value ().reply
                    ? detail::message_to_raw (*result.value ().reply, *serializers).to_bytes ()
-                   : std::vector<std::uint8_t>{}};
+                   : std::vector<std::uint8_t>{},
+      .has_reply = result.value ().reply.has_value ()};
     completion (result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
       serializers->get<spot_actor_admission_route_reply_t> ().serialize (reply))));
 }

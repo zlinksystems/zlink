@@ -459,7 +459,8 @@ class spot_node_builder_state_t
         std::uint64_t completion_operation_id_high = 0;
         std::uint64_t completion_operation_id_low = 0;
         bool completion_requested = false;
-        std::vector<std::uint8_t> admission_reply;
+        // nullopt when the target Spot gave no reply; a reply may have 0 bytes.
+        std::optional<std::vector<std::uint8_t>> admission_reply;
         std::uint64_t source_spot_generation = 0;
         std::chrono::steady_clock::time_point deadline;
     };
@@ -1524,7 +1525,8 @@ class spot_node_runtime_t
       std::uint64_t completion_operation_id_high = 0,
       std::uint64_t completion_operation_id_low = 0,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave = nullptr,
-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt,
+      bool *has_reply = nullptr);
     task_t<actor_join_reply_t> join_remote_actor_to_spot_erased (
       const actor_ref_t &actor_ref,
       spot_id_t spot_id,
@@ -1992,6 +1994,7 @@ class spot_node_runtime_t
                                    service_provider_t *services,
                                    serializer_registry_t *serializers,
                                    std::optional<std::chrono::steady_clock::time_point> deadline);
+    // `has_reply` tells a reply of 0 bytes from no reply.
     task_t<actor_join_reply_t> run_actor_join_control (
       const actor_ref_t &actor,
       const service::actor_control_t &control,
@@ -2004,7 +2007,8 @@ class spot_node_runtime_t
       service_provider_t &services,
       serializer_registry_t &serializers,
       std::function<void (std::function<void (result_t<void>)>)> *source_leave,
-      std::optional<std::chrono::steady_clock::time_point> deadline);
+      std::optional<std::chrono::steady_clock::time_point> deadline,
+      bool *has_reply);
     // The runtime value lives in the coroutine frame; the call copies its inputs.
     static task_t<bool>
     materialize_relocation_state_in (spot_node_runtime_t self,

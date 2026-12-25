@@ -78,8 +78,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_entry_
                                                                  "Actor entry Spot join failed");
     auto reply = co_await joined->task ();
     if (completion_requested) {
-        const auto delivered =
-          co_await deliver_actor_join (actor, operation.id.high, operation.id.low, reply);
+        // An Entry Spot has no Join admission callback, so it never replies.
+        const auto delivered = co_await deliver_actor_join (actor, operation.id.high,
+                                                            operation.id.low, reply, std::nullopt);
         if (!delivered)
             co_return detail::propagate_failure<actor_join_reply_t> (
               delivered, "Entry Actor Join completion callback failed");
@@ -212,8 +213,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
           reserved ? *reserved : spot_runtime.next_actor_transfer_id ());
         const auto failure = detail::result_access_t::failure<actor_join_reply_t> (
           spot_context_state_t::target_not_found ("target Spot location was not found"));
-        const auto delivered =
-          co_await deliver_actor_join (actor, operation.first, operation.second, failure);
+        const auto delivered = co_await deliver_actor_join (
+          actor, operation.first, operation.second, failure, std::nullopt);
         if (!delivered)
             co_return detail::propagate_failure<actor_join_reply_t> (
               delivered, "Actor Join resolution failure callback failed");
@@ -253,8 +254,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_application_actor_to_spot (
         auto joined =
           actor_join_reply_from_completion (completed.record, completed.parts, actor, _state);
         runtime::invalidate_stale_spot_route (*resolver, target_spot, joined.error ());
-        const auto delivered =
-          co_await deliver_actor_join (actor, operation.id.high, operation.id.low, joined);
+        const auto delivered = co_await deliver_actor_join (
+          actor, operation.id.high, operation.id.low, joined,
+          completed.parts.empty () ? std::nullopt : std::make_optional (completed.parts.front ()));
         if (!delivered)
             co_return detail::propagate_failure<actor_join_reply_t> (
               delivered, "local Actor Join completion callback failed");
@@ -300,7 +302,8 @@ task_t<result_t<void>>
 mesh_node_runtime_t::deliver_actor_join (actor_ref_t actor,
                                          std::uint64_t operation_high,
                                          std::uint64_t operation_low,
-                                         const result_t<actor_join_reply_t> &r)
+                                         const result_t<actor_join_reply_t> &r,
+                                         std::optional<zlink::message_t> reply)
 {
     spot_node_runtime_t spot (_state->spot_state);
     if (!r)
@@ -308,14 +311,14 @@ mesh_node_runtime_t::deliver_actor_join (actor_ref_t actor,
           actor, actor_join_failed_t{operation_high, operation_low,
                                      r.error () ? r.error ()->kind ()
                                                 : framework_error_kind_t::internal_failure});
-    const auto reply =
-      r.value ().reply.is_empty ()
-        ? std::optional<message_t>{}
-        : std::make_optional (message_t::from_raw (r.value ().reply, _serializers));
+    const auto application_reply =
+      reply ? std::make_optional (message_t::from_raw (std::move (*reply), _serializers))
+            : std::nullopt;
     if (r.value ().result_code == 0)
         co_return co_await spot.deliver_actor_join_completion (
-          actor, actor_join_accepted_t{operation_high, operation_low, r.value ().actor, reply});
+          actor, actor_join_accepted_t{operation_high, operation_low, r.value ().actor,
+                                       application_reply});
     co_return co_await spot.deliver_actor_join_completion (
-      actor, actor_join_rejected_t{operation_high, operation_low, reply});
+      actor, actor_join_rejected_t{operation_high, operation_low, application_reply});
 }
 } // namespace zlink::framework::detail

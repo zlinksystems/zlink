@@ -2471,6 +2471,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ENVIRONMENT "ZLINK_CPP_MESH_TRACE=1")
   set_tests_properties(test_cpp_framework_actor_join_relocation_policy PROPERTIES
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
+  add_zlink_framework_test(test_cpp_framework_empty_protobuf_payload
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_empty_protobuf_payload.cpp
+    "framework-unit;framework-contract;serializer" contract)
+  target_use_zlink_gtest_main(test_cpp_framework_empty_protobuf_payload)
+  target_link_libraries(test_cpp_framework_empty_protobuf_payload PRIVATE
+    zlink::stream_connector)
+  target_include_directories(test_cpp_framework_empty_protobuf_payload PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  set_tests_properties(test_cpp_framework_empty_protobuf_payload PROPERTIES
+    RESOURCE_LOCK zlink_cpp_heavy_runtime)
   add_zlink_framework_test(test_cpp_framework_st_e1c_session_seal_timeout
     tests/Zlink.Framework.UnitTests/test_cpp_framework_st_e1c_session_seal_timeout.cpp
     "framework-unit;framework-contract;stream;relocation" contract)
