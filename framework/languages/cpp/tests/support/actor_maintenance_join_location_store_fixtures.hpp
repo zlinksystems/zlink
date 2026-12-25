@@ -21,7 +21,9 @@ class observed_location_store_t final : public fw::location_store_t
     void observe (std::function<fw::task_t<void> ()> after_write);
     void before_next_write_when (
       std::function<fw::task_t<bool> (const fw::store_write_request_t &)> ready,
-      std::function<fw::task_t<void> ()> action);
+      std::function<fw::task_t<void> ()> action,
+      bool lose_reply = false,
+      std::function<fw::task_t<void> ()> after_action = {});
     void before_scan_when (std::function<bool ()> ready, std::function<fw::task_t<void> ()> action);
     bool intercepted_write_conflicted ();
     void observe_authority_reads (const std::string &authority_key);
@@ -37,6 +39,8 @@ class observed_location_store_t final : public fw::location_store_t
     std::function<fw::task_t<void> ()> _after_write;
     std::function<fw::task_t<bool> (const fw::store_write_request_t &)> _before_write_ready;
     std::function<fw::task_t<void> ()> _before_write;
+    std::function<fw::task_t<void> ()> _after_intercepted_write;
+    bool _lose_intercepted_reply = false;
     std::function<bool ()> _scan_ready;
     std::function<fw::task_t<void> ()> _before_scan;
     bool _intercepted_write_conflicted = false;

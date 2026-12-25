@@ -88,8 +88,10 @@ void erase_retired_actor_route_on_lane (detail::spot_node_builder_state_t &state
         && (current_generation == state.actor_generations.end ()
             || current_generation->second == entry.target_generation)) {
         if (const auto spot = state.actor_spot_ids.find (key);
-            spot != state.actor_spot_ids.end () && spot->second == entry.target_route.spot_id)
+            spot != state.actor_spot_ids.end () && spot->second == entry.target_route.spot_id) {
             state.actor_spot_ids.erase (spot);
+            state.actor_membership_epochs.erase (key);
+        }
         state.actor_routes.erase (key);
         state.native_actors.erase (key);
     }

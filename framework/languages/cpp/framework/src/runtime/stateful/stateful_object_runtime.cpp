@@ -1056,6 +1056,8 @@ task_t<stateful_error_t> stateful_object_runtime_t::record_membership_async (obj
             }
             return stateful_error_t::moving;
         }
+        if (record->membership == spot_id)
+            return stateful_error_t::none;
         if (record->membership != source)
             return stateful_error_t::conflict;
         record->membership = spot_id;
