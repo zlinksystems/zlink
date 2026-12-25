@@ -1382,6 +1382,10 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
         std::shared_ptr<task_completion_source_t<void>> terminal;
         /* The cutover_timeout Warning was recorded (once per attempt). */
         bool cutover_warned = false;
+        bool requires_join_dispatch_open = false;
+        bool join_dispatch_opened = false;
+        bool ready_fences_confirmed = false;
+        bool spot_restore_dispatched = false;
         /* Pre-boundary relay records in receive order, each kept as its own
          * accepted record (no content deduplication). A retransmitted batch
          * arrives whole right before its cutover, so the cutover's declared

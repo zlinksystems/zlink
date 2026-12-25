@@ -836,17 +836,11 @@ TEST (ZLinkFrameworkStartupLease, UnansweredPublicationStartsPreparingAndRecover
         EXPECT_FALSE (app.is_ready ());
         EXPECT_TRUE (runtime->descriptor_publication_owner ().has_value ());
         EXPECT_TRUE (runtime->owner_lease_renewed_at ().has_value ());
-        if (std::string_view (kind) == "MeshNode") {
-            EXPECT_TRUE (runtime->owner_lease_healthy ());
-            EXPECT_FALSE (runtime->owner_lease_usable ());
-        } else {
-            // ClientServer and Fanout time out initial publication synchronously inside
-            // descriptor_write_confirmed(), which records the publication timeout as unhealthy
-            // while leaving the claimed owner lease valid and usable.
-            EXPECT_FALSE (runtime->owner_lease_healthy ());
-            EXPECT_EQ (runtime->last_error (), "Location descriptor publication timed out");
-            EXPECT_TRUE (runtime->owner_lease_usable ());
-        }
+        // All three kinds time out initial publication through descriptor_write_confirmed(),
+        // which marks owner_lease_healthy() false while leaving the claimed owner lease valid.
+        EXPECT_FALSE (runtime->owner_lease_healthy ());
+        EXPECT_EQ (runtime->last_error (), "Location descriptor publication timed out");
+        EXPECT_EQ (std::string_view (kind) != "MeshNode", runtime->owner_lease_usable ());
         EXPECT_EQ (1, attempts->load ());
         std::promise<void> serving;
         auto ready = serving.get_future ();

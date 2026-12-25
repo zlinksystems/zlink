@@ -517,9 +517,18 @@ task_t<owner_lease_claim_result_t> provider_location_repository_t::claim_owner_l
             throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                          "owner lease claim is no longer active");
         }
-        auto written =
-          co_await write_async (std::move (request), nullptr, {}, "compare_exchange",
-                                std::chrono::steady_clock::time_point::max (), {}, attempt);
+        store_write_result_t written;
+        try {
+            written =
+              co_await write_async (std::move (request), nullptr, {}, "compare_exchange",
+                                    std::chrono::steady_clock::time_point::max (), {}, attempt);
+        }
+        catch (const framework_exception_t &error) {
+            if (error.kind () == framework_error_kind_t::deadline_exceeded
+                && parent_store_changed ())
+                co_return owner_lease_claim_result_t{owner_lease_store_changed_t{}};
+            throw;
+        }
         if (std::holds_alternative<store_write_conflict_t> (written)) {
             const auto current = co_await read_store_id ();
             if (current != store_id)

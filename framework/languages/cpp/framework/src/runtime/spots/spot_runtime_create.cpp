@@ -401,9 +401,15 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
             const auto native = staged_native ? staged_native : context_state->native_spot.lock ();
             const auto published = co_await _state->lane.run_task ([&] {
                 const auto previous = _state->spot_contexts_by_id.find (id_value);
-                if ((previous != _state->spot_contexts_by_id.end ()
+                const bool replacing_closed_instance =
+                  previous != _state->spot_contexts_by_id.end () && previous->second._state
+                  && previous->second._state->is_instance_spot ()
+                  && previous->second._state->closed && object_generation != 0
+                  && previous->second._state->object_generation != object_generation;
+                if ((previous != _state->spot_contexts_by_id.end () && !replacing_closed_instance
                      && (!retained_queue || !previous->second._state->closed))
-                    || (_state->native_spots_by_id.contains (id_value)
+                    || (!replacing_closed_instance
+                        && _state->native_spots_by_id.contains (id_value)
                         && _state->native_spots_by_id.at (id_value) != native)) {
                     return false;
                 }
@@ -547,17 +553,24 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         creation_admission_t result;
         if (const auto existing = state->spot_contexts_by_id.find (id_value);
             existing != state->spot_contexts_by_id.end ()) {
-            qualify_generation (existing->second._state->object_generation);
-            const auto existing_name = state->spot_names_by_id.find (id_value);
-            if (existing_name != state->spot_names_by_id.end ()
-                && !same_spot_type (existing_name->second)) {
-                throw framework_exception_t (framework_error_kind_t::type_mismatch,
-                                             "spot id is already bound to a different spot type");
+            const auto &existing_state = existing->second._state;
+            const bool stale_closed_instance =
+              existing_state && existing_state->is_instance_spot () && existing_state->closed
+              && object_generation != 0 && existing_state->object_generation != object_generation;
+            if (!stale_closed_instance) {
+                qualify_generation (existing_state->object_generation);
+                const auto existing_name = state->spot_names_by_id.find (id_value);
+                if (existing_name != state->spot_names_by_id.end ()
+                    && !same_spot_type (existing_name->second)) {
+                    throw framework_exception_t (
+                      framework_error_kind_t::type_mismatch,
+                      "spot id is already bound to a different spot type");
+                }
+                result.existing = std::make_shared<local_spot_create_result_t> (
+                  local_spot_create_result_t{spot_id, spot_create_state_t::existing, std::nullopt,
+                                             spot_context_t (existing_state)});
+                return result;
             }
-            result.existing = std::make_shared<local_spot_create_result_t> (
-              local_spot_create_result_t{spot_id, spot_create_state_t::existing, std::nullopt,
-                                         spot_context_t (existing->second._state)});
-            return result;
         }
         if (const auto pending = state->pending_spot_creations_by_id.find (id_value);
             pending != state->pending_spot_creations_by_id.end ()) {
