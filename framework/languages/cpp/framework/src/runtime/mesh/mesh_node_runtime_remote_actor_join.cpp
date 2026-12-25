@@ -211,21 +211,24 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
           *s,
           detail::propagate_failure<actor_join_reply_t> (reply, "remote Actor admission failed"),
           "remote Actor admission failed");
+    // Older peers omit hasReply, so fall back to non-empty bytes for them.
+    const bool has_reply = reply.value ().has_reply.value_or (!reply.value ().payload.empty ());
     if (!reply.value ().accepted) {
         const auto rejected = result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, s->actor, zlink::message_t::from (reply.value ().payload)});
         if (!s->completion_requested)
             co_return rejected;
-        // This packet has no field for the presence of a reply, so 0 bytes mean none.
         const auto delivered = co_await deliver_actor_join (
           s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected,
-          reply.value ().payload.empty () ? std::nullopt
-                                          : std::make_optional (rejected.value ().reply));
+          has_reply ? std::make_optional (rejected.value ().reply) : std::nullopt);
         co_return delivered ? rejected
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join rejected completion callback failed");
     }
-    s->admission_payload = reply.value ().payload;
+    s->admission_payload = has_reply ? reply.value ().payload : std::vector<std::uint8_t>{};
+    s->admission_reply_content_type =
+      has_reply ? std::string (runtime::protocol::framework_multipart_content_type_text ())
+                : std::string{};
     co_return co_await seal_remote_application_actor_join (std::move (s));
 }
 

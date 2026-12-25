@@ -236,12 +236,18 @@ void to_json (nlohmann::json &json, const spot_actor_admission_route_reply_t &va
       {packet_field::accepted, value.accepted},
       {packet_field::payload, zlink::framework::detail::base64_encode (
                                 std::as_bytes (std::span<const std::uint8_t> (value.payload)))}};
+    if (value.has_reply.has_value ())
+        json[packet_field::hasReply] = *value.has_reply;
 }
 
 void from_json (const nlohmann::json &json, spot_actor_admission_route_reply_t &value)
 {
     value.accepted = json.at (packet_field::accepted).get<bool> ();
     value.payload = decode_base64_field (json, packet_field::payload);
+    if (const auto has_reply = json.find (packet_field::hasReply); has_reply != json.end ())
+        value.has_reply = has_reply->get<bool> ();
+    else
+        value.has_reply = std::nullopt;
 }
 
 void write_handoff_identity (handoff_metadata_t &metadata, const handoff_identity_t &identity)

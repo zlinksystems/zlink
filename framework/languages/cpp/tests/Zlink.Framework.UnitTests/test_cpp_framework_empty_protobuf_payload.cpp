@@ -2,12 +2,19 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "../support/runtime_failure_fixture.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/protocol/actor_join_recovery_record.hpp"
+#include "runtime/spots/spot_route_packets.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/wrappers.pb.h>
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <zlink/framework.hpp>
 #include <zlink/stream_connector.hpp>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -173,6 +180,8 @@ class member_t final : public fw::actor_t
         co_return;
     }
 
+    fw::message_t creation_request;
+
   private:
     fw::actor_context_t _context;
     std::shared_ptr<evidence_t> _evidence;
@@ -209,10 +218,16 @@ class lobby_t final : public fw::entry_spot_t<member_t>
         _context.handlers ().add_actor_send<&lobby_t::join> ();
         _context.handlers ().add_actor_request<&lobby_t::push> ();
     }
-    // Joins the named Spot with a request that is empty as well.
+    // Typed empty Protobuf takes the canonical wire path; untyped non-empty raw bytes force
+    // the Spot-route JSON admission fallback path.
     void join (member_t &actor, fw::message_context_t &, const move_t &request)
     {
-        actor.context ().join_spot (fw::spot_id_t (request.target), text ("")).defer ();
+        if (!actor.creation_request.empty ())
+            actor.context ()
+              .join_spot (fw::spot_id_t (request.target), actor.creation_request)
+              .defer ();
+        else
+            actor.context ().join_spot (fw::spot_id_t (request.target), text ("")).defer ();
     }
     // Pushes the message to the bound Session and replies with it.
     fw::task_t<note_t> push (member_t &actor, fw::message_context_t &, const note_t &message)
@@ -220,9 +235,10 @@ class lobby_t final : public fw::entry_spot_t<member_t>
         co_await actor.context ().bound_session ().send (message).async ();
         co_return message;
     }
-    fw::task_t<fw::actor_create_response_t> on_create_actor (member_t &,
-                                                             const fw::message_t &) override
+    fw::task_t<fw::actor_create_response_t> on_create_actor (member_t &actor,
+                                                             const fw::message_t &request) override
     {
+        actor.creation_request = request;
         co_return fw::actor_create_response_t::accept ();
     }
     fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
@@ -407,12 +423,14 @@ class EmptyProtobufPayload : public testing::Test
           .submit ();
     }
 
-    fw::actor_create_result_t create_actor (fw::service_provider_t &services, const std::string &id)
+    fw::actor_create_result_t create_actor (fw::service_provider_t &services,
+                                            const std::string &id,
+                                            const std::string &request_value = "")
     {
         return services.get_required<fw::actor_manager_t> ()
           .get_or_create (fw::actor_id_t (id), member_type)
           .in_mesh (mesh_name)
-          .creation_request (text (""))
+          .creation_request (text (request_value))
           .timeout (wait_budget)
           .submit ();
     }
@@ -461,14 +479,16 @@ class EmptyProtobufPayload : public testing::Test
     }
 
     // The Actor lives on `member_host`; the Spot it joins lives on `owner`.
-    void expect_join_replies (fw::service_provider_t &member_host, std::string_view member_rid)
+    void expect_join_replies (fw::service_provider_t &member_host,
+                              std::string_view member_rid,
+                              const std::string &request_value = "")
     {
         int sequence = 0;
         for (const bool accept : {true, false}) {
             for (const auto reply : {reply_t::filled, reply_t::none, reply_t::empty}) {
                 SCOPED_TRACE ((accept ? "accept, " : "reject, ") + expected (reply));
                 const auto id = "joining-member-" + std::to_string (++sequence);
-                const auto created = create_actor (member_host, id);
+                const auto created = create_actor (member_host, id, request_value);
                 const auto *member = std::get_if<fw::actor_create_created_t> (&created);
                 ASSERT_NE (member, nullptr);
                 ASSERT_EQ (member->actor.node_rid ().value (), member_rid);
@@ -478,7 +498,7 @@ class EmptyProtobufPayload : public testing::Test
                                     .async ()
                                     .result ();
                 ASSERT_EQ (no_error, failure (sent));
-                EXPECT_EQ (described (""), evidence->next ()) << "Join request";
+                EXPECT_EQ (described (request_value), evidence->next ()) << "Join request";
                 EXPECT_EQ ((accept ? "accepted, " : "rejected, ") + expected (reply),
                            evidence->next ());
             }
@@ -486,6 +506,8 @@ class EmptyProtobufPayload : public testing::Test
     }
 
     std::shared_ptr<evidence_t> evidence = std::make_shared<evidence_t> ();
+    std::shared_ptr<std::atomic<std::size_t>> admission_routes =
+      std::make_shared<std::atomic<std::size_t>> (0);
     std::shared_ptr<fw::location_store_t> locations =
       std::make_shared<fw::runtime::in_memory_location_store_t> ();
     std::shared_ptr<fw::relocation_store_t> relocations =
@@ -503,6 +525,18 @@ class EmptyProtobufPayload : public testing::Test
           .use_file (rid + "-empty-protobuf.flow")
           .set_min_level (fw::log_level_t::debug);
         options.configure_dispatch ().message_flow (fw::message_flow_log_mode_t::normal);
+        if (rid == second_rid) {
+            fw::detail::dispatch_options_access_t::set_observer_for_tests (
+              options.configure_dispatch (),
+              [admission_routes = admission_routes] (const fw::message_flow_event_t &event) {
+                  if (event.outcome == fw::message_flow_outcome_t::received
+                      && event.surface == fw::dispatch_error_surface_t::spot_route
+                      && event.packet_name
+                           == fw::detail::spot_actor_admission_route_request_t::packet_name) {
+                      admission_routes->fetch_add (1, std::memory_order_relaxed);
+                  }
+              });
+        }
         options.configure_locations ().owner_lease_renew_interval = 10ms;
         options.configure_locations ().owner_lease_fencing_margin = 1ms;
         options.add_location_store (locations);
@@ -640,6 +674,7 @@ TEST_F (EmptyProtobufPayload, SameNodeJoinKeepsEmptyReplyApartFromNoReply)
     place_on_owner ();
     create_join_room ();
     expect_join_replies (owner_services, second_rid);
+    EXPECT_EQ (0u, admission_routes->load (std::memory_order_relaxed));
 }
 
 TEST_F (EmptyProtobufPayload, OtherNodeJoinKeepsEmptyReplyApartFromNoReply)
@@ -650,6 +685,239 @@ TEST_F (EmptyProtobufPayload, OtherNodeJoinKeepsEmptyReplyApartFromNoReply)
     ASSERT_TRUE (set_published_placement_weight (caller_services, 100, &caller_services));
     ASSERT_TRUE (set_published_placement_weight (owner_services, 0, &caller_services));
     expect_join_replies (caller_services, first_rid);
+    EXPECT_EQ (0u, admission_routes->load (std::memory_order_relaxed));
+}
+
+TEST_F (EmptyProtobufPayload, OtherNodeFallbackJoinKeepsEmptyReplyApartFromNoReply)
+{
+    place_on_owner ();
+    create_join_room ();
+    // The Spot exists on `owner`; every Actor goes to `caller`.
+    ASSERT_TRUE (set_published_placement_weight (caller_services, 100, &caller_services));
+    ASSERT_TRUE (set_published_placement_weight (owner_services, 0, &caller_services));
+    // Non-empty untyped raw bytes deterministically select the Spot-route fallback path.
+    expect_join_replies (caller_services, first_rid, "fallback");
+    EXPECT_EQ (6u, admission_routes->load (std::memory_order_relaxed));
+}
+
+TEST (EmptyProtobufAdmissionCodec, SpotRouteAdmissionReplyPreservesPresenceAndLegacyPayloads)
+{
+    fw::serializer_registry_t serializers;
+    const auto filled_bytes = serializers.get<text_t> ().serialize (text (filled)).to_bytes ();
+    const auto codec = serializers.get<fw::detail::spot_actor_admission_route_reply_t> ();
+
+    for (const bool accept : {true, false}) {
+        const auto encoded_filled = codec.serialize ({accept, filled_bytes, true});
+        const auto filled_json = nlohmann::json::parse (encoded_filled.to_string ());
+        ASSERT_TRUE (filled_json.contains ("hasReply"));
+        EXPECT_TRUE (filled_json.at ("hasReply").get<bool> ());
+        const auto decoded_filled = codec.deserialize (encoded_filled);
+        EXPECT_EQ (accept, decoded_filled.accepted);
+        EXPECT_EQ (std::optional<bool> (true), decoded_filled.has_reply);
+        EXPECT_EQ (filled_bytes, decoded_filled.payload);
+
+        const auto encoded_empty = codec.serialize ({accept, {}, true});
+        const auto empty_json = nlohmann::json::parse (encoded_empty.to_string ());
+        ASSERT_TRUE (empty_json.contains ("hasReply"));
+        EXPECT_TRUE (empty_json.at ("hasReply").get<bool> ());
+        const auto decoded_empty = codec.deserialize (encoded_empty);
+        EXPECT_EQ (accept, decoded_empty.accepted);
+        EXPECT_EQ (std::optional<bool> (true), decoded_empty.has_reply);
+        EXPECT_TRUE (decoded_empty.payload.empty ());
+
+        const auto encoded_none = codec.serialize ({accept, {}, false});
+        const auto none_json = nlohmann::json::parse (encoded_none.to_string ());
+        ASSERT_TRUE (none_json.contains ("hasReply"));
+        EXPECT_FALSE (none_json.at ("hasReply").get<bool> ());
+        const auto decoded_none = codec.deserialize (encoded_none);
+        EXPECT_EQ (accept, decoded_none.accepted);
+        EXPECT_EQ (std::optional<bool> (false), decoded_none.has_reply);
+        EXPECT_TRUE (decoded_none.payload.empty ());
+    }
+
+    auto legacy_filled_json =
+      nlohmann::json::parse (codec.serialize ({true, filled_bytes, std::nullopt}).to_string ());
+    ASSERT_FALSE (legacy_filled_json.contains ("hasReply"));
+    const auto legacy_filled =
+      codec.deserialize (fw::encoded_payload_t::from_string (legacy_filled_json.dump ()));
+    EXPECT_FALSE (legacy_filled.has_reply.has_value ());
+    EXPECT_EQ (filled_bytes, legacy_filled.payload);
+    EXPECT_TRUE (legacy_filled.has_reply.value_or (!legacy_filled.payload.empty ()));
+
+    auto legacy_empty_json =
+      nlohmann::json::parse (codec.serialize ({true, {}, std::nullopt}).to_string ());
+    ASSERT_FALSE (legacy_empty_json.contains ("hasReply"));
+    const auto legacy_empty =
+      codec.deserialize (fw::encoded_payload_t::from_string (legacy_empty_json.dump ()));
+    EXPECT_FALSE (legacy_empty.has_reply.has_value ());
+    EXPECT_TRUE (legacy_empty.payload.empty ());
+    EXPECT_FALSE (legacy_empty.has_reply.value_or (!legacy_empty.payload.empty ()));
+}
+
+TEST (EmptyProtobufAdmissionCodec, RelocationRecoveryPreservesEmptyReplyAndLegacyPayload)
+{
+    namespace protocol = fw::runtime::protocol;
+    namespace stateful = fw::runtime::stateful;
+
+    auto evidence = std::make_shared<evidence_t> ();
+    fw::zlink_builder_t builder = fw::test::runtime_failure_builder ();
+    auto mesh = builder.add_route_mesh ("empty-recovery-mesh");
+    mesh.set_routing_id (zlink::routing_id_t::from (std::string (second_rid)));
+    mesh.add_entry_spot<lobby_t> ([evidence] (fw::entry_spot_context_t context) {
+        return std::make_shared<lobby_t> (std::move (context), evidence);
+    });
+    mesh.add_actor_factory<member_t, member_factory_t> (
+      member_type, std::make_shared<member_factory_t> (evidence),
+      [] (auto &factory) { factory.recreate_on_relocation (); });
+
+    auto found_runtime = fw::detail::spot_node_runtime_t::from (builder, "empty-recovery-mesh");
+    ASSERT_TRUE (found_runtime.has_value ());
+    auto runtime = *found_runtime;
+    const auto entry_created = runtime.create_spot ("entry");
+    ASSERT_EQ (fw::spot_create_state_t::created, entry_created.state);
+    const auto state = runtime.weak_state ().lock ();
+    ASSERT_NE (state, nullptr);
+    const auto entry_id = state->spot_ids_by_name.at ("entry");
+    const auto source_rid = zlink::routing_id_t::from (std::string (first_rid)).to_bytes ();
+    const auto target_rid = zlink::routing_id_t::from (std::string (second_rid)).to_bytes ();
+    const auto deadline = std::chrono::steady_clock::now () + wait_budget;
+
+    fw::serializer_registry_t serializers;
+    const auto text_codec = serializers.get<text_t> ();
+    const auto filled_bytes = text_codec.serialize (text (filled)).to_bytes ();
+
+    struct recovery_case_t
+    {
+        const char *name;
+        bool has_content_type;
+        std::vector<std::uint8_t> reply_bytes;
+        reply_t expected_reply;
+    };
+    const recovery_case_t cases[] = {
+      {"filled", true, filled_bytes, reply_t::filled},
+      {"none", false, {}, reply_t::none},
+      {"empty", true, {}, reply_t::empty},
+      {"legacy", false, filled_bytes, reply_t::filled},
+    };
+
+    for (std::size_t index = 0; index < std::size (cases); ++index) {
+        const auto &item = cases[index];
+        SCOPED_TRACE (item.name);
+        const auto handoff_id = "00112233445566778899aabbccddee0" + std::to_string (index);
+        const auto actor_id = "recovery-member-" + std::to_string (index);
+        const auto key = std::string (member_type) + ":" + actor_id;
+        const auto relocation = protocol::actor_join_relocation_id (handoff_id);
+        const auto handoff = protocol::actor_join_handoff_id (relocation);
+        const protocol::relocation_coordinator_fence_t coordinator{"owner-a", 17, source_rid, 13,
+                                                                   "store-v1"};
+        const auto source_actor = fw::detail::actor_ref_access_t::make (
+          fw::node_rid_t::from_string (std::string (first_rid)), member_type, actor_id, 1);
+        const auto reserved_bytes = protocol::actor_join_reserved_payload_bytes (
+          0, protocol::actor_join_recreate_content_type);
+
+        fw::detail::pending_actor_admission_t admission{
+          .actor_key = key,
+          .source_actor = source_actor,
+          .source_spot_id = fw::spot_id_t ("source-spot"),
+          .target_spot_id = entry_id,
+          .canonical_application_join = true,
+          .deadline = deadline,
+          .completion_operation_id_high = 31,
+          .completion_operation_id_low = 37 + index,
+          .reservation_token = handoff_id,
+          .reserved_payload_bytes = reserved_bytes,
+          .target_spot_generation = 1,
+          .target_spot_authority_owner_generation = 29,
+          .source_actor_authority_owner_generation = 11,
+          .source_node_generation = 13,
+          .source_owner_lease_generation = 17,
+        };
+        ASSERT_TRUE (static_cast<bool> (
+          state->actor_transfer_coordinator->try_add_admission (handoff, admission)));
+
+        auto recovery =
+          protocol::make_actor_join_recovery_record (relocation, relocation, {31, 37 + index}, true,
+                                                     {"owner-a", 17, source_rid, 13}, coordinator);
+        auto &metadata = *recovery.payload.mutable_metadata ();
+        metadata.set_actor_id (actor_id);
+        metadata.set_actor_type (member_type);
+        metadata.set_source_spot_id ("source-spot");
+        metadata.set_actor_generation (1);
+        metadata.set_actor_authority_owner_generation (11);
+        metadata.set_actor_node_generation (13);
+        metadata.set_expected_owner_lease_generation (17);
+        metadata.set_relocation_content_type (
+          std::string (protocol::actor_join_recreate_content_type));
+        metadata.set_request_content_type (text_codec.content_type ());
+        metadata.set_reservation_token (handoff_id);
+        metadata.set_reserved_payload_bytes (reserved_bytes);
+        metadata.set_target_spot_id (std::string (entry_id));
+        metadata.set_target_node_rid (target_rid.data (), target_rid.size ());
+        metadata.set_target_node_generation (19);
+        metadata.set_target_spot_generation (1);
+        metadata.set_target_authority_owner_generation (11);
+        metadata.set_target_spot_authority_owner_generation (29);
+        if (item.has_content_type)
+            recovery.payload.set_reply_content_type (
+              protocol::framework_multipart_content_type_text ());
+        if (!item.reply_bytes.empty ())
+            recovery.payload.set_reply (item.reply_bytes.data (), item.reply_bytes.size ());
+
+        auto saved = protocol::freeze_saved_record (
+          protocol::encode_actor_join_recovery_saved_work (std::move (recovery)));
+        ASSERT_TRUE (saved.join_attachment.has_value ());
+        // Round-trip the protobuf attachment bytes so optional reply_content_type presence
+        // is verified after wire deserialization.
+        const auto encoded_attachment = saved.join_attachment->SerializeAsString ();
+        ASSERT_TRUE (saved.join_attachment->ParseFromString (encoded_attachment));
+        EXPECT_EQ (item.has_content_type, saved.join_attachment->has_reply_content_type ());
+
+        stateful::turn_record_t turn;
+        turn.frozen_record = std::move (saved);
+        const stateful::object_ref_t source_ref{.kind = stateful::object_kind_t::actor,
+                                                .key = actor_id,
+                                                .object_generation = 1,
+                                                .authority_owner_generation = 11,
+                                                .mesh_name = "empty-recovery-mesh",
+                                                .node_id = std::string (first_rid)};
+        auto target_ref = source_ref;
+        target_ref.node_id = std::string (second_rid);
+        stateful::frozen_object_state_t frozen{.owner = source_ref,
+                                               .stable_type = member_type,
+                                               .application_state = {},
+                                               .pending_application = {std::move (turn)},
+                                               .timers = {}};
+        protocol::relocation_prepare_t prepare;
+        prepare.relocation = relocation;
+        prepare.coordinator = coordinator;
+        prepare.target = {target_rid, 19, {}, 0};
+        prepare.object.kind = protocol::relocation_object_kind_t::actor;
+
+        const auto installed =
+          runtime.consume_actor_join_recovery_async (frozen, target_ref, prepare, deadline, {})
+            .result ();
+        ASSERT_TRUE (static_cast<bool> (installed));
+        EXPECT_TRUE (installed.value ());
+
+        const auto stored_reply =
+          state->lane
+            .run ([&] { return state->actor_join_relocation_recoveries.at (key).admission_reply; })
+            .get ();
+        if (item.expected_reply == reply_t::none) {
+            EXPECT_FALSE (stored_reply.has_value ());
+        } else {
+            ASSERT_TRUE (stored_reply.has_value ());
+            const auto decoded = text_codec.deserialize (
+              fw::detail::encoded_payload_from_raw (zlink::message_t::from (*stored_reply)));
+            EXPECT_EQ (expected (item.expected_reply), described (decoded.value ()));
+            EXPECT_EQ (item.expected_reply == reply_t::empty, stored_reply->empty ());
+        }
+    }
+
+    runtime.request_stop ();
+    runtime.cancel_pending_dispatch ();
+    runtime.cancel_pending_work ();
+    runtime.release_native_handles ();
 }
 
 TEST_F (EmptyProtobufPayload, SpotCreationKeepsEmptyReplyApartFromNoReply)

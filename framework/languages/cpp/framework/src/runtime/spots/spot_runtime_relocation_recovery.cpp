@@ -336,8 +336,8 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         catch (...) {
             source_leave_resolution_failure = std::current_exception ();
         }
-        // The content type tells a reply of 0 bytes from no reply. The Spot route admission
-        // carries no content type, so there only the bytes can show a reply.
+        // The content type tells a reply of 0 bytes from no reply. Older
+        // records without content type still treat non-empty bytes as a reply.
         std::optional<std::vector<std::uint8_t>> admission_reply;
         if (const auto &reply = recovery->payload.reply ();
             recovery->payload.has_reply_content_type () || !reply.empty ())

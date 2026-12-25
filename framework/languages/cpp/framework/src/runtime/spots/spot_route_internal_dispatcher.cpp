@@ -61,7 +61,8 @@ task_t<void> admit_remote_actor_task (spot_node_runtime_t runtime,
       .accepted = result.value ().accepted,
       .payload = result.value ().reply
                    ? detail::message_to_raw (*result.value ().reply, *serializers).to_bytes ()
-                   : std::vector<std::uint8_t>{}};
+                   : std::vector<std::uint8_t>{},
+      .has_reply = result.value ().reply.has_value ()};
     completion (result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
       serializers->get<spot_actor_admission_route_reply_t> ().serialize (reply))));
 }

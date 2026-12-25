@@ -58,6 +58,7 @@ struct spot_actor_admission_route_reply_t
 {
     bool accepted = false;
     std::vector<std::uint8_t> payload;
+    std::optional<bool> has_reply = std::nullopt;
 };
 
 // One preserved in-flight packet carried with the commit (spot-actor §10.2-2).
