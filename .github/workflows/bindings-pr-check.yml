@@ -255,6 +255,16 @@ jobs:
           CARGO_BUILD_JOBS: '8'
         run: nice -n 10 bash bindings/rust/tests/run_tests.sh
 
+      # Nothing else compiles the crate with the oldest toolchain that Cargo.toml allows.
+      - name: Check the Rust binding with its rust-version
+        if: matrix.scope == 'rust' && needs.changes.outputs.rust == 'true'
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' bindings/rust/Cargo.toml)"
+          rustup toolchain install "$msrv" --profile minimal
+          cd bindings/rust
+          ZLINK_RUST_NATIVE_DIR="$ZLINK_CORE_PACKAGE_PREFIX/lib" CARGO_TARGET_DIR="$RUNNER_TEMP/rust-msrv" \
+            cargo "+$msrv" check --locked --all-targets
+
       - name: Test Go binding and perf module
         if: matrix.scope == 'go' && needs.changes.outputs.go == 'true'
         env:
@@ -313,3 +323,35 @@ jobs:
         run: |
           python -m pip install 'pymdown-extensions>=10.0'
           python3 doc/site/scripts/check_doc_links.py
+
+  rust-windows:
+    name: Bindings Rust (Windows x64)
+    needs: changes
+    runs-on: windows-2022
+    steps:
+      - name: No matching changes
+        if: needs.changes.outputs.rust == 'false'
+        run: echo 'No matching binding changes.'
+
+      - uses: actions/checkout@v5
+        if: needs.changes.outputs.rust == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.rust == 'true'
+
+      - name: Test the Rust binding with the verified Windows x64 Core release
+        if: needs.changes.outputs.rust == 'true'
+        shell: pwsh
+        env:
+          CARGO_BUILD_JOBS: '4'
+        run: |
+          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
+            -Platform windows-x64 `
+            -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") |
+              Select-Object -Last 1).Trim()
+          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
+            throw "Core release prefix was not created: $corePrefix"
+          }
+          .\bindings\rust\tests\run_tests.ps1 -CorePrefix $corePrefix

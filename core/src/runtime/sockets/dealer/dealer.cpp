@@ -303,9 +303,25 @@ int zlink::dealer_t::xsend_request_record (zlink_msg_t *parts_,
                                            pipe_write_observer_fn observer_,
                                            void *observer_userdata_)
 {
-    return _lb.sendpipe_record (reinterpret_cast<msg_t *> (parts_), part_count_, NULL,
+    const int rc = _lb.sendpipe_record (reinterpret_cast<msg_t *> (parts_), part_count_, NULL,
                                 &dealer_t::request_submit_candidate, this, admission_out_,
                                 observer_, observer_userdata_, pipe_write_complete_record);
+    if (rc != 0 && errno == ECONNREFUSED) {
+        // Only known ROUTER routes all at weight 0 is ECONNREFUSED.
+        // No handshaken ROUTER yet, or a detached positive-weight route, is ENOTCONN.
+        bool has_positive_history = false;
+        for (request_route_history_map_t::const_iterator route =
+               _request_route_history.begin ();
+             route != _request_route_history.end (); ++route) {
+            if (route->second.weight != 0) {
+                has_positive_history = true;
+                break;
+            }
+        }
+        if (_request_route_history.empty () || has_positive_history)
+            errno = ENOTCONN;
+    }
+    return rc;
 }
 
 int zlink::dealer_t::xsend_configured_endpoint (
@@ -551,6 +567,8 @@ int zlink::dealer_t::apply_peer_weight (pipe_t *pipe_, uint32_t weight_)
     if (!changed)
         return 1;
     notify_send_writable (pipe_);
+    if (weight_ > 0)
+        notify_submit_progress ();
     emit_peer_weight_changed (pipe_, weight_);
     return 1;
 }

@@ -7,6 +7,7 @@ import type {
   ZLinkLocationOwnerToken,
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
+import type { ZLinkPlacementExclusions } from './placement-exclusions';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { awaitWithAbort, throwIfAborted } from '../abort';
 import {
@@ -52,6 +53,12 @@ interface PolledSource {
   readonly leaseDeadlineMs: number;
 }
 
+interface MeshObservation {
+  /** Start order of the Store read that listed the whole mesh; 0 when none did. */
+  readonly read: number;
+  readonly sources: Map<string, PolledSource>;
+}
+
 /**
  * Chooses the descriptor that supplies the source request owner values (Session·Actor binding
  * §4): the admitted sender's descriptor with the exact RID and node lifecycle generation whose
@@ -61,7 +68,9 @@ interface PolledSource {
  * placement (MeshNode §5.2) and wakes callers when discovery publishes new descriptors.
  */
 export class ZLinkRequestSourceResolver {
-  private readonly polled = new Map<string, Map<string, PolledSource>>();
+  private readonly polled = new Map<string, MeshObservation>();
+  private lastRead = 0;
+  private lastClearedRead = 0;
   private readonly placementChanges = new Map<string, Set<() => void>>();
   private readonly monotonicNowMs: () => number;
 
@@ -74,13 +83,13 @@ export class ZLinkRequestSourceResolver {
     meshName: string,
     signal?: AbortSignal
   ): Promise<readonly ZLinkMeshNodeDescriptor[]> {
-    const observed = this.polled.get(meshName);
     signal?.throwIfAborted();
+    const read = ++this.lastRead;
     const descriptors = await awaitWithAbort(
       this.options.listLiveMeshNodes(meshName, signal),
       signal
     );
-    await this.publishLiveDescriptors(meshName, descriptors, signal, observed);
+    await this.publishLiveDescriptors(meshName, descriptors, signal, read);
     return descriptors;
   }
 
@@ -90,14 +99,14 @@ export class ZLinkRequestSourceResolver {
     descriptors: readonly ZLinkMeshNodeDescriptor[],
     signal?: AbortSignal
   ): Promise<void> {
-    await this.publishLiveDescriptors(meshName, descriptors, signal, this.polled.get(meshName));
+    await this.publishLiveDescriptors(meshName, descriptors, signal, ++this.lastRead);
   }
 
   private async publishLiveDescriptors(
     meshName: string,
     descriptors: readonly ZLinkMeshNodeDescriptor[],
     signal: AbortSignal | undefined,
-    observed: ReadonlyMap<string, PolledSource> | undefined
+    read: number
   ): Promise<void> {
     const sources = new Map<string, PolledSource>();
     for (const descriptor of descriptors) {
@@ -105,8 +114,9 @@ export class ZLinkRequestSourceResolver {
       if (source !== undefined) sources.set(encodeRoutingIdStorageHex(descriptor.rid), source);
     }
     signal?.throwIfAborted();
-    if (this.polled.get(meshName) !== observed) return;
-    this.polled.set(meshName, sources);
+    // MeshNode §5.2: of overlapping reads, the one that started last saw the newest records.
+    if (read <= this.lastClearedRead || read < (this.polled.get(meshName)?.read ?? 0)) return;
+    this.polled.set(meshName, { read, sources });
     this.notifyPlacementChange(meshName);
   }
 
@@ -117,7 +127,7 @@ export class ZLinkRequestSourceResolver {
     stableType: string,
     node: ZLinkBackendMeshNode | undefined,
     signal?: AbortSignal,
-    excludedHostRuns?: ReadonlyMap<string, bigint>
+    excluded?: ZLinkPlacementExclusions
   ): Promise<ZLinkMeshNodeDescriptor | undefined> {
     // An absent mesh has no discovery observation yet (startup or after clear()).
     // An observed empty snapshot already establishes that no target is available.
@@ -126,12 +136,17 @@ export class ZLinkRequestSourceResolver {
     for (;;) {
       signal?.throwIfAborted();
       const observation = this.polled.get(meshName);
-      if (observation === undefined) return undefined;
+      if (observation === undefined) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+          'Placement ended because the host is stopping.'
+        );
+      }
       const candidates = this.placementCandidates(
         this.liveDescriptors(observation),
         kind,
         stableType,
-        excludedHostRuns
+        excluded
       );
       if (candidates.length === 0) {
         if (!refreshAvailable) return undefined;
@@ -215,11 +230,9 @@ export class ZLinkRequestSourceResolver {
     }
   }
 
-  private liveDescriptors(
-    observation: ReadonlyMap<string, PolledSource> | undefined
-  ): ZLinkMeshNodeDescriptor[] {
+  private liveDescriptors(observation: MeshObservation | undefined): ZLinkMeshNodeDescriptor[] {
     const now = this.monotonicNowMs();
-    return [...(observation?.values() ?? [])]
+    return [...(observation?.sources.values() ?? [])]
       .filter((source) => now < source.leaseDeadlineMs)
       .map((source) => source.descriptor);
   }
@@ -228,7 +241,7 @@ export class ZLinkRequestSourceResolver {
     descriptors: readonly ZLinkMeshNodeDescriptor[],
     kind: PlacementKind,
     stableType: string,
-    excludedHostRuns?: ReadonlyMap<string, bigint>,
+    excluded?: ZLinkPlacementExclusions,
     ended?: ZLinkPlacementAllocation
   ): ZLinkMeshNodeDescriptor[] {
     return descriptors.filter((descriptor) => {
@@ -255,8 +268,7 @@ export class ZLinkRequestSourceResolver {
         (descriptor.state === ZLinkFrameworkRuntimeState.Serving ||
           descriptor.state === ZLinkFrameworkRuntimeState.Preparing) &&
         descriptor.placementWeight > 0 &&
-        excludedHostRuns?.get(encodeRoutingIdStorageHex(descriptor.rid)) !==
-          descriptor.lifecycleGeneration &&
+        excluded?.contains(descriptor) !== true &&
         capability !== undefined &&
         (kind !== 'actor' || (descriptor.entrySpotId !== undefined && capability.entryAccepted)) &&
         (capacity.limit === 0 ||
@@ -272,6 +284,7 @@ export class ZLinkRequestSourceResolver {
   }
 
   clear(): void {
+    this.lastClearedRead = ++this.lastRead;
     this.polled.clear();
     for (const meshName of this.placementChanges.keys()) this.notifyPlacementChange(meshName);
   }
@@ -318,7 +331,7 @@ export class ZLinkRequestSourceResolver {
     signal?: AbortSignal
   ): ZLinkRequestSourceFence | undefined | Promise<ZLinkRequestSourceFence | undefined> {
     throwIfAborted(signal);
-    const known = this.polled.get(meshName)?.get(nodeRidStorageHex);
+    const known = this.polled.get(meshName)?.sources.get(nodeRidStorageHex);
     if (known !== undefined && known.fence.nodeGeneration === nodeGeneration) {
       return this.monotonicNowMs() < known.leaseDeadlineMs ? known.fence : undefined;
     }
@@ -335,6 +348,7 @@ export class ZLinkRequestSourceResolver {
     // The Store boundary already classifies provider failures as Unavailable. Preserve their
     // cause for the ingress error reporter, and let programming errors propagate unchanged.
     const observed = this.polled.get(meshName);
+    const cleared = this.lastClearedRead;
     const descriptors = await awaitWithAbort(
       this.options.listLiveMeshNodes(meshName, signal),
       signal
@@ -346,14 +360,15 @@ export class ZLinkRequestSourceResolver {
       descriptor === undefined ? undefined : await this.polledSource(descriptor, signal);
     throwIfAborted(signal);
     if (source === undefined) return undefined;
-    // A point read must not restore a descriptor removed by a later discovery publication.
-    if (this.polled.get(meshName) !== observed) return source.fence;
-    let sources = observed;
-    if (sources === undefined) {
-      sources = new Map();
-      this.polled.set(meshName, sources);
+    // A point read must not restore a descriptor that a later discovery publication or clear()
+    // removed.
+    if (this.polled.get(meshName) !== observed || this.lastClearedRead !== cleared)
+      return source.fence;
+    if (observed === undefined) {
+      this.polled.set(meshName, { read: 0, sources: new Map([[nodeRidStorageHex, source]]) });
+    } else {
+      observed.sources.set(nodeRidStorageHex, source);
     }
-    sources.set(nodeRidStorageHex, source);
     return source.fence;
   }
 

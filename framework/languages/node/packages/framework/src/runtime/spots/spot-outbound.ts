@@ -30,6 +30,7 @@ import {
 } from '../../contracts/Common/CoreTypes';
 import type { ZLinkBackendSpot } from '../backend/contracts';
 import { ZLinkConfigurationException } from '../configuration';
+import type { ZLinkOutboundCall } from '../diagnostics/encode-failure';
 import { requireZLinkYieldTurn } from '../execution';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -244,7 +245,7 @@ export interface ZLinkSpotRoutedTransport {
   ): ZLinkRequestResult<TReply>;
 }
 
-export interface ZLinkSpotRoutedSendOptions {
+export interface ZLinkSpotRoutedSendOptions extends ZLinkOutboundCall {
   readonly instanceSpot?: boolean;
   readonly packetName?: string;
   readonly metadata?: ReadonlyMap<string, string>;

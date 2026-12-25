@@ -74,6 +74,8 @@ final class ZLinkJavaRawMeshAuthorityCompletionTest {
                         ZLinkApplicationJobQueueProfile.BALANCED,
                         OptionalLong.of(1),
                         new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+        // A LOCAL permit then waits until the job of the request returned its memory.
+        targetQueue.configureJobMemoryLimitOnce(OptionalLong.of(1));
         RoutingId sourceRid = RoutingId.from("authority-completion-source");
         RoutingId targetRid = RoutingId.from("authority-completion-target");
         String endpoint = "inproc://authority-completion-" + System.nanoTime();

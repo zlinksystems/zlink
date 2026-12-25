@@ -52,6 +52,7 @@ set(unittests
     unittest_phase3_request_reply_owners
     unittest_inproc_unbind_peer_async
     unittest_inproc_reconnect_close
+    unittest_inproc_pending_owner
     unittest_flow_state_socket
     unittest_flow_state_monitor
     unittest_ctx_lifecycle
@@ -88,6 +89,7 @@ set(unittests
     unittest_flow_state_frame
     unittest_pipe_byte_charge
     unittest_asio_connecter_connect_drain
+    unittest_asio_closing_connections
     unittest_asio_listener_accept_drain
     unittest_accepted_handshake_term
     unittest_asio_write_turn_policy

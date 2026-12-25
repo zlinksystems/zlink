@@ -447,6 +447,7 @@ for (const backend of ['provider', 'memory'] as const) {
                 meshName: 'mesh',
                 nodeRid: 'node-b',
                 nodeGeneration: 1n,
+                descriptorRevision: 1n,
                 owner: next.target.owner,
                 isLocal: true
               };
@@ -3096,6 +3097,7 @@ test('public User Spot coordinator hides Pending, runs one factory, then publish
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3179,6 +3181,7 @@ test('User Spot rejection is terminal and aborts the Location reservation withou
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3211,6 +3214,7 @@ test('User Spot creation applies one deadline signal through factory and abort c
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3249,6 +3253,7 @@ test('User Spot reconciliation and abort cleanup stop at their bounded cleanup d
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3287,6 +3292,7 @@ test('User Spot reservation maps capacity exhaustion and Pending expiry to exact
     meshName: 'mesh',
     nodeRid: 'node-a',
     nodeGeneration: 1n,
+    descriptorRevision: 1n,
     owner: owner('owner-a', 1n),
     isLocal: true
   } as const;
@@ -3363,6 +3369,7 @@ test('User Spot placement refreshes capacity after a race and reserves the next 
         meshName: 'mesh',
         nodeRid: node,
         nodeGeneration: 1n,
+        descriptorRevision: 1n,
         owner: owner(node === 'node-a' ? 'owner-a' : 'owner-b', 1n),
         isLocal: true
       };
@@ -3446,6 +3453,7 @@ test('User Spot production placement maps no target to retriable capacity exhaus
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3483,6 +3491,7 @@ test('User Spot creation reserves at the source and materializes exact Pending c
       meshName: 'mesh',
       nodeRid: 'node-b',
       nodeGeneration: 2n,
+      descriptorRevision: 1n,
       owner: owner('owner-b', 2n),
       isLocal: false
     }),
@@ -3567,6 +3576,7 @@ test('remote User Spot target records Failed and releases the exact reservation 
       meshName: 'mesh',
       nodeRid: 'node-b',
       nodeGeneration: 2n,
+      descriptorRevision: 1n,
       owner: owner('owner-b', 2n),
       isLocal: false
     }),
@@ -3634,6 +3644,7 @@ test('User Spot Ready commit Store rejection is exposed as RequestFailed with th
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3672,6 +3683,7 @@ test('User Spot get-or-create returns an existing Ready remote incarnation witho
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     }),
@@ -3708,6 +3720,7 @@ test('User Spot close fences the exact generation and deletes authority only aft
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3836,6 +3849,7 @@ test('exact User Spot manager call is single-use and returns the committed SpotR
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -3964,6 +3978,7 @@ test('User Spot create reports its first generated SpotId collision without anot
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -4016,6 +4031,7 @@ test('User Spot create rejects its first remote SpotId collision while getOrCrea
       meshName: 'mesh',
       nodeRid: 'node-a',
       nodeGeneration: 1n,
+      descriptorRevision: 1n,
       owner: owner('owner-a', 1n),
       isLocal: true
     })
@@ -4579,6 +4595,7 @@ async function createThroughLiveDescriptor(
             meshName: descriptor.meshName,
             nodeRid: descriptor.rid,
             nodeGeneration: descriptor.lifecycleGeneration,
+            descriptorRevision: descriptor.descriptorRevision,
             owner: owner(descriptor.ownerId, descriptor.leaseGeneration),
             isLocal: true
           };

@@ -14,6 +14,17 @@
 
 #include <memory>
 
+namespace
+{
+//  DEALER and ROUTER connect only to each other. A binder of another type does
+//  not take their pending connection.
+bool binder_takes (int connect_type_, int bind_type_)
+{
+    return (connect_type_ != ZLINK_CORE_SOCKET_DEALER && connect_type_ != ZLINK_CORE_SOCKET_ROUTER)
+           || zlink::zmp_control::expected_transport_lane_count (connect_type_, bind_type_) != 0;
+}
+}
+
 zlink::endpoint_t::endpoint_t () : socket (NULL)
 {
 }
@@ -112,12 +123,22 @@ bool zlink::ctx_inproc_registry_t::pend_connection (const std::string &addr_,
         return false;
     }
 
+    if (!binder_takes (endpoint_.options.type, it->second.options.type)) {
+        pending_connection.bind_pipe->set_tid (ctx_t::reaper_tid);
+        pending_connection.bind_pipe->terminate (false);
+        return true;
+    }
+
+    pending_connection.bind_pipe->set_tid (it->second.socket->get_tid ());
     connect_inproc_sockets (it->second.socket, it->second.options, pending_connection,
                             connect_side);
     return true;
 }
 
-void zlink::ctx_inproc_registry_t::connect_pending (const char *addr_, socket_base_t *bind_socket_)
+void zlink::ctx_inproc_registry_t::connect_pending (
+  const char *addr_,
+  socket_base_t *bind_socket_,
+  std::vector<socket_base_t *> *progress_peers_)
 {
     std::unique_ptr<options_t> bind_options;
     std::vector<pending_connection_t> pending_connections;
@@ -137,106 +158,88 @@ void zlink::ctx_inproc_registry_t::connect_pending (const char *addr_, socket_ba
         for (pending_connections_t::iterator p = pending.first;
              p != pending.second; ++p)
             pending_connections.push_back (p->second);
+        for (pending_connections_t::iterator p = pending.first;
+             p != pending.second; ++p) {
+            pipe_t *const bind_pipe = p->second.bind_pipe;
+            if (binder_takes (p->second.endpoint.options.type, bind_options->type)) {
+                bind_pipe->set_tid (bind_socket_->get_tid ());
+                // Pin the connector's half before releasing _sync so a
+                // concurrent close or disconnect cannot destroy it before
+                // send_inproc_accepted() transfers it back to its owner.
+                const bool retained = p->second.connect_pipe->retain_lifetime_ref ();
+                zlink_assert (retained);
+                continue;
+            }
+            // The connector can close and end both halves before the loop
+            // below reaches this one.
+            const bool retained = bind_pipe->retain_lifetime_ref ();
+            zlink_assert (retained);
+            bind_pipe->set_tid (ctx_t::reaper_tid);
+        }
         _pending_connections.erase (pending.first, pending.second);
     }
 
-    // Binding a pending inproc peer can synchronously attach the bind-side
-    // pipe and queues connector-side attachment. Both may replan Auto-HWM and
-    // acquire context/socket locks, so neither runs while the registry mutex
-    // is held.
+    // Binding a pending inproc peer attaches the bind-side pipe and queues
+    // connector-side completion through the connector's mailbox. Neither runs
+    // while the registry mutex is held.
     for (std::vector<pending_connection_t>::const_iterator p =
            pending_connections.begin ();
-         p != pending_connections.end (); ++p)
-        connect_inproc_sockets (bind_socket_, *bind_options, *p, bind_side);
-}
-
-bool zlink::ctx_inproc_registry_t::has_pending_for_socket (
-  const std::string &addr_, const socket_base_t *socket_) const
-{
-    if (!socket_)
-        return false;
-
-    scoped_lock_t locker (_sync);
-    const std::pair<pending_connections_t::const_iterator, pending_connections_t::const_iterator>
-      pending = _pending_connections.equal_range (addr_);
-    for (pending_connections_t::const_iterator it = pending.first; it != pending.second; ++it) {
-        if (it->second.endpoint.socket == socket_)
-            return true;
+         p != pending_connections.end (); ++p) {
+        if (binder_takes (p->endpoint.options.type, bind_options->type)) {
+            connect_inproc_sockets (bind_socket_, *bind_options, *p, bind_side,
+                                    progress_peers_);
+            continue;
+        }
+        p->bind_pipe->terminate (false);
+        p->bind_pipe->release_lifetime_ref ();
+        // Balance the sequence reservation taken by pend_connection().
+        bind_socket_->send_inproc_connected (p->endpoint.socket);
     }
-    return false;
 }
 
-size_t zlink::ctx_inproc_registry_t::materialize_pending (const std::string &addr_,
-                                                          const socket_base_t *socket_,
-                                                          socket_base_t *bind_socket_)
+void zlink::ctx_inproc_registry_t::release_pending (const std::string &addr_,
+                                                    socket_base_t *socket_)
 {
-    if (!bind_socket_)
-        return 0;
-
-    std::vector<pending_connection_t> pending_connections;
+    pending_connections_t released;
     {
         scoped_lock_t locker (_sync);
-        const std::pair<pending_connections_t::iterator,
-                        pending_connections_t::iterator>
-          pending = _pending_connections.equal_range (addr_);
-
-        // First finish every possibly-throwing copy.  Only then remove the
-        // selected entries so allocation failure cannot orphan their pipes.
-        for (pending_connections_t::iterator it = pending.first;
-             it != pending.second; ++it) {
-            if (!socket_ || it->second.endpoint.socket == socket_)
-                pending_connections.push_back (it->second);
-        }
-        pending_connections_t::iterator it = pending.first;
-        while (it != pending.second) {
-            if (!socket_ || it->second.endpoint.socket == socket_)
-                it = _pending_connections.erase (it);
-            else
-                ++it;
+        const std::pair<pending_connections_t::iterator, pending_connections_t::iterator> pending =
+          _pending_connections.equal_range (addr_);
+        for (pending_connections_t::iterator it = pending.first; it != pending.second;) {
+            const pending_connections_t::iterator current = it++;
+            if (current->second.endpoint.socket != socket_)
+                continue;
+            current->second.bind_pipe->set_tid (ctx_t::reaper_tid);
+            // Moving the node allocates nothing, so close cannot fail here.
+            released.insert (_pending_connections.extract (current));
         }
     }
 
-    for (std::vector<pending_connection_t>::const_iterator it = pending_connections.begin ();
-         it != pending_connections.end (); ++it) {
-        // The helper owns termination only; it does not negotiate a peer or
-        // write a routing preamble to a pipe the connector may have closed.
-        it->bind_pipe->set_tid (bind_socket_->get_tid ());
-        command_t cmd;
-        cmd.type = command_t::bind;
-        cmd.args.bind.pipe = it->bind_pipe;
-        const bool retained = it->bind_pipe->retain_lifetime_ref ();
-        zlink_assert (retained);
-        it->bind_pipe->terminate (false);
-        bind_socket_->inc_seqnum ();
-        bind_socket_->process_command (cmd);
-        // No connector bind is needed: its pending pipe already has a sink.
+    for (pending_connections_t::const_iterator it = released.begin (); it != released.end ();
+         ++it) {
+        it->second.bind_pipe->terminate (false);
         // Balance the sequence reservation taken by pend_connection().
-        bind_socket_->send_inproc_connected (it->endpoint.socket);
+        socket_->send_inproc_connected (socket_);
     }
-    return pending_connections.size ();
-}
-
-void zlink::ctx_inproc_registry_t::collect_pending_addresses (std::vector<std::string> *out_) const
-{
-    if (!out_)
-        return;
-
-    scoped_lock_t locker (_sync);
-    out_->clear ();
-    out_->reserve (_pending_connections.size ());
-    for (pending_connections_t::const_iterator it = _pending_connections.begin (),
-                                               end = _pending_connections.end ();
-         it != end; ++it)
-        out_->push_back (it->first);
 }
 
 void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
   socket_base_t *bind_socket_,
   const options_t &bind_options_,
   const pending_connection_t &pending_connection_,
-  side side_)
+  side side_,
+  std::vector<socket_base_t *> *progress_peers_)
 {
-    pending_connection_.bind_pipe->set_tid (bind_socket_->get_tid ());
+    if (side_ == bind_side) {
+        bind_socket_->accept_pending_inproc_connection (
+          pending_connection_.endpoint.socket,
+          pending_connection_.endpoint.options,
+          bind_options_,
+          pending_connection_.connect_pipe,
+          pending_connection_.bind_pipe,
+          progress_peers_);
+        return;
+    }
 
     const uint64_t pair_id =
       pending_connection_.connect_pipe->get_transport_pair_id ();
@@ -250,17 +253,11 @@ void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
       paired ? zmp_control::expected_transport_lane_count (
                  pending_connection_.endpoint.options.type, bind_options_.type)
              : 0;
-    if (paired && lane_count == 0) {
-        pending_connection_.connect_pipe->terminate (false);
-        pending_connection_.bind_pipe->terminate (false);
-        if (side_ == bind_side)
-            bind_socket_->send_inproc_connected (
-              pending_connection_.endpoint.socket);
-        return;
-    }
+    if (paired)
+        zlink_assert (lane_count != 0);
+
     if (paired) {
-        pending_connection_.connect_pipe->set_transport_lane_count (
-          lane_count);
+        pending_connection_.connect_pipe->set_transport_lane_count (lane_count);
         pending_connection_.bind_pipe->set_transport_lane_count (lane_count);
     }
 
@@ -324,10 +321,6 @@ void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
           pending_connection_.endpoint.socket->make_auto_hwm_queue_policy (
             pending_connection_.connect_pipe->in_physical_queue (), false));
     }
-    // Both pipes cross-share the same two physical queues, so apply the
-    // connector's HWM and conflate rule once to match the direct
-    // connect-after-bind path (socket_base_endpoint.cpp:306) and let the
-    // recorded endpoint policies resolve both sides.
     if (completion
         || get_effective_conflate_option (pending_connection_.endpoint.options)) {
         pending_connection_.connect_pipe->set_hwms (0, 0);
@@ -337,101 +330,22 @@ void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
           pending_connection_.endpoint.options.sndhwm);
     }
 
-    // Both inproc routing-id preambles are staged before either socket admits
-    // the pipe, as on the direct connect path. Admission may retire the
-    // bind-side half at once (a REJECT ROUTER closes a duplicate routing id,
-    // the materialization PAIR helper accepts one pipe), and a retired pipe
-    // takes no further writes.
     if (!completion
         && pending_connection_.endpoint.options.recv_routing_id
         && pending_connection_.endpoint.socket->check_tag ()) {
         send_routing_id (pending_connection_.bind_pipe, bind_options_);
     }
 
-    bool completion_materialized_before_application = false;
-    if (!completion && lane_count == 2u && side_ == bind_side) {
-        const std::string endpoint_uri =
-          pending_connection_.connect_pipe->get_endpoint_pair ().identifier ();
-        if (pending_connection_.endpoint.socket->materialize_inproc_completion_lane (
-              bind_socket_, bind_options_, endpoint_uri, pair_id, pair_generation, true,
-              pending_connection_.endpoint.options.connection_attempt)
-            != 0) {
-            // pend_connection() reserved one connector sequence number. No
-            // application bind command will consume it on this failure path.
-            bind_socket_->send_inproc_connected (
-              pending_connection_.endpoint.socket);
-            pending_connection_.connect_pipe->terminate (false);
-            pending_connection_.bind_pipe->terminate (false);
-            return;
-        }
-        completion_materialized_before_application = true;
-    }
+    if (!pending_connection_.connect_pipe->send_bind (
+          bind_socket_, pending_connection_.bind_pipe, true))
+        return;
 
-    if (side_ == bind_side) {
-        command_t cmd;
-        cmd.type = command_t::bind;
-        cmd.args.bind.pipe = pending_connection_.bind_pipe;
-        // process_command releases every pipe reference carried by a command.
-        if (!pending_connection_.bind_pipe->retain_lifetime_ref ()) {
-            // No bind command will consume the connect-before-bind sequence
-            // reservation. Balance it even when close won this lifetime race.
-            bind_socket_->send_inproc_connected (
-              pending_connection_.endpoint.socket);
-            pending_connection_.connect_pipe->terminate (false);
-            pending_connection_.bind_pipe->terminate (false);
-            return;
-        }
-        if (paired) {
-            // The connector may be concurrently sending while bind() owns the
-            // bind socket's public synchronization. Queue paired scheduler
-            // attachment through the normal command owner instead of
-            // mutating DEALER/ROUTER state directly and risking both a data
-            // race and cross-socket lock inversion. pend_connection() already
-            // reserved the connector sequence number, so this bind command
-            // consumes that reservation.
-            //
-            // The connector's admission is queued before the binder admits,
-            // as on the direct connect path. The binder may retire the pipe
-            // during admission (REJECT); its termination command then follows
-            // the connector's bind in the connector mailbox, so the connector
-            // admits the pipe, drains it, and observes the termination edge
-            // instead of parking a never-admitted pipe until close.
-            if (!pending_connection_.connect_pipe->send_bind (
-                  pending_connection_.endpoint.socket,
-                  pending_connection_.connect_pipe, false)) {
-                pending_connection_.bind_pipe->release_lifetime_ref ();
-                bind_socket_->send_inproc_connected (
-                  pending_connection_.endpoint.socket);
-                pending_connection_.connect_pipe->terminate (false);
-                pending_connection_.bind_pipe->terminate (false);
-                return;
-            }
-        }
-        bind_socket_->inc_seqnum ();
-        bind_socket_->process_command (cmd);
-        if (!paired) {
-            pending_connection_.endpoint.socket->validate_inproc_connection (
-              pending_connection_.connect_pipe);
-            pending_connection_.endpoint.socket->emit_inproc_connection_ready (
-              pending_connection_.connect_pipe);
-            bind_socket_->send_inproc_connected (
-              pending_connection_.endpoint.socket);
-        }
-        bind_socket_->emit_inproc_connection_ready (pending_connection_.bind_pipe);
-    } else {
-        if (!pending_connection_.connect_pipe->send_bind (
-              bind_socket_, pending_connection_.bind_pipe, true))
-            return;
-        bind_socket_->emit_inproc_connection_ready (pending_connection_.bind_pipe);
-    }
-
-    if (!completion && lane_count == 2u
-        && !completion_materialized_before_application) {
+    if (!completion && lane_count == 2u) {
         const std::string endpoint_uri =
           pending_connection_.connect_pipe->get_endpoint_pair ().identifier ();
         if (pending_connection_.endpoint.socket->materialize_inproc_completion_lane (
               bind_socket_, bind_options_, endpoint_uri, pair_id, pair_generation,
-              side_ == bind_side, pending_connection_.endpoint.options.connection_attempt)
+              pending_connection_.endpoint.options.connection_attempt)
             != 0) {
             pending_connection_.connect_pipe->terminate (false);
             pending_connection_.bind_pipe->terminate (false);
