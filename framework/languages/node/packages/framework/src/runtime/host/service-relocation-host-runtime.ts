@@ -146,7 +146,10 @@ import {
 } from '../foundation/service-runtime-contracts';
 import {
   instanceRouteFromAuthority,
+  namesRelocationSource,
   sessionOwnerFenceMatches,
+  type ServiceRelocatedOwner,
+  type ServiceRelocationConfirmation,
   type ServiceRelocationRequest,
   type ServiceRelocationRequestAdmission,
   type ServiceSpotMessageFollowSeal,
@@ -398,6 +401,8 @@ interface LocalStage {
   fallback?: ReturnType<typeof scheduleDeadline>;
   finalize?: Promise<void>;
   terminal?: Promise<void>;
+  /** Tells the records that the source relayed under its own owner whether this stage committed. */
+  outcome?: { readonly committed: Promise<boolean>; settle(committed: boolean): void };
   /** The Restore's activation admission (MeshNode §5.1); held until target commit or abort. */
   readonly releaseActivation: () => void;
   readonly releaseJoinAdmission: () => void;
@@ -3988,12 +3993,11 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         (await this.options.activationAdmission?.acquire(meshName, signal)) ?? (() => undefined);
       // Restore deferred Join completion into the source authority's relocation
       // slot before reserving the target's authority fence.
-      materialized = await this.materializeTargetEnvelope(
-        meshName,
-        inventoryEnvelope,
-        signal,
-        request.coordinator.ownerId
-      );
+      materialized = await this.materializeTargetEnvelope(meshName, inventoryEnvelope, signal, {
+        ownerId: request.coordinator.ownerId,
+        nodeRid: sourceNodeRid,
+        nodeGeneration: request.coordinator.nodeGeneration
+      });
       await materialized.owner.restoreSavedWork(materialized.staging, signal);
       for (const participant of inventoryEnvelope.participants) {
         const binding = participant.sessionBinding;
@@ -4278,6 +4282,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         stage.releaseActivation();
         resumeStartedAt = performance.now();
         stage.phase = 'committed';
+        stage.outcome?.settle(true);
         authority = await this.targetProgress(stage, authority!, 'activating', signal);
         const spotReplayAuthority = authority;
         for (const [index, participant] of stage.staging.envelope.participants.entries()) {
@@ -5399,6 +5404,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
   private async abortTargetStage(stage: LocalStage, signal?: AbortSignal): Promise<void> {
     if (stage.fallback !== undefined) stage.fallback.cancel();
+    stage.outcome?.settle(false);
     stage.releaseActivation();
     const failures: unknown[] = [];
     try {
@@ -5455,7 +5461,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     const nodeRid =
       request.kind === 'actor' ? request.target.actor.nodeRid : request.target.targetNodeRid;
     for (const stage of this.targetStages.values()) {
-      if (stage.phase !== 'finalizing' && stage.phase !== 'committed') continue;
+      if (stage.phase === 'open' || stage.phase === 'failed') continue;
       const { prepare, reservation } = stage.offer;
       const target = prepare.target;
       if (
@@ -5466,12 +5472,19 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         continue;
       const hidden = stage.staging.hidden.get(key.value);
       if (hidden === undefined) continue;
+      const sourceGeneration = hidden.participant.authorityOwnerGeneration;
+      const fromSource = namesRelocationSource(
+        relocationSource(stage.offer, sourceGeneration),
+        fence.authorityOwnerGeneration,
+        request.sender
+      );
       if (
-        request.kind === 'actor' &&
-        (hidden.cancelIngress === undefined ||
-          fence.authorityOwnerGeneration <= hidden.participant.authorityOwnerGeneration)
+        (stage.phase === 'ready' && !fromSource) ||
+        (request.kind === 'actor' &&
+          (hidden.cancelIngress === undefined || fence.authorityOwnerGeneration < sourceGeneration))
       )
         continue;
+      const committed = fromSource ? targetCommitted(stage) : undefined;
       const { prepared } = reservation;
       const participant =
         'actor' in prepared
@@ -5481,9 +5494,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
               targetAuthorityPayload: this.standaloneActorTargetPayload(prepared, target)
             }
           : prepared.plan.participants.find((value) => value.key.value === key.value)!;
-      const confirm = async (signal?: AbortSignal): Promise<boolean> => {
+      const confirm = async (signal?: AbortSignal): Promise<ServiceRelocationConfirmation> => {
+        if (committed !== undefined && !(await committed)) return 'sourceKeeps';
         const current = await this.requireLocationStore().readAuthority(key, signal);
-        if (current.kind !== 'snapshot') return false;
+        if (current.kind !== 'snapshot') return 'stale';
         const relocation = current.relocation;
         const owner = this.options.currentOwner();
         const sameStage =
@@ -5497,26 +5511,41 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         // Authority publication can be cleared while the original Store read is pending.
         // After opening, confirm the exact current target fence for the reserved request.
         const publicationCleared = stage.phase === 'open' && relocation === undefined;
-        return (
+        // The source names its own owner; every other sender names the committed one.
+        const sameOwner =
+          fromSource ||
+          (current.authorityOwnerGeneration === fence.authorityOwnerGeneration &&
+            current.ownerLeaseGeneration === fence.ownerLeaseGeneration);
+        const accepted =
           (sameStage || publicationCleared) &&
           current.allocation.state === 'active' &&
           current.objectGeneration === generation &&
-          current.authorityOwnerGeneration === fence.authorityOwnerGeneration &&
-          current.ownerLeaseGeneration === fence.ownerLeaseGeneration &&
+          sameOwner &&
           current.allocation.objectKind === hidden.participant.objectKind &&
           current.allocation.descriptor.meshName === meshName &&
           isExactCommittedTarget(current, participant, reservation.plan) &&
           owner?.ownerId === target.ownerId &&
           owner.leaseGeneration === target.ownerLeaseGeneration &&
           !(await this.exactSourceLeaseExpired(owner, signal)) &&
-          stage.phase !== 'failed'
-        );
+          stage.phase !== 'failed';
+        return accepted ? current.authorityOwnerGeneration : 'stale';
       };
       if (request.kind === 'actor') {
         return {
           kind: 'actor',
-          route: (...args) =>
-            this.options.actorTransfer.captureTargetRequest(meshName, confirm, ...args)
+          route: (origin, message, buffers, reply, reject, ...rest) =>
+            this.options.actorTransfer.captureTargetRequest(
+              meshName,
+              confirm,
+              origin,
+              message,
+              buffers,
+              reply,
+              committed === undefined
+                ? reject
+                : (error) => void committed.then((value) => value && reject(error)),
+              ...rest
+            )
         };
       }
       const activation = hidden.activation;
@@ -5530,6 +5559,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         kind: 'instanceSpot',
         activation,
         confirm,
+        fromSource,
         route: instanceRouteFromAuthority(targetSpotId, {
           allocation: {
             ...expected.allocation,
@@ -5755,9 +5785,9 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     meshName: string,
     envelope: ServiceRelocationEnvelope,
     signal?: AbortSignal,
-    sourceOwnerId?: string
+    source?: LocalTargetSource
   ): Promise<Pick<LocalStage, 'owner' | 'staging'> & { readonly target: LocalTargetPort }> {
-    const target = new LocalTargetPort(this.options, meshName, envelope, sourceOwnerId);
+    const target = new LocalTargetPort(this.options, meshName, envelope, source);
     const owner = new ServiceRelocationObjectRestoreOwner(
       target,
       (value) => ({ value }) as ZLinkAuthorityKey
@@ -6419,6 +6449,34 @@ function actorRootTargetMembership(
   ];
 }
 
+/** The owner lease and node that prepared one target stage. */
+interface LocalTargetSource {
+  readonly ownerId: string;
+  readonly nodeRid: string;
+  readonly nodeGeneration: bigint;
+}
+
+function relocationSource(
+  offer: TargetRelocationOffer,
+  authorityOwnerGeneration: bigint
+): ServiceRelocatedOwner['source'] {
+  return {
+    nodeRid: offer.authenticatedSourceNodeRid,
+    nodeGeneration: offer.prepare.coordinator.nodeGeneration,
+    authorityOwnerGeneration
+  };
+}
+
+function targetCommitted(stage: LocalStage): Promise<boolean> {
+  if (stage.phase === 'committed') return Promise.resolve(true);
+  if (stage.outcome === undefined) {
+    let settle!: (committed: boolean) => void;
+    const committed = new Promise<boolean>((resolve) => (settle = resolve));
+    stage.outcome = { committed, settle };
+  }
+  return stage.outcome.committed;
+}
+
 class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> {
   private readonly joinAdmissionId: string;
 
@@ -6426,7 +6484,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
     private readonly options: ZLinkHostRelocationOptions,
     private readonly meshName: string,
     private readonly envelope: ServiceRelocationEnvelope,
-    private readonly sourceOwnerId?: string
+    private readonly source?: LocalTargetSource
   ) {
     this.joinAdmissionId = actorJoinAdmissionIdentity(envelope);
   }
@@ -6616,6 +6674,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         native.spotGeneration,
         native.membershipEpoch
       );
+      this.rememberSource(node, 'actor', actorId, hidden, current);
       this.requireActorManager().adoptCreatedAuthority(actorId, current);
       hidden.targetAuthorityOwnerGeneration = current.authorityOwnerGeneration;
     } else {
@@ -6638,6 +6697,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         authority.objectGeneration,
         authority.authorityOwnerGeneration
       );
+      this.rememberSource(node, 'spot', String(hidden.activation.spotId), hidden, authority);
       // Tracking starts first, so that publication binds the execution to its record.
       if (hidden.participant.objectKind === 'user_spot') {
         this.options.confirmAuthority?.(
@@ -6678,6 +6738,35 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
       publishOwnedSpotRoutes(node, String(hidden.activation.spotId), authority);
     }
     hidden.initialized = true;
+  }
+
+  /** Relocation flow §4.4: the source may still relay records that name the owner it was. */
+  private rememberSource(
+    node: ZLinkBackendMeshNode | undefined,
+    kind: ServiceRelocatedOwner['kind'],
+    id: string,
+    { participant }: LocalHidden,
+    authority: ZLinkAuthoritySnapshot
+  ): void {
+    if (this.source === undefined) return;
+    const { nodeRid, nodeGeneration } = this.source;
+    node?.rememberRelocatedOwner?.(
+      {
+        kind,
+        id,
+        objectGeneration: authority.objectGeneration,
+        source: {
+          nodeRid,
+          nodeGeneration,
+          authorityOwnerGeneration: participant.authorityOwnerGeneration
+        },
+        authorityOwnerGeneration: authority.authorityOwnerGeneration,
+        ownerId: authority.ownerId,
+        ownerLeaseGeneration: authority.ownerLeaseGeneration
+      },
+      this.options.registration?.locations.options.messageFollowDurationMs ??
+        zlinkRuntimeDefaultLocationOptions.messageFollowDurationMs
+    );
   }
 
   async restoreBoundSession(hidden: LocalHidden, payload: Uint8Array): Promise<void> {
@@ -6750,7 +6839,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
         : message.sequence;
     const packet = decodeQueuedHandoffPacket(
       { sequence, payload: message.payload },
-      this.sourceOwnerId
+      this.source?.ownerId
     );
     const state = this.requireActorManager().getState(hidden.actor.context.actorId);
     if (state === undefined) throw new Error('Relocated Actor state is not staged.');
@@ -6781,7 +6870,7 @@ class LocalTargetPort implements ServiceRelocationTargetObjectPort<LocalHidden> 
             void terminal.catch(() => undefined);
             return true;
           },
-          admission
+          { ...admission, restoredIndex: index }
         );
         await manager.dispatchMeshInstance(this.meshName, owner, replay);
         await terminal;
