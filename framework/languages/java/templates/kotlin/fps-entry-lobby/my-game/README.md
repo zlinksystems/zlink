@@ -10,7 +10,7 @@ flowchart LR
   end
   players[Players] -->|STREAM| session["Session node"]
   session -->|relay| matchA
-  matchA -->|Location / lease| location[(Redis Location Store)]
+  matchA -->|Location / lease| location[(Location server)]
   matchA <-->|host relocation| matchB
 ```
 
@@ -38,7 +38,7 @@ PowerShell:
 
 ## Local server and e2e
 
-Run the first command from this directory to build and start Redis and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and Redis. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
+Run the first command from this directory to build and start the Location server and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and the Location server. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
 
 ```bash
 ./run-server.sh
@@ -62,7 +62,7 @@ The server publishes its endpoints in `.logs/server.json`. Each run keeps node s
 
 The Session client STREAM listener defaults to `ws://127.0.0.1:0` in `server/config/session.json`. Port `0` asks the OS for a free port; use the actual `streamEndpoint` in the process line `READY <json>`, which also contains `id` and `meshEndpoint`. Use the WebSocket address printed by `run-server` for browser clients.
 
-Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and Redis are not game-client endpoints.
+Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and the Location server are not game-client endpoints.
 
 Send `QueueRequest(playerId, mode)` first (`mode` defaults to `duel`). Matching requires another player in the same mode; `MatchFound(roomId)` and `RoomView` are pushes, not correlated replies.
 
@@ -146,7 +146,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 
 The Docker runner builds a shared node image and a runner image. It creates sibling nodes that share its network namespace, preserving loopback listeners and stdin/stdout control. Each invocation removes its containers, network, and image tags; cleanup errors return exit code 1. Logs remain in `.logs/`.
 
-For host-process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and Compose Redis. Scenario and structure options work in both modes.
+For host-process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and runs the Location server with Compose. Scenario and structure options work in both modes.
 
 ```sh
 ./run-e2e.sh
@@ -169,7 +169,7 @@ For host-process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`
 | reconnect | A new Session retains the same Actor, Room, position, HP, and last sequence; reconnecting after match completion retains the winner. |
 | update | Relocation completes, the old host shuts down safely, the connection and Room state remain unchanged, and the replacement accepts a new Room. |
 
-Each scenario uses its own Redis Compose project, ephemeral loopback ports, key prefix, and node processes. Configuration and stdout/stderr logs remain in `.logs/run-<id>/`. Framework message-flow diagnostics run at Normal and write to each node’s `*-message-flow.log`. Cleanup failures fail the run. `RoomStateTest.kt` contains the 46 game-domain boundary checks and runs with `./gradlew --no-daemon :server:match:test`.
+Each scenario uses its own Location server, ephemeral loopback ports, and node processes. Configuration and stdout/stderr logs remain in `.logs/run-<id>/`. Framework message-flow diagnostics run at Normal and write to each node’s `*-message-flow.log`. Cleanup failures fail the run. `RoomStateTest.kt` contains the 46 game-domain boundary checks and runs with `./gradlew --no-daemon :server:match:test`.
 
 Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the safe-shutdown observation budget is the follow duration plus the existing relocation observation budget; the relocation operation deadline is unchanged.
 
@@ -187,7 +187,7 @@ Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the sa
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-Start Redis, then play node A (match) with `bootstrap: true`, play node B (match), and the session node. Each node has a separate entry point; both play nodes (match) use the Match application. Set production endpoints and a deployment-specific Redis key prefix in `server/config/`. The e2e runner overrides Redis addressing and the prefix for each run, sets Room capacity to one per play node (match), and obtains actual port-zero endpoints from `READY`. The capacity setting lets the update scenario verify that the replacement accepts a new Room while the surviving host retains the relocated Room.
+Start the Location server, then play node A (match) with `bootstrap: true`, play node B (match), and the session node. Each node has a separate entry point; both play nodes (match) use the Match application. Set production endpoints, `locationEndpoint`, and `locationNamespace` in `server/config/`. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. The e2e runner overrides `locationEndpoint` for each run, sets Room capacity to one per play node (match), and obtains actual port-zero endpoints from `READY`. The capacity setting lets the update scenario verify that the replacement accepts a new Room while the surviving host retains the relocated Room.
 
 For planned maintenance, send `drain` to the play node's stdin and wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Send `shutdown`, wait for `STOPPED`, and start the replacement with the same configuration; bootstrap uses GetOrCreate and accepts the existing Matchmaking object on the surviving host. The runner performs this sequence through the public relocation API.
 

@@ -1,6 +1,6 @@
 # MyGame world and channel servers
 
-This Kotlin template separates two MMORPG worlds into independent meshes and Redis stores. The accounts API node publishes the world list over HTTP. Session nodes relay typed STREAM messages to Player Actors. `GoldBalance` owns gold and earn timing; each Zone owns its connected player IDs. Gold rules live in `server/channel` under `domain`, the persistence port under `application`, and Framework and Redis adapters under `infrastructure`.
+This Kotlin template separates two MMORPG worlds into independent meshes, Location servers, and Redis databases. The accounts API node publishes the world list over HTTP. Session nodes relay typed STREAM messages to Player Actors. `GoldBalance` owns gold and earn timing; each Zone owns its connected player IDs. Gold rules live in `server/channel` under `domain`, the persistence port under `application`, and Framework and Redis adapters under `infrastructure`.
 
 ```mermaid
 flowchart LR
@@ -21,6 +21,8 @@ flowchart LR
   channelA1 -->|relocation| channelA2
   channelA2 -->|game data| dbA
   channelB -->|game data| dbB
+  channelA2 -->|Location / lease| locationA["Location server A"]
+  channelB -->|Location / lease| locationB["Location server B"]
 ```
 
 [한국어](README.ko.md)
@@ -44,7 +46,7 @@ PowerShell:
 
 ## Local server and e2e
 
-Run the first command from this directory to build and start Redis and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes and Redis. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
+Run the first command from this directory to build and start the Location servers, Redis, and the application nodes. Run the second command from a separate terminal to connect the scenarios to that deployment. When the server is ready, `Server ready` shows the WebSocket address for game clients. Press Ctrl+C in the server terminal to stop its processes, the Location servers, and Redis. On Windows the `.cmd` files use PowerShell 7 (`pwsh`).
 
 ```bash
 ./run-server.sh
@@ -66,7 +68,7 @@ The server publishes its endpoints in `.logs/server.json`. Each run keeps node s
 
 The Session client STREAM listener defaults to `ws://127.0.0.1:0` in `server/config/sessionA.json` and `server/config/sessionB.json`. Port `0` asks the OS for a free port; use the actual `streamEndpoint` in the process line `READY <json>`, which also contains `id` and `meshEndpoint`. The WebSocket URL has no application path (URL root `/`). Browsers can connect to this listener; an HTTPS page requires a secure `wss://` deployment, which the default does not provide. Accounts defaults to `http://127.0.0.1:0` in `server/config/accounts.json`; its READY line supplies `httpEndpoint`. Configure its world entries with the actual Session endpoints before starting Accounts; the e2e runner does this.
 
-Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and Redis are not game-client endpoints.
+Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners, the Location servers, and Redis are not game-client endpoints.
 
 First fetch `GET /worlds` from the Accounts HTTP endpoint. Each `WorldInfo` contains `worldId`, `name`, and `sessionEndpoint`. Connect to the selected world endpoint and send `EnterWorldRequest(playerId)` first. Successful entry pushes `PlayerView`; the server chooses the first channel. `ActionRejected` reports rejection.
 
@@ -150,7 +152,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 
 Docker builds a shared node image for all roles and a runner image. The pinned Eclipse Temurin JDK/JRE bases are defined by the Dockerfile ARGs. The runner uses the Docker socket to create sibling nodes sharing its network namespace, preserving loopback listeners and stdin/stdout control. Each invocation removes its containers, network and image tags; cleanup errors return exit 1. Logs remain in `.logs/`.
 
-For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and Compose Redis. Scenario and structure options work in both modes.
+For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and runs the Location servers and Redis with Compose. Scenario and structure options work in both modes.
 
 Bash:
 ```sh
@@ -165,7 +167,7 @@ PowerShell:
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner checks `zlink.structure.json`, starts its own two Redis containers and six application processes, and records logs under `.logs/run-<id>/`. Ports, Compose project names, and Redis key prefixes are unique per run. Cleanup failures fail the run. `--check-structure` (PowerShell `-CheckStructure`) validates files without starting infrastructure.
+The runner checks `zlink.structure.json`, starts its own two Location servers, two Redis containers, and six application processes, and records logs under `.logs/run-<id>/`. Ports, Compose project names, and Redis key prefixes are unique per run. Cleanup failures fail the run. `--check-structure` (PowerShell `-CheckStructure`) validates files without starting infrastructure.
 
 | Scenario | Assertions |
 | --- | --- |
@@ -192,9 +194,9 @@ Validated against the published Framework 0.34.2 packages.
 
 ## Deployment sequence
 
-Start dbA and dbB, then channelA1, channelA2, and channelB in that order so each initially creates its configured fixed Zone. Start sessionA and sessionB next. Their `READY` lines publish the actual STREAM endpoints; set those values in the accounts configuration before starting accounts. Run a role with `java --enable-native-access=ALL-UNNAMED -cp 'server/<role>/build/install/<role>/lib/*' MyGame.<role>.ProgramKt server/config/<id>.json`.
+Start the two Location servers, dbA, and dbB, then channelA1, channelA2, and channelB in that order so each initially creates its configured fixed Zone. Start sessionA and sessionB next. Their `READY` lines publish the actual STREAM endpoints; set those values in the accounts configuration before starting accounts. Run a role with `java --enable-native-access=ALL-UNNAMED -cp 'server/<role>/build/install/<role>/lib/*' MyGame.<role>.ProgramKt server/config/<id>.json`.
 
-World A uses mesh `my-game-world-a` and dbA; world B uses `my-game-world-b` and dbB. Keep the Redis endpoint and key prefix consistent within a world. Application data uses `<keyPrefix>player:<id>`; Framework Location and Relocation data use separate suffixes. Player IDs are supplied by this example client; a production Session must authenticate them.
+World A uses mesh `my-game-world-a`, locationA, and dbA; world B uses `my-game-world-b`, locationB, and dbB. Keep `locationEndpoint` and `locationNamespace` consistent within a world, and keep the Redis endpoint and key prefix consistent between its play nodes. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. Application data uses `<keyPrefix>player:<id>` in Redis; Framework keeps object locations in the Location server. Player IDs are supplied by this example client; a production Session must authenticate them.
 
 For a channel update, send `drain` on its stdin and wait for `RELOCATION_REQUESTED`, `RELOCATED`, and `SAFE_TO_SHUTDOWN`. Then send `shutdown`, require `STOPPED` and a successful process exit, and start its replacement with the same configuration. Channel servers register both Player and Zone relocation adapters. The replacement does not reclaim relocated Zones: existing Location Store authority remains authoritative.
 

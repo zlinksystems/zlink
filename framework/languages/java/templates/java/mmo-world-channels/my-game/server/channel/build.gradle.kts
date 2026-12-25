@@ -1,3 +1,6 @@
 plugins { application }
-dependencies { implementation(project(":server:shared")) }
+dependencies {
+    implementation(project(":server:shared"))
+    implementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
+}
 application { mainClass.set("MyGame.channel.Program"); applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED") }

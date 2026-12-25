@@ -37,7 +37,7 @@ Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/kot
 
 Run one scenario with `./run-e2e.sh --scenario lobby`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
 
-This Kotlin project runs an API node, a Session node, play nodes A and B (match), and a Redis Location Store. The API node pairs `POST /match` requests by mode, assigns a UUID Room ID, and prepares the member list of a dynamic Room User Spot before returning the assignment. Players connect to Session over STREAM and join the assigned Room. `build.gradle.kts` pins the public Framework and connector packages. The [README](README.md) owns execution, deployment, FPS rules, and known issues; [zlink.structure.json](zlink.structure.json) describes initial topology and ordered scenarios.
+This Kotlin project runs an API node, a Session node, play nodes A and B (match), and a Location server. The API node pairs `POST /match` requests by mode, assigns a UUID Room ID, and prepares the member list of a dynamic Room User Spot before returning the assignment. Players connect to Session over STREAM and join the assigned Room. `build.gradle.kts` pins the public Framework and connector packages. The [README](README.md) owns execution, deployment, FPS rules, and known issues; [zlink.structure.json](zlink.structure.json) describes initial topology and ordered scenarios.
 
 Run from this project root with Docker Compose v2 and Linux containers:
 

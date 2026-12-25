@@ -8,14 +8,11 @@ import org.springframework.context.annotation.Bean;
 import systems.zlink.framework.actors.*;
 import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.spring.*;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
@@ -101,7 +98,7 @@ public final class RoomWithdrawalCheck {
         @Bean
         NodeConfig nodeConfig() {
             return new NodeConfig(
-                    "withdrawal-check", null, null, "tcp://127.0.0.1:0", null, 0, null);
+                    "withdrawal-check", null, null, null, null, "tcp://127.0.0.1:0", null, 0, null);
         }
 
         @Bean
@@ -114,7 +111,6 @@ public final class RoomWithdrawalCheck {
             return options -> {
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 options.addLocationStore(new ZLinkInMemoryLocationStore());
-                options.addRelocationStore(new TestRelocationStore());
                 options.addHandlersFromPackageOf(Matchmaking.class);
                 options.addRouteMesh(Names.MESH)
                         .listen(config.meshEndpoint())
@@ -130,51 +126,6 @@ public final class RoomWithdrawalCheck {
                                 PlayerWithTicket.class,
                                 b -> b.disableRelocation());
             };
-        }
-    }
-
-    private static final class TestRelocationStore implements ZLinkRelocationStore {
-        private final ConcurrentMap<ZLinkBlobReference, ZLinkBlobFound> blobs =
-                new ConcurrentHashMap<>();
-
-        public CompletionStage<ZLinkBlobPutResult> put(
-                ZLinkBlobReference reference,
-                byte[] payload,
-                Duration retention,
-                ZLinkStoreCancellation cancellation) {
-            var now = Instant.now();
-            var expires = now.plus(retention);
-            blobs.put(reference, new ZLinkBlobFound(payload, expires, now));
-            return CompletableFuture.completedFuture(new ZLinkBlobStored(expires, now));
-        }
-
-        public CompletionStage<ZLinkBlobReadResult> read(
-                ZLinkBlobReference reference, ZLinkStoreCancellation cancellation) {
-            var blob = blobs.get(reference);
-            return CompletableFuture.completedFuture(
-                    blob == null ? new ZLinkBlobMissing(Instant.now()) : blob);
-        }
-
-        public CompletionStage<ZLinkBlobRenewResult> renew(
-                ZLinkBlobReference reference,
-                Duration retention,
-                ZLinkStoreCancellation cancellation) {
-            var now = Instant.now();
-            var blob =
-                    blobs.computeIfPresent(
-                            reference,
-                            (key, old) ->
-                                    new ZLinkBlobFound(old.bytes(), now.plus(retention), now));
-            return CompletableFuture.completedFuture(
-                    blob == null
-                            ? new ZLinkBlobRenewMissing(now)
-                            : new ZLinkBlobRenewed(blob.expiresAt(), now));
-        }
-
-        public CompletionStage<Void> delete(
-                ZLinkBlobReference reference, ZLinkStoreCancellation cancellation) {
-            blobs.remove(reference);
-            return CompletableFuture.completedFuture(null);
         }
     }
 
