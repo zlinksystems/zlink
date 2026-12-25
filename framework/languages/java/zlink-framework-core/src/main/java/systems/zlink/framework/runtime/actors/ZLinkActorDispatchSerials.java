@@ -556,6 +556,20 @@ final class ZLinkActorDispatchSerials {
                 });
     }
 
+    /** The teardowns that have not ended, by Actor. */
+    Map<String, CompletableFuture<Void>> runningTeardowns() {
+        return stateLane.awaitResult(
+                () -> {
+                    var running = new HashMap<String, CompletableFuture<Void>>();
+                    teardowns.forEach(
+                            (actorId, setup) -> {
+                                var teardown = setup.teardown().toCompletableFuture();
+                                if (!teardown.isDone()) running.put(actorId, teardown);
+                            });
+                    return running;
+                });
+    }
+
     CompletionStage<Void> beginTeardown(String actorId, Supplier<CompletionStage<Void>> cleanup) {
         return beginTeardown(actorId, null, cleanup);
     }

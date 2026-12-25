@@ -1114,7 +1114,8 @@ final class ZLinkRelocationObservationPublicTest {
                                                 registrations,
                                                 () ->
                                                         fail(
-                                                                "the legacy object must block before target lookup"))
+                                                                "the legacy object must block before placement closes"),
+                                                new CompletableFuture<>())
                                         .toCompletableFuture()
                                         .join());
         return assertInstanceOf(RelocationBlockedException.class, failure.getCause()).reason();

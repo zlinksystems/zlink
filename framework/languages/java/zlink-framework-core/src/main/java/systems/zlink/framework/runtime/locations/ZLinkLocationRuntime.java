@@ -680,6 +680,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     "The resolved owner no longer owns this incarnation.");
         }
 
+        /** The object is Ready: the Store commit of its authority is recorded here. */
+        public boolean authorityConfirmed() {
+            return confirmed != null;
+        }
+
         private boolean lostAndSettled() {
             return tracked && !discarded() && admission() == Admission.DISCARDED && settled();
         }
