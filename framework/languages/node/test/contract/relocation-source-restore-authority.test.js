@@ -27,7 +27,6 @@ const {
 } = require('../../packages/framework/dist/runtime/spots/spot-timer');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
-const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
 
 const spotId = 'room';
 const laterSpotId = 'later';
@@ -59,7 +58,6 @@ async function until(predicate, signal, description) {
  * Preserve and the source restoration. One request waits in the source while its Spot is sealed.
  */
 async function relocate(t, kind, afterPreserve, afterRelocation) {
-  const hostClock = fixedRidHostClock(t);
   const mesh = `restore-${randomUUID()}`;
   const key = encodeAuthorityKey(kind.objectKind, spotId);
   const provider = new ZLinkInMemoryProviderLocationStore();
@@ -92,7 +90,7 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
       .pollingIntervalMs(20)
       .ownerLeaseRenewIntervalMs(200)
       .ownerLeaseTtlMs(15_000)
-      .ownerLeaseFencingMarginMs(500)
+      .ownerLeaseFencingMarginMs(1_100)
       .ownerLeaseRenewTimeoutMs(500);
     const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(rid);
     route.channel(mesh).server();
@@ -135,7 +133,6 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
       abortOnError: false
     });
     apps.push(app);
-    hostClock.passRidRelease(500);
     const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
     const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
     await until(

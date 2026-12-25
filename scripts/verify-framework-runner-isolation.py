@@ -53,14 +53,14 @@ RANGES = (
                 r"^\s*\$applicationMinimumPort\s*=\s*(\d+)$",
                 r"^\s*\$applicationMaximumPort\s*=\s*(\d+)$"),
     RangeSource("java", "sample", "redis", "framework/languages/java/samples/runner-common.sh",
-                r"^\s*ZLINK_SAMPLE_REDIS_PORT_MIN=(24000)$",
-                r"^\s*ZLINK_SAMPLE_REDIS_PORT_MAX=(24099)$"),
+                r"^\s*ZLINK_SAMPLE_LOCATION_PORT_MIN=(24000)$",
+                r"^\s*ZLINK_SAMPLE_LOCATION_PORT_MAX=(24099)$"),
     RangeSource("java", "sample", "application", "framework/languages/java/samples/runner-common.sh",
                 r"^\s*ZLINK_SAMPLE_APP_PORT_MIN=(24100)$",
                 r"^\s*ZLINK_SAMPLE_APP_PORT_MAX=(25999)$"),
     RangeSource("kotlin", "sample", "redis", "framework/languages/java/samples/runner-common.sh",
-                r"^\s*ZLINK_SAMPLE_REDIS_PORT_MIN=(26000)$",
-                r"^\s*ZLINK_SAMPLE_REDIS_PORT_MAX=(26099)$"),
+                r"^\s*ZLINK_SAMPLE_LOCATION_PORT_MIN=(26000)$",
+                r"^\s*ZLINK_SAMPLE_LOCATION_PORT_MAX=(26099)$"),
     RangeSource("kotlin", "sample", "application", "framework/languages/java/samples/runner-common.sh",
                 r"^\s*ZLINK_SAMPLE_APP_PORT_MIN=(26100)$",
                 r"^\s*ZLINK_SAMPLE_APP_PORT_MAX=(27999)$"),
@@ -281,8 +281,8 @@ def verify_mirrored_ranges(
     jvm_powershell = ROOT / "framework/languages/java/samples/redis-common.ps1"
     jvm_fields = {
         "redis": (
-            integer_matches(jvm_powershell, r"^\s*RedisMinimum\s*=\s*(\d+)$"),
-            integer_matches(jvm_powershell, r"^\s*RedisMaximum\s*=\s*(\d+)$"),
+            integer_matches(jvm_powershell, r"^\s*LocationMinimum\s*=\s*(\d+)$"),
+            integer_matches(jvm_powershell, r"^\s*LocationMaximum\s*=\s*(\d+)$"),
         ),
         "application": (
             integer_matches(jvm_powershell, r"^\s*ApplicationMinimum\s*=\s*(\d+)$"),
@@ -382,8 +382,8 @@ def verify_sample_runner_helper(
         required = {
             "cpp": ("redis-common.sh", "zlink_redis_start_scoped_assign"),
             "dotnet": ("redis-common.sh", "zlink_redis_start_scoped_assign"),
-            "java": ("runner-common.sh", "zlink_redis_start_scoped_assign"),
-            "kotlin": ("runner-common.sh", "zlink_redis_start_scoped_assign"),
+            "java": ("runner-common.sh", "zlink_sample_start_location"),
+            "kotlin": ("runner-common.sh", "zlink_sample_start_location"),
             "node": ("run-sample.mjs", "Runner/sample-runner.mjs"),
         }[inventory.language]
     elif inventory.language == "node":
@@ -393,7 +393,12 @@ def verify_sample_runner_helper(
     elif inventory.language == "dotnet":
         required = ("sample_runner.ps1", "Start-SampleRedisContainer")
     else:
-        required = ("redis-common.ps1", "Start-ZlinkSampleRedis")
+        required = (
+            "redis-common.ps1",
+            "Start-ZlinkSampleLocation"
+            if inventory.language in ("java", "kotlin")
+            else "Start-ZlinkSampleRedis",
+        )
     for marker in required:
         if marker not in source:
             raise ValueError(

@@ -50,7 +50,7 @@ if [[ "$TEST_HOLD_D1_SOURCE_LEAVE" == 1 ]]; then
   d1_source_leave_file="$RUN_DIR/d1-source-leave"
 fi
 zlink_sample_init_framework_roles
-pids=(); redis_container_id=""; declare -A node_pid
+pids=(); location_container_id=""; redis_container_id=""; declare -A node_pid
 
 cleanup_sample() {
   local status=$?; trap - EXIT; set +e
@@ -64,6 +64,7 @@ trap cleanup_sample EXIT
 
 read -r mesh1 mesh2 replacement_mesh1 replacement_mesh2 ops_stream ops_mesh gateway_stream gateway_mesh \
   spare_mesh preview_port <<<"$(zlink_sample_reserve_ports 10)"
+zlink_sample_start_location "zlink-location-java-sample-zoneworld"
 zlink_redis_start_scoped_assign redis_container_id redis_port \
   "zlink-redis-java-sample-zoneworld" "${ZLINK_REDIS_IMAGE:-redis:7.2-alpine}"
 redis_endpoint="127.0.0.1:${redis_port}"
@@ -76,6 +77,7 @@ write_server_config() {
     echo "sample.role=$role"; echo "sample.node-id=$node"
     echo "sample.mesh-endpoint=tcp://127.0.0.1:${mesh}"
     echo "sample.stream-endpoint=tcp://127.0.0.1:${stream}"
+    echo "sample.location-endpoint=$location_endpoint"; echo "sample.location-namespace=$location_namespace"
     echo "sample.redis-endpoint=$redis_endpoint"; echo "sample.redis-key-prefix=$redis_key_prefix"
     echo "sample.subscriber-only=$subscriber"; echo "sample.disable-bots=$disable_bots"
     echo "sample.allow-empty-zone-set=$allow_empty"; echo "sample.fault-tick-zone=$fault"
@@ -106,7 +108,7 @@ echo "==> build"
 zlink_sample_build_framework_jars_if_available ../../.. \
   --no-daemon --no-parallel --max-workers=1 \
   :zlink-framework-core:jar :zlink-framework-spring-boot-starter:jar \
-  :zlink-framework-locations-redis:jar :zlink-stream-connector:jar --quiet
+  :zlink-framework-locations-etcd:jar :zlink-stream-connector:jar --quiet
 gradle_run :Server:installDist :Client:installDist >/dev/null
 SERVER_BIN="$(app_bin Server Server)"; CLIENT_BIN="$(app_bin Client Client)"
 

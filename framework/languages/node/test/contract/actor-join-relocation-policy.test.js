@@ -93,7 +93,7 @@ for (const mixedFactories of [false, true]) {
           .addLocationStore(locations)
           .addRelocationStore(relocations);
         builder.configureDispatch().messageFlow('normal');
-        builder.configureLocations().ownerLeaseFencingMarginMs(1);
+        builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
         const mesh = builder.addRouteMesh('play').routingId(rid).listen('tcp://127.0.0.1:0');
         mesh.channel('play').server();
         const objects = mesh.objects().server();

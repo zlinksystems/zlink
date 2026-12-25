@@ -1048,6 +1048,23 @@ jobs:
       # concurrency group and cancel each other.
       concurrency_key: release-cpp-${{ github.run_id }}
 
+  # Fast standalone C++20 STL source scan gate (no vcpkg, Conan, CMake, or Framework build).
+  # Gives an early ubuntu-24.04 signal in daily and release runs alongside test-cpp.
+  source-scan-cpp:
+    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    name: Run C++ source scan gate
+    runs-on: ubuntu-24.04
+    needs: resolve
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
+
+      - name: Run C++ source scan gate
+        run: bash scripts/ci/framework-cpp-source-scan-gate.sh
+
   # source-cpp and prebuilt-cpp only build, in every run; publish-cpp alone may write the release.
   source-cpp:
     if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
@@ -1372,6 +1389,7 @@ jobs:
       - mirror-java
       - mirror-kotlin
       - test-cpp
+      - source-scan-cpp
       - source-cpp
       - prebuilt-cpp
       - examples-cpp

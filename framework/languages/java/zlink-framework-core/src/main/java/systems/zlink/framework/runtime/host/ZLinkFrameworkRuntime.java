@@ -1413,7 +1413,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             .toList();
             boolean manual = !configured.peers().isEmpty() || locationStores == null;
             String source =
-                    locationStores == null ? "manual" : manual ? "manual_and_redis" : "redis";
+                    locationStores == null
+                            ? "manual"
+                            : manual ? "manual_and_location_store" : "location_store";
             result.add(
                     new ZLinkRuntimeMetrics.MeshTopologyMetrics(
                             configured.meshName(),

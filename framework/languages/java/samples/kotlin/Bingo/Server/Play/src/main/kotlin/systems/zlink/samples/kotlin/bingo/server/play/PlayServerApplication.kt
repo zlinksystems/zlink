@@ -17,7 +17,7 @@ import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.configureDispatch
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -44,7 +44,7 @@ class PlayServerApplication {
     @Bean
     fun playFramework(
         topology: SampleTopology,
-        locations: ZLinkRedisLocationStore,
+        locations: ZLinkEtcdLocationStore,
     ): ZLinkFrameworkConfigurer = ZLinkFrameworkConfigurer { options ->
         options.addLocationStore(locations)
         options.addHandlersFromPackageOf<PlayServerApplication>()
@@ -76,7 +76,7 @@ class PlayServerApplication {
     }
 
     @Bean
-    fun locationStore(topology: SampleTopology): ZLinkRedisLocationStore =
+    fun locationStore(topology: SampleTopology): ZLinkEtcdLocationStore =
         SampleLocationStore.create(topology)
 
     @Bean

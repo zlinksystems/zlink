@@ -60,6 +60,8 @@ export class ZLinkRuntimeAdmissionGate {
   private executionRuntime?: () =>
     | {
         readonly boundExecutionUsable: boolean;
+        captureExecutionTerm?(): number;
+        checkExecutionTerm?(createdIn: number): ZLinkExecutionDecision;
         executionAllowed(owner: object | undefined): boolean;
         executionDecision(owner: object | undefined, wake?: () => void): ZLinkExecutionDecision;
         executionFailure(): Error;
@@ -68,6 +70,15 @@ export class ZLinkRuntimeAdmissionGate {
 
   setExecutionRuntime(provider: NonNullable<ZLinkRuntimeAdmissionGate['executionRuntime']>): void {
     this.executionRuntime = provider;
+  }
+
+  captureExecutionTerm(): number | undefined {
+    return this.executionRuntime?.()?.captureExecutionTerm?.();
+  }
+
+  checkExecutionTerm(createdIn: number | undefined): ZLinkExecutionDecision | undefined {
+    if (createdIn === undefined) return undefined;
+    return this.executionRuntime?.()?.checkExecutionTerm?.(createdIn);
   }
 
   executionAllowed(owner: object | undefined): boolean | undefined {

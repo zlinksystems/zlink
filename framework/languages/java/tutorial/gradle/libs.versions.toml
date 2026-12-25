@@ -12,7 +12,7 @@ jackson = "2.17.2"
 [libraries]
 zlink-framework-core = { module = "systems.zlink:zlink-framework-core", version.ref = "zlinkFramework" }
 zlink-framework-spring-boot-starter = { module = "systems.zlink:zlink-framework-spring-boot-starter", version.ref = "zlinkFramework" }
-zlink-framework-locations-redis = { module = "systems.zlink:zlink-framework-locations-redis", version.ref = "zlinkFramework" }
+zlink-framework-locations-etcd = { module = "systems.zlink:zlink-framework-locations-etcd", version.ref = "zlinkFramework" }
 zlink-framework-kotlin = { module = "systems.zlink:zlink-framework-kotlin", version.ref = "zlinkFramework" }
 # STREAM 단계의 외부 client가 쓴다. framework가 아니라 connector 하나만 참조한다.
 zlink-stream-connector = { module = "systems.zlink:zlink-stream-connector", version.ref = "zlinkFramework" }

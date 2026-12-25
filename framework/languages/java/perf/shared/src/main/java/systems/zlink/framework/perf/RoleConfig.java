@@ -62,7 +62,7 @@ public record RoleConfig(
             int adminTimeoutMs,
             int socketSendTimeoutMs) {}
 
-    // §20: the run-owned Redis and this cell's namespace; null when the scenario needs no Store.
+    // §20: this cell's Location server; null when the scenario needs no Store.
     public record StoreConfig(
             String provider,
             String endpoint,

@@ -115,6 +115,10 @@ export interface ZLinkBackendMeshNode {
   refreshSessionOwnerLeases?(
     descriptors: readonly import('../../../contracts/Locations/Rows').ZLinkMeshNodeDescriptor[]
   ): void;
+  attachStoreContacts?(
+    contacts?: import('../../locations/mesh-store-contacts').ZLinkMeshStoreContacts
+  ): void;
+  renewConfirmationProbes?(nowMs?: number): void;
   setRoutingId(routingId: unknown): void;
   setBind(endpoint: string): void;
   setAdvertiseHost(host: string): void;

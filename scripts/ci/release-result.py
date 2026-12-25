@@ -44,6 +44,7 @@ JOBS = {
         "mirror-java": ("java", PUBLISHING_RUN),
         "mirror-kotlin": ("java", PUBLISHING_RUN),
         "test-cpp": ("cpp", EVERY_RUN),
+        "source-scan-cpp": ("cpp", EVERY_RUN),
         "source-cpp": ("cpp", EVERY_RUN),
         "prebuilt-cpp": ("cpp", EVERY_RUN),
         "examples-cpp": ("cpp", ALL_PLATFORMS_RUN),

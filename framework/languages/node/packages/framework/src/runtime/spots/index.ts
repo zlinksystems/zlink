@@ -482,6 +482,12 @@ export class DefaultZLinkSpotManager {
         this.activations.finishClose(activation.meshName, activation.spotId);
       },
       registerActivation: async (activation) => {
+        if (this.options.admission?.checkExecutionTerm(activation.createdInTerm) === 'lost') {
+          throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Unavailable,
+            `Spot '${String(activation.spotId)}' execution authority was discarded during creation.`
+          );
+        }
         this.options.admission?.requireRequest('Spot Ready confirmation', activation.meshName);
         const lifecycle = this.options.locationLifecycle;
         const executionAllowed = {
@@ -530,7 +536,8 @@ export class DefaultZLinkSpotManager {
             this.options.detachedTaskRunner.runDetached('Discard Spot execution', () => disposal);
             return disposal;
           },
-          encodeAuthorityKey('user_spot', String(activation.spotId))
+          encodeAuthorityKey('user_spot', String(activation.spotId)),
+          activation.createdInTerm
         );
         lifecycle?.bindSpotExecution(activation.meshName, activation.spotId, activation.spot);
         const published = this.activations.register(activation);

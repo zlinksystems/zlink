@@ -346,6 +346,19 @@ This callback delivers the final result of a Join that proceeded
 asynchronously after the handler ended. `Accepted` is received by the
 target Actor that committed the location change. `Rejected` and `Failed`
 before relay-ready is accepted are received by the existing source Actor.
+After relay-ready is accepted, the Framework chooses the Actor that receives the completion callback from the confirmed
+owner.
+
+- If success of the source `Preserve` in
+  [common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover)
+  is confirmed, the source Actor receives `Failed(DeadlineExceeded)`. The source runs this completion callback and
+  then resumes the retained work behind the barrier in its original acceptance order.
+- If the target commit is confirmed, the source Actor receives no result. The target Actor receives it.
+- While neither is confirmed, neither the source nor the target delivers a result. If the source lease ends before
+  the source confirms that it is still the owner, the source Actor does not receive `Failed`.
+
+One `OperationId` has one result. When the source Actor received `Failed` for a Join, the target Actor receives no
+result for it, and the reverse is also true.
 
 Before the target's `OnJoinedActor` callback finishes, the completion
 callback and application payload waiting behind it aren't run. The
@@ -386,7 +399,7 @@ together.
 |---|---|---|
 | `Accepted` | The target Actor that committed the location change receives it. For a same-target no-op, the current Actor receives it. | Receives the current `ActorRef` and the optional reply the target User Spot's `OnActorJoin` callback returned. |
 | `Rejected` | The existing source Actor receives it. | Receives the optional reply the target User Spot's `OnActorJoin` callback returned. |
-| `Failed` | Before relay-ready is accepted, the source Actor receives it. If it fails on the same target runtime afterward, the target Actor may receive it. If the process terminates, the callback isn't re-run on a different runtime. | Receives a typed framework error kind. |
+| `Failed` | Before relay-ready is accepted, the source Actor receives it. The source Actor also receives it afterward if success of the source `Preserve` is confirmed. If it fails on the same target runtime after target commit, the target Actor may receive it. If the process terminates, the callback isn't re-run on a different runtime. | Receives a typed framework error kind. |
 
 The target doesn't send a separate completion reply to the source after
 queue opening and lifecycle finish. The source sends cutover one-way and
@@ -404,7 +417,7 @@ declines isn't an error, so it's `Rejected`, not `Failed`.
 | There's no Entry Spot to move to, or no compatible target node. | `Unavailable` |
 | The target node cannot take any more. | `Unavailable` |
 | The Actor's relocation policy forbids cross-node moves. | `Rejected` |
-| The location change wasn't committed by the deadline. | `DeadlineExceeded` |
+| The location change wasn't committed by the deadline. This includes confirmed success of the source `Preserve` after relay-ready is accepted. | `DeadlineExceeded` |
 | Capture/factory/restore/staging fails with an internal error. | `InternalFailure` |
 | Authority generation issuance fails with `GenerationExhausted` as defined in [Location runtime §3.2](../05-location-relocation/01-location-runtime.en.md#32-object-re-creation-and-owner-change-use-different-generation-numbers). | `InternalFailure` |
 | Chunk assembly or checksum verification of the transferred relocation payload fails. | `DataLost` |
@@ -1076,6 +1089,11 @@ The Session route contract is defined by
 - The target User Spot's `OnActorJoin` runs before `Capture`, and an
   explicit failure before the relay-ready reply is accepted keeps the
   whole source. Later source resumption follows common relocation §4.4's `Preserve` fence.
+- When relay-ready is accepted, no target commit happens by the deadline, and success of the source `Preserve` is
+  confirmed, the source Actor receives `Failed(DeadlineExceeded)`. Only after that callback ends does it process the
+  messages behind the barrier, in their original acceptance order. The target Actor receives no result for the same
+  `OperationId`. `Failed` is not delivered while the result of `Preserve` is unknown. If the source lease ends while it
+  is unknown, a late success reply of `Preserve` runs neither the source callback nor the retained work.
 - Actor join doesn't provide `Yield`, regardless of execution mode.
 - `Defer()` leaves only Join registration and an inactive barrier on the
   current handler, without a target lookup or Store I/O, and runs once

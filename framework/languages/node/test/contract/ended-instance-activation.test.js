@@ -29,6 +29,10 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
+const FENCING_MARGIN_MS = 1_100;
+/** Isolation timeout (TTL + 30 s) + fencing margin - TTL. */
+const RELEASE_WAIT_MS = 30_000 + FENCING_MARGIN_MS;
+
 async function fixture(
   provider,
   targetPolicy = 'disabled',
@@ -71,17 +75,21 @@ async function fixture(
         () => now,
         undefined,
         monotonicNowMs,
-        1
+        FENCING_MARGIN_MS
       )
-    : new internal.ZLinkInMemoryLocationStore(() => now, monotonicNowMs, 1);
-  async function descriptor(ownerId, rid, policy = 'disabled') {
-    const lease = await store.claimOwnerLease(ownerId, rid === 'node-b' ? 60000 : 30000);
+    : new internal.ZLinkInMemoryLocationStore(() => now, monotonicNowMs, FENCING_MARGIN_MS);
+  const passReleaseWait = () => {
+    now = new Date(now.getTime() + RELEASE_WAIT_MS);
+    clock.monotonicMs += RELEASE_WAIT_MS;
+  };
+  async function descriptor(ownerId, rid, leaseTtlMs, policy = 'disabled') {
+    const lease = await store.claimOwnerLease(ownerId, leaseTtlMs);
     assert.equal(lease.kind, 'claimed');
     const owner = lease.token;
     const meshNode = {
         meshName: 'mesh',
         rid,
-        lifecycleGeneration: 1n,
+        lifecycleGeneration: ownerId === 'new-owner-a' ? 2n : 1n,
         descriptorRevision: 1n,
         endpoint: 'tcp://node',
         objectRole: framework.ZLinkObjectRole.Server,
@@ -121,32 +129,19 @@ async function fixture(
       };
     const claim = () =>
       store.updateMeshNode(meshNode, internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim);
-    if (now.getTime() === 1000 && rid === 'node-a') {
+    // The descriptor of the ended owner is still there.
+    if (ownerId === 'new-owner-a') {
       await assert.rejects(
         claim(),
         (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
       );
-      clock.monotonicMs += 3;
-    }
-    if (now.getTime() > 31_000 && rid === 'node-a') {
-      await assert.rejects(
-        claim(),
-        (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-      );
-      clock.monotonicMs += 3;
-    }
-    if (now.getTime() > 31_000 && rid === 'node-b') {
-      await assert.rejects(
-        claim(),
-        (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-      );
-      clock.monotonicMs += 3;
+      passReleaseWait();
     }
     const result = await claim();
     assert.equal(result.status, internal.ZLinkLocationWriteStatus.Stored);
     return owner;
   }
-  const oldOwner = await descriptor('old-owner', 'node-a');
+  const oldOwner = await descriptor('old-owner', 'node-a', 30_000);
   const oldTarget = {
     meshName: 'mesh',
     nodeRid: 'node-a',
@@ -191,29 +186,27 @@ async function fixture(
   });
   assert.equal(committed.kind, 'committed');
   now = new Date(32000);
-  const owners = {
-    'node-a': await descriptor('new-owner-a', 'node-a', targetPolicy),
-    'node-b': await descriptor('new-owner-b', 'node-b')
-  };
+  const owners = { 'node-b': await descriptor('new-owner-b', 'node-b', 300_000) };
   await assert.rejects(
     store.reserve({ ...request, target: { ...oldTarget, nodeRid: 'node-b', owner: owners['node-b'] } }),
     (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
   );
-  clock.monotonicMs = 30_000;
+  // The record names the same ended token as the descriptor, so both waits end here.
+  owners['node-a'] = await descriptor('new-owner-a', 'node-a', 120_000);
   let factories = 0;
   const runtimes = [];
   function activation(rid) {
     const runtime = new ServiceStatefulRuntime(
       { setServiceIngress() {}, topology: { localDescriptor: () => undefined } },
       rid,
-      1n
+      rid === 'node-a' ? 2n : 1n
     );
     runtimes.push(runtime);
     const target = {
       targetSpotId: 'ended-room',
       stableType: 'room',
       targetNodeRid: rid,
-      targetNodeGeneration: 1n,
+      targetNodeGeneration: rid === 'node-a' ? 2n : 1n,
       targetMeshName: 'mesh',
       descriptorVersion: '1'
     };
@@ -310,10 +303,12 @@ async function fixture(
     store,
     key,
     before: committed.ready,
-    clock,
+    passReleaseWait,
     owners,
-    expireActorOwner() {
-      now = new Date(62001);
+    /** Ends the lease of node-a. The creating client is another host with its own lease. */
+    async expireActorOwner() {
+      now = new Date(152_001);
+      assert.equal((await store.claimOwnerLease('client', 300_000)).kind, 'claimed');
     },
     removeFactoryTargetDuringRelease() {
       changeDuringRelease = () =>
@@ -375,7 +370,7 @@ for (const provider of [false, true]) {
       const target = (nodeRid, sourceNodeRid) => ({
         meshName: 'mesh',
         nodeRid,
-        nodeGeneration: 1n,
+        nodeGeneration: nodeRid === 'node-a' ? 2n : 1n,
         entrySpotId: nodeRid + '-entry',
         owner: f.owners[nodeRid],
         isLocal: nodeRid === sourceNodeRid,
@@ -413,7 +408,7 @@ for (const provider of [false, true]) {
       const before = await old.create('player-1', 'player', false, 'mesh', Buffer.alloc(0), 1000);
       const actorKey = encodeAuthorityKey('actor', 'player-1');
       const ready = await f.store.readAuthority(actorKey);
-      f.expireActorOwner();
+      await f.expireActorOwner();
       if (!hasTarget) {
         const client = new ZLinkActorPlacementCoordinator({
           store: f.store,
@@ -425,7 +420,7 @@ for (const provider of [false, true]) {
         await assert.rejects(create('player'), {
           kind: framework.ZLinkFrameworkErrorKind.Unavailable
         });
-        f.clock.monotonicMs += 3;
+        f.passReleaseWait();
         await assert.rejects(create('other-player'), {
           kind: framework.ZLinkFrameworkErrorKind.TypeMismatch
         });
@@ -457,7 +452,7 @@ for (const provider of [false, true]) {
       }, new ZLinkRuntimeTaskRunner(new ZLinkRuntimeTaskErrorSink(), new AbortController().signal));
       const getOrCreate = () => manager.getOrCreate('player-1', 'player').inMesh('mesh').submit();
       await assert.rejects(getOrCreate, { kind: framework.ZLinkFrameworkErrorKind.Unavailable });
-      f.clock.monotonicMs += 3;
+      f.passReleaseWait();
       const after = await getOrCreate();
       assert.equal(after.status, 'created');
       assert.equal(after.actor.nodeRid, 'node-b');
@@ -601,10 +596,9 @@ for (const provider of [false, true]) {
         f.resolver.resolve('ended-room'),
         (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
       );
-      assert.deepEqual(await f.store.readAuthority(f.key), {
-        ...f.before,
-        storeNow: new Date(32000)
-      });
+      const { storeNow: _, ...retained } = await f.store.readAuthority(f.key);
+      const { storeNow: __, ...original } = f.before;
+      assert.deepEqual(retained, original);
       assert.equal(f.factories, 0);
       assert.equal(f.selected.length, 0);
     } finally {

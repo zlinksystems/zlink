@@ -7,7 +7,7 @@ Set-Location $SampleDir
 $RunDir = Join-Path ([IO.Path]::GetTempPath()) ("zlink-supportchat-" + [Guid]::NewGuid().ToString("N"))
 $LogDir = Join-Path $RunDir "logs"
 $Processes = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
-$RedisContainer = $null
+$LocationContainer = $null
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
 function Protect-ConfigFile([string]$Path) {
@@ -71,7 +71,7 @@ function Cleanup([int]$Status) {
     foreach ($process in $Processes) {
         Stop-ZlinkSampleProcessTree -Process $process
     }
-    if ($RedisContainer) { Remove-ZlinkSampleRedis $RedisContainer }
+    if ($LocationContainer) { Remove-ZlinkSampleLocation $LocationContainer }
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $RunDir
 }
 
@@ -86,14 +86,13 @@ try {
     $apiRouterEndpoint = "tcp://127.0.0.1:$($ports[5])"
     $apiHttpEndpoint = "http://127.0.0.1:$($ports[6])"
     $supportHttpEndpoint = "http://127.0.0.1:$($ports[7])"
-    $redis = Start-ZlinkSampleRedis "zlink-redis-java-sample-supportchat" -Language Java
-    $RedisContainer = $redis.ContainerId
-    $redisPrefix = "zlink:supportchat:sample:${PID}:$([Guid]::NewGuid().ToString('N'))"
+    $location = Start-ZlinkSampleLocation "zlink-location-java-sample-supportchat" -Language Java
+    $LocationContainer = $location.ContainerId
 
     $apiConfig = Join-Path $RunDir "api.properties"
     Set-ZlinkSampleProperties -Path $apiConfig -Value @(
-        "sample.redisEndpoint=$($redis.Endpoint)",
-        "sample.redisKeyPrefix=$redisPrefix",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.logDirectory=$LogDir",
         "sample.apiChannelEndpoint=$apiChannelEndpoint",
         "sample.apiSpotRouterEndpoint=$apiRouterEndpoint",
@@ -101,8 +100,8 @@ try {
     )
     $sessionConfig = Join-Path $RunDir "session.properties"
     Set-ZlinkSampleProperties -Path $sessionConfig -Value @(
-        "sample.redisEndpoint=$($redis.Endpoint)",
-        "sample.redisKeyPrefix=$redisPrefix",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.logDirectory=$LogDir",
         "sample.sessionStreamEndpoint=$sessionStreamEndpoint",
         "sample.sessionSpotRouterEndpoint=$sessionRouterEndpoint",
@@ -110,8 +109,8 @@ try {
     )
     $supportConfig = Join-Path $RunDir "support.properties"
     Set-ZlinkSampleProperties -Path $supportConfig -Value @(
-        "sample.redisEndpoint=$($redis.Endpoint)",
-        "sample.redisKeyPrefix=$redisPrefix",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.logDirectory=$LogDir",
         "sample.supportChannelEndpoint=$supportChannelEndpoint",
         "sample.supportSpotRouterEndpoint=$supportRouterEndpoint",

@@ -30,11 +30,13 @@ The Kotlin sources are in the `kotlin/` language subdirectory of this Gradle pro
   $env:JAVA_HOME = "C:\path\to\jdk-25.0.4.1+1"
   ```
 
-- **Docker Desktop.** Redis runs as a single Docker container, no repository
-  checkout needed (start it before "Build" below).
+- **Docker Desktop.** The Location server runs as a single Docker container.
+  After you clone the repository, start it from the tutorial root, before
+  "Build" below. The command is the same in Bash and PowerShell. The image
+  name and version are in `location-server-image.txt` at the repository root.
 
   ```bash
-  docker run --rm -p 6379:6379 redis
+  docker run --rm -p 127.0.0.1:2379:2379 $(cat ../location-server-image.txt)
   ```
 
 Nothing else is required. `zlink-framework-core`'s POM points at binding
@@ -185,16 +187,15 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:5380/players/p1/profile'
 - **`No matching toolchain found`.** The build machine has no JDK 25 at
   all. Follow the Temurin 25 install steps in Prerequisites.
 
-- **`Connection refused` (Redis, 6379).** Docker isn't running, or the
-  container is still starting. Keep `docker run --rm -p 6379:6379 redis`
-  running in another terminal until its log shows
-  `Ready to accept connections`, then run the tutorial.
+- **`Connection refused` (Location server, 2379).** Docker isn't running, or
+  the container is still starting. Keep the `docker run` command from
+  Prerequisites running in another terminal until its log shows the line
+  `{"version":"...","listen":"..."}`, then run the tutorial.
 
-- **Port 6379 is already in use by Redis.** If
-  `redis-cli -h 127.0.0.1 -p 6379 ping` returns `PONG`, use that Redis and
-  skip `docker run`. Stop any processes from a previous tutorial run, execute
-  the `zlink-tutorial-kotlin:*` key cleanup command below, then restart the
-  Server and Client. Do not stop the existing Redis when the tutorial ends.
+- **Port 2379 is already in use.** If it is the Location server of an earlier
+  run, use it. If it is another program, stop that program, or change the
+  first port of `docker run` and the `setEndpoints` address in the Server and
+  the Client to the same value.
 
 - **`Address already in use`
   (5380/5381/7601/7602/7611/7612/7621).** A previous run is still up. Stop
@@ -216,16 +217,8 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:5380/players/p1/profile'
   ([default owner lease TTL](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L709-L716)).
   Wait for it to expire before starting the Server; after the first invalid
   lease observation, the same wait applies. To reset tutorial data, stop
-  earlier tutorial processes and clear only the `zlink-tutorial-kotlin:` keys
-  with the command below. This does not bypass the wait. Leave other
-  languages' tutorial keys intact.
-
-  ```bash
-  redis-cli --scan --pattern 'zlink-tutorial-kotlin:*' | xargs -r redis-cli del
-  ```
-
-  On Windows, run this with `redis-cli` connected to the same Redis:
-
-  ```powershell
-  redis-cli --scan --pattern 'zlink-tutorial-kotlin:*' | ForEach-Object { redis-cli DEL $_ | Out-Null }
-  ```
+  earlier tutorial processes and the Location server container, then run
+  `docker run` again. The records live only inside the container, so a new
+  container starts empty. This does not bypass the wait. Also start a new
+  container before you run the tutorial of another language, because all
+  tutorials use the same namespace.
