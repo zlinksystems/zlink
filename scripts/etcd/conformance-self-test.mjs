@@ -585,8 +585,8 @@ function fakeCancelHarness({
   victimOutcome = "unknown",
   ignoreCancel = false,
   cancelSiblings = false,
-  writeVictimBeforeNone = false,
   bundle = false,
+  serial = false,
   language = "node",
 } = {}) {
   const rows = new Map();
@@ -608,7 +608,8 @@ function fakeCancelHarness({
       release: () => resolveReleased(),
     };
   };
-  let sharedGate = bundle ? createGate() : null;
+  const sharedGate = bundle ? createGate() : null;
+  const victimEnded = Promise.withResolvers();
   let aborted = false;
   const abortListeners = [];
   const notifyAbort = () => {
@@ -671,14 +672,14 @@ function fakeCancelHarness({
         if (victimOutcome === "conflict") {
           return { kind: "conflict", storeNow: now };
         }
-        if (writeVictimBeforeNone)
-          rows.set("cancel/victim", Buffer.from("victim"));
+        victimEnded.resolve();
         throw Object.assign(new Error("cancelled"), {
           category: "store-failure",
           commit: victimOutcome,
         });
       }
     } else {
+      if (serial) await victimEnded.promise;
       enter(keyName);
       if (cancelSiblings) {
         await Promise.race([
@@ -747,14 +748,9 @@ function fakeCancelHarness({
   };
 }
 
-test("concurrent cancel isolation accepts spec-permitted held cancel outcomes and catches ignored or sibling cancellation", async () => {
-  for (const [victimOutcome, bundle] of [
-    ["unknown", false],
-    ["none", false],
-    ["unknown", true],
-    ["none", true],
-  ]) {
-    const good = fakeCancelHarness({ victimOutcome, bundle });
+test("concurrent cancel isolation accepts separate, bundled and serial batches and catches wrong cancellation", async () => {
+  for (const options of [{}, { bundle: true }, { serial: true }]) {
+    const good = fakeCancelHarness(options);
     await cases["etcd.concurrent-cancel-isolation"](good.h, good.f);
   }
   for (const [name, options] of [
@@ -763,7 +759,8 @@ test("concurrent cancel isolation accepts spec-permitted held cancel outcomes an
     ["cancel-siblings-bundled", { cancelSiblings: true, bundle: true }],
     ["victim-applied", { victimOutcome: "applied" }],
     ["victim-conflict", { victimOutcome: "conflict" }],
-    ["none-but-written", { victimOutcome: "none", writeVictimBeforeNone: true }],
+    ["commit-denied", { victimOutcome: "none" }],
+    ["commit-denied-bundled", { victimOutcome: "none", bundle: true }],
     ["cpp-not-applicable", { language: "cpp" }],
   ]) {
     const bad = fakeCancelHarness(options);

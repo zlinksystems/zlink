@@ -803,13 +803,8 @@ cases["etcd.concurrent-cancel-isolation"] = async (h, f) => {
   );
   let victimOutcome;
   try {
-    await Promise.all([
-      untilGate(victimGate, victim),
-      untilGate(appliedGate, otherApplied),
-      untilGate(conflictGate, otherConflict),
-    ]);
-    // Write the conflict key outside the proxy so otherConflict fails compare, retries, and returns conflict.
-    await h.put(f, "cancel/conflict-key", Buffer.from("winner"));
+    // A provider may send the others now, with the victim or after it. The gates keep them open.
+    await untilGate(victimGate, victim);
     stop.abort();
     let cancelTimer;
     try {
@@ -834,6 +829,8 @@ cases["etcd.concurrent-cancel-isolation"] = async (h, f) => {
       clearTimeout(cancelTimer);
     }
     assert.equal(siblingSettled, null, siblingSettled);
+    // Written past the proxy, so otherConflict finds it whether or not it has read the key.
+    await h.put(f, "cancel/conflict-key", Buffer.from("winner"));
   } finally {
     victimGate.release();
     appliedGate.release();
@@ -845,12 +842,8 @@ cases["etcd.concurrent-cancel-isolation"] = async (h, f) => {
     `expected victim store-failure while held, got ${victimOutcome.value?.kind}`,
   );
   assert.equal(victimOutcome.reason.category, "store-failure");
-  assert.ok(
-    ["none", "unknown"].includes(victimOutcome.reason.commit),
-    `unexpected commit status: ${victimOutcome.reason.commit}`,
-  );
-  if (victimOutcome.reason.commit === "none")
-    await missing(f.store, "cancel/victim");
+  // Its transaction was sent, so nobody can say that it did not commit.
+  assert.equal(victimOutcome.reason.commit, "unknown");
   const [appliedResult, conflictResult] = await Promise.allSettled([
     otherApplied,
     otherConflict,
