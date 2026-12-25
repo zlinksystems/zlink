@@ -5,7 +5,6 @@ import java.lang.foreign.Arena;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -19,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 final class LibraryLoader {
     private static final String NATIVE_CACHE_ENV = "ZLINK_JAVA_NATIVE_CACHE";
@@ -68,20 +68,11 @@ final class LibraryLoader {
             List<String> dependencies = dependencyNames(os, arch);
             Path extracted = extractNativeBundle(os, arch, dependencies);
             if ("windows".equals(os))
-                preloadWindowsDeps(extracted.getParent(), dependencies);
+                preloadWindowsDeps(extracted, dependencies);
             System.load(extracted.toAbsolutePath().toString());
             rememberLoaded(extracted);
         } catch (IOException e) {
             throw new UnsatisfiedLinkError("failed to load zlink native resource: " + e.getMessage());
-        }
-    }
-
-    static Path extractResource(String resourcePath, String fileName, Path cacheRoot)
-            throws IOException {
-        try {
-            return extractCachedResource(resourcePath, fileName, cacheRoot);
-        } catch (IOException | SecurityException | ReadOnlyFileSystemException ignored) {
-            return extractTemporaryResource(resourcePath, fileName);
         }
     }
 
@@ -91,13 +82,7 @@ final class LibraryLoader {
             return extractCachedBundle(os, arch, dependencies, nativeCacheRoot());
         } catch (IOException | SecurityException | InvalidPathException
                  | ReadOnlyFileSystemException ignored) {
-            Path tempDir = Files.createTempDirectory("zlink-native-");
-            tempDir.toFile().deleteOnExit();
-            String libFile = libraryFileName(os);
-            Path extracted = copyTemporaryResource(
-                    resourcePath(os, arch, libFile), libFile, tempDir);
-            extractDependencies(os, arch, tempDir, dependencies);
-            return extracted;
+            return extractTemporaryBundle(os, arch, dependencies);
         }
     }
 
@@ -106,53 +91,59 @@ final class LibraryLoader {
         String libFile = libraryFileName(os);
         Path extracted = extractCachedResource(
                 resourcePath(os, arch, libFile), libFile, cacheRoot);
-        extractDependencies(os, arch, extracted.getParent(), dependencies);
+        for (String dep : dependencies) {
+            String resourcePath = resourcePath(os, arch, dep);
+            placeCachedResource(resourcePath, dep, extracted.getParent(),
+                    digestResource(resourcePath));
+        }
         return extracted;
     }
 
-    private static Path extractCachedResource(String resourcePath, String fileName,
+    static Path extractCachedResource(String resourcePath, String fileName,
             Path cacheRoot) throws IOException {
         ResourceDigest digest = digestResource(resourcePath);
         return placeCachedResource(resourcePath, fileName,
-                cacheRoot.resolve(digest.sha256()), digest.size());
+                cacheRoot.resolve(digest.sha256()), digest);
     }
 
     private static Path placeCachedResource(String resourcePath, String fileName,
-            Path cacheDir, long expectedSize) throws IOException {
+            Path cacheDir, ResourceDigest expected) throws IOException {
         Files.createDirectories(cacheDir);
         Path target = cacheDir.resolve(fileName);
-        if (matchesSize(target, expectedSize))
+        if (matches(target, expected))
             return target;
 
-        Files.deleteIfExists(target);
-        Path temporary = cacheDir.resolve(fileName + "."
-                + ProcessHandle.current().pid() + ".tmp");
+        // Processes in containers can share the cache and have the same process ID.
+        Path temporary = cacheDir.resolve(fileName + "." + UUID.randomUUID() + ".tmp");
         try {
             try (InputStream in = openRequiredResource(resourcePath)) {
-                Files.copy(in, temporary, StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(in, temporary);
             }
-            if (!matchesSize(temporary, expectedSize))
-                throw new IOException("native resource size changed while extracting: "
+            if (!matches(temporary, expected))
+                throw new IOException("native resource changed while extracting: "
                         + resourcePath);
-            try {
-                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
-            } catch (FileAlreadyExistsException ignored) {
-                if (!matchesSize(target, expectedSize))
-                    throw ignored;
-            }
+            // One step replaces a broken entry, so no process finds the entry missing or partial.
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException failure) {
+            // Windows does not replace a file that another process has loaded.
+            if (!matches(target, expected))
+                throw failure;
         } finally {
             Files.deleteIfExists(temporary);
         }
-        if (!matchesSize(target, expectedSize))
-            throw new IOException("native cache entry has the wrong size: " + target);
         return target;
     }
 
-    private static Path extractTemporaryResource(String resourcePath, String fileName)
-            throws IOException {
+    private static Path extractTemporaryBundle(String os, String arch,
+            List<String> dependencies) throws IOException {
         Path tempDir = Files.createTempDirectory("zlink-native-");
         tempDir.toFile().deleteOnExit();
-        return copyTemporaryResource(resourcePath, fileName, tempDir);
+        String libFile = libraryFileName(os);
+        Path extracted = copyTemporaryResource(
+                resourcePath(os, arch, libFile), libFile, tempDir);
+        for (String dep : dependencies)
+            copyTemporaryResource(resourcePath(os, arch, dep), dep, tempDir);
+        return extracted;
     }
 
     private static Path copyTemporaryResource(String resourcePath, String fileName,
@@ -166,6 +157,12 @@ final class LibraryLoader {
     }
 
     private static ResourceDigest digestResource(String resourcePath) throws IOException {
+        try (InputStream in = openRequiredResource(resourcePath)) {
+            return digest(in);
+        }
+    }
+
+    private static ResourceDigest digest(InputStream in) throws IOException {
         MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");
@@ -174,12 +171,10 @@ final class LibraryLoader {
         }
         long size = 0;
         byte[] buffer = new byte[64 * 1024];
-        try (InputStream in = openRequiredResource(resourcePath)) {
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                digest.update(buffer, 0, read);
-                size += read;
-            }
+        int read;
+        while ((read = in.read(buffer)) != -1) {
+            digest.update(buffer, 0, read);
+            size += read;
         }
         return new ResourceDigest(HexFormat.of().formatHex(digest.digest()), size);
     }
@@ -200,8 +195,12 @@ final class LibraryLoader {
         return Path.of(System.getProperty("user.home", "."), ".cache", "zlink", "native");
     }
 
-    private static boolean matchesSize(Path path, long expectedSize) throws IOException {
-        return Files.isRegularFile(path) && Files.size(path) == expectedSize;
+    private static boolean matches(Path path, ResourceDigest expected) throws IOException {
+        if (!Files.isRegularFile(path) || Files.size(path) != expected.size())
+            return false;
+        try (InputStream in = Files.newInputStream(path)) {
+            return digest(in).equals(expected);
+        }
     }
 
     /** The files that the library needs in its own folder; none when the platform has no list. */
@@ -218,38 +217,15 @@ final class LibraryLoader {
                     continue;
                 if (!Path.of(name).getFileName().toString().equals(name))
                     throw new IOException("invalid native dependency name: " + name);
+                String dependency = resourcePath(os, arch, name);
+                // Not a link error: lookup() would answer it with another library.
+                if (LibraryLoader.class.getResource(dependency) == null)
+                    throw new IllegalStateException("zlink native dependency not found: "
+                            + dependency + ", listed in " + resourcePath);
                 names.add(name);
             }
         }
         return List.copyOf(names);
-    }
-
-    private static void extractDependencies(String os, String arch, Path directory,
-            List<String> dependencies) throws IOException {
-        for (String dep : dependencies) {
-            String resourcePath = resourcePath(os, arch, dep);
-            try (InputStream in = LibraryLoader.class.getResourceAsStream(resourcePath)) {
-                if (in == null)
-                    continue;
-                Path target = directory.resolve(dep);
-                if (Files.exists(target))
-                    continue;
-                Path temporary = directory.resolve(dep + "."
-                        + ProcessHandle.current().pid() + ".tmp");
-                try {
-                    Files.copy(in, temporary, StandardCopyOption.REPLACE_EXISTING);
-                    try {
-                        Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE);
-                    } catch (FileAlreadyExistsException ignored) {
-                        // Another JVM completed the identical cache entry first.
-                    }
-                } finally {
-                    Files.deleteIfExists(temporary);
-                }
-                if (directory.getFileName().toString().startsWith("zlink-native-"))
-                    target.toFile().deleteOnExit();
-            }
-        }
     }
 
     private record ResourceDigest(String sha256, long size) {}
@@ -279,52 +255,13 @@ final class LibraryLoader {
         };
     }
 
-    private static void preloadWindowsDeps(Path localDir, List<String> dependencies) {
+    private static void preloadWindowsDeps(Path library, List<String> dependencies) {
         for (String dep : dependencies) {
-            Path p = findWindowsDependency(localDir, dep);
-            if (p != null) {
-                try {
-                    System.load(p.toString());
-                } catch (UnsatisfiedLinkError ignored) {
-                }
-            }
-        }
-    }
-
-    private static Path findWindowsDependency(Path localDir, String fileName) {
-        List<Path> dirs = new ArrayList<>();
-        if (localDir != null)
-            dirs.add(localDir);
-        String opensslBin = System.getenv("ZLINK_OPENSSL_BIN");
-        if (opensslBin != null && !opensslBin.isEmpty())
-            dirs.add(Path.of(opensslBin));
-        String runtimeBin = System.getenv("ZLINK_WINDOWS_RUNTIME_BIN");
-        if (runtimeBin != null && !runtimeBin.isEmpty())
-            dirs.add(Path.of(runtimeBin));
-        Path userDir = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath();
-        dirs.add(userDir.resolve("../dotnet/native/win-x64").normalize());
-        dirs.add(userDir.resolve("../node/prebuilds/win32-x64").normalize());
-        dirs.add(Path.of("C:\\Program Files\\OpenSSL-Win64\\bin"));
-        dirs.add(Path.of("C:\\Program Files\\Git\\mingw64\\bin"));
-        dirs.add(Path.of(
-                "C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\Common7\\IDE\\CommonExtensions\\Microsoft\\TeamFoundation\\Team Explorer\\Git\\mingw64\\bin"));
-        String envPath = System.getenv("PATH");
-        if (envPath != null && !envPath.isEmpty()) {
-            for (String entry : envPath.split(";")) {
-                if (!entry.isEmpty())
-                    dirs.add(Path.of(entry));
-            }
-        }
-
-        for (Path dir : dirs) {
             try {
-                Path candidate = dir.resolve(fileName);
-                if (Files.exists(candidate))
-                    return candidate.toAbsolutePath();
-            } catch (Exception ignored) {
+                System.load(library.resolveSibling(dep).toAbsolutePath().toString());
+            } catch (UnsatisfiedLinkError ignored) {
             }
         }
-        return null;
     }
 
     private static String normalizeOs(String name) {
