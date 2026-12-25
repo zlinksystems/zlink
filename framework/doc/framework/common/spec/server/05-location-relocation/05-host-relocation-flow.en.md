@@ -738,8 +738,18 @@ at a previous owner are defined by
 [Location runtime §7.3](01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner).
 The application must rebind an Actor newly created under the same ActorId.
 
-An Instance Spot's `Close` and relocation are ordered within the same authority commit.
-If `Closing` comes first, close finishes and it isn't moved; because the host is relocating, that Close creates no new generation on this host (step 3 of [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)). If relocation comes first, a late `Close` is a moving result and isn't automatically resubmitted.
+**An object isn't moved if its Actor destroy or Spot `Close` started before the source seal.** This holds for an Actor,
+a User Spot, and an Instance Spot alike. For each object, the source runtime accepts either the start of the `Closing`
+transition or the seal first, and it doesn't seal the object until the result of a started `Closing` transition is settled.
+
+| Accepted first | Result |
+|---|---|
+| The `Closing` transition succeeded. | That destroy or `Close` finishes, and the object's unit is removed from the units to move. A removed unit isn't a failure. Target selection, preflight, and the host result in [§13](#13-relocate-completion-and-failure) are decided from the remaining units only. An Instance Spot's `Close` creates no new generation on a relocating host (step 3 of [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)). |
+| The `Closing` transition failed. | The object stays `Ready`, and its unit is moved as usual. |
+| The source seal | A late destroy or `Close` ends with `Unavailable` ([Actor model §6.8](../03-spot-actor/04-actor-model.en.md#68-termination-and-destroy), [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary)). The Framework doesn't resubmit that call automatically. |
+
+`Relocate` doesn't reach `Relocated` until the destroy or `Close` of every removed object has finished. One whose remaining
+cleanup step failed and left the authority in `Closing` has also finished.
 
 ## 13. Relocate Completion and Failure
 
@@ -1027,6 +1037,9 @@ this section covers only items observable at the host level. Each item maps to o
 - No relocation-specific cap on unit count, participant count, or relay record count is
   required. Reaching the in-flight payload budget appears only as waiting before the
   seal, and doesn't fail a unit that already started.
+- An Actor destroyed, and an empty User Spot or an Instance Spot closed, after the inventory is fixed and before its
+  seal isn't moved. That destroy or `Close` ends with `true`, and moving every remaining unit gives `Relocated/None`.
+- A destroy or `Close` called after the seal ends with `Unavailable`, and the object is moved.
 
 **SpotWide/PerActor handoff**
 

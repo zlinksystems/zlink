@@ -668,9 +668,18 @@ message를 임시 보관하는 구간을
 [Location runtime §7.3](01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)가 정의한다.
 같은 ActorId로 새로 만든 Actor는 application이 다시 bind해야 한다.
 
-Instance Spot의 `Close`와 relocation은 같은 authority commit에서 순서를 정한다. `Closing`이
-먼저면 close를 완료하고 이전하지 않으며, relocation 중인 host이므로 그 Close는 이 host에 새 generation을 만들지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계) 3단계). Relocation이 먼저면 늦은 `Close`는 moving 결과이며
-자동 재제출하지 않는다.
+**Actor destroy나 Spot `Close`가 source seal보다 먼저 시작했으면 그 object는 이전하지 않는다.** Actor, User Spot과
+Instance Spot이 모두 같다. Source runtime은 object마다 `Closing` 전이의 시작과 seal 가운데 하나만 먼저 받아들이고,
+시작한 `Closing` 전이의 결과가 정해지기 전에는 그 object를 seal하지 않는다.
+
+| 먼저 받아들인 것 | 결과 |
+|---|---|
+| `Closing` 전이가 성공했다. | 그 destroy나 `Close`를 완료하고 그 object의 unit을 이전 대상에서 뺀다. 뺀 unit은 실패가 아니다. Target 선택, preflight와 [§13](#13-relocate-완료와-실패)의 host 결과는 남은 unit만으로 정한다. Instance Spot의 `Close`는 relocation 중인 host에서 새 generation을 만들지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계) 3단계). |
+| `Closing` 전이가 실패했다. | Object는 `Ready`로 남고 unit을 그대로 이전한다. |
+| Source seal | 늦은 destroy와 `Close`는 `Unavailable`로 끝난다([Actor 모델 §6.8](../03-spot-actor/04-actor-model.ko.md#68-종료와-destroy), [Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계)). Framework는 이 호출을 자동으로 다시 제출하지 않는다. |
+
+`Relocate`는 뺀 object의 destroy나 `Close`가 끝날 때까지 `Relocated`가 되지 않는다. 남은 정리 단계가 실패해
+authority가 `Closing`으로 남은 것도 끝난 것이다.
 
 ## 13. Relocate 완료와 실패
 
@@ -916,6 +925,10 @@ record 조회, metric·event)만으로 다음을 확인한다. Unit 하나의 ha
 - Relocation 전용 unit 수, participant 수 또는 relay record 수 상한을 요구하지 않는다.
   In-flight payload 예산 도달은 seal 전 대기로만 나타나며, 이미 시작한 unit을 실패시키지
   않는다.
+
+- Inventory를 확정한 뒤 seal 전에 destroy한 Actor, `Close`한 빈 User Spot과 Instance Spot은 이전하지 않는다. 그 destroy와
+  `Close`는 `true`로 끝나고, 남은 unit을 모두 이전하면 `Relocated/None`이다.
+- Seal 뒤에 호출한 destroy와 `Close`는 `Unavailable`로 끝나고 그 object는 이전된다.
 
 **SpotWide·PerActor handoff**
 
