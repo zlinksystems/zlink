@@ -190,7 +190,7 @@ cleanup() {
     for log in "$LOG_DIR"/*.log "$FLOW_LOG_DIR"/*.log; do
       [[ -f "$log" ]] || continue
       echo "--- $log" >&2
-      sed -n '1,240p' "$log" >&2
+      tail -n 240 "$log" >&2
     done
   fi
   zlink_sample_close_run_dir "$RUN_DIR" "$code" "TicTacToe"

@@ -291,7 +291,8 @@ service_topology_registry_t::observe_peer (std::vector<std::uint8_t> node_routin
           target_endpoint,
           expected == snapshot->expected_peers.end ()
             ? nullptr
-            : std::shared_ptr<const service_node_descriptor_t>{snapshot, &expected->second}};
+            : std::shared_ptr<const service_node_descriptor_t>{snapshot, &expected->second},
+          snapshot->local.state};
     };
 }
 

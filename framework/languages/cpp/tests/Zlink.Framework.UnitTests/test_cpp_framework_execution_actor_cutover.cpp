@@ -907,6 +907,18 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       static_cast<std::uint64_t> (target_address.owner.lease_generation));
     const auto target_resolver = std::make_shared<wire_join_spot_resolver_t> ();
     target_resolver->address = target_address;
+    // A Join whose target location cannot be read still reports its failure to the Actor.
+    const auto unresolved_resolver = std::make_shared<wire_join_spot_resolver_t> ();
+    unresolved_resolver->failure = framework_error_kind_t::unavailable;
+    auto unresolved =
+      source.join_application_actor_to_spot (actor, spot_id_t (target_address.spot_id),
+                                             unresolved_resolver, zlink::message_t{}, join_timeout);
+    const auto &unresolved_join = unresolved.result ();
+    const auto unresolved_completions =
+      actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire);
+    const bool unresolved_join_reported =
+      !unresolved_join && unresolved_join.error_kind () == framework_error_kind_t::unavailable
+      && unresolved_completions == 1;
     const auto capture_source_operation_high = [&] {
         const auto completion_count_before =
           actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire);
@@ -1208,8 +1220,8 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
       && actor_cutover_probe_t::source_completions.load (std::memory_order_acquire) == 0
       && actor_cutover_probe_t::target_completions.load (std::memory_order_acquire) == 2
       && actor_cutover_probe_t::failed_completions.load (std::memory_order_acquire)
-           == captured_completions
-      && target_operation_high != 0 && target_operation_low != 0
+           == unresolved_completions + captured_completions
+      && unresolved_join_reported && target_operation_high != 0 && target_operation_low != 0
       && target_operation_high == source_high && target_operation_low == source_low
       && actor_cutover_probe_t::source_operation_high.load (std::memory_order_acquire) == 0
       && actor_cutover_probe_t::source_operation_low.load (std::memory_order_acquire) == 0;
@@ -1231,6 +1243,7 @@ bool verify_remote_actor_cutover_completion_is_target_owned (bool cancel_source_
                   << " source=" << actor_cutover_probe_t::source_completions.load ()
                   << " target=" << actor_cutover_probe_t::target_completions.load ()
                   << " failed=" << actor_cutover_probe_t::failed_completions.load ()
+                  << " unresolved-join-reported=" << unresolved_join_reported
                   << " op=" << target_operation_high << ':' << target_operation_low
                   << " source-op=" << actor_cutover_probe_t::source_operation_high.load () << ':'
                   << actor_cutover_probe_t::source_operation_low.load ()

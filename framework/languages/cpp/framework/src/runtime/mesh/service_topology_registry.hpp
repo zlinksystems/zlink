@@ -192,6 +192,7 @@ class service_topology_registry_t
         std::shared_ptr<const std::vector<zlink::connection_attempt_t>> attempts;
         std::string endpoint;
         std::shared_ptr<const service_node_descriptor_t> expectation;
+        service_node_state_t local_state;
         std::optional<zlink::connection_attempt_t> connection_attempt () const;
     };
     using peer_observer_t = std::function<peer_observation_t ()>;

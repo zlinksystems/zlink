@@ -40,6 +40,9 @@ class wire_join_spot_resolver_t final : public zlink::framework::runtime::spot_a
     zlink::framework::task_t<std::optional<zlink::framework::runtime::spot_address_t>>
     resolve_spot_address (std::string, std::string spot_id) override
     {
+        if (failure)
+            throw zlink::framework::framework_exception_t (*failure,
+                                                           "Spot location is unavailable");
         co_return spot_id == address.spot_id ? std::make_optional (address) : std::nullopt;
     }
 
@@ -48,5 +51,6 @@ class wire_join_spot_resolver_t final : public zlink::framework::runtime::spot_a
     void invalidate_all_routes_after_store_recovery () override {}
 
     zlink::framework::runtime::spot_address_t address;
+    std::optional<zlink::framework::framework_error_kind_t> failure;
 };
 }

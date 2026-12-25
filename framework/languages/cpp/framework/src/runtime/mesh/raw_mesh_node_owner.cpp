@@ -320,6 +320,13 @@ task_t<void> run_request_admission (
                                       result_t<zlink::message_t>::success ({}), receiver);
             co_return;
         }
+        // A Draining runtime starts no request that is still waiting for its peer.
+        if (observation.local_state == service_node_state_t::draining) {
+            deliver_request_terminal (operations, operation,
+                                      foundation::operation_terminal_t::shutdown,
+                                      result_t<zlink::message_t>::success ({}), receiver);
+            co_return;
+        }
         if ((!peer || peer->connection_id.empty ()) && attempt
             && attempt->state == zlink::connection_attempt_state_t::attempt_failed) {
             deliver_request_terminal (operations, operation,
@@ -2337,6 +2344,7 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
         outcome.failure =
           terminal == terminal_t::timed_out        ? actor_join_wire_failure_t::deadline_exceeded
           : terminal == terminal_t::protocol_error ? actor_join_wire_failure_t::protocol_error
+          : terminal == terminal_t::shutdown       ? actor_join_wire_failure_t::shutting_down
                                                    : actor_join_wire_failure_t::unavailable;
         co_return outcome;
     }

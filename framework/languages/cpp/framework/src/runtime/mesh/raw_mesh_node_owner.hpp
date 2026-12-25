@@ -108,15 +108,16 @@ struct relocation_prepare_response_t
  * to complete with a distinct ErrorKind per failure class, so the transport
  * call must not collapse timeout, transport loss, and malformed replies
  * into one "no result" bucket: `failure` is meaningful when `reply` is
- * empty and classifies the outcome (deadline expiry vs. routing/transport
- * unavailability vs. a malformed or identity-mismatched wire reply). On
+ * empty and classifies the outcome (deadline expiry vs. local shutdown vs.
+ * routing/transport unavailability vs. a malformed or identity-mismatched wire reply). On
  * success the decoded application reply frame travels alongside the tail
  * instead of being validated-then-discarded at decode. */
 enum class actor_join_wire_failure_t
 {
     unavailable,
     deadline_exceeded,
-    protocol_error
+    protocol_error,
+    shutting_down
 };
 
 struct actor_join_wire_outcome_t

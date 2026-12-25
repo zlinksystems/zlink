@@ -38,9 +38,14 @@ void pump (mesh::raw_mesh_node_owner_t &node)
     assert (node.pump_one (now).result ().value () != mesh::raw_mesh_pump_result_t::protocol_error);
 }
 
+// An upper bound for slow machines. It exceeds request_timeout, so a request
+// that is not ended early reports its own deadline.
+constexpr auto request_timeout = 20s;
+constexpr auto wait_limit = 25s;
+
 template <typename Predicate, typename Progress> void until (Predicate predicate, Progress progress)
 {
-    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    const auto deadline = std::chrono::steady_clock::now () + wait_limit;
     while (!predicate () && std::chrono::steady_clock::now () < deadline) {
         progress ();
         std::this_thread::sleep_for (1ms);
@@ -277,6 +282,109 @@ void verify_liveness_and_failed_update_preserve_draining ()
     source.close ();
 }
 
+// Draining ends a request that has not left the node; a request that has left keeps its reply.
+void verify_draining_ends_only_requests_waiting_for_a_peer ()
+{
+    namespace protocol = zlink::framework::runtime::protocol;
+    using terminal_t = zlink::framework::runtime::foundation::operation_terminal_t;
+    using failure_t = mesh::actor_join_wire_failure_t;
+    mesh::raw_mesh_node_owner_t source (options ('m'));
+    mesh::raw_mesh_node_owner_t target (options ('n'));
+    source.start ();
+    target.start ();
+    connect (source, target);
+    const std::vector<std::uint8_t> connected{'n'};
+    const std::vector<std::uint8_t> absent{'k'};
+    const auto join = [&] (const std::vector<std::uint8_t> &node, std::uint64_t correlation) {
+        const auto local = source.topology ().local_descriptor ();
+        const protocol::actor_join_request_t request{
+          correlation,
+          protocol::actor_route_fence_t{"actor-" + std::to_string (correlation), 4,
+                                        local.node_routing_id, local.lifecycle_generation, 11, 12},
+          false, protocol::spot_route_fence_t{"spot", 9, node, 1, 21, 22}};
+        return source.request_actor_join (node, request, std::nullopt, request_timeout);
+    };
+
+    auto sent = join (connected, 1);
+    std::shared_ptr<mesh::service_mailbox_claim_t> claim;
+    until ([&] { return claim != nullptr; },
+           [&] {
+               pump (target);
+               claim = target.mailbox ().try_claim (mesh::service_mailbox_domain_t::infrastructure,
+                                                    1, 4096);
+           });
+
+    auto waiting_join = join (absent, 2);
+    std::promise<terminal_t> spot_terminal;
+    auto spot_ended = spot_terminal.get_future ();
+    auto waiting_spot = source.request_to_spot (
+      absent, "source-spot", protocol::spot_route_fence_t{"spot", 1, absent, 1, 1, 1},
+      protocol::application_payload_t{"Draining", "application/json", {}}, request_timeout,
+      [&spot_terminal] (auto terminal, auto) { spot_terminal.set_value (terminal); });
+    assert (source.pending_operation_count () == 3);
+    assert (!waiting_join.await_ready ());
+
+    source.publish_draining ().result ().value ();
+    until ([&] { return waiting_join.await_ready (); }, [] {});
+    const auto &joined = waiting_join.result ().value ();
+    assert (!joined.reply && joined.failure == failure_t::shutting_down);
+    assert (spot_ended.wait_for (wait_limit) == std::future_status::ready);
+    assert (spot_ended.get () == terminal_t::shutdown);
+    assert (!waiting_spot.result ());
+
+    auto later_join = join (absent, 3);
+    until ([&] { return later_join.await_ready (); }, [] {});
+    const auto &later = later_join.result ().value ();
+    assert (!later.reply && later.failure == failure_t::shutting_down);
+
+    assert (!sent.await_ready ());
+    assert (source.pending_operation_count () == 1);
+    assert (target.reply_actor_join (*claim->records.front (),
+                                     protocol::actor_join_result_t::accepted,
+                                     protocol::actor_join_reply_spot_ref_t{"spot", 9}, 3, 8192));
+    assert (target.mailbox ().release (*claim));
+    until ([&] { return sent.await_ready (); }, [&] { pump (source); });
+    const auto &answered = sent.result ().value ();
+    assert (answered.reply
+            && answered.reply->join_result == protocol::actor_join_result_t::accepted);
+    assert (source.pending_operation_count () == 0);
+    source.close ();
+    target.close ();
+}
+
+// A request whose deadline has passed ends as timed out, also on a Draining node.
+void verify_draining_preserves_an_expired_request ()
+{
+    namespace protocol = zlink::framework::runtime::protocol;
+    using terminal_t = zlink::framework::runtime::foundation::operation_terminal_t;
+    mesh::raw_mesh_node_owner_t source (options ('p'));
+    mesh::raw_mesh_node_owner_t target (options ('q'));
+    source.start ();
+    target.start ();
+    connect (source, target);
+    source.publish_draining ().result ().value ();
+    const std::vector<std::uint8_t> node{'q'};
+    const auto peer = source.topology ().peer (node);
+    assert (peer && peer->ready);
+
+    // Submission and the admission decision share one owner turn, so the
+    // registry's own deadline visit cannot end this request first.
+    std::promise<terminal_t> terminal;
+    auto ended = terminal.get_future ();
+    const auto submitted = source.request_to_actor (
+      node, std::nullopt,
+      protocol::actor_route_fence_t{"actor", 4, node, peer->descriptor.lifecycle_generation, 11,
+                                    12},
+      protocol::application_payload_t{"Expired", "application/json", {}}, request_timeout,
+      [&terminal] (auto result, auto) { terminal.set_value (result); }, std::nullopt, std::nullopt,
+      std::nullopt, 0, {}, {}, std::chrono::steady_clock::now ());
+    assert (ended.wait_for (wait_limit) == std::future_status::ready);
+    assert (ended.get () == terminal_t::timed_out);
+    assert (!submitted.result ());
+    source.close ();
+    target.close ();
+}
+
 bool has_ordered_handshake (const std::string &log, std::string_view source)
 {
     const auto source_field = " source=" + std::string (source) + " ";
@@ -342,7 +450,7 @@ void verify_crossed_admission_diagnostics ()
     });
     zlink::framework::test::fd_stderr_capture_t trace;
     connect (source, target);
-    // Telemetry delivery is asynchronous; the existing two-second test budget
+    // Telemetry delivery is asynchronous; the wait
     // ends only after both sources have complete, ordered phase lines.
     until (
       [&] {
@@ -385,5 +493,7 @@ int main (int, char **)
     verify_restart (false, false);
     verify_restart (false, true);
     verify_liveness_and_failed_update_preserve_draining ();
+    verify_draining_ends_only_requests_waiting_for_a_peer ();
+    verify_draining_preserves_an_expired_request ();
     return 0;
 }

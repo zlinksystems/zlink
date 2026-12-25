@@ -3,9 +3,10 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $CppRoot = Get-ZlinkCppSampleTreeRoot
-$env:TICTACTOE_LOG_DIR = if ($env:TICTACTOE_LOG_DIR) { $env:TICTACTOE_LOG_DIR } else { Join-Path $ScriptDir "logs" }
-New-Item -ItemType Directory -Force -Path $env:TICTACTOE_LOG_DIR | Out-Null
-Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $env:TICTACTOE_LOG_DIR "*.log")
+$RunDir = Join-Path ([System.IO.Path]::GetTempPath()) "tictactoe-cpp-$PID-$([Guid]::NewGuid().ToString('N'))"
+$LogDir = Join-Path $RunDir "logs"
+$FlowLogDir = Join-Path $RunDir "flow-logs"
+$ConfigDir = Join-Path $RunDir "config"
 
 $BuildDir = if ($env:ZLINK_CPP_BUILD_DIR) { $env:ZLINK_CPP_BUILD_DIR } else { Join-Path $CppRoot "build" }
 $BuildConfiguration = if ($env:ZLINK_CPP_BUILD_CONFIGURATION) { $env:ZLINK_CPP_BUILD_CONFIGURATION } else { "Release" }
@@ -112,7 +113,7 @@ function Write-RoleConfig([string]$Name, [string]$ApiNode, [string]$PlayNode) {
         sample = @{
             host = @{ keepRunning = $true }
             topology = @{
-                logDir = $env:TICTACTOE_LOG_DIR
+                logDir = $FlowLogDir
                 apiNode = $ApiNode
                 playNode = $PlayNode
                 apiEndpoint = $ApiAEndpoint
@@ -143,7 +144,7 @@ function Write-RoleConfig([string]$Name, [string]$ApiNode, [string]$PlayNode) {
 }
 
 function Print-Logs() {
-    Get-ChildItem -Path $LogDir -Filter "*.log" -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem -Path $LogDir, $FlowLogDir -Filter "*.log" -ErrorAction SilentlyContinue | ForEach-Object {
         Write-Host "===== $($_.FullName) ====="
         Get-Content -Path $_.FullName -Tail 200 -ErrorAction SilentlyContinue | ForEach-Object {
             Write-Host $_
@@ -180,7 +181,7 @@ function Cleanup([int]$Status) {
     if ($Status -ne 0) {
         Print-Logs
     }
-    Close-ZlinkSampleRunDir -RunDir $LogDir -Status $Status -Label "TicTacToe"
+    Close-ZlinkSampleRunDir -RunDir $RunDir -Status $Status -Label "TicTacToe"
     return $Status
 }
 
@@ -204,9 +205,7 @@ $PlayARouteEndpoint = "tcp://127.0.0.1:$($ports[12])"
 $PlayBRouteEndpoint = "tcp://127.0.0.1:$($ports[13])"
 $ApiARouteEndpoint = "tcp://127.0.0.1:$($ports[14])"
 $ApiBRouteEndpoint = "tcp://127.0.0.1:$($ports[15])"
-$LogDir = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid().ToString())
-$ConfigDir = Join-Path $LogDir "config"
-New-Item -ItemType Directory -Path $LogDir, $ConfigDir | Out-Null
+New-Item -ItemType Directory -Force -Path $LogDir, $FlowLogDir, $ConfigDir | Out-Null
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
 $RedisContainer = $null
 $RedisKeyPrefix = if ($env:TICTACTOE_CPP_REDIS_KEY_PREFIX) { $env:TICTACTOE_CPP_REDIS_KEY_PREFIX } else { "zlink:tictactoe-cpp:${PID}:$([Guid]::NewGuid().ToString('N')):room:" }
@@ -275,10 +274,10 @@ try {
     Wait-LogCount $clientLog "reconnected-game-state=verified actor=player-x room=" 1
     Wait-LogCount $clientLog "tictactoe=completed" 1
     Wait-LogCount $playLogs "tictactoe-lifecycle actor-destroy-complete actor=observer" 0
-    if (-not (Select-String -Path (Join-Path $env:TICTACTOE_LOG_DIR "*.log") -Pattern "packet=LeaveGameMsg" -Quiet)) {
+    if (-not (Select-String -Path (Join-Path $FlowLogDir "*.log") -Pattern "packet=LeaveGameMsg" -Quiet)) {
         throw "TicTacToe C++ sample logs did not contain LeaveGameMsg evidence."
     }
-    if (-not (Select-String -Path (Join-Path $env:TICTACTOE_LOG_DIR "*.log") -Pattern "message flow" -Quiet)) {
+    if (-not (Select-String -Path (Join-Path $FlowLogDir "*.log") -Pattern "message flow" -Quiet)) {
         throw "TicTacToe C++ sample logs did not contain message-flow evidence."
     }
     $Status = 0
