@@ -585,6 +585,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             var descriptors = await resolver
                 .ListLiveMeshNodesAsync(meshName, cancellationToken)
                 .ConfigureAwait(false);
+            var corePeers = GetMeshNodeRuntime(meshName).Node.MeshPeers();
             if (
                 descriptors.Any(candidate =>
                     !localNodeRids.Contains(candidate.Rid)
@@ -604,6 +605,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                     && candidate.ActivationConcurrency.Limit
                         - candidate.ActivationConcurrency.Active
                         >= 1
+                    && corePeers.Any(peer =>
+                        peer.RoutingId == candidate.Rid
+                        && peer.LifecycleGeneration == candidate.LifecycleGeneration
+                        && peer.State == MeshPeerState.Admitted
+                    )
                 )
             )
                 return true;
