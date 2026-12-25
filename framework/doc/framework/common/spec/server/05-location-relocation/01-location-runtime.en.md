@@ -2463,11 +2463,11 @@ store record golden fixture. Each item maps to one test.
   for each recorded contact, the ACK for the new ID has arrived or the connection has dropped, and at the latest 15 seconds
   after the host first closed. A late ACK for a probe sent before the pause does not count. When the confirmation ends, the
   host evaluates rules 1 to 4 and the publication state again.
-- If during that confirmation the host again fails to start its next renewal attempt for more than 8 seconds, it was paused
-  again. If it resumes within 15 seconds of first closing, the earlier renewal result and the ACKs for the earlier IDs do
+- If during that confirmation the host has not started its next renewal attempt more than 8 seconds after the start of the
+  previous attempt, it was paused again. If it resumes within 15 seconds of first closing, the earlier renewal result and the ACKs for the earlier IDs do
   not count, it confirms with a restarted renewal and new IDs, and the 15 seconds do not restart. If it resumes after those
   15 seconds, it does not open on the earlier confirmation: it closes again and confirms from the start, with a new 15
-  seconds. A pause of 8 seconds or less does not restart the confirmation.
+  seconds. If those 8 seconds from the start of the previous attempt have not passed, the confirmation does not restart.
 - When a renewal of the same token succeeds after a discard under rule 2, the discarded objects do not run, and newly
   created objects run without a new claim.
 - Store news with a different Store ID is not applied to the confirmed Store time, and the peer that sent it does not count
