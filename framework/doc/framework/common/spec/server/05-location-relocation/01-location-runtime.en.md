@@ -680,6 +680,34 @@ advanced, the new value replaces the remembered one. **Because it doesn't read t
 select-one doesn't encounter a corrupted read result** — corruption has already been
 checked when the candidate set is built.
 
+**The same rule applies when receiving from a peer that is already connected.** It covers every case in which the receiver
+uses the sending node's owner values (`OwnerId`, `LeaseGeneration`), such as the source request information of
+[§9.3](#93-handling-a-request-that-finished-after-the-source-changed) and the bind of
+[Session-Actor binding §4](../04-session/02-session-actor-binding.en.md#4-what-binding-connects-and-what-it-stores).
+
+- When peer admission finishes and there is no value for that peer, the validation in this section starts immediately.
+  Admission doesn't wait for it.
+- **When a remembered value exists, a message neither reads the Store nor waits for a read in progress.** A remembered value
+  is used only when its mesh, Node RID, and lifecycle generation all match the peer connected now.
+- The descriptor check that runs every `PollingInterval` validates the descriptor and owner lease of every connected peer
+  and, on success, refreshes the remembered `ExpiresAt`. This includes manual connections that don't use automatic discovery.
+  The `ExpiresAt` of a peer that has sent no message for a while therefore stays recent.
+- A remembered value is dropped only in the following cases. Elapsed time and communication failure do not drop it. This is
+  how messages between connected nodes are processed as the table in
+  [§5](#5-execution-right-and-new-work-during-a-store-outage) requires while the Store is stopped.
+  - The confirmed Store time of §5.1 reached its `ExpiresAt`.
+  - A definite Store answer said the lease is `Missing` or has another token.
+  - The owner token in a descriptor that was read differs from the remembered value. In this case the previous value isn't
+    used for a new request or bind even before the lease of the new token is validated.
+  - The host learned, as described in §5.1, that the Store was replaced.
+- Dropping a value doesn't change the source information recorded for a request that was already accepted. The fence of an
+  existing binding follows [Session-Actor binding §5](../04-session/02-session-actor-binding.en.md#5-bind-and-relay).
+- Without a remembered value, a message starts the validation of that peer, or waits for it if it is already in progress.
+  Messages from other peers don't wait. If a descriptor of that peer has already been read, the validation reads only the
+  lease of that descriptor. If the lease has another token, the descriptor is read once more and validated. If the read or
+  the validation fails, the result is `Unavailable`.
+- A host doesn't read its own node's owner values from the Store. It uses the values of the owner lease it holds now.
+
 An owner lease is live only when all three conditions below hold.
 
 1. The owner ID in the lease record matches the owner ID recorded in the descriptor.
@@ -2550,6 +2578,22 @@ store record golden fixture. Each item maps to one test.
   reached `ExpiresAt`, the entry is removed and nothing is sent along that route. The same applies when that Store news
   came on a connection that has already dropped.
 - A ready ClientServer or RouteMesh target stays a select-one candidate even while the Store is stopped.
+- While the execution right is open, a request and a one-way message from a peer whose owner values were validated before the
+  Store stopped each run once, even after the Store has been stopped for longer than `PollingInterval`. This holds for
+  automatically and manually connected peers, and for a peer that had sent no message before. Messages add 0 Store reads and
+  don't wait for a read that doesn't answer.
+- A peer renews the same token while it sends no message, the receiving host remembers the new `ExpiresAt` through the check that
+  runs every `PollingInterval`, the confirmed Store time then advances to between the old and the new `ExpiresAt`, and the Store
+  stops. That peer's request still runs.
+- News with a different Store ID doesn't drop a remembered owner value. When news with the same Store ID or a directly received
+  answer reaches the remembered `ExpiresAt`, the value is no longer used. A later request is validated again: it is accepted on
+  success and ends with `Unavailable` on failure.
+- A request from a peer without a validated value ends with `Unavailable` when the Store can't be read. Concurrent requests from
+  the same peer share one read, and requests from other peers are processed meanwhile.
+- When a descriptor with a new token has been seen and the read of its lease is delayed, the previous value is not used to accept
+  a bind or submit a new control in the meantime. The previous value isn't used either for a peer with the same RID and a different
+  lifecycle. Once validated, the new value is accepted.
+- A request or bind sent by the host's own node doesn't read the Store to obtain the owner values.
 - A host whose lease expired does not open its previous objects again. It makes a new claim with the same `OwnerId`
   and republishes a descriptor with the new `LeaseGeneration`. Until that publication is reflected in the Store,
   new Actor and Spot creation and message admission are rejected.
