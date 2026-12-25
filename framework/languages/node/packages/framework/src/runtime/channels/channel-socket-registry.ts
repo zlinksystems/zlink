@@ -144,7 +144,6 @@ export class ZLinkChannelSocketRegistry {
   private readonly channelRouters = new Map<string, ZLinkBackendRouterSocket>();
   private readonly publishers = new Map<string, ZLinkBackendPublisherSocket>();
   private readonly routeRouters = new Map<string, ZLinkBackendRouterSocket>();
-  private clientServerReplyDrainDeadlineAtMs: number | undefined;
   private readonly routeMembers = new ZLinkRouteMemberSnapshot();
   private readonly clientServerIdentities = new Map<
     string,
@@ -429,6 +428,8 @@ export class ZLinkChannelSocketRegistry {
     // closed the old connection. Without handover the ROUTER closes the new connection and
     // the requests the Client already sent on it fail.
     router.handover = true;
+    // Replies are the only sends here that would wait for room, and they must not stop the event loop.
+    router.sendTimeout = 0;
     const publicWeight = channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.clientServerPublicWeights.set(channelName, publicWeight);
     router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? publicWeight : 0;
@@ -523,28 +524,6 @@ export class ZLinkChannelSocketRegistry {
 
   clientServerServerSocket(channelName: string): ZLinkBackendRouterSocket {
     return this.channelRouter(channelName);
-  }
-
-  beginClientServerReplyDrain(remainingMs: number): void {
-    const remaining = Number.isFinite(remainingMs) ? Math.max(0, Math.ceil(remainingMs)) : 0;
-    const deadlineAtMs = performance.now() + remaining;
-    this.clientServerReplyDrainDeadlineAtMs =
-      this.clientServerReplyDrainDeadlineAtMs === undefined
-        ? deadlineAtMs
-        : Math.min(this.clientServerReplyDrainDeadlineAtMs, deadlineAtMs);
-    for (const router of this.channelRouters.values()) {
-      const current = router.sendTimeout;
-      if (current < 0 || current > remaining) router.sendTimeout = remaining;
-    }
-  }
-
-  refreshClientServerReplyDrain(): void {
-    if (this.clientServerReplyDrainDeadlineAtMs === undefined) return;
-    this.beginClientServerReplyDrain(this.clientServerReplyDrainDeadlineAtMs - performance.now());
-  }
-
-  disableClientServerReplyWait(): void {
-    this.beginClientServerReplyDrain(0);
   }
 
   clientServerServerWeight(channelName: string): number {

@@ -101,6 +101,24 @@ final class ZLinkSpotAcceptedJournal {
             parts = parts.stream().map(byte[]::clone).toList();
         }
 
+        /** The same publish as {@code node} sent it. */
+        Record publishedBy(RoutingId node) {
+            return new Record(
+                    result,
+                    Optional.of(node),
+                    spotId,
+                    requestSequence,
+                    applicationMetadata,
+                    parts,
+                    operationHigh,
+                    operationLow,
+                    sourceOwnerId,
+                    sourceOwnerLeaseGeneration,
+                    sourceNodeGeneration,
+                    objectGeneration,
+                    publication);
+        }
+
         @Override
         public List<byte[]> parts() {
             return parts.stream().map(byte[]::clone).toList();
