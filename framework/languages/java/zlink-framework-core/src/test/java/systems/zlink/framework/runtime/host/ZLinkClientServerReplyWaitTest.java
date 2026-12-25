@@ -63,7 +63,9 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 /** Replies that find no send space, over real sockets. */
 @Timeout(60)
@@ -84,6 +86,8 @@ final class ZLinkClientServerReplyWaitTest {
             throw new IllegalStateException("this reply cannot be encoded");
         }
     }
+
+    private static final Pattern FLOW_ID = Pattern.compile("\\bflow=(\\S+)");
 
     private final Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
     private final List<String> dropped = new CopyOnWriteArrayList<>();
@@ -269,7 +273,7 @@ final class ZLinkClientServerReplyWaitTest {
             awaitEveryReplyEnded();
             List<String> drops = recorded();
             assertFalse(drops.isEmpty());
-            assertEquals(BURST, drops.size() + repliedCount());
+            assertEveryRequestEndedOnce(BURST);
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=stale_target")));
             assertTrue(drops.stream().allMatch(text -> text.contains("action=drop")));
 
@@ -458,7 +462,7 @@ final class ZLinkClientServerReplyWaitTest {
             awaitEveryReplyEnded();
             List<String> drops = recorded();
             assertFalse(drops.isEmpty());
-            assertEquals(BURST, drops.size() + repliedCount());
+            assertEveryRequestEndedOnce(BURST);
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=shutdown")));
             assertEquals(0L, server.jobs().jobMemoryBytes());
         }
@@ -479,7 +483,7 @@ final class ZLinkClientServerReplyWaitTest {
             awaitEveryReplyEnded();
             List<String> drops = recorded();
             assertFalse(drops.isEmpty());
-            assertEquals(BURST, drops.size() + repliedCount());
+            assertEveryRequestEndedOnce(BURST);
             assertTrue(drops.stream().allMatch(text -> text.contains("reason=shutdown")));
         }
     }
@@ -503,13 +507,13 @@ final class ZLinkClientServerReplyWaitTest {
             awaitEveryReplyEnded();
             List<String> drops = recorded();
             assertFalse(drops.isEmpty());
-            assertEquals(BURST, drops.size() + repliedCount());
+            assertEveryRequestEndedOnce(BURST);
 
             server.held.complete(null);
             await(() -> dropped.size() == drops.size() + 1, "the late reply was not dropped");
             assertEquals(0L, server.jobs().jobMemoryBytes());
             List<String> afterHeld = recorded();
-            assertEquals(BURST + 1, afterHeld.size() + repliedCount());
+            assertEveryRequestEndedOnce(BURST + 1);
             assertTrue(
                     afterHeld.stream().allMatch(text -> text.contains("reason=shutdown")),
                     afterHeld.getLast());
@@ -587,14 +591,26 @@ final class ZLinkClientServerReplyWaitTest {
 
     /** The memory of a reply is returned just before its end is recorded. */
     private void awaitEveryReplyEnded() {
-        await(
-                () -> recorded().size() + repliedCount() >= BURST,
-                "a reply was neither sent nor dropped");
+        await(() -> ends().size() >= BURST, "a reply was neither sent nor dropped");
     }
 
-    private int repliedCount() {
-        ZLinkTelemetryTestFence.awaitIdle();
-        return replied.size();
+    private void assertEveryRequestEndedOnce(int requests) {
+        List<String> ends = ends();
+        assertEquals(requests, ends.size());
+        assertEquals(requests, ends.stream().distinct().count(), ends.toString());
+    }
+
+    /** The flow of each request whose reply was sent or dropped, once for each record of it. */
+    private List<String> ends() {
+        return Stream.concat(recorded().stream(), List.copyOf(replied).stream())
+                .map(ZLinkClientServerReplyWaitTest::flowOf)
+                .toList();
+    }
+
+    private static String flowOf(String record) {
+        var flow = FLOW_ID.matcher(record);
+        assertTrue(flow.find(), record);
+        return flow.group(1);
     }
 
     private static void await(BooleanSupplier condition, String message) {
