@@ -3,31 +3,37 @@ package systems.zlink.framework.runtime.locations;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.time.Duration;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * Location runtimes whose clock moves by hand and whose scheduled tasks never run by themselves.
+ */
 public final class ZLinkTimerAdmissionTestRuntime {
+    public static final Duration RENEW_INTERVAL = Duration.ofSeconds(5);
+    public static final Duration RENEW_TIMEOUT = Duration.ofSeconds(3);
+
+    /** Location runtime §5.1 rule 4 closes a host that started no renewal for this long. */
+    public static final Duration STALL = stallOf(RENEW_INTERVAL, RENEW_TIMEOUT);
+
     private ZLinkTimerAdmissionTestRuntime() {}
 
-    /**
-     * Moves the recorded admission deadline to the current time and runs the owner-deadline task on
-     * the state lane, as the scheduler would when the deadline arrives.
-     */
-    public static void advanceToDeadline(ZLinkLocationRuntime runtime) {
-        runtime.stateLane
-                .runAsync(
-                        () -> {
-                            runtime.ownerAdmissionDeadlineNanos = runtime.monotonicNow.getAsLong();
-                            runtime.ownerDeadlineCore();
-                            return null;
-                        })
-                .toCompletableFuture()
-                .join();
+    public static Duration stallOf(Duration renewInterval, Duration renewTimeout) {
+        return renewInterval.plus(renewTimeout).plusNanos(1);
     }
 
-    /** Runs the owner-deadline task now, as the scheduler would at the recorded deadline. */
+    /** Lets {@link #STALL} pass without a renewal, which closes the host until the next one. */
+    public static void stall(ZLinkLocationRuntime runtime, AtomicLong now) {
+        now.addAndGet(STALL.toNanos());
+        latch(runtime);
+    }
+
+    /**
+     * Judges the time that has passed, as the scheduled judgment would, and returns after the
+     * runtime has carried the decision out.
+     */
     public static void latch(ZLinkLocationRuntime runtime) {
-        runtime.stateLane.runAsync(runtime::ownerDeadlineCore).toCompletableFuture().join();
+        runtime.isOwnerAdmissionOpen();
+        runtime.stateLane.runAsync(() -> null).toCompletableFuture().join();
     }
 
     public static ZLinkLocationRuntime createWithManualHeartbeat(
@@ -35,7 +41,6 @@ public final class ZLinkTimerAdmissionTestRuntime {
             Duration ttl,
             Duration interval,
             Duration timeout,
-            Duration margin,
             AtomicLong now) {
         return new ZLinkLocationRuntime(
                 stores,
@@ -43,21 +48,19 @@ public final class ZLinkTimerAdmissionTestRuntime {
                 ttl,
                 interval,
                 timeout,
-                margin,
                 now::get,
                 new ZLinkLocationFirstHeartbeatTest.RecordingScheduler());
     }
 
-    public static ZLinkLocationRuntime create(AtomicLong now, ScheduledExecutorService executor) {
+    public static ZLinkLocationRuntime create(AtomicLong now) {
         return new ZLinkLocationRuntime(
                 ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationStore()),
                 "timer-owner",
                 Duration.ofSeconds(30),
-                Duration.ofSeconds(5),
-                Duration.ofSeconds(3),
-                Duration.ofSeconds(5),
+                RENEW_INTERVAL,
+                RENEW_TIMEOUT,
                 now::get,
-                executor,
+                new ZLinkLocationFirstHeartbeatTest.RecordingScheduler(),
                 new ZLinkStateLane(Runnable::run));
     }
 }

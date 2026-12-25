@@ -3,9 +3,9 @@
 
   core-ctest.py [--os linux|macos|windows] [--exclusions FILE] <ctest arguments>
 
-The ctest arguments go to ctest as they are, for example --test-dir, -C, -L, --parallel, --timeout.
-Fails when ctest fails, when no test ran, when a named test does not exist, and when a test of
-kind "fails" passes or does not run.
+The ctest arguments go to ctest as they are, for example --test-dir, -C, --parallel, --timeout.
+Fails when ctest fails, when a registered test that the file does not name was not started, when a
+named test does not exist, and when a test of kind "fails" passes or does not run.
 """
 
 from __future__ import annotations
@@ -52,13 +52,13 @@ def read_exclusions(path: Path) -> list[Exclusion]:
     return entries
 
 
-def list_tests(arguments: list[str]) -> set[str]:
+def list_tests(arguments: list[str]) -> list[str]:
     result = subprocess.run([*CTEST, *arguments, "--show-only=json-v1"], stdout=subprocess.PIPE)
     if result.returncode != 0:
         sys.exit(result.returncode)
     # With --test-dir, ctest prints the directory before the JSON.
     text = result.stdout.decode("utf-8", errors="replace")
-    return {test["name"] for test in json.loads(text[text.index("{"):])["tests"]}
+    return [test["name"] for test in json.loads(text[text.index("{"):])["tests"]]
 
 
 def run_tests(arguments: list[str]) -> tuple[int, int, list[str]]:
@@ -87,7 +87,7 @@ def main(argv: list[str]) -> int:
         parser.error(f"{', '.join(OWN_OPTIONS)} are set here; name the test in {options.exclusions}")
     excluded = [entry for entry in read_exclusions(options.exclusions) if entry.system == options.os]
 
-    # Existence is checked without the caller's label filter.
+    # Without the caller's other arguments, because a label filter among them would hide tests.
     build = argparse.ArgumentParser(allow_abbrev=False, add_help=False)
     build.add_argument("--test-dir")
     build.add_argument("-C", "--build-config")
@@ -99,9 +99,6 @@ def main(argv: list[str]) -> int:
         print(f"ERROR: {options.exclusions} names tests that do not exist on {options.os}: "
               f"{', '.join(missing)}. Correct or delete the lines.", flush=True)
         return 1
-
-    selected = list_tests(arguments)
-    excluded = [entry for entry in excluded if entry.test in selected]
 
     # First, so that ctest's result files are those of the main run.
     errors = []
@@ -121,8 +118,18 @@ def main(argv: list[str]) -> int:
 
     if ran <= 0:
         errors.append("no test ran.")
+    left_out = {entry.test for entry in excluded}
+    expected = [test for test in known if test not in left_out]
+    disabled = [name for name in skipped if name.endswith("(Disabled)")]
+    not_started = len(expected) - ran - (len(skipped) - len(disabled))
+    if not_started:
+        selected = list_tests(arguments)
+        names = [test for test in expected if test not in selected] + disabled
+        errors.append(f"{not_started} of {len(known)} registered tests did not start: {', '.join(names)}. "
+                      f"A test is left out only by a line in {options.exclusions}.")
 
-    print(f"\nCore tests on {options.os}: {ran} ran, {len(skipped)} skipped, {len(excluded)} left out")
+    print(f"\nCore tests on {options.os}: {ran} ran, {len(skipped)} skipped, {len(excluded)} left out "
+          f"of {len(known)} registered")
     for name in skipped:
         print(f"  skipped: {name}")
     for entry in excluded:

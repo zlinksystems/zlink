@@ -2,6 +2,7 @@
 
 #include "m6a_runtime_tests.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
+#include "../support/require.hpp"
 
 #include "mailbox_claim_fixture.hpp"
 
@@ -348,12 +349,15 @@ void verify_completion_receipt_without_application_receive ()
     // Transport liveness section 3: the reply came on the Completion lane, so the pause goes on
     // and nothing expires. The peer has a full timeout once its Application lane is read.
     const auto resume_at = received_by + 60s;
-    assert (requester.liveness ().tick (resume_at).timed_out_nodes.empty ());
+    zlink::framework::test::require (
+      requester.liveness ().tick (resume_at).timed_out_nodes.empty ());
     while (await_task (requester.pump_one (resume_at)) != mesh::raw_mesh_pump_result_t::no_data) {
     }
-    assert (requester.liveness ().tick (resume_at + 15s - 1ms).timed_out_nodes.empty ());
-    assert (requester.liveness ().tick (resume_at + 15s).timed_out_nodes
-            == std::vector<std::vector<std::uint8_t>>{target.node_routing_id});
+    zlink::framework::test::require (
+      requester.liveness ().tick (resume_at + 15s - 1ms).timed_out_nodes.empty ());
+    zlink::framework::test::require (
+      requester.liveness ().tick (resume_at + 15s).timed_out_nodes
+      == std::vector<std::vector<std::uint8_t>>{target.node_routing_id});
     requester.close ();
     replier.close ();
 }

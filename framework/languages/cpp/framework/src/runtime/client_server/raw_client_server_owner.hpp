@@ -126,7 +126,8 @@ class raw_client_server_server_t
     zlink::socket_monitor_t &monitor () const noexcept { return *_monitor; }
     std::optional<zlink::poll_event_flag_t> poll (std::chrono::milliseconds timeout,
                                                   bool accept_application_receive = true);
-    void set_receive_pollin_enabled (bool enabled) noexcept;
+    bool receive_pollin_differs (bool enabled);
+    void set_receive_pollin_enabled (bool enabled);
     void signal_activity () noexcept;
     void observe_monitor_event (const zlink::monitor_event_t &event);
     void set_descriptor_weight (std::uint32_t weight);

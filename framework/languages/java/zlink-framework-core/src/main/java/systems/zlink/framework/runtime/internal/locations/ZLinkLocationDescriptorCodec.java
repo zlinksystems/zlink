@@ -414,7 +414,7 @@ public final class ZLinkLocationDescriptorCodec {
         try {
             return JSON.readTree(json);
         } catch (JsonProcessingException ex) {
-            throw new IllegalArgumentException("invalid Redis location row JSON", ex);
+            throw new IllegalArgumentException("invalid Location Store record JSON", ex);
         }
     }
 
@@ -422,7 +422,7 @@ public final class ZLinkLocationDescriptorCodec {
         try {
             return JSON.writeValueAsString(node);
         } catch (JsonProcessingException ex) {
-            throw new IllegalStateException("failed to serialize Redis location row", ex);
+            throw new IllegalStateException("failed to serialize Location Store record", ex);
         }
     }
 

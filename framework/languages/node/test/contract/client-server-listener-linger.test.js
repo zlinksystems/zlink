@@ -26,7 +26,7 @@ function createCapturingBackend(onRouterDispose) {
             async dispose() {},
             configureCoreHwm() {},
             getCoreHwmBudgetSnapshot() {
-              return undefined;
+              return { resolvedMemoryLimitBytes: 0n };
             }
           };
         },

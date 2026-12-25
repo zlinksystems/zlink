@@ -7,6 +7,7 @@ import {
 import type {
   ZLinkAuthoritySnapshot,
   ZLinkCapacityVector,
+  ZLinkPendingObjectCreation,
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
 
@@ -46,15 +47,7 @@ export function encodeAuthorityRecord(record: AuthorityRecord): Uint8Array {
       descriptorLifecycleGeneration: allocation.descriptorLifecycleGeneration.toString(),
       capacity: canonicalAuthorityCapacity(allocation.capacity)
     },
-    pendingCreation:
-      snapshot.pendingCreation === undefined
-        ? null
-        : {
-            reservationId: snapshot.pendingCreation.reservationId,
-            requestContentReference: snapshot.pendingCreation.requestContentReference,
-            requestSha256: Buffer.from(snapshot.pendingCreation.requestSha256).toString('hex'),
-            requestEncodedSize: Number(snapshot.pendingCreation.requestEncodedSize)
-          }
+    pendingCreation: encodePendingCreation(snapshot.pendingCreation)
   };
   // Aggregate progress shares the authority envelope across languages
   // (Location runtime §3.4). Normal authority records omit both progress fields.
@@ -97,5 +90,20 @@ export function canonicalAuthorityCapacity(capacity: ZLinkCapacityVector): Recor
             stableType: capacity.spotType.stableType,
             count: capacity.spotType.count
           }
+  };
+}
+
+/** Location runtime §3.4: only an Actor and a User Spot reservation names its stored request. */
+function encodePendingCreation(
+  pending: ZLinkPendingObjectCreation | undefined
+): Record<string, unknown> | null {
+  if (pending === undefined) return null;
+  const { reservationId, requestContentReference, requestSha256, requestEncodedSize } = pending;
+  if (requestSha256 === undefined) return { reservationId };
+  return {
+    reservationId,
+    requestContentReference,
+    requestSha256: Buffer.from(requestSha256).toString('hex'),
+    requestEncodedSize: Number(requestEncodedSize)
   };
 }

@@ -77,10 +77,7 @@ import {
 import { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 import { ZLinkSpotSerialExecutor } from './spot-serial-executor';
 import { createInstanceSpotContext, createSpotContext } from './spot-context';
-import type {
-  ZLinkSpotActorJoinDispatch,
-  ZLinkDetachedTaskRunner
-} from './spot-actor-join-dispatch';
+import type { ZLinkDetachedTaskRunner } from './spot-actor-join-dispatch';
 import { ZLinkSpotActorAdmissionCoordinator } from './spot-actor-admission-coordinator';
 import type { ZLinkRouteToActorJoinPrewarm } from './spot-actor-packet-dispatch';
 import type { ZLinkActorIngressMembership } from './spot-actor-ingress-admission';
@@ -272,6 +269,7 @@ export class ZLinkSpotActivationLifecycle {
     });
     let instance: TSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const common = {
       meshName,
       spotId,
@@ -344,13 +342,16 @@ export class ZLinkSpotActivationLifecycle {
         handlers,
         externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0,
         nativeSpot,
-        metrics: this.options.metrics
+        metrics: this.options.metrics,
+        createdInTerm
       });
+      const staged = activation;
+      this.attachMeshDispatch(staged);
       serialExecutor.beginPreparation();
       const configured = instance;
       await serial.postBarrierTurn(() =>
         timers.runRelocationInitialization(async () => {
-          await configured.configure?.();
+          await this.configureSpot(staged);
           await addSpotTimerRegistrations(
             timers,
             implementation as unknown as Type<ZLinkSpot>,
@@ -446,6 +447,7 @@ export class ZLinkSpotActivationLifecycle {
       addressTransport: this.options.addressTransport
     });
     let instance: TSpot | undefined;
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const context = createInstanceSpotContext({
       meshName,
       spotId,
@@ -484,7 +486,8 @@ export class ZLinkSpotActivationLifecycle {
       actorHandlers,
       handlers,
       executionBarrier: serialOwner?.executionBarrier,
-      externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0
+      externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0,
+      createdInTerm
     });
     try {
       if (serialOwner === undefined) serialExecutor.beginPreparation();
@@ -677,6 +680,7 @@ export class ZLinkSpotActivationLifecycle {
     let spot: ZLinkSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
     let lifecycleStarted = false;
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const context = createSpotContext({
       meshName,
       spotId,
@@ -735,20 +739,16 @@ export class ZLinkSpotActivationLifecycle {
         handlers,
         externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0,
         nativeSpot,
-        metrics: this.options.metrics
+        metrics: this.options.metrics,
+        createdInTerm
       });
-      const nativeDispatch = this.actorAdmission.attachNativeActorJoinDispatch(
-        activation,
-        nativeSpot
-      );
-      activation.actorDispatch = nativeDispatch;
+      this.attachMeshDispatch(activation);
       lifecycleStarted = true;
       return await this.runCreateLifecycle(
         activation,
         spotType,
         request,
         locationClaim,
-        nativeDispatch,
         signal,
         onFactoryStart !== undefined
       );
@@ -816,6 +816,7 @@ export class ZLinkSpotActivationLifecycle {
   ): Promise<ZLinkLocalSpotCreateResult> {
     let spot: ZLinkSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const context = createSpotContext({
       meshName,
       spotId,
@@ -869,14 +870,14 @@ export class ZLinkSpotActivationLifecycle {
       actorHandlers,
       handlers,
       externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0,
-      metrics: this.options.metrics
+      metrics: this.options.metrics,
+      createdInTerm
     });
     return await this.runCreateLifecycle(
       activation,
       spotType,
       request,
       locationClaim,
-      undefined,
       signal,
       onFactoryStart !== undefined
     );
@@ -976,12 +977,26 @@ export class ZLinkSpotActivationLifecycle {
     return this.actorAdmission.admitActorPacketPrefix(activation, actorId, records);
   }
 
+  /** Creation and relocation both connect a User Spot to the mesh here. */
+  private attachMeshDispatch(activation: ZLinkSpotActivation): void {
+    if (activation.domain.kind !== 'user') return;
+    activation.actorDispatch = this.actorAdmission.attachNativeActorJoinDispatch(
+      activation,
+      activation.nativeSpot
+    );
+  }
+
+  /** Creation and relocation both register a Spot's handlers here; each opens the subscriptions. */
+  private async configureSpot(activation: ZLinkSpotActivation): Promise<void> {
+    await activation.spot.configure?.();
+    activation.actorDispatch?.configureHandlers(activation.handlers.snapshot());
+  }
+
   private async runCreateLifecycle<TSpot extends ZLinkSpot>(
     activation: ZLinkSpotActivation,
     spotType: Type<TSpot>,
     request: ZLinkMessage,
     locationClaim: UserSpotLocationClaim,
-    nativeDispatch: ZLinkSpotActorJoinDispatch | undefined,
     signal: AbortSignal | undefined,
     reserved: boolean
   ): Promise<ZLinkLocalSpotCreateResult> {
@@ -993,9 +1008,9 @@ export class ZLinkSpotActivationLifecycle {
       await activation.serial.postBarrierTurn(async () => {
         throwIfAborted(signal);
         application.running = true;
-        await activation.spot.configure?.();
+        await this.configureSpot(activation);
         application.running = false;
-        nativeDispatch?.configureSubscriptions(activation.handlers.snapshot());
+        activation.actorDispatch?.openSubscriptions();
         await addSpotTimerRegistrations(
           activation.timers,
           spotType,

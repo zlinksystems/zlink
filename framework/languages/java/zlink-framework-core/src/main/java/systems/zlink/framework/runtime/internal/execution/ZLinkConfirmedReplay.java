@@ -5,7 +5,10 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-/** A relocation replay keeps its FIFO position until its authority check settles. */
+/**
+ * Work that keeps its FIFO position until its authority check settles: a relocation replay, or a
+ * disconnect notification during a destroy.
+ */
 public final class ZLinkConfirmedReplay {
     private ZLinkConfirmedReplay() {}
 

@@ -291,6 +291,9 @@ function createLifecycle({
     handleFanoutInboundResult() {
       return { consumed: false };
     },
+    fanoutReadClock() {
+      return undefined;
+    },
     async dispose() {}
   };
   const dispatchServices = {

@@ -9,6 +9,21 @@ const connector = require('../../packages/stream-connector/dist');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
 const telemetry = require('./helpers/telemetry-log-capture');
 const {
+  encodeStreamHeader,
+  ZLinkStreamCodec,
+  ZLinkStreamHeaderFlags,
+  ZLinkStreamMessageKind
+} = require('../../packages/framework/dist/runtime/streams/protocol');
+const {
+  encodeSessionDisconnected
+} = require('../../packages/framework/dist/runtime/actors/session-disconnected-wire');
+const {
+  ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
+} = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
+const {
+  ZLinkBufferMessage
+} = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const {
   decodeActorAuthorityPayload
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-payload-codec');
 
@@ -20,7 +35,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function startActorHost(t, fault) {
+async function startActorHost(t, fault, withSession = fault === 'session') {
   await telemetry.observed();
   const base = new ZLinkInMemoryProviderLocationStore();
   const storeError = new Error('Controlled Actor authority write failure');
@@ -39,6 +54,7 @@ async function startActorHost(t, fault) {
   let actors;
   let actorRef;
   let actorContext;
+  const disconnected = [];
   const store = {
     read: (key, signal) => base.read(key, signal),
     scan: (request, signal) => base.scan(request, signal),
@@ -56,7 +72,7 @@ async function startActorHost(t, fault) {
       ) {
         remainingFaults--;
         closingObserved.resolve();
-        await allowClosing.promise;
+        if ((await allowClosing.promise) === 'accept') return await base.write(request, signal);
         throw storeError;
       }
       const deletion = request.mutations.find(
@@ -115,6 +131,9 @@ async function startActorHost(t, fault) {
       this.context = context;
     }
     configure() {}
+    async onDisconnectActor(actor) {
+      disconnected.push(actor.context.actorId);
+    }
   }
   class SelfDestroy {
     async handle() {
@@ -164,7 +183,6 @@ async function startActorHost(t, fault) {
     .server()
     .addEntrySpot(Entry, 'player')
     .addActorFactory('player', Factory, (factory) => factory.disableRelocation());
-  const withSession = fault === 'session';
   if (withSession) {
     builder
       .addStreamNode('clients')
@@ -203,11 +221,12 @@ async function startActorHost(t, fault) {
     ? await createBrowserSafeStreamApp(createApp, 'clients')
     : await createApp();
   t.after(() => app.close());
+  const taskFailures = [];
   const cleanupFailures = [];
   const cleanupFailed = deferred();
-  app
-    .get(nestjs.ZLINK_FRAMEWORK_RUNTIME)
-    .errorSink.onRuntimeTaskException(({ taskName, error }) => {
+  const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
+  runtime.errorSink.onRuntimeTaskException(({ taskName, error }) => {
+      taskFailures.push(taskName);
       if (taskName !== 'Actor terminal cleanup') return;
       cleanupFailures.push(error);
       cleanupFailed.resolve(error);
@@ -232,6 +251,9 @@ async function startActorHost(t, fault) {
     actorRef,
     create,
     storeError,
+    runtime,
+    disconnected,
+    taskFailures,
     cleanupFailures,
     cleanupFailed: cleanupFailed.promise,
     closingObserved: closingObserved.promise,
@@ -338,6 +360,75 @@ test(
     });
   }
 );
+
+/** Starts the notification of the Session in `source` and returns its delivery to the Actor. */
+async function disconnectNotification(t, host, source) {
+  const entry = host.runtime.spotNodeRuntime;
+  if (source === 'remote') {
+    const header = encodeStreamHeader({
+      kind: ZLinkStreamMessageKind.Request,
+      codec: ZLinkStreamCodec.Raw,
+      flags: ZLinkStreamHeaderFlags.HasRequestSeq,
+      requestSeq: 1n,
+      name: ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
+      metadata: new Map()
+    });
+    const parts = [header, encodeSessionDisconnected('session-node', 1n, 1n)];
+    return () => ({
+      delivery: entry.dispatchEntryActorPacket(
+        'remote',
+        host.actorRef.actorId,
+        parts.map((part) => new ZLinkBufferMessage(part)),
+        true
+      )
+    });
+  }
+  const stream = await host.bindSession();
+  const arrived = deferred();
+  const dispatch = entry.dispatchEntryActorPacket.bind(entry);
+  t.mock.method(entry, 'dispatchEntryActorPacket', (...packet) => {
+    const delivery = dispatch(...packet);
+    arrived.resolve({ delivery });
+    return delivery;
+  });
+  return async () => {
+    await stream.close();
+    return await arrived.promise;
+  };
+}
+
+for (const source of ['local', 'remote'])
+  for (const accepted of [false, true])
+    test(
+      `a ${source} Session disconnect waits for the Closing CAS (accepted=${accepted})`,
+      { timeout: 20000 },
+      async (t) => {
+        const host = await startActorHost(t, 'closing', source === 'local');
+        const disconnect = await disconnectNotification(t, host, source);
+        host.arm();
+        const destroy = host.actors.destroy(host.actorRef).catch((error) => error);
+        let delivery;
+        try {
+          await host.closingObserved;
+          ({ delivery } = await disconnect());
+          delivery.catch(() => undefined);
+          assert.deepEqual(host.disconnected, []);
+        } finally {
+          host.allowClosing(accepted ? 'accept' : undefined);
+        }
+        const result = await destroy;
+        const reply = await delivery;
+        assert.equal(reply !== undefined, source === 'remote');
+        if (accepted) {
+          assert.equal(result, true);
+          assert.deepEqual(host.disconnected, []);
+        } else {
+          assert.equal(result.kind, ZLinkFrameworkErrorKind.Unavailable);
+          assert.deepEqual(host.disconnected, [host.actorRef.actorId]);
+        }
+        assert.deepEqual(host.taskFailures, []);
+      }
+    );
 
 test('requestAfterClosingCasIsNotFound', { timeout: 20000 }, async (t) => {
   const host = await startActorHost(t, 'resolved');

@@ -23,7 +23,7 @@ const files = [
 const system = { win32: 'win', darwin: 'macos' }[process.platform] ?? process.platform;
 const bundleFolder = `${system}-${process.arch}`;
 // The release builds and packs the native files of exactly these platforms.
-const releasedPlatforms = require('../../../../../scripts/ci/framework-node-native-platforms.json')
+const releasedPlatforms = require('../../../../../scripts/ci/framework-udp-issuer-platforms.json')
   .include.map(({ folder }) => folder)
   .join(', ');
 const reportOpenError = `const { ConnectTokenOpener } = require(process.argv[1]);

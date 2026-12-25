@@ -270,12 +270,12 @@ bool zlink::dist_t::write_at (pipes_t::size_type index_, msg_t *msg_,
 }
 
 zlink::pipe_message_admission_t zlink::dist_t::check_publish_record_hwm (
-  bool drop_full_publish_pipes_)
+  bool drop_full_publish_pipes_, bool *wait_ended_out_)
 {
     pipe_message_admission_t result = pipe_message_admission_ready;
     for (pipes_t::size_type i = 0; i < _matching;) {
         const pipe_message_admission_t current =
-          _pipes[i]->check_publish_record_hwm ();
+          _pipes[i]->check_publish_record_hwm (wait_ended_out_);
         if (drop_full_publish_pipes_
             && (current == pipe_message_admission_hwm_full
                 || current == pipe_message_admission_transport_wait

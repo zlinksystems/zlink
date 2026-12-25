@@ -475,7 +475,8 @@ internal sealed class UserSpotJoinObserver
 internal sealed class RelocationUserSpot(
     IZLinkSpotContext context,
     TestHostEventSink sink,
-    UserSpotJoinObserver observer
+    UserSpotJoinObserver observer,
+    TestHostOptions options
 ) : IZLinkSpot<RelocationActor>
 {
     public const string SpotType = "cross-lang-relocation-user-spot-type";
@@ -487,6 +488,10 @@ internal sealed class RelocationUserSpot(
         Context.Handlers.AddHandler<UserSpotProbeHandler>();
         Context.Handlers.AddHandler<UserSpotLateSendHandler>();
         Context.Handlers.AddHandler<BeginEntrySpotJoinHandler>();
+        if (options is { PublishTopic: { } topic, MeshName: { } meshName })
+        {
+            Context.Handlers.AddSubscribe<SpotPublishHandler>(meshName, topic);
+        }
     }
 
     public ValueTask<ZLinkSpotCreateResponse> OnCreateAsync(
@@ -530,6 +535,38 @@ internal sealed class RelocationUserSpot(
     {
         _ = actor;
         cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.CompletedTask;
+    }
+}
+
+internal sealed class SpotPublishHandler(TestHostEventSink sink)
+    : IZLinkSpotSubscriptionHandler<RelocationUserSpot, TestHostPublishedEvent>
+{
+    public ValueTask HandleAsync(
+        RelocationUserSpot spot,
+        TestHostPublishedEvent message,
+        ZLinkPublishMessageContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        sink.Append(
+            $"spot-publish-received|{message.Value}|metadata={context.Metadata.Find("spot-publish-key") ?? "missing"}"
+        );
+        return ValueTask.CompletedTask;
+    }
+}
+
+internal sealed class SpotPublishMarkerHandler(TestHostEventSink sink)
+    : IZLinkSpotPacketHandler<RelocationUserSpot, TestHostProfileSend>
+{
+    public ValueTask HandleAsync(
+        RelocationUserSpot spot,
+        IZLinkMessageContext context,
+        TestHostProfileSend message,
+        CancellationToken cancellationToken
+    )
+    {
+        sink.Append($"spot-publish-marker|{message.Value}");
         return ValueTask.CompletedTask;
     }
 }
@@ -813,7 +850,10 @@ internal sealed class UserSpotSourceHostedService(
     int placementWeight,
     OutageLocationStore? outage,
     string? startFilePath,
-    string? restartActorId
+    string? restartActorId,
+    IZLinkSpotPublisherClient publisher,
+    IZLinkSpotClient spots,
+    string? publishTopic
 ) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
@@ -847,6 +887,12 @@ internal sealed class UserSpotSourceHostedService(
 
         if (startFilePath is not null)
             await Program.WaitForFileAsync(startFilePath, cancellationToken);
+
+        if (publishTopic is not null)
+        {
+            await PublishToSpotsAsync(publishTopic, cancellationToken);
+            return;
+        }
 
         if (
             Environment.GetEnvironmentVariable("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS") is { } timeout
@@ -893,6 +939,41 @@ internal sealed class UserSpotSourceHostedService(
                 $"entry-join-restart-actor-created|status={(second is ZLinkActorCreateResult.Created ? "created" : "other")}"
             );
             await RequestUserSpotJoinAsync(secondId, cancellationToken);
+        }
+    }
+
+    // Each round is one publish and one Spot send to the subscribing Spot. A
+    // later marker that arrives without the publish proves the publish was lost.
+    private async Task PublishToSpotsAsync(string topic, CancellationToken cancellationToken)
+    {
+        for (var round = 1; round <= 3; round++)
+        {
+            var value = round.ToString(CultureInfo.InvariantCulture);
+            await ObserveSendAsync(
+                $"spot-publish-sent|{value}",
+                publisher
+                    .Publish(meshName, topic, new TestHostPublishedEvent(value))
+                    .Metadata("spot-publish-key", "spot-publish-value")
+                    .Async(cancellationToken)
+            );
+            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
+            await ObserveSendAsync(
+                $"spot-publish-marker-sent|{value}",
+                spots.SendToSpot(spotId, new TestHostProfileSend(value)).Async()
+            );
+        }
+    }
+
+    private async Task ObserveSendAsync(string marker, ValueTask send)
+    {
+        try
+        {
+            await send;
+            sink.Append($"{marker}|ok");
+        }
+        catch (ZLinkFrameworkException failure)
+        {
+            sink.Append($"{marker}|{failure.Kind}:{failure.Message}");
         }
     }
 

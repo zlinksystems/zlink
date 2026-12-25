@@ -861,7 +861,8 @@ final class ZLinkBoundSessionSendCallContractTest {
                                     systems.zlink.framework.messaging.ZLinkMessage.of("create"),
                                     7,
                                     1,
-                                    Long.MAX_VALUE)
+                                    Long.MAX_VALUE,
+                                    null)
                             .thenAccept(
                                     result ->
                                             org.junit.jupiter.api.Assertions.assertInstanceOf(

@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/diagnostics/telemetry_record.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 
 #include <array>
@@ -9,6 +12,7 @@
 #include <list>
 #include <mutex>
 #include <unordered_set>
+#include <variant>
 
 namespace zlink::framework::detail
 {

@@ -2,6 +2,7 @@
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const framework = require('../../packages/framework/dist/internal');
 const {
   ZLinkRuntimeTaskErrorSink,
@@ -312,7 +313,8 @@ for (const mode of [
   });
 }
 
-test('Instance initialization Close waits for first handler, durable cursor and recovery pointer release', async (t) => {
+for (const handled of [true, false])
+test(`Instance initialization Close waits for Ready and the end of the first message (handler=${handled})`, async (t) => {
   const {
     ZLinkInstanceActivationAuthority
   } = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
@@ -325,9 +327,6 @@ test('Instance initialization Close waits for first handler, durable cursor and 
   const {
     encodeAuthorityKey
   } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
-  const {
-    decodeServiceInstanceAuthorityPayload
-  } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
   const {
     ApplicationJobQueue,
     resolveApplicationJobQueueConfiguration
@@ -343,45 +342,13 @@ test('Instance initialization Close waits for first handler, durable cursor and 
     isTargetLive: () => true
   });
   const key = encodeAuthorityKey('instance_spot', 'cold-ready');
-  const held = { ready: deferred(), cursor: deferred(), pointer: deferred() };
-  const release = {
-    ready: deferred(),
-    cursor: deferred(),
-    pointer: deferred(),
-    handler: deferred()
-  };
+  const held = { ready: deferred() };
+  const release = { ready: deferred(), handler: deferred() };
   const commit = store.commit.bind(store);
   store.commit = async (...args) => {
     held.ready.resolve();
     await release.ready.promise;
     return commit(...args);
-  };
-  const compare = store.compareExchangeAuthority.bind(store);
-  store.compareExchangeAuthority = async (...args) => {
-    const payload =
-      args[2].kind === 'put' ? decodeServiceInstanceAuthorityPayload(args[2].payload) : undefined;
-    if (payload?.state === 'ready') {
-      const stage = payload.activationRecovery === undefined ? 'pointer' : 'cursor';
-      held[stage].resolve();
-      await release[stage].promise;
-    }
-    return compare(...args);
-  };
-  const blobs = new Map();
-  const relocationStore = {
-    async put(reference, bytes, retention) {
-      blobs.set(reference.value, Buffer.from(bytes));
-      return { kind: 'stored', storeNow: new Date(), expiresAt: new Date(Date.now() + retention) };
-    },
-    async read(reference) {
-      const bytes = blobs.get(reference.value);
-      return bytes === undefined
-        ? { kind: 'missing', storeNow: new Date() }
-        : { kind: 'found', bytes, storeNow: new Date(), expiresAt: new Date(Date.now() + 60000) };
-    },
-    async delete(reference) {
-      blobs.delete(reference.value);
-    }
   };
   let ingress;
   const admitted = deferred();
@@ -419,11 +386,6 @@ test('Instance initialization Close waits for first handler, durable cursor and 
     }
     async onClosing() {
       closing = true;
-      const snapshot = await store.readAuthority(key);
-      assert.equal(
-        decodeServiceInstanceAuthorityPayload(snapshot.payload).activationRecovery,
-        undefined
-      );
     }
   }
   const manager = new framework.DefaultZLinkSpotManager({
@@ -445,7 +407,6 @@ test('Instance initialization Close waits for first handler, durable cursor and 
   foundation.registerAsyncInstanceActivationAuthority(
     new ZLinkInstanceActivationAuthority({
       store,
-      relocationStore,
       meshName: 'mesh',
       owner: () => ({ ownerId: 'owner', leaseGeneration: 1n }),
       onReady: (target, route) =>
@@ -467,7 +428,8 @@ test('Instance initialization Close waits for first handler, durable cursor and 
   const job = ApplicationIngressRecordOwner.create(
     queue,
     await queue.acquire(undefined, 'remote'),
-    { close() {} }
+    { close() {} },
+    100
   );
   t.after(() => {
     for (const gate of Object.values(release)) gate.resolve();
@@ -512,33 +474,34 @@ test('Instance initialization Close waits for first handler, durable cursor and 
   });
   assert.equal(settled, false);
   assert.equal(closing, false);
+  // The first request is already in memory, so it counts now and is admitted without a new permit.
+  const waitingBytes = 4096 + 200;
+  assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
+  assert.equal(queue.jobMemoryBytes, waitingBytes);
+  const memory = holdJobMemory(queue);
+  const heldBytes = queue.jobMemoryBytes;
   release.ready.resolve();
   const mailbox = await admitted.promise;
-  const handlerEntered = deferred();
-  mailbox.stateful.onHandlerTurnStarted?.();
-  const handler = manager.executeOnSpot(Instance, 'cold-ready', async () => {
-    handlerEntered.resolve();
-    await release.handler.promise;
-  });
-  await handlerEntered.promise;
+  assert.equal(queue.snapshot().queuedApplicationJobs, 2n);
+  assert.equal(queue.jobMemoryBytes, heldBytes);
+  assert.equal(queue.snapshot().capacityWaitCount, 0n);
+  memory.releaseBeforeHandler();
+  if (handled) {
+    const handlerEntered = deferred();
+    const handler = manager.executeOnSpot(Instance, 'cold-ready', async () => {
+      handlerEntered.resolve();
+      await release.handler.promise;
+    });
+    await handlerEntered.promise;
+    assert.equal(settled, false);
+    assert.equal(closing, false);
+    release.handler.resolve();
+    await handler;
+  }
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(settled, false);
   assert.equal(closing, false);
-  release.handler.resolve();
-  await handler;
-  const terminal = mailbox.stateful.onTerminalCompletion();
-  await held.cursor.promise;
-  assert.equal(settled, false);
-  assert.equal(closing, false);
-  release.cursor.resolve();
-  await held.pointer.promise;
-  const cursor = decodeServiceInstanceAuthorityPayload(
-    (await store.readAuthority(key)).payload
-  ).activationRecovery;
-  assert.equal(cursor.replayCursor, cursor.inboxSequence);
-  assert.equal(settled, false);
-  assert.equal(closing, false);
-  release.pointer.resolve();
-  await terminal;
+  await mailbox.stateful.onTerminalCompletion();
   assert.equal(await close, true);
   assert.equal(closing, true);
   assert.equal((await store.readAuthority(key)).kind, 'missing');

@@ -21,8 +21,9 @@ final class ZLinkIngressOrder<T> {
     private Throwable closed;
 
     /**
-     * Takes a place behind the earlier messages of the destination. Arrivals of one destination
-     * come from one thread at a time. Returns null when the message may continue at once.
+     * Takes a place behind the earlier messages of the destination. The arrivals of one origin come
+     * one after another; those of different origins may overlap. Returns null when the message may
+     * continue at once.
      */
     Place<T> arrive(String destination, boolean retirable, CompletableFuture<T> read) {
         if (!retirable && read.isDone() && !last.containsKey(destination)) return null;

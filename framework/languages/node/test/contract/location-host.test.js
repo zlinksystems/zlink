@@ -610,14 +610,14 @@ test('framework and NestJS builders register separate location and relocation st
   nestBuilder.configureLocations()
     .ownerLeaseRenewIntervalMs(100)
     .ownerLeaseRenewTimeoutMs(30)
-    .ownerLeaseFencingMarginMs(50)
-    .ownerLeaseTtlMs(456)
+    .ownerLeaseFencingMarginMs(1_100)
+    .ownerLeaseTtlMs(4_567)
     .sessionRelocationSealTimeoutMs(2_345);
   const nestModule = nestjs.ZLinkModule.forRoot(nestBuilder.build());
   const nestRegistration = await resolveFrameworkRegistration(nestModule);
   assert.equal(nestRegistration.locations.storeInstance, store);
   assert.equal(nestRegistration.locations.relocationStoreInstance, relocationStore);
-  assert.equal(nestRegistration.locations.options.ownerLeaseTtlMs, 456);
+  assert.equal(nestRegistration.locations.options.ownerLeaseTtlMs, 4_567);
   assert.equal(nestRegistration.locations.options.sessionRelocationSealTimeoutMs, 2_345);
 
 });
@@ -1255,7 +1255,7 @@ test('framework host publishes every local descriptor after degraded startup rec
         options: {
           ownerLeaseRenewIntervalMs: 20,
           ownerLeaseRenewTimeoutMs: 5,
-          ownerLeaseFencingMarginMs: 1,
+          ownerLeaseFencingMarginMs: 1_100,
           pollingIntervalMs: 20
         }
       },
@@ -1325,7 +1325,7 @@ test('framework host without an owner lease stays Preparing until it publishes d
         options: {
           ownerLeaseRenewIntervalMs: 20,
           ownerLeaseRenewTimeoutMs: 5,
-          ownerLeaseFencingMarginMs: 1,
+          ownerLeaseFencingMarginMs: 1_100,
           pollingIntervalMs: 20
         }
       },
@@ -1370,7 +1370,7 @@ test('an automatic RID host serves immediately when its descriptor is Missing', 
     registration: framework.createFrameworkRegistration({
       locations: {
         useInMemoryStores: true,
-        options: { ownerLeaseFencingMarginMs: 5 }
+        options: { ownerLeaseFencingMarginMs: 1_100 }
       },
       spotNodes: {
         play: { router: { bind: 'tcp://127.0.0.1:0' } }
@@ -1382,11 +1382,7 @@ test('an automatic RID host serves immediately when its descriptor is Missing', 
   try {
     await host.start();
     assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
-    assert.equal(
-      host.locationOwner.currentStores.locationStore.ownerLeaseReleaseDelayForTesting
-        .observationCountForTesting,
-      0
-    );
+
     assert.equal((await host.locationOwner.locationStore().listMeshNodes('play')).items.length, 1);
   } finally {
     await host.stop();
@@ -1403,7 +1399,7 @@ test('a Fixed RID host stays Preparing while its previous owner release delay is
     () => new Date(storeNow),
     undefined,
     () => monotonicMs,
-    5
+    1_100
   );
   const previousOwner = await seedStore.claimOwnerLease('previous-fixed-owner', 100);
   assert.equal(previousOwner.kind, 'claimed');
@@ -1432,14 +1428,7 @@ test('a Fixed RID host stays Preparing while its previous owner release delay is
     leaseGeneration: previousOwner.token.leaseGeneration,
     updatedAt: new Date(storeNow)
   };
-  await assert.rejects(
-    seedStore.updateMeshNode(
-      previousDescriptor,
-      framework.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    { kind: framework.ZLinkFrameworkErrorKind.Unavailable }
-  );
-  monotonicMs = 15;
+  // No descriptor names an earlier owner, so this first claim does not wait.
   assert.equal(
     (await seedStore.updateMeshNode(
       previousDescriptor,
@@ -1465,9 +1454,9 @@ test('a Fixed RID host stays Preparing while its previous owner release delay is
       locations: {
         storeInstance: provider,
         options: {
-          ownerLeaseRenewIntervalMs: 20_000,
+          ownerLeaseRenewIntervalMs: 9_000,
           ownerLeaseTtlMs: 60_000,
-          ownerLeaseFencingMarginMs: 5,
+          ownerLeaseFencingMarginMs: 1_100,
           ownerLeaseRenewTimeoutMs: 3_000,
           pollingIntervalMs: 60_000
         }
@@ -1501,7 +1490,8 @@ test('a Fixed RID host stays Preparing while its previous owner release delay is
       }
       throw new Error('host stopped before Fixed RID claim completed');
     })();
-    monotonicMs = 30;
+    monotonicMs = FIXED_RID_RELEASE_WAIT_MS;
+    storeNow += FIXED_RID_RELEASE_WAIT_MS;
     assert.equal(await runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
     await serving;
     assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
@@ -1525,8 +1515,17 @@ test('a Fixed RID host stays Preparing while its previous owner release delay is
 // does not confirm after the wait is reported once.
 test('a Fixed RID release wait is not a startup task failure until publication is unconfirmed after it', async t => {
   let monotonicMs = 0;
+  let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
   t.mock.method(performance, 'now', () => monotonicMs);
-  const inner = new framework.ZLinkInMemoryProviderLocationStore();
+  const inner = new framework.ZLinkInMemoryProviderLocationStore(() => new Date(storeNow));
+  await seedFixedRidDescriptor(
+    new framework.ZLinkLocationStoreRepository(inner, () => new Date(storeNow)),
+    'play',
+    'fixed-wait-node',
+    'previous-fixed-owner',
+    storeNow
+  );
+  storeNow += 101;
   let failMeshNodeWrites = false;
   const provider = {
     read: inner.read.bind(inner),
@@ -1546,9 +1545,9 @@ test('a Fixed RID release wait is not a startup task failure until publication i
       locations: {
         storeInstance: provider,
         options: {
-          ownerLeaseRenewIntervalMs: 20_000,
+          ownerLeaseRenewIntervalMs: 9_000,
           ownerLeaseTtlMs: 60_000,
-          ownerLeaseFencingMarginMs: 5,
+          ownerLeaseFencingMarginMs: 1_100,
           ownerLeaseRenewTimeoutMs: 3_000,
           pollingIntervalMs: 60_000
         }
@@ -1574,13 +1573,15 @@ test('a Fixed RID release wait is not a startup task failure until publication i
   try {
     await runtime.start();
     assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
-    monotonicMs = 14;
+    monotonicMs = FIXED_RID_RELEASE_WAIT_MS - 1;
+    storeNow += FIXED_RID_RELEASE_WAIT_MS - 1;
     assert.equal(await runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
     assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
     assert.deepEqual(reports, []);
 
     failMeshNodeWrites = true;
-    monotonicMs = 15;
+    monotonicMs += 1;
+    storeNow += 1;
     assert.equal(await runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
     for (let attempt = 0; attempt < 200 && reports.length === 0; attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 5));
@@ -1601,9 +1602,9 @@ test('a Serving Fixed RID host republishes its descriptor after its own lease ge
       locations: {
         storeInstance: inner,
         options: {
-          ownerLeaseRenewIntervalMs: 20_000,
+          ownerLeaseRenewIntervalMs: 9_000,
           ownerLeaseTtlMs: 60_000,
-          ownerLeaseFencingMarginMs: 5,
+          ownerLeaseFencingMarginMs: 1_100,
           ownerLeaseRenewTimeoutMs: 3_000,
           pollingIntervalMs: 60_000
         }
@@ -1621,14 +1622,6 @@ test('a Serving Fixed RID host republishes its descriptor after its own lease ge
   const callback = new Promise(resolve => { releaseCallback = resolve; });
   try {
     await runtime.start();
-    assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
-    await finishFixedRidHostStartup(
-      runtime,
-      clock,
-      framework.ZLinkFrameworkRuntimeState.Preparing,
-      15,
-      1
-    );
     assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
     const before = (await runtime.locationOwner.locationStore().listMeshNodes('play')).items[0];
     assert.ok(before);
@@ -1710,9 +1703,9 @@ test('a Serving Fixed RID host republishes its descriptor after its own lease ge
 for (const storage of ['provider', 'in-memory']) {
   test(`a Fixed RID publication conflict moves the losing host to Error (${storage})`, async t => {
     let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
-    let monotonicMs = performance.now();
+    let monotonicMs = 0;
     t.mock.method(performance, 'now', () => monotonicMs);
-    const clock = { advance(milliseconds) { monotonicMs += milliseconds; } };
+    const clock = { advance(milliseconds) { monotonicMs += milliseconds; storeNow += milliseconds; } };
     const provider =
       storage === 'provider'
         ? new framework.ZLinkInMemoryProviderLocationStore(() => new Date(storeNow))
@@ -1724,12 +1717,12 @@ for (const storage of ['provider', 'in-memory']) {
             () => new Date(storeNow),
             undefined,
             () => performance.now(),
-            5
+            1_100
           )
         : new framework.ZLinkInMemoryLocationStore(
             () => new Date(storeNow),
             () => performance.now(),
-            5
+            1_100
           );
     await seedFixedRidDescriptor(
       sharedStore,
@@ -1743,9 +1736,9 @@ for (const storage of ['provider', 'in-memory']) {
     const locations = {
       ...(storage === 'provider' ? { storeInstance: provider } : { useInMemoryStores: true }),
       options: {
-        ownerLeaseRenewIntervalMs: 20_000,
+        ownerLeaseRenewIntervalMs: 9_000,
         ownerLeaseTtlMs: 60_000,
-        ownerLeaseFencingMarginMs: 5,
+        ownerLeaseFencingMarginMs: 1_100,
         ownerLeaseRenewTimeoutMs: 3_000,
         pollingIntervalMs: 60_000
       }
@@ -1758,7 +1751,11 @@ for (const storage of ['provider', 'in-memory']) {
             play: { router: { bind: 'tcp://local-play', routingId: 'fixed-race-node' } }
           }
         })
-      }, { backendAdapterFactory: fakeBackendAdapterFactory([], rid('fixed-race-node')) });
+      }, {
+        backendAdapterFactory: reportRoutingIds(
+          fakeBackendAdapterFactory([], rid('fixed-race-node'))
+        )
+      });
       if (storage === 'in-memory') {
         host.locationOwner.stores = {
           locationStore: sharedStore,
@@ -1793,7 +1790,7 @@ for (const storage of ['provider', 'in-memory']) {
       assert.equal(second.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
 
       const firstRecovery = waitForNextHostOwnerRecovery(first);
-      clock.advance(15);
+      clock.advance(FIXED_RID_RELEASE_WAIT_MS);
       assert.equal(await first.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
       await firstRecovery;
       assert.equal(first.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
@@ -1835,7 +1832,7 @@ for (const storage of ['provider', 'in-memory']) {
       await publishRegressionWeight(host, 'automatic', 42);
       assert.equal((await scenario.store.listMeshNodes('automatic')).items[0].placementWeight, 42);
 
-      scenario.advance(14);
+      scenario.advance(FIXED_RID_RELEASE_WAIT_MS - 1);
       await renewFixedRidRegressionHost(host);
       assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
       assert.equal(
@@ -1871,7 +1868,7 @@ for (const storage of ['provider', 'in-memory']) {
     };
     try {
       await host.start();
-      scenario.advance(15);
+      scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
       await renewFixedRidRegressionHost(host);
       assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
       const runtime = host.locationOwner.currentRuntime;
@@ -1888,7 +1885,6 @@ for (const storage of ['provider', 'in-memory']) {
         }
       })();
       scenario.advance(60_001);
-      scenario.advanceStore(60_001);
       await renewFixedRidRegressionHost(host);
       observation.abort();
       await observed;
@@ -1919,7 +1915,7 @@ for (const storage of ['provider', 'in-memory']) {
     const { host } = scenario.makeHost();
     try {
       await host.start();
-      scenario.advance(15);
+      scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
       await renewFixedRidRegressionHost(host);
       const owner = host.locationOwner.currentRuntime.currentOwnerToken;
       const key = { meshName: 'play', rid: rid('fixed-p1-node') };
@@ -1959,7 +1955,7 @@ for (const storage of ['provider', 'in-memory']) {
       let shuttingDown;
       try {
         await host.start();
-        scenario.advance(15);
+        scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
         await renewFixedRidRegressionHost(host);
         const dispose = host.context.dispose.bind(host.context);
         host.context.dispose = async () => {
@@ -1997,9 +1993,12 @@ for (const storage of ['provider', 'in-memory']) {
         assert.equal(host.executionState, undefined);
         if (fails) {
           await host.start();
-          assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
-          scenario.advance(15);
-          await renewFixedRidRegressionHost(host);
+          // The restarted host opens a new in-memory Store, which holds no earlier descriptor.
+          if (storage === 'provider') {
+            assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+            scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
+            await renewFixedRidRegressionHost(host);
+          }
           assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
         }
       } finally {
@@ -2022,7 +2021,7 @@ for (const storage of ['provider', 'in-memory']) {
     let shuttingDown;
     try {
       await host.start();
-      scenario.advance(15);
+      scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
       await renewFixedRidRegressionHost(host);
       const disposeContext = host.context.dispose.bind(host.context);
       host.context.dispose = async () => {
@@ -2076,7 +2075,7 @@ for (const storage of ['provider', 'in-memory']) {
     if (scenario.provider) scenario.provider.dispose = async () => { storeDisposes++; };
     try {
       await host.start();
-      scenario.advance(15);
+      scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
       await renewFixedRidRegressionHost(host);
       const disposeContext = host.context.dispose.bind(host.context);
       host.context.dispose = async () => {
@@ -2104,9 +2103,6 @@ for (const storage of ['provider', 'in-memory']) {
       assert.equal(storeDisposes, scenario.provider ? 1 : 0); // #3923: explicit retry skips the successfully disposed owned store
       assert.equal(host.executionState, undefined);
       await host.start();
-      assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
-      scenario.advance(15);
-      await renewFixedRidRegressionHost(host);
       assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
     } finally {
       await host.stop();
@@ -2129,7 +2125,7 @@ for (const storage of ['provider', 'in-memory']) {
     let observed;
     try {
       await host.start();
-      scenario.advance(15);
+      scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
       await renewFixedRidRegressionHost(host);
       const runtime = host.locationOwner.currentRuntime;
       const oldOwner = runtime.currentOwnerToken;
@@ -2195,7 +2191,7 @@ test('P1 Missing recovery CAS never overwrites a concurrently created invalid ow
   const { host } = scenario.makeHost();
   try {
     await host.start();
-    scenario.advance(15);
+    scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
     await renewFixedRidRegressionHost(host);
     const owner = host.locationOwner.currentRuntime.currentOwnerToken;
     const [descriptor] = (await scenario.store.listMeshNodes('play')).items;
@@ -2248,7 +2244,7 @@ test('P1 unconfirmed first Fixed RID publication renews its own committed row', 
       }
       return await read(key, signal);
     };
-    scenario.advance(15);
+    scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
     await renewFixedRidRegressionHost(host);
     assert.equal(committed, true);
     assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
@@ -2280,7 +2276,7 @@ test('P1 conflict cleanup joins shutdown and concurrent public stop', async (t) 
   try {
     await winner.start();
     await loser.start();
-    scenario.advance(15);
+    scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
     await renewFixedRidRegressionHost(winner);
     const shutdownHost = coordinator.shutdownHost.bind(coordinator);
     coordinator.shutdownHost = async (...args) => {
@@ -2370,7 +2366,7 @@ test('P1 predecessor CAS loser enters Error and cannot republish after winner st
       };
     }
     const errorObservations = hosts.map(host => observeRuntimeState(host, framework.ZLinkFrameworkRuntimeState.Error));
-    scenario.advance(15);
+    scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
     const recoveries = hosts.map((host) => renewFixedRidRegressionHost(host));
     await bothSubmitted.promise;
     const predecessor = submissions.map((request) =>
@@ -2452,7 +2448,7 @@ test('P1 shutdown disposes an owned store when context disposal fails', async t 
   };
   try {
     await host.start();
-    scenario.advance(15);
+    scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
     await renewFixedRidRegressionHost(host);
     const disposeContext = host.context.dispose.bind(host.context);
     host.context.dispose = async () => {
@@ -2499,7 +2495,7 @@ for (const firstOperation of ['stop', 'shutdown']) {
     const { host } = scenario.makeHost([], undefined, relocationStore);
     try {
       await host.start();
-      scenario.advance(15);
+      scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
       await renewFixedRidRegressionHost(host);
       assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
       const state = host.executionState;
@@ -2530,8 +2526,12 @@ for (const firstOperation of ['stop', 'shutdown']) {
       assert.equal(host.executionState, undefined);
       await host.start();
       assert.notEqual(host.executionState, state);
-      scenario.advance(15);
-      await renewFixedRidRegressionHost(host);
+      if (firstOperation === 'stop') {
+        // Only a normal shutdown removes the descriptor.
+        assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+        scenario.advance(FIXED_RID_RELEASE_WAIT_MS);
+        await renewFixedRidRegressionHost(host);
+      }
       assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
       await host.stop();
       assert.equal(host.executionState, undefined);
@@ -2540,6 +2540,26 @@ for (const firstOperation of ['stop', 'shutdown']) {
       await host.stop();
     }
   });
+}
+
+/** Makes the fake nodes report a RoutingId as native nodes do; the in-memory Store keys rows by it. */
+function reportRoutingIds(backendAdapterFactory) {
+  const createMeshAdapter = backendAdapterFactory.createMeshAdapter;
+  backendAdapterFactory.createMeshAdapter = () => {
+    const adapter = createMeshAdapter();
+    const createMeshNode = adapter.createMeshNode;
+    adapter.createMeshNode = (...args) => {
+      const node = createMeshNode(...args);
+      const status = node.status;
+      node.status = () => {
+        const snapshot = status();
+        return { ...snapshot, routingId: rid(snapshot.routingId) };
+      };
+      return node;
+    };
+    return adapter;
+  };
+  return backendAdapterFactory;
 }
 
 async function fixedRidRegressionScenario(t, storage) {
@@ -2555,14 +2575,14 @@ async function fixedRidRegressionScenario(t, storage) {
       ? new framework.ZLinkInMemoryLocationStore(
           () => new Date(storeNow),
           () => monotonicMs,
-          5
+          1_100
         )
       : new framework.ZLinkLocationStoreRepository(
           provider,
           () => new Date(storeNow),
           undefined,
           () => monotonicMs,
-          5
+          1_100
         );
   await seedFixedRidDescriptor(store, 'play', 'fixed-p1-node', 'expired-p1-owner', storeNow);
   storeNow += 101;
@@ -2571,8 +2591,6 @@ async function fixedRidRegressionScenario(t, storage) {
     store,
     advance(milliseconds) {
       monotonicMs += milliseconds;
-    },
-    advanceStore(milliseconds) {
       storeNow += milliseconds;
     },
     makeHost(
@@ -2582,22 +2600,9 @@ async function fixedRidRegressionScenario(t, storage) {
       },
       relocationStoreInstance
     ) {
-      const backendAdapterFactory = fakeBackendAdapterFactory(calls, rid('automatic-p1-node'));
-      const createMeshAdapter = backendAdapterFactory.createMeshAdapter;
-      backendAdapterFactory.createMeshAdapter = () => {
-        const adapter = createMeshAdapter();
-        const createMeshNode = adapter.createMeshNode;
-        adapter.createMeshNode = (...args) => {
-          const node = createMeshNode(...args);
-          const status = node.status;
-          node.status = () => {
-            const snapshot = status();
-            return { ...snapshot, routingId: rid(snapshot.routingId) };
-          };
-          return node;
-        };
-        return adapter;
-      };
+      const backendAdapterFactory = reportRoutingIds(
+        fakeBackendAdapterFactory(calls, rid('automatic-p1-node'))
+      );
       const { host, coordinator } = createRelayHost(
         {
           registration: framework.createFrameworkRegistration({
@@ -2607,9 +2612,9 @@ async function fixedRidRegressionScenario(t, storage) {
                 ? { useInMemoryStores: true }
                 : { storeInstance: provider }),
               options: {
-                ownerLeaseRenewIntervalMs: 20_000,
+                ownerLeaseRenewIntervalMs: 9_000,
                 ownerLeaseTtlMs: 60_000,
-                ownerLeaseFencingMarginMs: 5,
+                ownerLeaseFencingMarginMs: 1_100,
                 ownerLeaseRenewTimeoutMs: 3_000,
                 pollingIntervalMs: 60_000
               }
@@ -2648,7 +2653,7 @@ test('Fixed RID startup observes every mesh before the shared release-delay boun
     () => new Date(storeNow),
     undefined,
     () => performance.now(),
-    5
+    1_100
   );
   await seedFixedRidDescriptor(seedStore, 'play', 'fixed-mesh-a', 'old-owner-a', storeNow);
   await seedFixedRidDescriptor(seedStore, 'control', 'fixed-mesh-b', 'old-owner-b', storeNow);
@@ -2660,9 +2665,9 @@ test('Fixed RID startup observes every mesh before the shared release-delay boun
       locations: {
         storeInstance: inner,
         options: {
-          ownerLeaseRenewIntervalMs: 20_000,
+          ownerLeaseRenewIntervalMs: 9_000,
           ownerLeaseTtlMs: 60_000,
-          ownerLeaseFencingMarginMs: 5,
+          ownerLeaseFencingMarginMs: 1_100,
           ownerLeaseRenewTimeoutMs: 3_000,
           pollingIntervalMs: 60_000
         }
@@ -2684,15 +2689,13 @@ test('Fixed RID startup observes every mesh before the shared release-delay boun
       ['play', 'control']
     );
     assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
-    assert.deepEqual(
-      [...runtime.locationOwner.currentStores.locationStore.ownerLeaseReleaseDelayForTesting.observations.keys()],
-      ['mesh-node\0play\0fixed-mesh-a', 'mesh-node\0control\0fixed-mesh-b']
-    );
+    // One wait and one renewal are enough only if startup observed both previous owners.
+    storeNow += FIXED_RID_RELEASE_WAIT_MS;
     await finishFixedRidHostStartup(
       runtime,
       clock,
       framework.ZLinkFrameworkRuntimeState.Preparing,
-      15,
+      FIXED_RID_RELEASE_WAIT_MS,
       1
     );
     assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
@@ -2710,7 +2713,7 @@ test('Fixed RID startup observes every mesh before the shared release-delay boun
   }
 });
 
-test('a Fixed RID host waits after normal stop when its descriptor is Missing', async t => {
+test('a Fixed RID host that shut down normally restarts without waiting', async t => {
   const storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
   let monotonicMs = 0;
   let meshNodeMutations = 0;
@@ -2731,7 +2734,7 @@ test('a Fixed RID host waits after normal stop when its descriptor is Missing', 
     () => new Date(storeNow),
     undefined,
     () => monotonicMs,
-    5
+    1_100
   );
   const locations = {
     storeInstance: provider,
@@ -2739,7 +2742,7 @@ test('a Fixed RID host waits after normal stop when its descriptor is Missing', 
       ownerLeaseRenewIntervalMs: 1000,
       ownerLeaseRenewTimeoutMs: 100,
       ownerLeaseTtlMs: 60_000,
-      ownerLeaseFencingMarginMs: 5
+      ownerLeaseFencingMarginMs: 1_100
     }
   };
 
@@ -2754,68 +2757,23 @@ test('a Fixed RID host waits after normal stop when its descriptor is Missing', 
     },
     { backendAdapterFactory: fakeBackendAdapterFactory([], rid('fixed-restart-node')) }
   );
-  const renew = async host => {
-    const renewed = await host.locationOwner.currentRuntime.renewOwnerLeaseOnce();
-    return renewed;
-  };
   let first;
   let second;
   try {
     first = makeHost();
     await first.start();
-    const releaseDelay = first.locationOwner.currentStores.locationStore.ownerLeaseReleaseDelayForTesting;
-    assert.equal(releaseDelay.delayMs, 15);
-    assert.equal(releaseDelay.observationCountForTesting, 1);
-    assert.equal([...releaseDelay.observations.values()][0].t0, 0);
-    if (first.status.state === framework.ZLinkFrameworkRuntimeState.Preparing) {
-      const recovery = waitForNextHostOwnerRecovery(first);
-      monotonicMs += 15;
-      assert.equal(await renew(first), true);
-      await recovery;
-      assert.equal(releaseDelay.observationCountForTesting, 0);
-      assert.ok(meshNodeMutations > 0);
-      assert.equal((await store.listMeshNodes('play')).items.length, 1);
-    }
     assert.equal(first.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
-    await first.stop();
-    const [stoppedDescriptor] = (await store.listMeshNodes('play')).items;
-    assert.ok(stoppedDescriptor);
-    assert.equal(
-      await store.removeMeshNode(
-        { meshName: 'play', rid: rid('fixed-restart-node') },
-        {
-          ownerId: stoppedDescriptor.ownerId,
-          leaseGeneration: stoppedDescriptor.leaseGeneration
-        }
-      ),
-      framework.ZLinkLocationWriteStatus.Stored
-    );
+    assert.ok(meshNodeMutations > 0);
+    assert.equal((await store.listMeshNodes('play')).items.length, 1);
+    assert.deepEqual(await first.shutdown(), {
+      outcome: framework.ZLinkFrameworkTerminationOutcome.Stopped,
+      reason: framework.ZLinkFrameworkTerminationReason.None
+    });
     assert.equal((await store.listMeshNodes('play')).items.length, 0);
     const mutationsAfterNormalStop = meshNodeMutations;
 
     second = makeHost();
     await second.start();
-    assert.equal(second.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
-    assert.equal(meshNodeMutations, mutationsAfterNormalStop);
-    const t0 = monotonicMs;
-
-    const firstRetry = waitForNextHostOwnerRecovery(second);
-    assert.equal(await renew(second), true);
-    await firstRetry;
-    assert.equal(second.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
-    assert.equal(meshNodeMutations, mutationsAfterNormalStop);
-
-    monotonicMs = t0 + 14;
-    const earlyRetry = waitForNextHostOwnerRecovery(second);
-    assert.equal(await renew(second), true);
-    await earlyRetry;
-    assert.equal(second.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
-    assert.equal(meshNodeMutations, mutationsAfterNormalStop);
-
-    monotonicMs = t0 + 15;
-    const boundaryRetry = waitForNextHostOwnerRecovery(second);
-    assert.equal(await renew(second), true);
-    await boundaryRetry;
     assert.equal(second.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
     assert.ok(meshNodeMutations > mutationsAfterNormalStop);
   } finally {
@@ -2869,7 +2827,7 @@ for (const fault of ['error', 'noAnswer']) {
           options: {
             ownerLeaseRenewIntervalMs: 20,
             ownerLeaseRenewTimeoutMs: 50,
-            ownerLeaseFencingMarginMs: 1,
+            ownerLeaseFencingMarginMs: 1_100,
             pollingIntervalMs: 20
           }
         },
@@ -2913,7 +2871,7 @@ for (const fault of ['error', 'noAnswer']) {
         },
         {
           ownerLeaseUsable: true,
-          ownerAdmissionOpen: true,
+          ownerAdmissionOpen: false,
           ownerLeaseRecoveryRecorded: false
         }
       );
@@ -2936,7 +2894,7 @@ for (const fault of ['error', 'noAnswer']) {
         {
           retryFailureTask: 'startup descriptor publication',
           ownerLeaseUsable: true,
-          ownerAdmissionOpen: true,
+          ownerAdmissionOpen: false,
           ownerLeaseRecoveryRecorded: false,
           state: framework.ZLinkFrameworkRuntimeState.Preparing
         }
@@ -2960,10 +2918,8 @@ for (const fault of ['error', 'noAnswer']) {
   });
 }
 
-test('framework host does not overlap owner lease recovery attempts', async t => {
-  let monotonicMs = 0;
-  t.mock.method(performance, 'now', () => monotonicMs);
-  const scenario = recoverableHostScenario(1_000, 1);
+test('framework host does not overlap owner lease recovery attempts', async () => {
+  const scenario = recoverableHostScenario(1_000);
   const runtime = scenario.runtime;
   const recoveryCounts = {
     startStatefulAuthority: 0,
@@ -2983,10 +2939,9 @@ test('framework host does not overlap owner lease recovery attempts', async t =>
   const recoveryPublicationGate = new Promise(resolve => {
     unblockRecoveryPublication = resolve;
   });
-  const armRecoveryCompletion = () => new Promise(resolve => {
+  const recoveryComplete = new Promise(resolve => {
     notifyRecoveryComplete = resolve;
   });
-  let recoveryComplete = armRecoveryCompletion();
   let removeRenewalObserver;
 
   try {
@@ -3058,14 +3013,12 @@ test('framework host does not overlap owner lease recovery attempts', async t =>
 
     const serving = observeRuntimeState(runtime, framework.ZLinkFrameworkRuntimeState.Serving);
     unblockRecoveryPublication();
-    await recoveryComplete;
-    recoveryComplete = armRecoveryCompletion();
-    monotonicMs = 3;
-    await locationRuntime.renewOwnerLeaseOnce();
     assert.equal(await serving.reached, true);
     serving.controller.abort();
     await recoveryComplete;
-    assert.equal(preparingPublicationAttempts, 2);
+    await locationRuntime.renewOwnerLeaseOnce();
+    assert.equal(maximumActiveRecoveryAttempts, 1);
+    assert.equal(preparingPublicationAttempts, 1);
     assert.deepEqual(recoveryCounts, {
       startStatefulAuthority: 1,
       spotAutoConnect: 1,
@@ -3096,7 +3049,7 @@ test('framework host whose descriptor is claimed by another owner fails startup'
         options: {
           ownerLeaseRenewIntervalMs: 20,
           ownerLeaseRenewTimeoutMs: 50,
-          ownerLeaseFencingMarginMs: 1,
+          ownerLeaseFencingMarginMs: 1_100,
           pollingIntervalMs: 20
         }
       },
@@ -3269,9 +3222,7 @@ test('degraded host rejects factory and restore confirmation until owner lease r
   }
 });
 
-test('degraded host rejects stateful target and relocation admission until owner lease recovery', async t => {
-  let monotonicMs = 0;
-  t.mock.method(performance, 'now', () => monotonicMs);
+test('degraded host rejects stateful target and relocation admission until owner lease recovery', async () => {
   const scenario = recoverableHostScenario();
   let targetCallbacks = 0;
   try {
@@ -3307,13 +3258,9 @@ test('degraded host rejects stateful target and relocation admission until owner
       framework.ZLinkFrameworkRuntimeState.Serving
     );
     scenario.recover();
-    const initialRecovery = waitForNextHostOwnerRecovery(scenario.runtime);
+    const recovery = waitForNextHostOwnerRecovery(scenario.runtime);
     assert.equal(await scenario.runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
-    await initialRecovery;
-    monotonicMs = 3;
-    const retryRecovery = waitForNextHostOwnerRecovery(scenario.runtime);
-    assert.equal(await scenario.runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
-    await retryRecovery;
+    await recovery;
     assert.equal(await serving.reached, true);
     serving.controller.abort();
     assert.equal(scenario.runtime.status.acceptingWork, true);
@@ -3541,9 +3488,7 @@ async function resolveFrameworkRegistration(module) {
   return container.get(nestjs.ZLINK_FRAMEWORK_REGISTRATION);
 }
 
-test('concurrent Relocate joins the running operation while a reply row is pending', async t => {
-  let monotonicMs = 0;
-  t.mock.method(performance, 'now', () => monotonicMs);
+test('concurrent Relocate joins the running operation while a reply row is pending', async () => {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
   const provider = new framework.ZLinkInMemoryProviderLocationStore(now);
   const calls = [];
@@ -3554,7 +3499,7 @@ test('concurrent Relocate joins the running operation while a reply row is pendi
         storeInstance: provider,
         options: {
           ownerLeaseRenewIntervalMs: 1000,
-          ownerLeaseFencingMarginMs: 1
+          ownerLeaseFencingMarginMs: 1_100
         }
       },
       spotNodes: {
@@ -3567,13 +3512,6 @@ test('concurrent Relocate joins the running operation while a reply row is pendi
 
   try {
     await runtime.start();
-    if (runtime.status.state === framework.ZLinkFrameworkRuntimeState.Preparing) {
-      const serving = observeRuntimeState(runtime, framework.ZLinkFrameworkRuntimeState.Serving);
-      monotonicMs = 3;
-      assert.equal(await runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
-      assert.equal(await serving.reached, true);
-      serving.controller.abort();
-    }
     const { RelocationReplyStore } = require(
       '../../packages/framework/dist/runtime/locations/relocation-reply-store'
     );
@@ -3624,7 +3562,7 @@ test('concurrent Relocate joins the running operation while a reply row is pendi
   }
 });
 
-function recoverableHostScenario(ownerLeaseRenewIntervalMs = 20, ownerLeaseFencingMarginMs = 1) {
+function recoverableHostScenario(ownerLeaseRenewIntervalMs = 20) {
   const now = () => new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
   const inner = new framework.ZLinkInMemoryProviderLocationStore(now);
   let unavailable = true;
@@ -3650,7 +3588,7 @@ function recoverableHostScenario(ownerLeaseRenewIntervalMs = 20, ownerLeaseFenci
         options: {
           ownerLeaseRenewIntervalMs,
           ownerLeaseRenewTimeoutMs: 5,
-          ownerLeaseFencingMarginMs,
+          ownerLeaseFencingMarginMs: 1_100,
           pollingIntervalMs: 20
         }
       },
@@ -3724,6 +3662,9 @@ function waitForNextHostOwnerRecovery(host) {
   return completed;
 }
 
+/** Isolation timeout (TTL + 30 s) + fencing margin (1.1 s) - TTL. */
+const FIXED_RID_RELEASE_WAIT_MS = 31_100;
+
 async function seedFixedRidDescriptor(store, meshName, nodeRid, ownerId, storeNow) {
   const owner = await store.claimOwnerLease(ownerId, 100);
   assert.equal(owner.kind, 'claimed');
@@ -3765,7 +3706,7 @@ function fakeBackendAdapterFactory(calls, nodeRid) {
         createContext() {
           return {
             nativeInstance: {},
-            getCoreHwmBudgetSnapshot() { return undefined; },
+            getCoreHwmBudgetSnapshot() { return { resolvedMemoryLimitBytes: 0n }; },
             resetCoreHwmBudgetMetrics() {},
             shutdown() {},
             async dispose() {

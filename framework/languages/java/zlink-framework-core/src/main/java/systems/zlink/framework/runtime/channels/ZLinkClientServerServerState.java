@@ -28,6 +28,8 @@ final class ZLinkClientServerServerState {
     private boolean fenced;
     private volatile boolean acceptingWork = true;
     private volatile boolean fencedView;
+    // Set before the receive loop starts, so every reply finds it.
+    private volatile ZLinkClientServerReplyQueue replies;
 
     ZLinkClientServerServerState(
             String channelName, ZLinkBackendRouterSocket router, int initialWeight) {
@@ -39,6 +41,15 @@ final class ZLinkClientServerServerState {
 
     String channelName() {
         return channelName;
+    }
+
+    void openReplies(ZLinkClientServerReplyQueue replies) {
+        this.replies = replies;
+    }
+
+    /** The replies that wait for send space on this socket; null before the receive loop starts. */
+    ZLinkClientServerReplyQueue replies() {
+        return replies;
     }
 
     boolean isAcceptingWork() {

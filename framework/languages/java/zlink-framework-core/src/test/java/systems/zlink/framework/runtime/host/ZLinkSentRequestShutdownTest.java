@@ -30,8 +30,9 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -45,11 +46,14 @@ import systems.zlink.framework.testsupport.ZLinkStatusAwait;
 
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -58,6 +62,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Host relocation flow §14 step 3: Shutdown completes the requests the host already sent, up to its
@@ -136,27 +141,29 @@ class ZLinkSentRequestShutdownTest {
     enum ObjectOperation {
         CREATE_ACTOR("create late-player") {
             @Override
-            CompletableFuture<?> submit(ZLinkFrameworkRuntime from) {
+            CompletableFuture<?> submit(ZLinkFrameworkRuntime from, Duration timeout) {
                 return from.actorManager()
                         .create("late-player", "player")
-                        .timeout(LONG)
+                        .timeout(timeout)
                         .submit()
                         .toCompletableFuture();
             }
         },
         CREATE_SPOT("create late-room") {
             @Override
-            CompletableFuture<?> submit(ZLinkFrameworkRuntime from) {
+            CompletableFuture<?> submit(ZLinkFrameworkRuntime from, Duration timeout) {
                 return from.spotManager()
                         .getOrCreate("late-room", "room")
-                        .timeout(LONG)
+                        .timeout(timeout)
                         .submit()
                         .toCompletableFuture();
             }
         },
         CLOSE_SPOT("close " + ROOM) {
             @Override
-            CompletableFuture<?> submit(ZLinkFrameworkRuntime from) throws Exception {
+            CompletableFuture<?> submit(ZLinkFrameworkRuntime from, Duration timeout)
+                    throws Exception {
+                // The close call has no timeout of its own: it has the default of its host.
                 var room = await(from.spotManager().find(ROOM)).orElseThrow();
                 return from.spotManager().close(room).toCompletableFuture();
             }
@@ -169,7 +176,12 @@ class ZLinkSentRequestShutdownTest {
             this.key = key;
         }
 
-        abstract CompletableFuture<?> submit(ZLinkFrameworkRuntime from) throws Exception;
+        abstract CompletableFuture<?> submit(ZLinkFrameworkRuntime from, Duration timeout)
+                throws Exception;
+
+        CompletableFuture<?> submit(ZLinkFrameworkRuntime from) throws Exception {
+            return submit(from, LONG);
+        }
     }
 
     private PrintStream originalError;
@@ -240,6 +252,72 @@ class ZLinkSentRequestShutdownTest {
         }
     }
 
+    /**
+     * The reply of the target is one step of the operation the application holds. The transport's
+     * request has ended here and the application has no result yet, so Shutdown still waits.
+     */
+    @ParameterizedTest
+    @EnumSource(ObjectOperation.class)
+    void replyThatHasNotReachedTheApplicationHoldsShutdown(ObjectOperation operation)
+            throws Exception {
+        var held = new HeldReply();
+        try (var hosts = Hosts.connected(true, held::observe, LONG)) {
+            var gate = gate(operation.key);
+            var reply = operation.submit(hosts.source);
+            await(gate.entered());
+            var shutdown = hosts.source.shutdown(LONG).toCompletableFuture();
+            await(sentRequestWait);
+            gate.answer().complete(null);
+            await(held.arrived);
+
+            // This asks the count itself, so the answer does not depend on how far Shutdown is.
+            assertFalse(
+                    ZLinkFrameworkRuntimeTestAccess.meshNode(hosts.source, MESH)
+                            .awaitSentRequests()
+                            .toCompletableFuture()
+                            .isDone(),
+                    "Shutdown stopped waiting before the application had its result");
+            assertFalse(reply.isDone());
+            assertFalse(shutdown.isDone());
+            held.release.complete(null);
+
+            await(reply);
+            assertStopped(await(shutdown));
+        } finally {
+            held.release.complete(null);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ObjectOperation.class)
+    void cancelledObjectOperationDoesNotHoldShutdown(ObjectOperation operation) throws Exception {
+        try (var hosts = Hosts.connected()) {
+            var gate = gate(operation.key);
+            var reply = operation.submit(hosts.source);
+            await(gate.entered());
+            assertTrue(reply.cancel(false));
+
+            // Shorter than the operation's own timeout, which would end the wait as well.
+            assertStopped(await(hosts.source.shutdown(LONG.dividedBy(2))));
+            assertThrows(CancellationException.class, reply::join);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ObjectOperation.class)
+    void timedOutObjectOperationDoesNotHoldShutdown(ObjectOperation operation) throws Exception {
+        var timeout = Duration.ofSeconds(5);
+        try (var hosts = Hosts.connected(true, UnaryOperator.identity(), timeout)) {
+            var gate = gate(operation.key);
+            var reply = operation.submit(hosts.source, timeout);
+            // The target has the request, so the operation times out as a sent one.
+            await(gate.entered());
+
+            assertStopped(await(hosts.source.shutdown(LONG)));
+            assertFailure(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, reply);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(ObjectOperation.class)
     void deadlineEndsASentObjectOperationWithShuttingDown(ObjectOperation operation)
@@ -273,6 +351,61 @@ class ZLinkSentRequestShutdownTest {
             assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
             assertEquals(ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
             assertFalse(drainContinued.get(), "the drain continued behind the forced stop");
+        }
+    }
+
+    /** Closing the host without Shutdown does not wait for a reply. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void closeEndsASentRequestWithShuttingDown(Kind kind) throws Exception {
+        try (var hosts = Hosts.connected()) {
+            hosts.warmUp(kind);
+            var gate = gate("held");
+            var reply = kind.submit(hosts.source, TARGET, new Ask("held")).toCompletableFuture();
+            await(gate.entered());
+
+            closeWithoutWaiting(hosts.source);
+
+            assertShuttingDown(reply);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ObjectOperation.class)
+    void closeEndsASentObjectOperationWithShuttingDown(ObjectOperation operation) throws Exception {
+        try (var hosts = Hosts.connected()) {
+            var gate = gate(operation.key);
+            var reply = operation.submit(hosts.source);
+            await(gate.entered());
+
+            closeWithoutWaiting(hosts.source);
+
+            assertShuttingDown(reply);
+        }
+    }
+
+    /** Closing stops the discovered connections before it closes the client. */
+    @Test
+    void closeEndsARequestToADiscoveredServerWithShuttingDown() throws Exception {
+        var locations = new ZLinkInMemoryLocationStore();
+        var options = options(SOURCE, locations);
+        options.addClientServerChannel(CLIENT_SERVER).client();
+        try (var target = start(server(TARGET, locations));
+                var source = start(options)) {
+            var gate = gate("held");
+            var reply =
+                    Kind.CLIENT_SERVER
+                            .submit(source, TARGET, new Ask("held"))
+                            .toCompletableFuture();
+            await(gate.entered());
+
+            try {
+                closeWithoutWaiting(source);
+
+                assertShuttingDown(reply);
+            } finally {
+                gate.answer().complete(null);
+            }
         }
     }
 
@@ -436,11 +569,19 @@ class ZLinkSentRequestShutdownTest {
 
         /** An object Client registers no Node handler, so a source that is asked back is none. */
         static Hosts connected(boolean objectClient) throws Exception {
+            return connected(objectClient, UnaryOperator.identity(), LONG);
+        }
+
+        static Hosts connected(
+                boolean objectClient,
+                UnaryOperator<ZLinkInternalMeshNode> sourceNode,
+                Duration sourceDefaultTimeout)
+                throws Exception {
             var locations = new ZLinkInMemoryLocationStore();
-            var relocations = new InMemoryRelocationStore();
-            var target = start(server(TARGET, locations, relocations));
+            var target = start(server(TARGET, locations));
             try {
-                var options = options(SOURCE, locations, relocations);
+                var options = options(SOURCE, locations);
+                options.setDefaultRequestTimeout(sourceDefaultTimeout);
                 var mesh =
                         options.addRouteMesh(MESH).setRoutingId(SOURCE).listen("tcp://127.0.0.1:0");
                 mesh.channelName(CHANNEL).client();
@@ -451,7 +592,12 @@ class ZLinkSentRequestShutdownTest {
                 options.addClientServerChannel(CLIENT_SERVER)
                         .client()
                         .connect(endpoint(target, ZLinkListenerKind.CLIENT_SERVER, CLIENT_SERVER));
-                var source = start(options);
+                var source =
+                        ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(
+                                ZLinkFrameworkRuntimeTestAccess.startHost(
+                                        options,
+                                        ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                                                new ZLinkJavaBackendAdapterFactory(), sourceNode)));
                 await(
                         ZLinkStatusAwait.matching(
                                 source.routeMeshRuntime().observe(MESH, 64),
@@ -464,12 +610,7 @@ class ZLinkSentRequestShutdownTest {
         }
 
         static Hosts single() throws Exception {
-            var host =
-                    start(
-                            server(
-                                    SOURCE,
-                                    new ZLinkInMemoryLocationStore(),
-                                    new InMemoryRelocationStore()));
+            var host = start(server(SOURCE, new ZLinkInMemoryLocationStore()));
             return new Hosts(host, host).withObjects(host, SOURCE);
         }
 
@@ -504,27 +645,21 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations) {
+            RoutingId rid, ZLinkInMemoryLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         if (rid.equals(SOURCE)) {
             // Only the stopping host reports its drain stages.
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         }
         if (locations != null) {
             options.addLocationStore(locations);
-            options.addRelocationStore(relocations);
         }
         return options;
     }
 
     private static DefaultZLinkFrameworkOptions server(
-            RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations) {
-        var options = options(rid, locations, relocations);
+            RoutingId rid, ZLinkInMemoryLocationStore locations) {
+        var options = options(rid, locations);
         var mesh =
                 options.addRouteMesh(MESH)
                         .setRoutingId(rid)
@@ -555,13 +690,13 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static ZLinkFrameworkRuntime client(String endpoint) throws Exception {
-        var options = options(SOURCE, null, null);
+        var options = options(SOURCE, null);
         options.addClientServerChannel(CLIENT_SERVER).client().connect(endpoint);
         return start(options);
     }
 
     private static ZLinkFrameworkRuntime meshClient(String endpoint) {
-        var options = options(SOURCE, null, null);
+        var options = options(SOURCE, null);
         options.addRouteMesh(MESH)
                 .setRoutingId(SOURCE)
                 .listen("tcp://127.0.0.1:0")
@@ -590,6 +725,12 @@ class ZLinkSentRequestShutdownTest {
         return stage.toCompletableFuture().get(LONG.toSeconds() + 5, TimeUnit.SECONDS);
     }
 
+    /** Closes the host while a reply is still held, and checks that it never began the wait. */
+    private void closeWithoutWaiting(ZLinkFrameworkRuntime host) throws Exception {
+        await(CompletableFuture.runAsync(host::close));
+        assertFalse(sentRequestWait.isDone(), "close waited for a reply");
+    }
+
     private static CompletableFuture<Void> settled(CompletableFuture<?> stage) {
         return stage.handle((value, failure) -> null);
     }
@@ -599,10 +740,46 @@ class ZLinkSentRequestShutdownTest {
     }
 
     private static void assertShuttingDown(CompletableFuture<?> reply) {
+        assertFailure(ZLinkFrameworkErrorKind.SHUTTING_DOWN, reply);
+    }
+
+    private static void assertFailure(ZLinkFrameworkErrorKind kind, CompletableFuture<?> reply) {
         var failure = assertThrows(ExecutionException.class, () -> await(reply));
         assertEquals(
-                ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                kind, assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+    }
+
+    /** Holds the reply of an object request between its transport and the application's result. */
+    private static final class HeldReply {
+        private static final Set<String> REQUESTS =
+                Set.of("requestActorCreate", "requestUserSpotCreate", "requestUserSpotClose");
+        private final CompletableFuture<Void> arrived = new CompletableFuture<>();
+        private final CompletableFuture<Void> release = new CompletableFuture<>();
+
+        ZLinkInternalMeshNode observe(ZLinkInternalMeshNode node) {
+            return (ZLinkInternalMeshNode)
+                    Proxy.newProxyInstance(
+                            ZLinkInternalMeshNode.class.getClassLoader(),
+                            new Class<?>[] {ZLinkInternalMeshNode.class},
+                            (proxy, method, arguments) -> {
+                                try {
+                                    var result = method.invoke(node, arguments);
+                                    return REQUESTS.contains(method.getName())
+                                            ? hold((CompletionStage<?>) result)
+                                            : result;
+                                } catch (InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            });
+        }
+
+        private <T> CompletionStage<T> hold(CompletionStage<T> reply) {
+            return reply.thenCompose(
+                    value -> {
+                        arrived.complete(null);
+                        return release.thenApply(ignored -> value);
+                    });
+        }
     }
 
     /** Holds one handler: it reports its entry and answers when the test allows it. */

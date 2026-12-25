@@ -15,7 +15,7 @@ import org.springframework.context.ApplicationListener
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.core.env.StandardEnvironment
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -36,14 +36,14 @@ class ApiServerApplication {
     @Bean
     fun apiFramework(
         settings: SampleSettings,
-        locations: ZLinkRedisLocationStore,
+        locations: ZLinkEtcdLocationStore,
     ): ZLinkFrameworkConfigurer = ZLinkFrameworkConfigurer { options ->
         options.addLocationStore(locations)
         ApiServer.configure(settings).configure(options)
     }
 
     @Bean
-    fun locationStore(settings: SampleSettings): ZLinkRedisLocationStore =
+    fun locationStore(settings: SampleSettings): ZLinkEtcdLocationStore =
         SampleLocationStore.create(settings)
 
     @Bean(destroyMethod = "close")

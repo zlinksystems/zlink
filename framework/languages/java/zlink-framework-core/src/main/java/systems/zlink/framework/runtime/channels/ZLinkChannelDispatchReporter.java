@@ -70,35 +70,29 @@ final class ZLinkChannelDispatchReporter {
                 encodeReply(surface, replyParts(header, reply, channelNames, names, codecs)));
     }
 
-    void replyRegisteredPayloadAndClose(
-            Received received,
+    /** Encodes the reply of a ClientServer handler and closes its payload. */
+    Message encodeRegisteredReply(
             ZLinkChannelEnvelope.Header header,
             ZLinkFrameworkMultipartView reply,
             ZLinkChannelEnvelope.PreparedNames channelNames,
             ZLinkChannelEnvelope.PreparedNames names,
             ZLinkDispatchErrorSurface surface) {
-        Message message;
         if (surface == ZLinkDispatchErrorSurface.CHANNEL && header != null) {
             try {
-                message =
-                        ZLinkChannelEnvelope.encodeChannelRecord(
-                                ZLinkChannelEnvelope.reply(header),
-                                reply,
-                                channelNames,
-                                names,
-                                codecs == null
-                                        ? null
-                                        : codecs.envelopeContentNamesFor(header.contentType()));
+                return ZLinkChannelEnvelope.encodeChannelRecord(
+                        ZLinkChannelEnvelope.reply(header),
+                        reply,
+                        channelNames,
+                        names,
+                        codecs == null
+                                ? null
+                                : codecs.envelopeContentNamesFor(header.contentType()));
             } catch (RuntimeException | Error failure) {
                 reply.close();
                 throw failure;
             }
-        } else {
-            message =
-                    encodeReplyMessage(
-                            surface, replyParts(header, reply, channelNames, names, codecs));
         }
-        replyRawMessageAndClose(received, message);
+        return encodeReplyMessage(surface, replyParts(header, reply, channelNames, names, codecs));
     }
 
     static void onAdmissionRejected(
@@ -247,6 +241,7 @@ final class ZLinkChannelDispatchReporter {
     }
 
     void replyError(
+            ZLinkClientServerReplyQueue.Origin origin,
             Received received,
             ZLinkDispatchErrorSurface surface,
             ZLinkDispatchMessageKind kind,
@@ -265,16 +260,22 @@ final class ZLinkChannelDispatchReporter {
                                 frameworkErrorKind(error),
                                 errorText(reason, packetName, cause),
                                 java.util.Map.of()));
-        replyRawMessageAndClose(received, reply);
-        report(
-                surface,
-                kind,
-                reason,
-                ZLinkDispatchErrorAction.REPLY_ERROR,
-                packetName,
-                channelName,
-                sourceRid,
-                cause);
+        if (replyRawMessageAndClose(
+                origin,
+                received,
+                reply,
+                requestHeader,
+                new ZLinkClientServerReplyQueue.Failure(reason, cause))) {
+            report(
+                    surface,
+                    kind,
+                    reason,
+                    ZLinkDispatchErrorAction.REPLY_ERROR,
+                    packetName,
+                    channelName,
+                    sourceRid,
+                    cause);
+        }
     }
 
     void replyError(
@@ -415,16 +416,56 @@ final class ZLinkChannelDispatchReporter {
         return logicalParts.getFirst();
     }
 
-    private void replyRawMessageAndClose(Received received, Message reply) {
+    /**
+     * Returns whether Core took the reply now. Otherwise the reply queue of the Server socket
+     * records its outcome. {@code failure} is null for the reply of a handler.
+     */
+    boolean replyRawMessageAndClose(
+            ZLinkClientServerReplyQueue.Origin origin,
+            Received received,
+            Message reply,
+            ZLinkChannelEnvelope.Header request,
+            ZLinkClientServerReplyQueue.Failure failure) {
+        var connection = origin == null ? null : origin.connection();
+        if (connection != null) {
+            return queueReplyAndClose(
+                    connection, origin.arrival(), received, reply, request, failure);
+        }
         try {
             beginReply();
             try {
                 received.reply().message(reply).submit();
+                return true;
             } finally {
                 endReply();
             }
         } finally {
             reply.close();
+        }
+    }
+
+    private boolean queueReplyAndClose(
+            ZLinkClientServerReplyQueue.Connection connection,
+            ZLinkClientServerReplyQueue.Arrival arrival,
+            Received received,
+            Message reply,
+            ZLinkChannelEnvelope.Header request,
+            ZLinkClientServerReplyQueue.Failure failure) {
+        // The close stops the reply queues before it refuses submissions, so a reply that is
+        // refused here is dropped by its queue and does not reach the socket.
+        boolean mayReachSocket = socketSubmissions.tryAcquire(SOCKET_SUBMISSIONS);
+        boolean queued = false;
+        try {
+            boolean sent = connection.submit(arrival, received, reply, request, failure);
+            queued = true;
+            return sent;
+        } finally {
+            if (mayReachSocket) {
+                endReply();
+            }
+            if (!queued) {
+                reply.close();
+            }
         }
     }
 

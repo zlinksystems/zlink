@@ -606,8 +606,8 @@ the next round.
 | What happened | Replacement | Record |
 |---|---|---|
 | The request's deadline passed and 2 more seconds passed, also when the reply is not at the front | `DeadlineExceeded` | `zlink.dispatch_error`, `reason=backpressure`, `action=reply_error` |
-| Core refused the reply because it exceeds the Client's maximum message size ([wire protocol §2](06-wire-protocol.en.md#decode-validation-and-size-limits)) | `Rejected` | The same as for a reply that did not wait |
-| Core refused it with an error that is in neither table, such as a failure to get memory | `InternalFailure` | The same as for a reply that failed with that error without waiting |
+| Core refused the reply because it exceeds the Client's maximum message size ([wire protocol §2](06-wire-protocol.en.md#decode-validation-and-size-limits)) | `Rejected` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
+| Core refused it with an error that is in neither table, such as a failure to get memory | `InternalFailure` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
 
 **The deadline is checked when a reply enters the queue and right before each resubmission, and for the others once per
 round.** A reply that is being submitted is not replaced. The result of a submission always comes first, and the deadline is
@@ -623,8 +623,8 @@ Client's request has usually ended by then, so this late reply is discarded ther
 **A connection on which nothing leaves for 60 seconds is disconnected.** A reply has left when Core
 accepted it. The time is measured with a monotonic clock from when the first reply entered the empty queue, and it starts again
 when one leaves and others remain. Nothing is measured while the queue is empty. More replies entering, or a reply being replaced
-by a small one, does not restart it. When 60 seconds pass, the Server disconnects the connection and writes the
-reason to the error log once. The waiting replies end as replies whose connection ended. Replies to requests without a
+by a small one, does not restart it. When 60 seconds pass, the Server disconnects the connection and writes
+`zlink.runtime.client_server.reply_wait_stalled` once at error level. The waiting replies end as replies whose connection ended. Replies to requests without a
 deadline and the small replacements end by this rule too. So one Client that does not take its replies cannot hold job
 memory or reply tokens without end. The Server does not disconnect when a new connection with the same RID is already in place,
 because Core is already ending the old one. Core disconnects by RID, so a new connection that appears right after that check can
@@ -673,7 +673,7 @@ received ones, processed in the following order.
    result of a submission in progress is applied, and then the remaining replies are discarded.
    The reply of a handler that finishes later is discarded without entering the queue.
    A reply that was submitted but not yet sent is sent until the remaining
-   deadline and discarded after it. The linger of the listener socket is set to
+   deadline and discarded after it. The linger of the ClientServer Server's `ROUTER` listener socket is set to
    the remaining deadline just before closing, leaving this to Core; if no time
    remains, it is set to 0. A stop call without a deadline uses the default
    Shutdown deadline.
@@ -717,11 +717,12 @@ stops computing additions and removals of new ClientServer Server descriptors.
   stopping and the validity of an already-verified transport connection are
   separate concerns.
 
-If a Server fails to renew its owner lease and the allowed time elapses, it
-stops accepting new business messages. This final time point is called the
-[`fencing deadline`](../00-foundation/02-glossary.en.md#fencing-deadline). At that point the Server
-sets the weight of its `ROUTER` socket to `0`, and restores the configured weight once it
-confirms a new valid lease. A request that had already left for this Server ends with `Rejected`, as
+A Server keeps accepting business messages while it can't reach the Store. It sets the weight of its
+`ROUTER` socket to `0` only when the host's
+[execution right](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+is temporarily closed, or when it confirms that the host lost its owner lease. It restores the
+configured weight once the execution right opens again, or once it confirms that the descriptor of
+the new lease is published. A request that had already left for this Server ends with `Rejected`, as
 during drain, and a one-way send is dropped and recorded once. Once the Store
 recovers, the target list is re-aligned based on the latest descriptor
 revision and lifecycle generation.

@@ -74,6 +74,16 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
     셋째 경로는 GitHub Release의 source archive를 `core/vX.Y.Z` → `cpp/vX.Y.Z` →
     `framework-cpp/vA.B.C` 순으로 빌드해 설치하는 것이다.
 
+    **미리 빌드한 묶음을 쓰는 조건.** GitHub Release의 플랫폼별 묶음
+    (`zlink-framework-cpp-X.Y.Z-<플랫폼>.tar.gz`)은 앱의 도구가 다음 조건에 맞아야 한다.
+    맞지 않으면 컴파일러가 까닭을 알린다. 소스에서 빌드한 설치본에는 이 조건이 없다.
+
+    | 플랫폼 | 조건 |
+    | --- | --- |
+    | Linux | glibc 2.38 이상과 GCC 13 이상의 libstdc++. Ubuntu 24.04와 Debian 13부터 맞는다. Clang도 libstdc++를 쓴다 |
+    | macOS | 앱의 대상 판(`CMAKE_OSX_DEPLOYMENT_TARGET`)이 15.0 이상. 13.3 이상 15.0 미만이면 컴파일러가 알리기만 하지만, 그 앱도 macOS 15.0 이상에서만 쓸 수 있다. 헤더가 13.3 이상을 요구하므로, 그보다 낮으면 소스에서 빌드한 설치본으로도 빌드되지 않는다 |
+    | Windows | MSVC의 `/MD` 런타임. Release나 RelWithDebInfo로 빌드한다. Debug 구성이 필요하면 `CMAKE_MSVC_RUNTIME_LIBRARY`를 `MultiThreadedDLL`로 지정한다. `_ITERATOR_DEBUG_LEVEL`은 기본값(0)을 쓴다. 정적 Release 런타임(`/MT`)은 빌드를 막지 않고 알리기만 하지만, `/MD`로 바꾸는 것이 좋다. 묶음은 `C:\zlink`처럼 경로가 짧은 폴더에 푼다. MSVC는 경로가 259자를 넘는 헤더를 열지 못한다(`C1083`) |
+
     IDE에서는 `CMakePresets.json`의 preset을 선택한다. Visual Studio는 `vs2022`, Rider·VS
     Code·CLion은 `windows-ninja`·`linux-ninja`·`macos-ninja`다. C++20 컴파일러가 필요하며,
     세 경로의 전체 절차는 [퀵스타트](cpp/quickstart.ko.md)가 다룬다.
@@ -122,7 +132,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
 
     | 선택 아티팩트 | 추가하는 경우 |
     |---|---|
-    | `zlink-framework-locations-redis` | Redis location store를 사용할 때 |
+    | `zlink-framework-locations-etcd` | etcd(Location 서버) location store를 사용할 때 |
     | `zlink-framework-codec-msgpack` | MessagePack payload를 서버에서 사용할 때 |
     | `zlink-stream-connector` | 서버가 STREAM client도 될 때 |
     | `zlink-framework-testkit` | 테스트에서 runtime을 띄울 때 |
@@ -155,7 +165,7 @@ channel·Spot·Actor 계약을 사용하므로, 한 mesh 안에서 언어가 달
 
     | 선택 아티팩트 | 추가하는 경우 |
     |---|---|
-    | `zlink-framework-locations-redis` | Redis location store를 사용할 때 |
+    | `zlink-framework-locations-etcd` | etcd(Location 서버) location store를 사용할 때 |
     | `zlink-framework-codec-msgpack` | MessagePack payload를 서버에서 사용할 때 |
     | `zlink-framework-testkit` | 테스트에서 runtime을 띄울 때 |
     | `zlink-http-client-kotlin` | HTTP client를 coroutine으로 호출할 때 |

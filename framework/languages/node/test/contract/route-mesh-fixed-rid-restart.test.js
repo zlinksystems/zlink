@@ -8,7 +8,11 @@ const test = require('node:test');
 const { repeatCount } = require('../helpers/repeat-count');
 const { BindResult } = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
-const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
+const {
+  fixedRidHostClock,
+  waitForNextHostOwnerRecovery
+} = require('../helpers/fixed-rid-host-clock');
+const { laterStore } = require('./helpers/later-store');
 const telemetry = require('./helpers/telemetry-log-capture');
 const { testRedisUrl } = require('./helpers/test-redis');
 const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
@@ -19,6 +23,9 @@ const {
 const FIRST_NON_PRIVILEGED_PORT = 1024;
 // IANA dynamic/private port range: https://www.iana.org/assignments/service-names-port-numbers/
 const IANA_DYNAMIC_PORT_START = 49152;
+/** Isolation timeout (TTL + 30 s) + fencing margin (1.1 s) - TTL, in steps shorter than the TTL. */
+const RELEASE_WAIT_STEPS = 4;
+const RELEASE_WAIT_STEP_MS = 31_100 / RELEASE_WAIT_STEPS;
 
 class Notice {
   constructor(value) {
@@ -108,12 +115,31 @@ test(
     const clock = fixedRidHostClock(t);
     const keyPrefix = `fixed-rid-${randomUUID()}`;
     const inMemory = new framework.ZLinkInMemoryProviderLocationStore();
+    let elapsedMs = 0;
+    const writtenAt = new Map();
     const openStore = () =>
-      process.env.ZLINK_NODE_FIXED_RID_REDIS === '1'
-        ? new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix })
-        : inMemory;
+      laterStore(
+        process.env.ZLINK_NODE_FIXED_RID_REDIS === '1'
+          ? new ZLinkRedisLocationStore({ url: testRedisUrl, keyPrefix })
+          : inMemory,
+        () => elapsedMs,
+        writtenAt
+      );
+    let game;
+    /** The descriptor of the stopped host is still there, so its successor waits. */
+    async function passReleaseWait(host) {
+      for (let step = 0; step < RELEASE_WAIT_STEPS; step++) {
+        assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+        clock.advance(RELEASE_WAIT_STEP_MS);
+        elapsedMs += RELEASE_WAIT_STEP_MS;
+        assert.equal(await game.host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+        const recovery = waitForNextHostOwnerRecovery(host);
+        assert.equal(await host.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+        await recovery;
+      }
+    }
     const mesh = 'fixed-rid-restart';
-    async function start(rid, bind) {
+    async function start(rid, bind, restarted = false) {
       const notices = [];
       const NoticeHandler = class Notice {
         handle(message) {
@@ -127,7 +153,7 @@ test(
       };
       const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
         builder.addLocationStore(openStore());
-        builder.configureLocations().ownerLeaseFencingMarginMs(1).pollingIntervalMs(20);
+        builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);
         builder.configureDispatch().messageFlow('normal');
         const route = builder.addRouteMesh(mesh).listen(bind).routingId(rid);
         route.addRouteSendHandler(NoticeHandler);
@@ -139,11 +165,7 @@ test(
       });
       try {
         await host.start();
-        await finishFixedRidHostStartup(
-          host,
-          clock,
-          framework.ZLinkFrameworkRuntimeState.Preparing
-        );
+        if (restarted) await passReleaseWait(host);
         const node = host.requirePrimaryMeshNode();
         assert.equal(host.status.state, framework.ZLinkFrameworkRuntimeState.Serving);
         return {
@@ -161,7 +183,6 @@ test(
         throw error;
       }
     }
-    let game;
     let shared;
     try {
       const ephemeralStart =
@@ -189,7 +210,7 @@ test(
       let previous;
       const restarts = repeatCount(12);
       for (let iteration = 0; iteration <= restarts; iteration++) {
-        if (iteration > 0) shared = await start('shared', bind);
+        if (iteration > 0) shared = await start('shared', bind, true);
         const generation = shared.node.status().lifecycleGeneration;
         assert.notEqual(generation, previous);
         previous = generation;

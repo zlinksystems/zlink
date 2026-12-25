@@ -277,6 +277,14 @@ internal abstract partial class ZLinkSpotActivation
 
     internal ZLinkSpotId RuntimeSpotId => _spotId;
 
+    private long _isolationCreationRenewal;
+
+    internal long IsolationCreationRenewal
+    {
+        get => Volatile.Read(ref _isolationCreationRenewal);
+        set => Volatile.Write(ref _isolationCreationRenewal, value);
+    }
+
     public ulong ObjectGeneration => NativeSpot.LifecycleGeneration;
 
     public RoutingId NodeRid { get; }

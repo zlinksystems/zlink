@@ -26,6 +26,11 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
         return ((ZLinkJavaRawMeshNode) node).operationRegistry();
     }
 
+    /** What the application holds while a request is sent for it. */
+    public static ZLinkServiceOperationRegistry.Operation<Object> applicationOperation() {
+        return ZLinkServiceOperationRegistry.prepareOperation(ZLinkServiceOperationIds.next());
+    }
+
     public static CompletionStage<List<Message>> requestInstanceSpot(
             ZLinkInternalMeshNode node,
             ZLinkServiceM6BWireCodec.InstanceRoute route,
@@ -106,6 +111,18 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
             ZLinkInternalMeshNode sender, SpotRouteFence target, List<byte[]> frames) {
         var node = (ZLinkJavaRawMeshNode) sender;
         return node.port.send(node.router, target.targetNodeRid(), frames);
+    }
+
+    /**
+     * Completes when every message that now waits in arrival order has been admitted or refused.
+     */
+    public static CompletableFuture<Void> waitingIngressSettled(ZLinkInternalMeshNode node) {
+        var raw = (ZLinkJavaRawMeshNode) node;
+        return CompletableFuture.allOf(
+                java.util.stream.Stream.concat(
+                                raw.spotIngressOrder.tails().stream(),
+                                raw.actorIngressOrder.tails().stream())
+                        .toArray(CompletableFuture[]::new));
     }
 
     public static BooleanSupplier peerAdmissionSealed(ZLinkInternalMeshNode node) {

@@ -76,6 +76,8 @@ export interface ZLinkRouteMeshRuntimeCoordinatorOptions {
     signal: AbortSignal,
     stopStartingSignal?: AbortSignal
   ) => Promise<void>;
+  /** Waits for the results of the requests this host already sent. */
+  readonly awaitSentRequests?: (signal: AbortSignal) => Promise<void>;
   readonly shutdownResources?: (meshName: string, signal: AbortSignal) => Promise<void>;
   readonly cleanupHostResources: (signal: AbortSignal) => Promise<void>;
   readonly forceStopResources: (
@@ -636,6 +638,11 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
             meshName
           )
         )
+      );
+      // Host relocation flow §14 step 3: requests this host already sent finish before the
+      // resources that carry their replies close.
+      await traceShutdownStep('host.await_sent_requests', () =>
+        this.options.awaitSentRequests?.(signal)
       );
       await Promise.all(
         entries.map(([meshName]) =>

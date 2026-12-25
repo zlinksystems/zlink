@@ -34,6 +34,9 @@ public interface ZLinkActorDispatchTarget {
             Runnable release,
             CompletableFuture<Void> admission);
 
+    CompletionStage<Void> executeActorDisconnect(
+            ZLinkActorSerialExecutor activation, Supplier<CompletionStage<Void>> operation);
+
     CompletionStage<Void> executeActor(
             ZLinkActorSerialExecutor activation,
             WireRecord acceptedJournalRecord,

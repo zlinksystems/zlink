@@ -11,7 +11,6 @@ import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
@@ -41,7 +40,6 @@ final class ZLinkCommittedTargetCloseTest {
         var entered = new CompletableFuture<Void>();
         var rejectedClose = new CompletableFuture<Void>();
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var logger = Logger.getLogger("systems.zlink.framework");
         var handler =
                 new Handler() {
@@ -61,11 +59,7 @@ final class ZLinkCommittedTargetCloseTest {
         logger.addHandler(handler);
         try (var source =
                 ZLinkFrameworkRuntimeTestAccess.start(
-                        options(
-                                RoutingId.from("publication-source"),
-                                locations,
-                                relocations,
-                                null))) {
+                        options(RoutingId.from("publication-source"), locations, null))) {
             awaitReady(source);
             source.spotManager()
                     .getOrCreate("held-room", "room")
@@ -75,7 +69,7 @@ final class ZLinkCommittedTargetCloseTest {
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target =
                     ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
-                            options(TARGET, locations, relocations, endpoint),
+                            options(TARGET, locations, endpoint),
                             new systems.zlink.framework.runtime.binding
                                     .ZLinkJavaBackendAdapterFactory(),
                             systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator
@@ -155,14 +149,9 @@ final class ZLinkCommittedTargetCloseTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
-            String peer) {
+            RoutingId rid, ZLinkInMemoryLocationStore locations, String peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(java.time.Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
         if (peer != null) node.peerConnections().connect(peer);

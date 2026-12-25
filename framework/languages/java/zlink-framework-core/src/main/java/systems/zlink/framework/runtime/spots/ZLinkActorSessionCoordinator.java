@@ -72,6 +72,10 @@ final class ZLinkActorSessionCoordinator {
         return requireActors().actorRelocationLaneAsync(actorId);
     }
 
+    CompletionStage<Boolean> destroyClosingDecision(String actorId) {
+        return actors == null ? null : actors.destroyClosingDecision(actorId);
+    }
+
     CompletionStage<
                     Optional<
                             systems.zlink.framework.runtime.internal.relocation

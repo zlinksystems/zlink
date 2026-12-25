@@ -27,10 +27,14 @@ on:
         description: 'Comma list of template names (empty: all)'
         required: false
         type: string
+  # Once a day (03:00 KST) main builds and tests all genre templates with local packages.
+  # Owner decision 2026-12-25.
+  schedule:
+    - cron: '0 18 * * *'
 
 # A new commit on the same PR cancels the older run.
 concurrency:
-  group: framework-templates-${{ github.ref }}
+  group: framework-templates-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -98,7 +102,7 @@ jobs:
             FRAMEWORK_VERSION="$(python3 -c 'import json; print(json.load(open("framework/languages/node/packages/framework/package.json"))["version"])')"
           fi
           if [ "${GITHUB_EVENT_NAME}" = schedule ]; then
-            LANGUAGES=node
+            LANGUAGES=''
             TEMPLATES=''
           fi
           case "${SOURCE}" in
@@ -261,6 +265,28 @@ jobs:
           path: dist/template-packages
           if-no-files-found: error
 
+  # The templates name the version of this commit, which the registry may not have yet.
+  location-image:
+    if: needs.plan.outputs.source == 'local' && needs.plan.outputs.count != '0'
+    name: Local Location server image
+    runs-on: ubuntu-24.04
+    needs: plan
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: framework/location-server/go.sum
+
+      - run: bash scripts/location-server/image-archive.sh location-server-image.tar.gz
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: template-location-server-image
+          path: location-server-image.tar.gz
+          if-no-files-found: error
+
   # Mirrors the linux-x64 prebuilt-cpp job of framework-release.yml without publishing.
   packages-cpp:
     if: needs.plan.outputs.source == 'local' && needs.plan.outputs.cpp_count != '0'
@@ -401,7 +427,7 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.count != '0' }}
     name: ${{ matrix.lang }} ${{ matrix.template }}
     runs-on: ubuntu-24.04
-    needs: [plan, packages]
+    needs: [plan, packages, location-image]
     strategy:
       fail-fast: false
       # GitHub-hosted runner concurrency is shared with the merge queue (#2473).
@@ -476,6 +502,15 @@ jobs:
         with:
           name: template-packages-${{ matrix.package }}
           path: ${{ env.PACKAGES_DIR }}
+
+      - uses: actions/download-artifact@v7
+        if: env.TEMPLATE_SOURCE == 'local'
+        with:
+          name: template-location-server-image
+
+      - name: Load the Location server image of this commit
+        if: env.TEMPLATE_SOURCE == 'local'
+        run: docker load -i location-server-image.tar.gz
 
       - name: Build and run the e2e
         shell: bash

@@ -338,7 +338,7 @@ void fanout_location_runtime_t::run ()
 
 bool fanout_location_runtime_t::wait_for_activity (std::chrono::milliseconds timeout) noexcept
 {
-    if (!_subscriber_poller || timeout <= std::chrono::milliseconds::zero ())
+    if (!_subscriber_poller)
         return false;
     bool had_pollin = false;
     try {
@@ -663,23 +663,8 @@ void fanout_location_runtime_t::pump (
             set_pollin (true);
             readable = true;
         }
-    } else if (!readable && _subscriber_poller) {
-        try {
-            std::array<zlink::poll_event_t, 8> readiness;
-            const auto count = _subscriber_poller->wait (readiness.data (), readiness.size (),
-                                                         std::chrono::milliseconds::zero ());
-            for (std::size_t index = 0; index < count; ++index) {
-                if (_wake_timer.is_event (readiness[index])) {
-                    _wake_timer.consume ();
-                } else if ((static_cast<short> (readiness[index].revents)
-                            & static_cast<short> (zlink::poll_event_flag_t::pollin))
-                           != 0) {
-                    readable = true;
-                }
-            }
-        }
-        catch (...) {
-        }
+    } else if (!readable) {
+        readable = wait_for_activity (std::chrono::milliseconds::zero ());
     }
     // Only acquire unpausable permits after observing POLLIN so idle
     // subscribers never consume slots from the combined unpausable limit.

@@ -42,7 +42,10 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 ),
             logger: services.GetService<ILogger<ZLinkApplicationJobQueue>>(),
             telemetrySubmission: telemetrySubmission,
-            loggerFailureSink: errorSink
+            loggerFailureSink: errorSink,
+            jobMemoryLimitBytes: ZLinkApplicationJobQueueCapacityResolver.ResolveJobMemoryLimit(
+                context.GetCoreHwmBudgetSnapshot().ResolvedMemoryLimitBytes
+            )
         );
         context.ConfigureApplicationJobQueue(ApplicationJobQueue);
         Capacity = new ZLinkHostCapacityProjection(
@@ -186,6 +189,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
     public async ValueTask ForceStopStreamSessionsAsync(CancellationToken cancellationToken)
     {
         var streams = RunStateAsync(() => StreamNodes.Values.ToArray()).GetAwaiter().GetResult();
+        foreach (var stream in streams)
+            stream.Socket.LimitLinger(TimeSpan.Zero);
         await Task.WhenAll(
                 streams.Select(stream => stream.ForceStopSessionsAsync(cancellationToken).AsTask())
             )
@@ -282,10 +287,17 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         await WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
         Capture(ApplicationJobQueue.Dispose);
         foreach (var stream in resources.StreamNodes)
+        {
+            Capture(() => stream.LimitLinger(listenerCloseDeadline));
             await CaptureAsync(stream.RequestStopAsync).ConfigureAwait(false);
+        }
 
         foreach (var stream in resources.StreamNodes)
-            await CaptureAsync(() => DisposeSafelyAsync(() => stream.DisposeAsync(forceStopToken)))
+            await CaptureAsync(() =>
+                    DisposeSafelyAsync(() =>
+                        stream.DisposeAsync(forceStopToken, listenerCloseDeadline)
+                    )
+                )
                 .ConfigureAwait(false);
 
         foreach (var runtime in resources.ClientServerClientRuntimes)
@@ -301,21 +313,25 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 )
                 .ConfigureAwait(false);
 
-        await CaptureAsync(() => TaskRunner.StopAsync(forceStopToken)).ConfigureAwait(false);
-
-        foreach (var bundle in resources.PublisherBundles)
-            await CaptureAsync(() => DisposeSafelyAsync(bundle.DisposeAsync)).ConfigureAwait(false);
-
+        // A receive loop closes its own socket when it returns, and Core refuses the options of
+        // that close after the signal below. These disposals wait for the loops; the runner stop
+        // does not once the forced stop is at its deadline.
         foreach (var runtime in resources.AutomaticFanoutSubscriberRuntimes)
             await CaptureAsync(() => DisposeSafelyAsync(runtime.DisposeAsync))
                 .ConfigureAwait(false);
 
-        // A receive bundle's loop closes its socket when the loop returns. The runner stop
-        // above waited for every runtime loop, and the bundle disposal waits for that close.
         foreach (var bundle in resources.ClientServerServerBundles)
             await CaptureAsync(() => DisposeSafelyAsync(bundle.DisposeAsync)).ConfigureAwait(false);
 
         foreach (var bundle in resources.SubscriberBundles)
+            await CaptureAsync(() => DisposeSafelyAsync(bundle.DisposeAsync)).ConfigureAwait(false);
+
+        await CaptureAsync(() => TaskRunner.StopAsync(forceStopToken)).ConfigureAwait(false);
+
+        // A forced stop returns the publishes that wait in Core; each bundle waits for its own.
+        if (forceStopToken.CanBeCanceled)
+            Capture(Context.Shutdown);
+        foreach (var bundle in resources.PublisherBundles)
             await CaptureAsync(() => DisposeSafelyAsync(bundle.DisposeAsync)).ConfigureAwait(false);
 
         await CaptureAsync(TimerScheduler.DisposeAsync).ConfigureAwait(false);
@@ -328,9 +344,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                 {
                     await Context.DisposeAsync().ConfigureAwait(false);
                     ErrorSink.Dispose();
-                    ForceStopTokenSource.Dispose();
-                    StopTokenSource.Dispose();
-                    BoundSessionStopTokenSource.Dispose();
+                    // The stop token sources stay readable: late work still asks them, and a plain
+                    // source without a timer or wait handle holds nothing to release.
                 })
                 .ConfigureAwait(false);
 

@@ -31,12 +31,6 @@ constexpr size_t receive_batch = 64;
 constexpr size_t auth_events_per_window = 8;
 constexpr std::chrono::seconds auth_window (1);
 
-struct yojimbo_runtime_t
-{
-    const bool ready = InitializeYojimbo ();
-    ~yojimbo_runtime_t () { if (ready) ShutdownYojimbo (); }
-};
-
 yojimbo::Address to_yojimbo (const udp::endpoint &endpoint_)
 {
     const auto address = endpoint_.address ();
@@ -135,6 +129,8 @@ class udp_stream_engine_t final : public i_engine
     void disconnected (bool timed_out_)
     {
         _peer->close ();
+        if (_session)
+            _session->flush ();
         emit_disconnected (timed_out_ ? ZLINK_DISCONNECT_TRANSPORT_ERROR
                                      : ZLINK_DISCONNECT_UNKNOWN);
         if (_session) {
@@ -223,6 +219,8 @@ class udp_stream_engine_t final : public i_engine
     {
         blob_t rid;
         if (_session) {
+            // Whoever receives the event must already find this connection closed to sends.
+            _session->clear_transport_connection_id ();
             if (!_session->try_claim_transport_disconnected_event (_endpoint.connection_id))
                 return;
             _session->snapshot_peer_routing_id (&rid);
@@ -365,8 +363,10 @@ int asio_udp_listener_t::set_local_address (const char *address_)
         errno = EINVAL;
         return -1;
     }
-    static const yojimbo_runtime_t runtime;
-    if (!runtime.ready) {
+    //  Never shut down: another thread can still bind while the process runs its
+    //  static destructors.
+    static const bool runtime_ready = InitializeYojimbo ();
+    if (!runtime_ready) {
         errno = EIO;
         return -1;
     }

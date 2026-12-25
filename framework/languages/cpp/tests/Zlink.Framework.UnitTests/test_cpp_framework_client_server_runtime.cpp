@@ -4,6 +4,7 @@
 #include "mailbox_claim_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
 #include "../support/network_probe_fixture.hpp"
+#include "../support/require.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
@@ -1690,11 +1691,11 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
 void verify_server_receive_turn_reads_queued_records ()
 {
     // Pausable ClientServer Server continues receiving past M (gated by job memory, not count).
-    assert (server_receive_turn_records (5, 64, 8) == 8);
+    zlink::framework::test::require (server_receive_turn_records (5, 64, 8) == 8);
     // The receive batch budget stops the turn: 3 messages for 8 queued records.
-    assert (server_receive_turn_records (64, 3, 8) == 3);
+    zlink::framework::test::require (server_receive_turn_records (64, 3, 8) == 3);
     // Neither stops it: the turn reads every queued record.
-    assert (server_receive_turn_records (64, 64, 8) == 8);
+    zlink::framework::test::require (server_receive_turn_records (64, 64, 8) == 8);
 }
 
 // The runtime worker is the one waiter on its shared transport poller. A transport port that

@@ -18,7 +18,7 @@ directory.
 |---|------|------|
 | `01` | [System Structure](01-system-structure.en.md) | Package/build target, application host, **DI container**, **configuration**, **logging**, lifecycle, registration surface |
 | `02` | [Per-Capability Interface](interfaces/README.en.md) | Server package's per-capability C++ public type and member |
-| `03` | [Location · Relocation Store · Redis Relocation Notice](interfaces/07-location-store.en.md) | Links to the per-capability per-language interface's Store/Redis document |
+| `03` | [Location Store Notice](interfaces/07-location-store.en.md) | Links to the per-capability interface's Location Store document |
 | `60` | [HTTP Hosting](60-http-hosting.en.md) | HTTP hosting contract |
 | `61` | [Embedded HTTP Server](61-embedded-http-server.en.md) | Embedded server |
 

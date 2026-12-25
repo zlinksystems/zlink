@@ -8,6 +8,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/shutdown_linger.hpp"
 #include "runtime/streams/stream_runtime.hpp"
+#include "runtime/streams/stream_startup_test_probe.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
@@ -27,6 +28,10 @@ using stream_host_detail::session_creation_failed_diagnostic;
 
 namespace
 {
+
+// How long a closed connection may still deliver what Core accepted before the close
+// (01-stream-session.ko.md#close-linger). A shutdown only shortens it.
+constexpr auto stream_linger = std::chrono::milliseconds (1000);
 
 detail::backend::binding_completion_observer_t
 observe_core_reply_admission (zlink::async_result_t<void> pending,
@@ -206,9 +211,9 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
 
     auto encoded = _runtime.encode_frame (header, payload, byte_stream_unreliable);
     if (!encoded) {
-        throw framework_exception_t (encoded.error_kind (), encoded.error ()
-                                                              ? encoded.error ()->what ()
-                                                              : "STREAM frame encode failed");
+        throw framework_exception_t (detail::failure_kind (encoded),
+                                     encoded.error () ? encoded.error ()->what ()
+                                                      : "STREAM frame encode failed");
     }
     auto &encoded_frame = encoded.value ();
     const auto frame_bytes = encoded_frame.size ();
@@ -255,6 +260,17 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
             observe_core_reply_admission (std::move (*pending), std::move (admission_reply),
                                           std::move (completion));
             co_await accepted;
+        } else if (header.kind () == stream_message_kind_t::control
+                   && header.packet_name () == "session-closing") {
+            // Core did not accept session-closing because the peer's send queue is full.
+            // Do not wait separately for queue space before closing
+            // (01-stream-session.ko.md#close-linger): linger only bounds delivery of frames Core
+            // already accepted.
+            trace_stream_host ("core-write", _stream, header,
+                               "rid=" + rid.to_hex () + " bytes=" + std::to_string (frame_bytes)
+                                 + " result=dropped_backpressured",
+                               &_runtime.dispatch_options_ref ());
+            co_return;
         } else {
             co_await std::move (*pending);
         }
@@ -358,8 +374,14 @@ void stream_host_service_t::listener_t::reject_core_session_for_drain (
 void stream_host_service_t::listener_t::run_core_stream ()
 {
     try {
-        _core_socket = std::make_unique<zlink::stream_socket_t> (
-          _mesh_node ? _mesh_node->native_context () : *_core_context);
+        {
+            auto socket = std::make_unique<zlink::stream_socket_t> (
+              _mesh_node ? _mesh_node->native_context () : *_core_context);
+            socket->options ().linger (stream_linger);
+            // A shutdown can already look for the socket to change its linger.
+            const std::lock_guard lock (_core_socket_mutex);
+            _core_socket = std::move (socket);
+        }
         _core_socket->options ().max_message_size (
           zlink::byte_size_t::bytes (_stream.max_message_size > 0 ? _stream.max_message_size : -1));
         _core_socket->options ().recv_mode (zlink::stream_recv_mode_t::packet);
@@ -530,6 +552,14 @@ void stream_host_service_t::listener_t::run_core_stream ()
     }
 }
 
+void stream_host_service_t::listener_t::apply_linger (
+  std::optional<std::chrono::steady_clock::time_point> deadline)
+{
+    const std::lock_guard lock (_core_socket_mutex);
+    if (_core_socket)
+        apply_shutdown_linger (*_core_socket, deadline, stream_linger);
+}
+
 void stream_host_service_t::listener_t::close_core_resources (
   std::optional<std::chrono::steady_clock::time_point> deadline)
 {
@@ -543,11 +573,13 @@ void stream_host_service_t::listener_t::close_core_resources (
         _core_monitor->close ();
         _core_monitor.reset ();
     }
+    (void) _runtime_failures->capture ([&] { apply_linger (deadline); });
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    probe_stream_startup (stream_startup_event_t::before_socket_close, shared_from_this ());
+#endif
     {
         std::lock_guard lock (_core_socket_mutex);
         if (_core_socket) {
-            (void) _runtime_failures->capture (
-              [&] { apply_shutdown_linger (*_core_socket, deadline); });
             (void) _core_socket->close ();
             _core_socket.reset ();
         }
@@ -739,7 +771,7 @@ stream_host_service_t::listener_t::get_or_create_core_session (
               self->request_core_peer_disconnect (rid, "transport_error");
       });
     if (!connected) {
-        throw framework_exception_t (connected.error_kind (),
+        throw framework_exception_t (detail::failure_kind (connected),
                                      connected.error () ? connected.error ()->what ()
                                                         : "STREAM connected dispatch failed");
     }
@@ -1037,7 +1069,8 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
                     std::string ("result=") + (result ? "success" : "failure")
                       + (result
                            ? std::string ()
-                           : " kind=" + std::to_string (static_cast<int> (result.error_kind ()))
+                           : " kind="
+                               + std::to_string (static_cast<int> (detail::failure_kind (result)))
                                + " error="
                                + (result.error () ? result.error ()->what () : "unknown")),
                     &_runtime.dispatch_options_ref ());
@@ -1074,7 +1107,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
         trace_stream_host (
           "core-dispatch-rejected", _stream, header,
           "rid=" + rid.to_hex ()
-            + " kind=" + std::to_string (static_cast<int> (rejected->error_kind ()))
+            + " kind=" + std::to_string (static_cast<int> (detail::failure_kind (*rejected)))
             + " error=" + (rejected->error () ? rejected->error ()->what () : "unknown"),
           &_runtime.dispatch_options_ref ());
         report_packet_dispatch_error (header, *rejected);
@@ -1085,7 +1118,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
          * continuation only records the close intent; the Core loop
          * executes it outside every session lock, and
          * begin_core_session_close keeps the duplicate a no-op. */
-        if (rejected->error_kind () == framework_error_kind_t::protocol_error) {
+        if (detail::failure_kind (*rejected) == framework_error_kind_t::protocol_error) {
             send_core_error_frame (
               rid, current->stream, header, *rejected, [this, rid] (bool sent) {
                   request_core_peer_disconnect (rid, sent ? "protocol_error" : "transport_error");

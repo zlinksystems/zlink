@@ -236,7 +236,8 @@ test('ClientServer pressure applies to Server ROUTER and never to Client DEALER'
     ['router:flow:0', 'router:bind']
   );
   const permits = [];
-  for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  for (let index = 0; index < 4; index += 1) permits.push(queue.takeResident('remote'));
+  for (const permit of [...permits]) permit.markApplicationQueued(0);
   assert.deepEqual(
     calls.filter((call) => call.startsWith('dealer:flow:')),
     []
@@ -252,8 +253,8 @@ test('ClientServer pressure applies to Server ROUTER and never to Client DEALER'
   await sockets.dispose();
   const callCountAfterDispose = calls.length;
   const afterDispose = [];
-  for (let index = 0; index < 4; index += 1)
-    afterDispose.push(await queue.acquire(undefined, 'remote'));
+  for (let index = 0; index < 4; index += 1) afterDispose.push(queue.takeResident('remote'));
+  for (const permit of afterDispose) permit.markApplicationQueued(0);
   assert.equal(calls.length, callCountAfterDispose);
   for (const permit of afterDispose) permit.releaseAfterInternalProcessing();
 });
@@ -320,7 +321,8 @@ test('queue-owned receive-flow transitions serialize reentrant listeners without
   );
   sockets.channelRouter('orders');
   sockets.channelRouter('payments');
-  for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  for (let index = 0; index < 4; index += 1) permits.push(queue.takeResident('remote'));
+  for (const permit of [...permits]) permit.markApplicationQueued(0);
 
   assert.equal(queue.pressureState(), 'running');
   assert.deepEqual(calls, ['orders:0', 'payments:0', 'orders:1', 'orders:0']);
@@ -435,7 +437,8 @@ test('RouteMesh ROUTER receives current absolute pressure before connect and bin
     )
   );
   const permits = [];
-  for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  for (let index = 0; index < 4; index += 1) permits.push(queue.takeResident('remote'));
+  for (const permit of [...permits]) permit.markApplicationQueued(0);
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
     {

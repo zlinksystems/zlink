@@ -37,6 +37,18 @@ public final class ZLinkCompletionBridge {
         forwardCancellation(caller, waiter, null);
     }
 
+    /**
+     * Forwards only a cancellation of the caller. The waiter ends with its own result, so another
+     * failure of the caller, which can be published first, must not turn that result into a
+     * cancellation.
+     */
+    public static void forwardCancellationOnly(
+            CompletableFuture<?> caller, CompletionStage<?> waiter) {
+        if (caller instanceof CancellationFuture<?> cancellable)
+            cancellable.cancellationOnly = true;
+        forwardCancellation(caller, waiter);
+    }
+
     public static void forwardCancellation(
             CompletableFuture<?> caller, CompletionStage<?> first, CompletionStage<?> second) {
         forwardCancellation(
@@ -115,6 +127,8 @@ public final class ZLinkCompletionBridge {
                         CancellationFuture.class, Object.class, "forwarder");
 
         private volatile Object forwarder;
+        // Written before the forwarder is published.
+        private boolean cancellationOnly;
         private volatile BiConsumer<CompletableFuture<T>, Throwable> terminalObserver;
 
         protected CancellationFuture(BiConsumer<CompletableFuture<T>, Throwable> terminalObserver) {
@@ -160,7 +174,7 @@ public final class ZLinkCompletionBridge {
             Objects.requireNonNull(failure, "failure");
             Object target = finish(failure);
             if (target == FINISHED) return false;
-            cancelIfIncomplete(target);
+            cancelAfterFailure(target, failure);
             boolean completed = super.completeExceptionally(failure);
             if (completed) observeTerminal(failure);
             return completed;
@@ -187,7 +201,7 @@ public final class ZLinkCompletionBridge {
         public void obtrudeException(Throwable failure) {
             Objects.requireNonNull(failure, "failure");
             Object target = finish(failure);
-            cancelIfIncomplete(target);
+            cancelAfterFailure(target, failure);
             super.obtrudeException(failure);
             if (target != FINISHED) observeTerminal(failure);
         }
@@ -213,6 +227,11 @@ public final class ZLinkCompletionBridge {
                         }
                     });
             return this;
+        }
+
+        private void cancelAfterFailure(Object target, Throwable failure) {
+            if (!cancellationOnly || failure instanceof CancellationException)
+                cancelIfIncomplete(target);
         }
 
         private Object finish(Throwable failure) {

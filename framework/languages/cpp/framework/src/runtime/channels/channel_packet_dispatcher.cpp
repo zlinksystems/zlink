@@ -82,8 +82,9 @@ complete_channel_request (const channel_runtime_t &runtime,
     message_flow_tracer_t flow (runtime.dispatch_options_ref ());
     channel_reply_writer_t writer;
     if (!reply) {
-        framework_exception_t error (
-          reply.error_kind (), reply.error () ? reply.error ()->what () : "channel request failed");
+        framework_exception_t error (detail::failure_kind (reply), reply.error ()
+                                                                     ? reply.error ()->what ()
+                                                                     : "channel request failed");
         dispatch_error_reporter_t (runtime.dispatch_options_ref ()).report_lazy ([&] {
             return message_dispatch_error_event_t{
               dispatch_error_surface_t::channel,
@@ -364,9 +365,9 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
             });
             if (header.value ().kind == runtime::messaging::message_kind_t::request) {
                 channel_reply_writer_t writer;
-                framework_exception_t error (body.error_kind (), body.error ()
-                                                                   ? body.error ()->what ()
-                                                                   : "channel body decode failed");
+                framework_exception_t error (detail::failure_kind (body),
+                                             body.error () ? body.error ()->what ()
+                                                           : "channel body decode failed");
                 return finish_result (result_t<runtime::messaging::message_parts_t>::success (
                   writer.reply_error_record (channel_name, header.value (), error)));
             }

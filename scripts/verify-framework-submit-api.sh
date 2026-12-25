@@ -189,7 +189,7 @@ if (mode === '--contract') {
 
   for (const fragment of [
     '즉시 수락',
-    'capacity 대기',
+    'capacity를 기다린다',
     '시간을 이유로 끝나지 않는다',
     'cancellation',
     'Shutdown',

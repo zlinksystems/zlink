@@ -53,8 +53,8 @@ An object creation request is a manager-operation input distinct from a regular
 send/request.
 
 The framework encodes it with the typed codec into at most a 1 MiB
-payload and records its immutable content reference and hash into a durable
-creation intent before the placement reservation.
+payload, sends it to the target in the create command, and doesn't store it in the
+Location Store.
 
 A factory receives the logical
 key, ObjectGeneration, and creation attempt together, and must converge to the same
@@ -66,9 +66,8 @@ executing node changes is called a [Spot](02-glossary.en.md#spot). The state aft
 that Spot's creation and initialization finish, when it can receive application
 messages, is called [Ready](02-glossary.en.md#ready).
 
-A CAS loser never
-sends the creation request as a regular message. The content reference is kept
-until Ready commit or fenced failure cleanup finishes.
+A creation request
+that didn't obtain creation authority is never sent as a regular message instead.
 
 [ObjectGeneration](02-glossary.en.md#objectgeneration),
 [AuthorityOwnerGeneration](02-glossary.en.md#authorityownergeneration) (the

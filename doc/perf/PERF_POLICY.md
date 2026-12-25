@@ -1604,7 +1604,7 @@ perf 벤치마크 코드와 실행 인프라를 리팩토링할 때는 아래 �
 ### 7.6.9 단계별 게이트
 
 - 각 리팩토링 단계는 아래 게이트를 통과해야 한다.
-  1. 기능 게이트: `run_test_lanes.sh`
+  1. 기능 게이트: `scripts/ci/core-ctest.py`
   2. 성능 게이트: single + multi smoke 테스트 통과
   3. hot-path 게이트: 측정 경로에 새 lock/alloc/log 없음
 - 현재 단계 게이트를 통과하기 전에는 다음 단계를 시작하지 않는다.

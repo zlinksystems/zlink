@@ -59,7 +59,7 @@ class CompletionRaceContractTest {
     }
 
     @Test
-    void cancelledBeforeHandoff() throws Exception {
+    void cancelBeforeHandoffKeepsReply() throws Exception {
         multipart(2);
     }
 
@@ -134,7 +134,7 @@ class CompletionRaceContractTest {
             try {
                 gate.awaitEntry();
                 if (point == 1 || point == 2)
-                    assertTrue(reply.cancel(false));
+                    assertEquals(point == 1, reply.cancel(false));
                 if (point == 5) {
                     other = b.request().message(Message.from("b")).timeout(TIMEOUT)
                         .submit().reply().toCompletableFuture();
@@ -178,7 +178,7 @@ class CompletionRaceContractTest {
                 assertEquals(0, poller.wait(closed, Duration.ZERO));
                 assertEquals(RequestResult.TERMINATED, assertInstanceOf(ZlinkRequestException.class,
                     CompletionNativeFixture.failure(reply)).getResult());
-            } else if (point < 3) {
+            } else if (point < 2) {
                 assertTrue(reply.isCancelled());
             } else {
                 checkReply(reply, "one", "two");
@@ -290,6 +290,176 @@ class CompletionRaceContractTest {
             core.releaseAdmission.countDown();
         }
         drain.get(MS, TimeUnit.MILLISECONDS);
+    }
+
+    @Test
+    void cancelAfterAcceptedSend() throws Exception {
+        CompletionNativeFixture.runProbe(LateCancel.class, "-Dstage=send");
+    }
+
+    @Test
+    void cancelAfterAcceptedRequest() throws Exception {
+        CompletionNativeFixture.runProbe(LateCancel.class, "-Dstage=admitted");
+    }
+
+    @Test
+    void cancelAfterCapturedReply() throws Exception {
+        CompletionNativeFixture.runProbe(LateCancel.class, "-Dstage=reply");
+    }
+
+    // The application cancels a stage whose outcome is fixed but not visible yet.
+    static class LateCancel {
+        public static void main(String[] args) throws Throwable {
+            String stage = System.getProperty("stage");
+            var core = new CompletionNativeFixture();
+            try (Context ctx = Zlink.createContext(); DealerSocket socket = ctx.createDealerSocket()) {
+                var owner = CompletionNativeFixture.claim((NativeSocketBase) socket);
+                core.attempts.add(new CompletionNativeFixture.Attempt(
+                    SubmitResult.BACKPRESSURED, NativeErrno.EAGAIN, 81));
+                CompletableFuture<?> selected;
+                CompletableFuture<List<Message>> reply = null;
+                if (stage.equals("send")) {
+                    selected = socket.send().message(Message.from("late")).submit()
+                        .admitted().toCompletableFuture();
+                } else {
+                    var request = socket.request().message(Message.from("late")).timeout(TIMEOUT).submit();
+                    reply = request.reply().toCompletableFuture();
+                    selected = stage.equals("reply") ? reply : request.admitted().toCompletableFuture();
+                }
+                core.writable(core.submissions.getLast(), 0, 0);
+                core.attempts.add(new CompletionNativeFixture.Attempt(
+                    SubmitResult.OK, 0, reply == null ? 0 : 82));
+                if (stage.equals("reply")) {
+                    CompletionNativeFixture.drain(owner);
+                    core.requestResult(core.submissions.getLast(), RequestResult.OK);
+                }
+                var callback = selected.handle((value, failure) -> Thread.currentThread());
+                var gate = new CompletionBarrier();
+                owner.observer = new CompletionOwner.Observer() {
+                    @Override
+                    public void beforeHandoff() {
+                        gate.run();
+                    }
+                };
+                var drain = new FutureTask<Integer>(() -> CompletionNativeFixture.drain(owner));
+                Thread poller = Thread.ofPlatform().start(drain);
+                try {
+                    gate.awaitEntry();
+                    assertFalse(selected.cancel(false), "Core already fixed the outcome");
+                } finally {
+                    gate.release();
+                }
+                assertEquals(1, drain.get(MS, TimeUnit.MILLISECONDS));
+                selected.get(MS, TimeUnit.MILLISECONDS);
+                assertFalse(selected.isCancelled());
+                Thread runner = callback.get(MS, TimeUnit.MILLISECONDS);
+                assertNotSame(poller, runner);
+                assertNotSame(Thread.currentThread(), runner);
+                if (stage.equals("admitted")) {
+                    assertFalse(reply.isDone(), "only the peer's answer may end the reply");
+                    core.requestResult(core.submissions.getLast(), RequestResult.OK);
+                    CompletionNativeFixture.drain(owner);
+                }
+                if (reply != null)
+                    checkReply(reply);
+                core.verify(reply == null ? 1 : 2);
+            }
+        }
+    }
+
+    @Test
+    void cancelDuringHandoffKeepsOtherOutcomes() throws Exception {
+        CompletionNativeFixture.runProbe(HandoffOutcomes.class);
+    }
+
+    static class HandoffOutcomes {
+        public static void main(String[] args) throws Throwable {
+            var core = new CompletionNativeFixture();
+            try (Context ctx = Zlink.createContext(); DealerSocket socket = ctx.createDealerSocket()) {
+                var owner = CompletionNativeFixture.claim((NativeSocketBase) socket);
+                for (var result : List.of(SubmitResult.BACKPRESSURED, SubmitResult.NOT_FOUND, SubmitResult.OK)) {
+                    core.armAdmissionGate();
+                    core.attempts.add(new CompletionNativeFixture.Attempt(
+                        SubmitResult.BACKPRESSURED, NativeErrno.EAGAIN, 91));
+                    var request = socket.request().message(Message.from("request")).timeout(TIMEOUT).submit();
+                    var admission = request.admitted().toCompletableFuture();
+                    var reply = request.reply().toCompletableFuture();
+                    var late = new java.util.ArrayList<Boolean>();
+                    owner.observer = new CompletionOwner.Observer() {
+                        @Override
+                        public void beforeHandoff() {
+                            // An accepted request still lets the application stop waiting for the reply.
+                            if (result != SubmitResult.OK)
+                                late.add(admission.cancel(false));
+                            late.add(reply.cancel(false));
+                        }
+                    };
+                    core.writable(core.submissions.getLast(), 0, 0);
+                    core.attempts.add(new CompletionNativeFixture.Attempt(result, switch (result) {
+                        case OK -> 0;
+                        case BACKPRESSURED -> NativeErrno.EAGAIN;
+                        default -> NativeErrno.ENOENT;
+                    }, result == SubmitResult.NOT_FOUND ? 0 : 92, true));
+                    duringRetry(core, owner, () -> {
+                        if (result == SubmitResult.BACKPRESSURED)
+                            assertTrue(admission.cancel(false));
+                    });
+                    switch (result) {
+                        case BACKPRESSURED -> {
+                            assertEquals(List.of(true, true), late);
+                            assertTrue(admission.isCancelled());
+                            assertTrue(reply.isCancelled());
+                        }
+                        case NOT_FOUND -> {
+                            assertEquals(List.of(false, false), late);
+                            for (var stage : List.of(admission, reply))
+                                assertEquals(result, assertInstanceOf(ZlinkSubmitException.class,
+                                    CompletionNativeFixture.failure(stage)).getResult());
+                        }
+                        default -> {
+                            assertEquals(List.of(true), late);
+                            admission.get(MS, TimeUnit.MILLISECONDS);
+                            assertTrue(reply.isCancelled());
+                        }
+                    }
+                }
+                core.verify(3);
+            }
+        }
+    }
+
+    @Test
+    void cancelAfterClosedRetryKeepsTermination() throws Exception {
+        CompletionNativeFixture.runProbe(ClosedHandoff.class);
+    }
+
+    static class ClosedHandoff {
+        public static void main(String[] args) throws Throwable {
+            var core = new CompletionNativeFixture();
+            try (Context ctx = Zlink.createContext(); DealerSocket socket = ctx.createDealerSocket()) {
+                var owner = CompletionNativeFixture.claim((NativeSocketBase) socket);
+                core.attempts.add(new CompletionNativeFixture.Attempt(
+                    SubmitResult.BACKPRESSURED, NativeErrno.EAGAIN, 95));
+                var request = socket.request().message(Message.from("request")).timeout(TIMEOUT).submit();
+                var admission = request.admitted().toCompletableFuture();
+                var reply = request.reply().toCompletableFuture();
+                var late = new java.util.ArrayList<Boolean>();
+                owner.observer = new CompletionOwner.Observer() {
+                    @Override
+                    public void beforeHandoff() {
+                        late.add(reply.cancel(false));
+                    }
+                };
+                core.writable(core.submissions.getLast(), 0, 0);
+                core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, 96, true));
+                duringRetry(core, owner, owner::shutdown);
+                assertEquals(List.of(false, false), late, "admission and reply are handed off in turn");
+                admission.get(MS, TimeUnit.MILLISECONDS);
+                assertEquals(RequestResult.TERMINATED, assertInstanceOf(ZlinkRequestException.class,
+                    CompletionNativeFixture.failure(reply)).getResult());
+                core.verify(1);
+            }
+        }
     }
 
     @Test

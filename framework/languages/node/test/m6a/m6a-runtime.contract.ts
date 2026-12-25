@@ -887,7 +887,7 @@ test('Object Client pairs are NotRequired only when neither side has a RouteMesh
       { ...weightZeroServerMembership, lifecycleGeneration: remoteClient.lifecycleGeneration },
       'client-pair'
     ),
-    'staleDescriptor'
+    'invalidDescriptor'
   );
   assert.equal(
     topology.notRequiredPeerDescriptor('remote-client')?.descriptorRevision,
@@ -1142,7 +1142,7 @@ test('remote request is not rejected by legacy mailbox limits after shared admis
       applicationJobOwner: Awaited<ReturnType<RawServiceMeshRuntime['reserveLocalIngress']>>
     ): Promise<string>;
   };
-  const applicationJobOwner = await runtime.reserveLocalIngress();
+  const applicationJobOwner = await runtime.reserveLocalIngress(0);
   const result = await internals.processReceived(
     {
       sourceRid: 'peer',
@@ -1194,7 +1194,7 @@ test('raw protocol errors reply when correlation is recoverable and always repor
       'admitted'
     );
   }
-  const owner = await runtime.reserveLocalIngress();
+  const owner = await runtime.reserveLocalIngress(0);
   try {
     let reply: readonly Uint8Array[] | undefined;
     assert.equal(
@@ -1283,7 +1283,7 @@ test('#2512 malformed requests recover only schema correlations and original rep
     ),
     'admitted'
   );
-  const owner = await runtime.reserveLocalIngress();
+  const owner = await runtime.reserveLocalIngress(0);
   try {
     const correlation = 0x7fffffffffffffffn;
     const commands = [
@@ -1450,7 +1450,7 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
       applicationJobOwner: Awaited<ReturnType<RawServiceMeshRuntime['reserveLocalIngress']>>
     ): Promise<string>;
   };
-  const applicationJobOwner = await runtime.reserveLocalIngress();
+  const applicationJobOwner = await runtime.reserveLocalIngress(0);
   try {
     await assert.doesNotReject(async () => {
       assert.equal(
@@ -1802,9 +1802,10 @@ test('terminal reply completion progresses while ordinary job flow is saturated'
     // so one receive result cannot establish that the application record drained.
     await right.updateLocalDescriptor({ placementWeight: rightDescriptor.placementWeight });
 
-    //  Saturate the requester's ordinary job flow: hold its only permit and
+    //  Saturate the requester's ordinary job flow: fill its job memory and
     //  park the receive pump as a capacity waiter.
-    const occupied = await leftJobs.acquire(undefined, 'remote');
+    const occupied = leftJobs.takeResident('local');
+    occupied.markApplicationQueued(512 * 1024 * 1024);
     const parked = left.pumpOne();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(leftJobs.snapshot().capacityWaiters, 1n);

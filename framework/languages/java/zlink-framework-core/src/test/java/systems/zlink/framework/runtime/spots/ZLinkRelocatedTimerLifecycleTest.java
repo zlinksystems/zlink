@@ -146,7 +146,6 @@ final class ZLinkRelocatedTimerLifecycleTest {
         var options = configured.options();
         var locationStore = new ZLinkInMemoryLocationStore();
         options.addLocationStore(locationStore);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh("mesh")
                 .listen("inproc://instance-constructor-" + UUID.randomUUID())
                 .objects()
@@ -393,7 +392,6 @@ final class ZLinkRelocatedTimerLifecycleTest {
         var configured = controlledOptions();
         var options = configured.options();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh("mesh")
                 .listen("inproc://timer-ready-" + UUID.randomUUID())
                 .objects()
@@ -536,27 +534,35 @@ final class ZLinkRelocatedTimerLifecycleTest {
         try (var controlled =
                 new ControlledTimerRuntime(options, configured.serial(), repository)) {
             String spotId = "ready-instance-" + UUID.randomUUID();
-            java.util.function.Function<String, CompletableFuture<InstanceReply>> request =
-                    label ->
-                            controlled
-                                    .framework
-                                    .route()
-                                    .requestToSpot(spotId, new InstanceProbe(label))
-                                    .instanceSpot("ready-instance")
-                                    .inMesh("mesh")
-                                    .timeout(Duration.ofSeconds(5))
-                                    .submit(InstanceReply.class)
-                                    .toCompletableFuture();
-            var first = request.apply("first");
+            java.util.function.Function<
+                            String,
+                            systems.zlink.framework.channels.ZLinkRequestStage<InstanceReply>>
+                    submit =
+                            label ->
+                                    controlled
+                                            .framework
+                                            .route()
+                                            .requestToSpot(spotId, new InstanceProbe(label))
+                                            .instanceSpot("ready-instance")
+                                            .inMesh("mesh")
+                                            .timeout(Duration.ofSeconds(5))
+                                            .submit(InstanceReply.class);
+            var first = submit.apply("first").toCompletableFuture();
             try {
                 var spot =
                         ReadyTimerInstance.initialized.get(
                                 3, java.util.concurrent.TimeUnit.SECONDS);
-                var second = request.apply("second");
+                // Only the target arrival fixes the order, so the third request waits for it.
+                var submitted = submit.apply("second");
+                submitted
+                        .admitted()
+                        .toCompletableFuture()
+                        .get(3, java.util.concurrent.TimeUnit.SECONDS);
+                var second = submitted.toCompletableFuture();
                 ReadyTimerInstance.initializeRelease.complete(null);
                 commit.get(3, java.util.concurrent.TimeUnit.SECONDS);
                 if (cancel) assertTrue(first.cancel(false));
-                var third = request.apply("third");
+                var third = submit.apply("third").toCompletableFuture();
                 assertFalse(ReadyTimerInstance.handlerStarted.isDone());
                 assertTrue(spot.entered.isEmpty());
                 assertFalse(second.isDone());
@@ -1321,7 +1327,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                             .spotTimerExecutor(scheduler)
                             .spotHandlerExecutor(serial)
                             .spotTimerStateLaneFactory(() -> new ZLinkStateLane(serial));
-            if (locationStore != null) construction.spotLocationStore(locationStore);
+            if (locationStore != null) construction.hostLocationStore(locationStore);
             if (activationClock != null) construction.spotActivationClock(activationClock);
             framework =
                     ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(

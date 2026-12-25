@@ -117,14 +117,22 @@ public sealed class ReceiveClaimAuthorityFailureTests
             deadlineUnixMs: deadline
         );
 
+    // A record that waited for the ones before it has an admission without its own refusal. It gets
+    // the same answer as the others.
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(1, false)]
-    [InlineData(3, false)]
-    [InlineData(0, true)]
-    [InlineData(1, true)]
-    [InlineData(3, true)]
-    public async Task AuthorityFailureSettlesOnlyItsRecord(int failedIndex, bool suspended)
+    [InlineData(0, false, false)]
+    [InlineData(1, false, false)]
+    [InlineData(3, false, false)]
+    [InlineData(0, true, false)]
+    [InlineData(1, true, false)]
+    [InlineData(3, true, false)]
+    [InlineData(1, false, true)]
+    [InlineData(1, true, true)]
+    public async Task AuthorityFailureSettlesOnlyItsRecord(
+        int failedIndex,
+        bool suspended,
+        bool waited
+    )
     {
         var node = DispatchProxy.Create<IMeshNode, ClaimedNode>();
         var source = (ClaimedNode)(object)node;
@@ -173,7 +181,7 @@ public sealed class ReceiveClaimAuthorityFailureTests
                     0,
                     0,
                     0,
-                    null,
+                    waited ? new SpotTargetAdmission(() => Task.FromResult(true), null) : null,
                     terminalReply: (result, code) =>
                     {
                         terminals.Enqueue((recordIndex, result, code));

@@ -62,11 +62,7 @@ export class ZLinkLocationLifecycle {
     invalidateSpotRoute?: (spotId: RoutingId) => void,
     observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void,
     observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void,
-    publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void,
-    private readonly deleteReleasedMessage?: (
-      key: ZLinkAuthorityKey,
-      released: ZLinkAuthoritySnapshot
-    ) => void
+    publishSpotRoute?: (spotId: RoutingId, authority: ZLinkAuthoritySnapshot) => void
   ) {
     this.actorClaims = new ZLinkActorLocationClaims(
       runtime,
@@ -94,18 +90,29 @@ export class ZLinkLocationLifecycle {
     this.spotClaims.bindExecution(meshName, spotId, owner);
   }
 
+  captureExecutionTerm(): number | undefined {
+    return this.runtime.captureExecutionTerm?.();
+  }
+
+  checkExecutionTerm(createdIn: number | undefined): import('../admission').ZLinkExecutionDecision {
+    if (createdIn === undefined) return 'allowed';
+    return this.runtime.checkExecutionTerm?.(createdIn) ?? 'allowed';
+  }
+
   trackExecution(
     owner: object,
     steadyReady: () => boolean,
     discard: (error: unknown) => void | Promise<void>,
-    key?: ZLinkAuthorityKey
+    key?: ZLinkAuthorityKey,
+    createdInTerm?: number
   ): void {
     this.runtime.trackExecution?.(
       owner,
       steadyReady,
       discard,
       (reference) => this.captureRecovery(reference),
-      key
+      key,
+      createdInTerm
     );
   }
 
@@ -403,12 +410,8 @@ export class ZLinkLocationLifecycle {
           ? { spotId: identity.spotId, objectGeneration: identity.spotGeneration }
           : undefined,
       incarnation: fence,
-      cleanup: async (owner, signal) => {
-        const cleaned =
-          (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false;
-        if (cleaned) this.deleteReleasedMessage?.(key, snapshot);
-        return cleaned;
-      },
+      cleanup: async (owner, signal) =>
+        (await store.cleanupDiscardedAuthority?.(key, fence, owner, signal)) ?? false,
       run: async (owner, canSubmit, signal) => {
         if (submission === undefined) {
           if (owner.ownerId !== fence.ownerId) return 'lost';

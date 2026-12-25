@@ -23,7 +23,7 @@ dependencies {
     testImplementation(project(":zlink-framework-testkit"))
     testImplementation(testFixtures(project(":zlink-framework-core")))
     testImplementation("com.google.protobuf:protobuf-java:4.30.2")
-    testImplementation(project(":zlink-framework-locations-redis"))
+    testImplementation(testFixtures(project(":zlink-framework-locations-etcd")))
 }
 
 tasks.named<Test>("integrationTest") {
@@ -33,7 +33,6 @@ tasks.named<Test>("integrationTest") {
     doFirst {
         systemProperty("zlink.test.classpath", integrationTestRuntimeClasspath.asPath)
     }
-    inputs.property("redisEndpoint", System.getenv("ZLINK_REDIS_TEST_ENDPOINT") ?: "")
 }
 
 // Spring resolves Java parameter names from MethodParameters metadata.

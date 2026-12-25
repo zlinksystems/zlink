@@ -50,6 +50,75 @@ class ZLinkEtcdProviderTest {
     }
 
     @Test
+    void scanReturnsOnlyKeysUnderThePrefixAcrossPages() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store = new ZLinkEtcdLocationStore(backend.options())) {
+            var exact = new ZLinkStoreKey("é");
+            var suffix = new ZLinkStoreKey("é/😀");
+            var mutations = new ArrayList<ZLinkStoreMutation>();
+            for (var key : List.of(exact, suffix, new ZLinkStoreKey("ê")))
+                mutations.add(new ZLinkStorePut(key, new byte[] {1}, null));
+            // More neighbours than one page on both sides of the prefix.
+            for (int index = 0; index < 192; index++) {
+                mutations.add(
+                        new ZLinkStorePut(new ZLinkStoreKey("a/" + index), new byte[1], null));
+                mutations.add(
+                        new ZLinkStorePut(new ZLinkStoreKey("ü/" + index), new byte[1], null));
+            }
+            assertInstanceOf(
+                    ZLinkStoreWriteApplied.class,
+                    await(store.write(new ZLinkStoreWriteRequest(List.of(), mutations), NEVER)));
+
+            var first = page(store, "é", null);
+            assertEquals(
+                    List.of(exact), first.items().stream().map(ZLinkStoreScanItem::key).toList());
+            var second = page(store, "é", first.nextCursor());
+            assertEquals(
+                    List.of(suffix), second.items().stream().map(ZLinkStoreScanItem::key).toList());
+            assertNull(second.nextCursor());
+            var absent = page(store, "missing/", null);
+            assertTrue(absent.items().isEmpty());
+            assertNull(absent.nextCursor());
+        }
+    }
+
+    private static ZLinkStoreScanPage page(
+            ZLinkEtcdLocationStore store, String prefix, ZLinkStoreScanCursor cursor)
+            throws Exception {
+        return assertInstanceOf(
+                        ZLinkStoreScanPageResult.class,
+                        await(store.scan(new ZLinkStoreScanRequest(prefix, cursor, 1), NEVER)))
+                .value();
+    }
+
+    @Test
+    void eachConditionOfABatchAppliesToItsOwnKey() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store = new ZLinkEtcdLocationStore(backend.options())) {
+            // These names iterate in the opposite order in a HashSet.
+            var existing = new ZLinkStoreKey("z");
+            var missing = new ZLinkStoreKey("a");
+            var written =
+                    assertInstanceOf(
+                            ZLinkStoreWriteApplied.class,
+                            await(store.write(put("z", new byte[] {1}, null), NEVER)));
+            assertInstanceOf(
+                    ZLinkStoreWriteApplied.class,
+                    await(
+                            store.write(
+                                    put(
+                                            "a",
+                                            new byte[] {2},
+                                            null,
+                                            new ZLinkStoreVersionCondition(
+                                                    existing, written.putVersions().get(existing)),
+                                            new ZLinkStoreMissingCondition(missing)),
+                                    NEVER)));
+            assertArrayEquals(new byte[] {2}, found(store, "a").value().bytes());
+        }
+    }
+
+    @Test
     void operationsWithoutCancellationDoNotScheduleWatchers() throws Exception {
         try (var backend = new EtcdTestServer();
                 var store = new ZLinkEtcdLocationStore(backend.options())) {
@@ -370,7 +439,7 @@ class ZLinkEtcdProviderTest {
                                     NEVER)));
             assertInstanceOf(
                     ZLinkStoreReadMissing.class, await(store.read(new ZLinkStoreKey("x"), NEVER)));
-            assertEquals(4, backend.txnCalls.get());
+            assertEquals(3, backend.txnCalls.get());
         }
     }
 
@@ -637,7 +706,7 @@ class ZLinkEtcdProviderTest {
     // Store-level only: this module has no dependency on the framework runtime, so the repository
     // path (reserve with a 1 MiB request, read the pending creation, commit, record gone) is
     // covered by ZLinkProviderCreationTerminalTest (one-MiB reservation) and
-    // ZLinkRedisProviderLocationRepositoryLiveTest.oneMiBCreationRequestAuthorityIsStoredAndCommitted.
+    // ZLinkEtcdLocationRepositoryTest.oneMiBCreationRequestAuthorityIsStoredAndCommitted.
     // What only this store can show is that a maximum-size value and a second record are accepted
     // together in one conditional batch.
     @Test

@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <latch>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -142,6 +143,29 @@ TEST (ApplicationJobQueue, UnpausableCombinedCountNeverExceedsLimitAcrossConcurr
     EXPECT_LE (max_seen.load (), 4u);
     EXPECT_EQ (0u, queue.snapshot ().permits_in_use);
     EXPECT_EQ (0u, queue.memory_bytes_in_use ());
+    EXPECT_EQ (0u, queue.unpausable_count_in_use ());
+}
+
+// The limit covers all sources together: what one holds is not left for another.
+TEST (ApplicationJobQueue, UnpausableSourceGetsOnlyWhatOthersLeftOfTheLimit)
+{
+    queue_t queue (pressure_configuration (4));
+    std::latch held (1), checked (1);
+    std::thread holder ([&] {
+        auto batch = queue.try_reserve_supply_batch (3, kind_t::unpausable);
+        EXPECT_EQ (3u, batch.size ());
+        held.count_down ();
+        checked.wait ();
+    });
+    held.wait ();
+    {
+        auto rest = queue.try_reserve_supply_batch (3, kind_t::unpausable);
+        EXPECT_EQ (1u, rest.size ());
+        EXPECT_EQ (4u, queue.unpausable_count_in_use ());
+        EXPECT_FALSE (queue.try_reserve_supply (kind_t::unpausable));
+    }
+    checked.count_down ();
+    holder.join ();
     EXPECT_EQ (0u, queue.unpausable_count_in_use ());
 }
 
@@ -442,42 +466,43 @@ TEST (ApplicationJobQueue, SocketRegisteredBeforeInitialApplyObservesConcurrentT
 TEST (ApplicationJobQueue, EvaluatePressureReconcilesConcurrentThresholdBounce)
 {
     constexpr std::size_t rounds = 2048;
+    using state_t = zlink::framework::application_job_queue_pressure_state_t;
     queue_t queue (pressure_configuration (2, 100, 50));
     std::atomic_bool stop{false};
-    std::thread bouncer ([&] {
-        for (std::size_t round = 0; round < rounds; ++round) {
-            auto a = queue.try_reserve_supply (kind_t::pausable);
-            auto b = queue.try_reserve_supply (kind_t::pausable);
-            if (a && b) {
-                a->mark_queued (0);
-                b->mark_queued (0);
-                queue.publish_pressure ();
-                a->release_for_handler_entry ();
-                auto c = queue.try_reserve_supply (kind_t::pausable);
-                if (c) {
-                    c->mark_queued (0);
-                    queue.publish_pressure ();
-                    c->release_for_handler_entry ();
-                }
-                b->release_for_handler_entry ();
-            }
-        }
-        stop.store (true, std::memory_order_release);
-    });
+    std::latch publishing (1);
     std::thread publisher ([&] {
+        queue.publish_pressure ();
+        publishing.count_down ();
         while (!stop.load (std::memory_order_acquire))
             queue.publish_pressure ();
     });
-    bouncer.join ();
+    publishing.wait ();
+    // Whoever publishes last sees the current count, so the state is exact after every step.
+    std::size_t wrong = 0;
+    const auto expect = [&] (state_t state) { wrong += queue.snapshot ().pressure_state != state; };
+    for (std::size_t round = 0; round < rounds; ++round) {
+        auto a = queue.try_reserve_supply (kind_t::pausable);
+        auto b = queue.try_reserve_supply (kind_t::pausable);
+        a->mark_queued (0);
+        b->mark_queued (0);
+        queue.publish_pressure ();
+        expect (state_t::paused);
+        a->release_for_handler_entry ();
+        expect (state_t::running);
+        auto c = queue.try_reserve_supply (kind_t::pausable);
+        c->mark_queued (0);
+        queue.publish_pressure ();
+        expect (state_t::paused);
+        c->release_for_handler_entry ();
+        expect (state_t::running);
+        b->release_for_handler_entry ();
+    }
+    stop.store (true, std::memory_order_release);
     publisher.join ();
 
+    EXPECT_EQ (0u, wrong);
     const auto status = queue.snapshot ();
-    if (status.queued_application_jobs >= status.pause_permit_count)
-        EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused,
-                   status.pressure_state);
-    else if (status.queued_application_jobs <= status.resume_permit_count)
-        EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
-                   status.pressure_state);
+    EXPECT_EQ (state_t::running, status.pressure_state);
     EXPECT_EQ (0u, status.permits_in_use);
     EXPECT_EQ (0u, queue.memory_bytes_in_use ());
     EXPECT_EQ (0u, queue.unpausable_count_in_use ());

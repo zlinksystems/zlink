@@ -678,6 +678,22 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
     }
 }
 
+void client_server_location_runtime_t::change_receive_interest (raw_client_server_server_t &server,
+                                                                bool enabled)
+{
+    const auto failures = _channel_runtime.runtime_failures ();
+    try {
+        server.set_receive_pollin_enabled (enabled);
+    }
+    catch (...) {
+        // The shared poller keeps its old interest in this socket: a ready one would end every
+        // wait at once and a silent one would never be read. Stop the Server.
+        failures->report_diagnostic (std::current_exception ());
+        (void) failures->capture (
+          [&] { _server_owners->finish_stop (server.descriptor ().channel_name); });
+    }
+}
+
 task_t<void> client_server_location_runtime_t::pump ()
 {
     const auto take_completed =
@@ -727,8 +743,16 @@ task_t<void> client_server_location_runtime_t::pump ()
             }
             if (can_start) {
                 _application_supply->ensure_waiter ();
-                if (auto reserved = _application_supply->take ()) {
-                    raw->set_receive_pollin_enabled (true);
+                auto reserved = _application_supply->take ();
+                if (raw->receive_pollin_differs (reserved.has_value ())) {
+                    // This turn can continue off the worker, and a poller refuses a change while
+                    // the worker waits on it.
+                    std::function<void ()> change = [this, raw, enabled = reserved.has_value ()] {
+                        change_receive_interest (*raw, enabled);
+                    };
+                    co_await request_transport_turn (std::move (change));
+                }
+                if (reserved) {
                     auto state = std::make_shared<pump_task_state_t> ();
                     bool installed = false;
                     {
@@ -751,8 +775,6 @@ task_t<void> client_server_location_runtime_t::pump ()
                         }
                         observe_pump (state);
                     }
-                } else {
-                    raw->set_receive_pollin_enabled (false);
                 }
             }
         }

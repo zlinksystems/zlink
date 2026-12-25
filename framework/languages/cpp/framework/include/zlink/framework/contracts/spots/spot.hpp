@@ -492,6 +492,12 @@ struct spot_member_function_traits_t<TResult (TSpot::*) (TArgs...) const>
 template <auto Method>
 using spot_member_traits_t = spot_member_function_traits_t<decltype (Method)>;
 
+// The class that a member function belongs to. The registration templates below take it as
+// their last parameter: GCC gives a template whose only argument is a member of a type in an
+// unnamed namespace the same external name in every source file, so the linker would keep one
+// file's handler for all of them. A type parameter keeps the function local to its file.
+template <auto Method> using spot_member_owner_t = typename spot_member_traits_t<Method>::spot_type;
+
 template <typename T> using unqualified_spot_arg_t = std::remove_cvref_t<T>;
 
 template <typename TTraits, std::size_t ArgCount> struct spot_handler_payload_arg;
@@ -1457,7 +1463,7 @@ class spot_handler_registry_t
     spot_handler_registry_t (const spot_handler_registry_t &) = default;
     spot_handler_registry_t &operator= (const spot_handler_registry_t &) = default;
 
-    template <auto Method>
+    template <auto Method, typename TSpot = detail::spot_member_owner_t<Method>>
     spot_handler_registry_t &
     add_handler (std::string packet_name = detail::message_name<
                    detail::spot_handler_payload_arg_t<detail::spot_member_traits_t<Method>>> ())
@@ -1465,7 +1471,6 @@ class spot_handler_registry_t
         using traits = detail::spot_member_traits_t<Method>;
         static_assert (traits::arg_count == 1 || traits::arg_count == 2,
                        "SPOT packet member must accept payload or context plus payload");
-        using spot_type = typename traits::spot_type;
         using message_type = detail::spot_handler_payload_arg_t<traits>;
         if constexpr (traits::arg_count == 2) {
             using context_type = detail::unqualified_spot_arg_t<typename traits::template arg_t<0>>;
@@ -1475,12 +1480,12 @@ class spot_handler_registry_t
         auto registered_packet_name = packet_name;
         return add_handler_erased (
           spot_handler_kind_t::packet, std::move (packet_name), {},
-          std::type_index (typeid (spot_type)), std::type_index (typeid (message_type)),
+          std::type_index (typeid (TSpot)), std::type_index (typeid (message_type)),
           std::type_index (typeid (void)), std::type_index (typeid (void)),
           [registered_packet_name = std::move (registered_packet_name)] (
             void *spot, void *, service_provider_t &, serializer_registry_t &serializers,
             const zlink::message_t &message, const spot_inbound_message_t &metadata) {
-              auto &typed_spot = *static_cast<spot_type *> (spot);
+              auto &typed_spot = *static_cast<TSpot *> (spot);
               auto payload =
                 std::make_shared<message_type> (detail::deserialize_typed_payload<message_type> (
                   serializers, message, metadata.content_type));
@@ -1500,13 +1505,12 @@ class spot_handler_registry_t
           });
     }
 
-    template <auto Method>
+    template <auto Method, typename TSpot = detail::spot_member_owner_t<Method>>
     spot_handler_registry_t &add_subscribe (std::string channel_name, std::string topic)
     {
         using traits = detail::spot_member_traits_t<Method>;
         static_assert (traits::arg_count == 1 || traits::arg_count == 2,
                        "SPOT subscription member must accept event or context plus event");
-        using spot_type = typename traits::spot_type;
         using event_type = detail::spot_handler_payload_arg_t<traits>;
         if constexpr (traits::arg_count == 2) {
             using context_type = detail::unqualified_spot_arg_t<typename traits::template arg_t<0>>;
@@ -1517,13 +1521,13 @@ class spot_handler_registry_t
         auto registered_topic = topic;
         return add_handler_erased (
           spot_handler_kind_t::subscription, detail::message_name<event_type> (), std::move (topic),
-          std::type_index (typeid (spot_type)), std::type_index (typeid (event_type)),
+          std::type_index (typeid (TSpot)), std::type_index (typeid (event_type)),
           std::type_index (typeid (void)), std::type_index (typeid (void)),
           [registered_packet_name = std::move (registered_packet_name),
            registered_topic = std::move (registered_topic)] (
             void *spot, void *, service_provider_t &, serializer_registry_t &serializers,
             const zlink::message_t &message, const spot_inbound_message_t &metadata) {
-              auto &typed_spot = *static_cast<spot_type *> (spot);
+              auto &typed_spot = *static_cast<TSpot *> (spot);
               auto payload =
                 std::make_shared<event_type> (detail::deserialize_typed_payload<event_type> (
                   serializers, message, metadata.content_type));
@@ -1544,20 +1548,21 @@ class spot_handler_registry_t
           std::move (channel_name));
     }
 
-    template <auto Method>
+    template <auto Method, typename TSpot = detail::spot_member_owner_t<Method>>
     spot_handler_registry_t &
     add_actor_send (std::string packet_name = detail::message_name<detail::unqualified_spot_arg_t<
                       typename detail::spot_member_traits_t<Method>::template arg_t<2>>> ())
     {
-        return add_actor_handler<Method, spot_handler_kind_t::actor_send> (std::move (packet_name));
+        return add_actor_handler<Method, spot_handler_kind_t::actor_send, TSpot> (
+          std::move (packet_name));
     }
 
-    template <auto Method>
+    template <auto Method, typename TSpot = detail::spot_member_owner_t<Method>>
     spot_handler_registry_t &add_actor_request (
       std::string packet_name = detail::message_name<detail::unqualified_spot_arg_t<
         typename detail::spot_member_traits_t<Method>::template arg_t<2>>> ())
     {
-        return add_actor_handler<Method, spot_handler_kind_t::actor_request> (
+        return add_actor_handler<Method, spot_handler_kind_t::actor_request, TSpot> (
           std::move (packet_name));
     }
 
@@ -1723,14 +1728,13 @@ class spot_handler_registry_t
     void register_actor_admission_erased (std::type_index actor_type,
                                           detail::spot_actor_admission_callbacks_t callbacks);
 
-    template <auto Method, spot_handler_kind_t Kind>
+    template <auto Method, spot_handler_kind_t Kind, typename TSpot>
     spot_handler_registry_t &add_actor_handler (std::string packet_name)
     {
         using traits = detail::spot_member_traits_t<Method>;
         static_assert (
           traits::arg_count == 3,
           "SPOT actor handler member must accept actor, context, and payload arguments");
-        using spot_type = typename traits::spot_type;
         using actor_type = detail::unqualified_spot_arg_t<typename traits::template arg_t<0>>;
         using context_type = detail::unqualified_spot_arg_t<typename traits::template arg_t<1>>;
         using message_type = detail::unqualified_spot_arg_t<typename traits::template arg_t<2>>;
@@ -1738,13 +1742,13 @@ class spot_handler_registry_t
                        "SPOT actor handler context must be message_context_t");
         auto registered_packet_name = packet_name;
         auto &registry = add_handler_erased (
-          Kind, std::move (packet_name), {}, std::type_index (typeid (spot_type)),
+          Kind, std::move (packet_name), {}, std::type_index (typeid (TSpot)),
           std::type_index (typeid (message_type)), std::type_index (typeid (actor_type)),
           std::type_index (typeid (void)),
           [registered_packet_name = std::move (registered_packet_name)] (
             void *spot, void *actor, service_provider_t &, serializer_registry_t &serializers,
             const zlink::message_t &message, const spot_inbound_message_t &metadata) {
-              auto &typed_spot = *static_cast<spot_type *> (spot);
+              auto &typed_spot = *static_cast<TSpot *> (spot);
               auto &typed_actor = *static_cast<actor_type *> (actor);
               auto payload =
                 std::make_shared<message_type> (detail::deserialize_typed_payload<message_type> (
@@ -1757,7 +1761,7 @@ class spot_handler_registry_t
                 },
                 serializers, context, payload);
           });
-        registry.template register_actor_admission<spot_type, actor_type> ();
+        registry.template register_actor_admission<TSpot, actor_type> ();
         return registry;
     }
 

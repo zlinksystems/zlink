@@ -70,9 +70,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         observation.closingRelease.complete(null);
         current = observation;
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(new ObservedStore(spotId, observation));
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from(spotId))
@@ -120,9 +118,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         ObservedStore store = new ObservedStore(spotId, observation);
         store.changeCapacityBeforeReady.set(true);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
@@ -164,6 +160,65 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         run(null, "Serving", true, false, true, true);
     }
 
+    /** A generation that starts before the relocation inventory is part of it (§7, §12). */
+    @Test
+    void hostRelocationWaitsForAReincarnationThatAlreadyStarted() throws Exception {
+        String spotId = "java-close-relocation-boundary-" + UUID.randomUUID();
+        Observation observation = new Observation(false, true);
+        observation.reincarnationRelease = new CompletableFuture<>();
+        current = observation;
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ObservedStore(spotId, observation));
+        options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+        options.addRouteMesh(MESH)
+                .listen("inproc://" + spotId)
+                .setRoutingId(RoutingId.from(spotId))
+                .objects()
+                .server()
+                .addEntrySpot(Entry.class)
+                .addInstanceSpotFactory(
+                        TYPE, Instance.class, factory -> factory.disableRelocation());
+        try (ArrivalLog flow = new ArrivalLog(spotId);
+                ZLinkFrameworkRuntime runtime =
+                        ZLinkFrameworkRuntimeTestAccess.start(
+                                options, new ZLinkJavaBackendAdapterFactory())) {
+            try {
+                ZLinkFrameworkRuntimeTestAccess.awaitServingByRenewal(runtime);
+                runtime.route()
+                        .requestToSpot(spotId, new InitialProbe())
+                        .instanceSpot(TYPE)
+                        .inMesh(MESH)
+                        .timeout(WAIT)
+                        .submit(Reply.class);
+                observation.initialHandlerEntered.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                var pending = pending(runtime, spotId, true);
+                flow.ownerArrival.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                var spots = ZLinkFrameworkRuntimeTestAccess.spots(runtime);
+                // A relocation that ended before does not refuse the new generation.
+                spots.beginRelocation();
+                spots.cancelRelocation();
+                observation.activeRelease.complete(null);
+                observation.closingRelease.complete(null);
+                observation.reincarnationEntered.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+
+                var accepted = spots.beginRelocation().toCompletableFuture();
+                assertFalse(accepted.isDone());
+
+                observation.reincarnationRelease.complete(null);
+                accepted.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                assertTrue(spots.instanceSpotActivations.containsKey(spotId));
+                spots.cancelRelocation();
+                assertEquals(
+                        observation.reincarnatedGeneration,
+                        pending.get(WAIT.toSeconds(), TimeUnit.SECONDS).generation());
+            } finally {
+                observation.activeRelease.complete(null);
+                observation.closingRelease.complete(null);
+                observation.reincarnationRelease.complete(null);
+            }
+        }
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void shutdownClosingWaitDoesNotOwnExplicitCloseCallback() throws Exception {
@@ -173,10 +228,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         current = observation;
         ObservedStore store = new ObservedStore(spotId, observation);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.setDefaultRequestTimeout(Duration.ofSeconds(7));
         options.addLocationStore(store);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from(spotId))
@@ -244,10 +297,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
             ObservedStore store = new ObservedStore(spotId, observation);
             var repository = new ZLinkProviderLocationRepository(store);
             var options = new DefaultZLinkFrameworkOptions();
-            options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             options.addLocationStore(store);
-            options.addRelocationStore(
-                    new systems.zlink.framework.runtime.InMemoryRelocationStore());
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
             options.addRouteMesh(MESH)
                     .listen("tcp://127.0.0.1:0")
@@ -344,9 +394,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                         failure = assertInstanceOf(ZLinkFrameworkException.class, terminal);
                     } else {
                         var sourceOptions = new DefaultZLinkFrameworkOptions();
-                        sourceOptions
-                                .configureLocations()
-                                .setOwnerLeaseFencingMargin(Duration.ofNanos(1));
                         sourceOptions.addLocationStore(store.inner);
                         sourceOptions
                                 .addRouteMesh(MESH)
@@ -508,9 +555,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         Observation observation = new Observation(false, false);
         current = observation;
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(new ObservedStore(spotId, observation));
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addRouteMesh(MESH)
                 .listen("inproc://" + spotId)
@@ -609,9 +654,7 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         ObservedStore store = new ObservedStore(spotId, observation);
         var repository = new ZLinkProviderLocationRepository(store);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from(spotId))
@@ -682,7 +725,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                                                 payload,
                                                 null,
                                                 Map.of(),
-                                                null),
+                                                null,
+                                                WAIT),
                                 terminalCount);
                 long deadline = System.nanoTime() + WAIT.toNanos();
                 while (!terminal.isDone()
@@ -793,7 +837,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         ObservedStore store = new ObservedStore(spotId, observation);
         ZLinkProviderLocationRepository repository = new ZLinkProviderLocationRepository(store);
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh(MESH);
@@ -807,7 +850,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         if (!host.equals("Serving")) addRelocationHold(objects);
         if (host.equals("Relocating")) {
             targetOptions = new DefaultZLinkFrameworkOptions();
-            targetOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             targetOptions.addLocationStore(store.inner);
             var targetObjects =
                     targetOptions
@@ -1465,6 +1507,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                 observation.events.add("newIncarnationInitialized");
                 restored = observation.durableState;
                 observation.events.add("storedStateRestored");
+                observation.reincarnationEntered.complete(null);
+                return observation.reincarnationRelease;
             }
             if (observation.initializations.size() == 1) {
                 return context.addTimer(
@@ -1633,6 +1677,9 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         final CompletableFuture<Void> closingEntered = new CompletableFuture<>();
         final CompletableFuture<Void> closingRelease = new CompletableFuture<>();
         CompletableFuture<Void> hostCloseRelease = CompletableFuture.completedFuture(null);
+        final CompletableFuture<Void> reincarnationEntered = new CompletableFuture<>();
+        volatile CompletableFuture<Void> reincarnationRelease =
+                CompletableFuture.completedFuture(null);
         final CompletableFuture<Boolean> closeResult = new CompletableFuture<>();
         volatile CompletableFuture<Boolean> successorClose;
         volatile String durableState;

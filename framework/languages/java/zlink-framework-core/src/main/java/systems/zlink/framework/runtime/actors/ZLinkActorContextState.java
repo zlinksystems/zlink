@@ -18,12 +18,16 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 final class ZLinkActorContextState {
-    private static final Object JOIN_COMPLETION_SEALED = new Object();
+    private static final JoinClaim JOIN_COMPLETION_SEALED =
+            new JoinClaim(new Object(), CompletableFuture.completedFuture(null));
     private ZLinkActor actor;
     private final String actorId;
     private final String meshName;
     private volatile ZLinkBackendActorRef actorRef;
     private volatile AuthorityEnd authorityEnd;
+
+    /** One registered Join and the end of its claim. */
+    private record JoinClaim(Object owner, CompletableFuture<Void> ended) {}
 
     enum AuthorityEnd {
         ABSENT(ZLinkFrameworkErrorKind.NOT_FOUND, "Actor authority is absent"),
@@ -54,7 +58,7 @@ final class ZLinkActorContextState {
     private ZLinkSpot<?> spot;
     private boolean joined;
     private volatile boolean destroyAdmissionClosed;
-    private final AtomicReference<Object> deferredJoinClaim = new AtomicReference<>();
+    private final AtomicReference<JoinClaim> deferredJoinClaim = new AtomicReference<>();
     // The Actor moves while this stage is open. Moves to different targets begin on different
     // threads, so one compare-and-set takes the place of an ended move.
     private final AtomicReference<CompletableFuture<Void>> moveCompletion =
@@ -171,17 +175,30 @@ final class ZLinkActorContextState {
     }
 
     boolean tryClaimDeferredJoin(Object claim) {
-        return claim != null && deferredJoinClaim.compareAndSet(null, claim);
+        return claim != null
+                && deferredJoinClaim.compareAndSet(
+                        null, new JoinClaim(claim, new CompletableFuture<>()));
     }
 
     void releaseDeferredJoin(Object claim) {
-        if (claim != null) {
-            deferredJoinClaim.compareAndSet(claim, null);
+        JoinClaim current = deferredJoinClaim.get();
+        if (current != null
+                && current.owner() == claim
+                && deferredJoinClaim.compareAndSet(current, null)) {
+            current.ended().complete(null);
         }
     }
 
     void sealDeferredJoin() {
-        deferredJoinClaim.set(JOIN_COMPLETION_SEALED);
+        JoinClaim ended = deferredJoinClaim.getAndSet(JOIN_COMPLETION_SEALED);
+        if (ended != null) ended.ended().complete(null);
+    }
+
+    /** Ends with the registered Join and the current move; both can change the membership. */
+    CompletableFuture<Void> membershipSettled() {
+        JoinClaim join = deferredJoinClaim.get();
+        CompletableFuture<Void> move = moveCompletion.get();
+        return join == null ? move : CompletableFuture.allOf(join.ended(), move);
     }
 
     void requireApplicationExecution() {
@@ -352,7 +369,9 @@ final class ZLinkActorContextState {
     }
 
     void reopenDestroyAdmission() {
-        destroyAdmissionClosed = false;
+        if (authorityEnd == null) {
+            destroyAdmissionClosed = false;
+        }
     }
 
     void closeDestroyAdmission(RoutingId entryNodeRid, String actorId, BooleanSupplier seal) {

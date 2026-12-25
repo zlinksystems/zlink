@@ -2,8 +2,8 @@
 """Fails unless the Node framework package holds the native files of every platform, each exactly once.
 
 Usage: framework-node-native-check.py <package folder or packed .tgz>
-The platforms and their files come from framework-node-native-platforms.json, which also gives
-framework-release.yml its build and install jobs.
+The platforms and their issuer files come from framework-udp-issuer-platforms.json, which also gives
+framework-release.yml its build and check jobs.
 """
 
 import collections
@@ -12,7 +12,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-TABLE = Path(__file__).with_name("framework-node-native-platforms.json")
+TABLE = Path(__file__).with_name("framework-udp-issuer-platforms.json")
 SOURCES = "native/connect-token/"
 
 

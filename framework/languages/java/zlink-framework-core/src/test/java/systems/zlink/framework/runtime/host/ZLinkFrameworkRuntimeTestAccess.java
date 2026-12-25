@@ -148,6 +148,12 @@ public final class ZLinkFrameworkRuntimeTestAccess {
             return this;
         }
 
+        /** A host writes everything through the repository that claimed its owner lease. */
+        public Construction hostLocationStore(ZLinkLocationRepository value) {
+            return spotLocationStore(value)
+                    .locationStores(ZLinkRegisteredLocationStores.fromUnified(value));
+        }
+
         public Construction spotLocationRuntime(ZLinkLocationRuntime value) {
             spotLocationRuntime = value;
             return this;
@@ -408,10 +414,10 @@ public final class ZLinkFrameworkRuntimeTestAccess {
     }
 
     /**
-     * Brings a started fixed RID host to Serving. Startup completes with the first claim recorded
-     * inside its MeshNode §3.3 release wait, so with a fencing margin of nanoseconds one renewal
-     * finishes the claim without waiting for the renew interval. Returns the host, or closes it
-     * when it does not get to Serving.
+     * Brings a started fixed RID host to Serving. A host without a previous owner's descriptor has
+     * no MeshNode §3.3 release wait; a claim that startup left open is finished by one renewal, not
+     * by waiting for the renew interval. Returns the host, or closes it when it does not get to
+     * Serving.
      */
     public static ZLinkFrameworkRuntime awaitServingByRenewal(ZLinkFrameworkRuntime runtime) {
         try {

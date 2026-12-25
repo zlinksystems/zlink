@@ -255,7 +255,12 @@ raw_client_server_server_t::poll (std::chrono::milliseconds timeout,
     return _port->poll (timeout, accept_application_receive);
 }
 
-void raw_client_server_server_t::set_receive_pollin_enabled (bool enabled) noexcept
+bool raw_client_server_server_t::receive_pollin_differs (bool enabled)
+{
+    return _port && _port->pollin_differs (enabled);
+}
+
+void raw_client_server_server_t::set_receive_pollin_enabled (bool enabled)
 {
     if (_port)
         _port->set_pollin_enabled (enabled);

@@ -4,6 +4,7 @@ import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 
 import java.util.Objects;
@@ -13,6 +14,25 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class ZLinkMessage {
     private static final ZLinkEncodedPayload EMPTY_PAYLOAD = ZLinkEncodedPayload.from(new byte[0]);
 
+    static {
+        ZLinkReceivedPayload.register(
+                new ZLinkReceivedPayload.Access() {
+                    @Override
+                    public ZLinkMessage fromEncoded(
+                            ZLinkEncodedPayload payload,
+                            ZLinkMessageSerializer serializer,
+                            String contentType) {
+                        return ZLinkMessage.fromEncoded(payload, serializer, contentType);
+                    }
+
+                    @Override
+                    public String contentType(ZLinkMessage message) {
+                        return message.contentType;
+                    }
+                });
+    }
+
+    private final String contentType;
     private final Object value;
     private final ZLinkEncodedPayload encodedPayload;
     private final ZLinkMessageSerializer serializer;
@@ -26,7 +46,9 @@ public final class ZLinkMessage {
             ZLinkEncodedPayload encodedPayload,
             ZLinkMessageSerializer serializer,
             Class<?> declaredType,
-            boolean empty) {
+            boolean empty,
+            String contentType) {
+        this.contentType = contentType;
         this.value = value;
         this.encodedPayload = encodedPayload;
         this.serializer = serializer;
@@ -35,7 +57,7 @@ public final class ZLinkMessage {
     }
 
     public static ZLinkMessage empty() {
-        return new ZLinkMessage(null, EMPTY_PAYLOAD, null, ZLinkMessage.class, true);
+        return new ZLinkMessage(null, EMPTY_PAYLOAD, null, ZLinkMessage.class, true, null);
     }
 
     public static ZLinkMessage of(Object value) {
@@ -43,7 +65,7 @@ public final class ZLinkMessage {
             return message;
         }
         return new ZLinkMessage(
-                Objects.requireNonNull(value, "value"), null, null, value.getClass(), false);
+                Objects.requireNonNull(value, "value"), null, null, value.getClass(), false, null);
     }
 
     /**
@@ -62,11 +84,16 @@ public final class ZLinkMessage {
                             + " is not an instance of declared type "
                             + declaredType.getName());
         }
-        return new ZLinkMessage(value, null, null, declaredType, false);
+        return new ZLinkMessage(value, null, null, declaredType, false, null);
     }
 
     public static ZLinkMessage fromEncoded(
             ZLinkEncodedPayload payload, ZLinkMessageSerializer serializer) {
+        return fromEncoded(payload, serializer, null);
+    }
+
+    private static ZLinkMessage fromEncoded(
+            ZLinkEncodedPayload payload, ZLinkMessageSerializer serializer, String contentType) {
         Objects.requireNonNull(payload, "payload");
         Objects.requireNonNull(serializer, "serializer");
         return new ZLinkMessage(
@@ -74,7 +101,8 @@ public final class ZLinkMessage {
                 payload,
                 serializer,
                 ZLinkMessage.class,
-                ZLinkEncodedPayloadAccess.borrow(payload).length == 0);
+                ZLinkEncodedPayloadAccess.borrow(payload).length == 0,
+                contentType);
     }
 
     public boolean isEmpty() {

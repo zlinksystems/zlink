@@ -203,7 +203,8 @@ bool start_admitted_request (const std::shared_ptr<detail::backend::raw_route_po
                              Parts &request_parts,
                              foundation::operation_registry_t::clock_t::time_point deadline,
                              const std::shared_ptr<task_completion_source_t<void>> &admitted,
-                             detail::backend::raw_request_callback_t completion)
+                             detail::backend::raw_request_callback_t completion,
+                             foundation::operation_submission_t submission)
 {
     if (!peer || !peer->ready)
         return false;
@@ -211,8 +212,8 @@ bool start_admitted_request (const std::shared_ptr<detail::backend::raw_route_po
       deadline - foundation::operation_registry_t::clock_t::now ());
     if (remaining <= std::chrono::milliseconds::zero ())
         return false;
-    port->request (target_routing_id, std::move (request_parts), remaining, std::move (completion),
-                   peer->liveness, admitted);
+    submission.end (port->request (target_routing_id, std::move (request_parts), remaining,
+                                   std::move (completion), peer->liveness, admitted));
     return true;
 }
 
@@ -270,7 +271,7 @@ task_t<void> run_request_admission (
         std::shared_ptr<const service_node_descriptor_t> expectation;
     } baseline;
     bool waiting = false;
-    while (operations->contains (operation)) {
+    while (auto submission = operations->begin_submission (operation)) {
         auto observation = observe_peer ();
         const auto *peer = observation.peer
                                && (target_lifecycle_generation == 0
@@ -312,7 +313,7 @@ task_t<void> run_request_admission (
                                                                     operation, decode_reply);
                                 };
         if (start_admitted_request (port, peer, target_routing_id, request_parts, deadline,
-                                    admitted, std::move (finish)))
+                                    admitted, std::move (finish), std::move (submission)))
             co_return;
         if (foundation::operation_registry_t::clock_t::now () >= deadline) {
             deliver_request_terminal (operations, operation,
@@ -980,15 +981,16 @@ std::shared_ptr<task_completion_source_t<void>> raw_mesh_node_owner_t::start_req
                               ? std::vector<std::uint8_t>{}
                               : std::vector<std::uint8_t> (target_routing_id.begin (),
                                                            target_routing_id.end ());
+              foundation::operation_submission_t submission;
               value.registered =
                 registered_operation
                   ? operations->continue_operation (
                       value.operation, std::move (callback).with_admission (value.admitted),
-                      std::move (target))
+                      std::move (target), &submission)
                   : operations->register_operation (
                       value.operation, deadline,
                       std::move (callback).with_admission (value.admitted), std::move (target),
-                      std::move (request_metric), std::move (request), wait_owner);
+                      std::move (request_metric), std::move (request), wait_owner, &submission);
               if (value.registered) {
                   auto finish = [operations, operation = value.operation,
                                  correlation = value.correlation, request_command,
@@ -997,7 +999,7 @@ std::shared_ptr<task_completion_source_t<void>> raw_mesh_node_owner_t::start_req
                                        request_command, receiver);
                   };
                   if (!start_admitted_request (port, peer, target_routing_id, wire, deadline,
-                                               value.admitted, finish)) {
+                                               value.admitted, finish, std::move (submission))) {
                       std::vector<std::uint8_t> target_owner (target_routing_id.begin (),
                                                               target_routing_id.end ());
                       auto peer_observer = observe_request_peer_on_lane (target_owner);
@@ -2817,13 +2819,14 @@ raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_
         return {std::move (port), zlink::poll_event_flag_t::none};
     zlink::poll_event_flag_t readiness = zlink::poll_event_flag_t::none;
     try {
-        readiness = waited
-                      ? *waited
-                      : port->poll (std::chrono::milliseconds::zero (), accept_application_receive)
-                          .value_or (zlink::poll_event_flag_t::none);
+        // Both callers of a turn read no record without supply. Withholding POLLIN here
+        // would also rebuild the poller at every change of supply.
+        readiness = waited ? *waited
+                           : port->poll (std::chrono::milliseconds::zero ())
+                               .value_or (zlink::poll_event_flag_t::none);
     }
     catch (...) {
-        return {std::move (port), std::nullopt};
+        return {std::move (port), std::nullopt, std::current_exception ()};
     }
     // POLLROUTE stays ready until a snapshot sees every change; the host
     // wakes on it and this observer reads the snapshot (Core ROUTER §10.1).
@@ -3086,8 +3089,22 @@ raw_mesh_node_owner_t::wait_for_activity_impl (std::chrono::milliseconds timeout
         return port->poll (timeout, accept_application_receive);
     }
     catch (...) {
+        if constexpr (Hosted)
+            store_receive_poll_failure (std::current_exception ());
         return std::nullopt;
     }
+}
+
+void raw_mesh_node_owner_t::store_receive_poll_failure (std::exception_ptr failure) noexcept
+{
+    std::lock_guard lock (_lifecycle_mutex);
+    _receive_poll_failure = std::move (failure);
+}
+
+std::exception_ptr raw_mesh_node_owner_t::take_receive_poll_failure () noexcept
+{
+    std::lock_guard lock (_lifecycle_mutex);
+    return std::exchange (_receive_poll_failure, {});
 }
 
 void raw_mesh_node_owner_t::signal_activity () noexcept
@@ -3296,8 +3313,10 @@ std::size_t raw_mesh_node_owner_t::apply_route_snapshot (zlink::poll_event_flag_
                     }
                     _routes = std::move (observed);
                 }
-                if (changes != 0)
+                if (changes != 0) {
+                    _liveness.restart_first_read_owned ();
                     submit_pending_hellos_on_lane ();
+                }
                 return changes;
             })
             .get ();

@@ -531,8 +531,8 @@ reply는 Framework의 대기열로 가고, 부른 스레드는 바로 돌아온�
 | 일어난 일 | 바꾼 reply | 기록 |
 |---|---|---|
 | Request의 기한이 지나고 2초가 더 지났다. 맨 앞이 아니어도 바꾼다 | `DeadlineExceeded` | `zlink.dispatch_error`, `reason=backpressure`, `action=reply_error` |
-| Client의 최대 message 크기를 넘어 Core가 거절했다([wire protocol §2](06-wire-protocol.ko.md#decode-검증과-크기-상한)) | `Rejected` | 대기열을 거치지 않은 reply와 같다 |
-| Core가 두 표에 없는 오류로 거절했다. 메모리를 얻지 못한 것이 그 예다 | `InternalFailure` | 대기열을 거치지 않은 reply가 같은 오류로 실패했을 때와 같다 |
+| Client의 최대 message 크기를 넘어 Core가 거절했다([wire protocol §2](06-wire-protocol.ko.md#decode-검증과-크기-상한)) | `Rejected` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
+| Core가 두 표에 없는 오류로 거절했다. 메모리를 얻지 못한 것이 그 예다 | `InternalFailure` | `zlink.dispatch_error`, `reason=reply_path_missing`, `action=reply_error` |
 
 **기한은 대기열에 들 때와 다시 내기 직전에 확인하고, 한 번 돌 때마다 나머지도 확인한다.** 제출하고 있는 reply는
 바꾸지 않는다. 제출의 결과가 언제나 먼저이며, 자리가 없다는 결과일 때만 기한을 본다. 그래서 2초가 이미 지난 reply도 먼저 한 번 내고,
@@ -545,7 +545,7 @@ reply는 Framework의 대기열로 가고, 부른 스레드는 바로 돌아온�
 <a id="reply-wait-stall"></a>
 **60초 동안 하나도 나가지 못하면 연결을 끊는다.** 나갔다는 것은 Core가 reply를 받았다는 뜻이다. 빈 대기열에 첫 reply가
 든 때부터 monotonic clock으로 재고, 하나가 나간 뒤에도 남은 reply가 있으면 그때부터 다시 잰다. 대기열이 비면 재지 않는다. Reply가
-더 들어오거나 작은 reply로 바뀐 것은 시간을 되돌리지 않는다. 60초가 지나면 Server가 그 연결을 끊고 까닭을 오류 로그에 한 번 남긴다. 기다리던 reply는 연결이 끝난 것으로 처리한다. 기한이
+더 들어오거나 작은 reply로 바뀐 것은 시간을 되돌리지 않는다. 60초가 지나면 Server가 그 연결을 끊고 `zlink.runtime.client_server.reply_wait_stalled`를 오류 수준으로 한 번 남긴다. 기다리던 reply는 연결이 끝난 것으로 처리한다. 기한이
 없는 request의 reply와 바뀐 작은 reply도 이 규칙으로 끝난다. 그래서 reply를 꺼내지 않는 Client 하나가 job memory나 reply token을
 끝없이 붙잡지 못한다. 같은 RID에 새 연결이 이미 섰으면 끊지 않는다. 옛 연결은 Core가 이미 끝내고 있기 때문이다. Core는 RID로
 끊으므로, 확인한 바로 다음에 새 연결이 서면 그 연결이 끊길 수 있다. 이때도 Core가 다시 연결한다.
@@ -581,7 +581,7 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
    끝나고 기다리는 reply도 없으면 deadline을 기다리지 않고 닫는다. Deadline이 지나거나 강제로 종료하면 먼저 새 제출을 막고, 진행 중인
    제출의 결과를 반영한 뒤 남은 reply를 버린다. 그 뒤에 끝난 handler의 reply도 대기열에 넣지 않고 버린다.
    제출했지만 아직 송신되지 않은 reply는 남은 deadline까지 송신하고, deadline이 지나면 버린다.
-   Listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
+   ClientServer Server의 `ROUTER` listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
    없으면 0으로 둔다. 정지 호출에 deadline이 없으면 Shutdown 기본 deadline을 쓴다.
 
 - **Weight `0`이 Client에 닿기 직전에 request가 제출될 수 있다.** Server가 이
@@ -617,10 +617,9 @@ Location Store를 사용할 수 없게 되면 Client는 마지막으로 성공�
   Discovery 갱신이 멈춘 것과 이미 확인한 transport 연결의 유효성은 별개이기
   때문이다.
 
-Server가 owner lease를 갱신하지 못한 상태에서 허용된 시간이 지나면 새로운 업무
-message를 받지 않는다. 이 마지막 시점을
-[`fencing deadline`](../00-foundation/02-glossary.ko.md#fencing-deadline)이라 한다. Server는 이때 `ROUTER` socket의 weight를
-`0`으로 바꾸고, 새 valid lease를 확인하면 설정한 weight로 되돌린다. 그 사이에 이미 떠난 request가 도착하면 drain과
+Server는 Store에 닿지 못하는 동안에도 업무 message를 계속 받는다. Host의
+[실행권](../05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)이 잠시 닫히거나 owner lease를 잃은 것을
+확인했을 때만 `ROUTER` socket의 weight를 `0`으로 바꾸고, 다시 열리거나 새 lease의 descriptor 게시를 확인하면 설정한 weight로 되돌린다. 그 사이에 이미 떠난 request가 도착하면 drain과
 같이 `Rejected`로 끝내고, one-way send는 버리고 한 번 기록한다. Store가 복구되면
 최신 descriptor revision과 lifecycle generation을 기준으로 target 목록을 다시
 맞춘다.

@@ -201,7 +201,7 @@ class serial_deferred_barrier_t final
         for (const auto &queue : queues) {
             auto reserved = queue->observe_handler_terminal ();
             if (!reserved)
-                throw framework_exception_t (reserved.error_kind (),
+                throw framework_exception_t (detail::failure_kind (reserved),
                                              "Relocation participant queue is closed");
             retain_participant (std::move (reserved.value ()));
         }
@@ -829,7 +829,7 @@ class serial_turn_handle_impl_t final
         if (!barrier) {
             auto reserved = owner->queue.reserve_deferred_barrier_next (std::move (name));
             if (!reserved)
-                return result_t<void>::failure (reserved.error_kind (),
+                return result_t<void>::failure (detail::failure_kind (reserved),
                                                 "serial execution queue is closed");
             barrier = std::move (reserved.value ());
         }
@@ -2399,7 +2399,7 @@ serial_execution_queue_t::reserve_barrier_next (
     if (!submission) {
         barrier->cancel ();
         return result_t<std::shared_ptr<detail::deferred_barrier_t>>::failure (
-          submission.error_kind (), "Relocation readiness queue is closed");
+          detail::failure_kind (submission), "Relocation readiness queue is closed");
     }
     return result_t<std::shared_ptr<detail::deferred_barrier_t>>::success (std::move (barrier));
 }
@@ -2479,7 +2479,7 @@ serial_execution_queue_t::observe_handler_terminal ()
         if (!retained) {
             observer->cancel ();
             return result_t<std::shared_ptr<serial_handler_participant_t>>::failure (
-              retained.error_kind (), "Actor mailbox executor is stopping");
+              detail::failure_kind (retained), "Actor mailbox executor is stopping");
         }
     }
     // Actor retention precedes observation of its current handler. A Spot

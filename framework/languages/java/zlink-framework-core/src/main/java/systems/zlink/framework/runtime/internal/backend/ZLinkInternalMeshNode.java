@@ -533,7 +533,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not accept stateful service operations.
     }
 
+    /** Sets how long this node waits for a Store read of a message without a deadline. */
+    default void setDefaultRequestTimeout(Duration timeout) {}
+
     default void confirmLocalOwnerFence(PeerAuthorityFence confirmed) {}
+
+    default void clearLocalOwnerFence() {}
 
     default CompletionStage<Void> refreshLocalAuthorityFence() {
         return CompletableFuture.completedFuture(null);
@@ -685,14 +690,22 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                         "Bound Session replacement notification is unavailable"));
     }
 
+    /** Shutdown waits for {@code application}, the operation this request is sent for. */
     default CompletionStage<ActorCreateResponse> requestActorCreate(
-            RoutingId targetNodeRid, ActorCreateIntent intent, Duration timeout) {
+            RoutingId targetNodeRid,
+            ActorCreateIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote Actor create is unavailable"));
     }
 
+    /** Shutdown waits for {@code application}, the operation this request is sent for. */
     default CompletionStage<UserSpotCreateResponse> requestUserSpotCreate(
-            RoutingId targetNodeRid, UserSpotCreateIntent intent, Duration timeout) {
+            RoutingId targetNodeRid,
+            UserSpotCreateIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote User Spot create is unavailable"));
     }
@@ -705,8 +718,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     default void setActorDestroyHandler(
             Function<ZLinkServiceM6BWireCodec.ActorRouteFence, CompletionStage<Void>> handler) {}
 
+    /** Shutdown waits for {@code application}, the operation this request is sent for. */
     default CompletionStage<UserSpotCloseResponse> requestUserSpotClose(
-            RoutingId targetNodeRid, UserSpotCloseIntent intent, Duration timeout) {
+            RoutingId targetNodeRid,
+            UserSpotCloseIntent intent,
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("Remote User Spot close is unavailable"));
     }
@@ -757,6 +774,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 String stableType,
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                 ZLinkBackendSpot backendSpot);
+
+        /**
+         * The failure of a request whose deadline passed, or null. Decides without waiting, because
+         * the messages behind this one wait for it.
+         */
+        default RuntimeException expiryRefusal(boolean request, long deadlineUnixMs) {
+            return null;
+        }
 
         default CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
                 ZLinkInstanceActivationRequest envelope, ZLinkAuthorityReadResult authority) {

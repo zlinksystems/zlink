@@ -52,6 +52,7 @@ void verify_liveness_pause_suspends_deadline_and_keeps_probes ();
 void verify_liveness_pause_ends_at_the_peers_own_first_read ();
 void verify_liveness_expired_deadline_does_not_pause ();
 void verify_liveness_backlog_does_not_expire_a_paused_peer ();
+void verify_liveness_route_end_starts_the_first_reads_over ();
 void verify_liveness_reuses_probe_and_fences_reconnect ();
 void verify_liveness_physical_close (bool receive, bool replacement);
 void verify_liveness_without_selected_route ();

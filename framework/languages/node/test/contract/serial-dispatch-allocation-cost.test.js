@@ -610,3 +610,100 @@ test('serial lifecycle selection preserves predicate receiver, one argument and 
   assert.equal(scheduler.selectNext(), second);
   assert.deepEqual(visited, [first, second]);
 });
+
+test('restored work stays before waiting records after earlier restored work leaves', async () => {
+  for (const removal of ['taken', 'withdrawn']) {
+    const scheduler = queue();
+    const order = [];
+    let withdraw;
+    const waiting = scheduler.submit(() => order.push('waiting'));
+    const first = scheduler.submit(() => order.push('r0'), {
+      restoredIndex: 0,
+      onWithdrawable: (fn) => {
+        withdraw = fn;
+      }
+    });
+    const second = scheduler.submit(() => order.push('r1'), { restoredIndex: 1 });
+    if (removal === 'taken') {
+      const taken = scheduler.takeSelected(scheduler.selectNext());
+      taken.resolve(undefined);
+      taken.release();
+    } else {
+      assert.equal(withdraw(), true);
+    }
+    const third = scheduler.submit(() => order.push('r2'), { restoredIndex: 2 });
+    await Promise.all([waiting, first, second, third]);
+    await scheduler.close();
+    assert.deepEqual(order, ['r1', 'r2', 'waiting'], removal);
+  }
+});
+
+test('restored work runs in restoredIndex order when submitted out of order', async () => {
+  const scheduler = queue();
+  const order = [];
+  const waiting = scheduler.submit(() => order.push('waiting'));
+  const third = scheduler.submit(() => order.push('r2'), { restoredIndex: 2 });
+  const first = scheduler.submit(() => order.push('r0'), { restoredIndex: 0 });
+  const second = scheduler.submit(() => order.push('r1'), { restoredIndex: 1 });
+  await Promise.all([waiting, third, first, second]);
+  await scheduler.close();
+  assert.deepEqual(order, ['r0', 'r1', 'r2', 'waiting']);
+});
+
+test('restored work checks permit release against the record before its insertion slot', async () => {
+  const scheduler = queue();
+  const permit = () => ({
+    isReleased: false,
+    released: 0,
+    releaseAfterInternalProcessing() {
+      this.isReleased = true;
+      this.released += 1;
+    },
+    reacquire() {
+      return permit();
+    }
+  });
+  const waiting = scheduler.admit(() => 'waiting', undefined, undefined, {
+    prepare: async () => {},
+    cancel: () => {}
+  });
+  const p0 = permit();
+  const r0 = scheduler.admit(
+    () => 'r0',
+    { restoredIndex: 0 },
+    undefined,
+    undefined,
+    false,
+    undefined,
+    p0
+  );
+  const p1 = permit();
+  const r1 = scheduler.admit(
+    () => 'r1',
+    { restoredIndex: 1 },
+    undefined,
+    undefined,
+    false,
+    undefined,
+    p1
+  );
+  const rMid = scheduler.admit(() => 'r2', { restoredIndex: 2 }, undefined, {
+    prepare: async () => {},
+    cancel: () => {}
+  });
+  const p2 = permit();
+  const r2 = scheduler.admit(
+    () => 'r3',
+    { restoredIndex: 3 },
+    undefined,
+    undefined,
+    false,
+    undefined,
+    p2
+  );
+  assert.equal(p0.released, 0);
+  assert.equal(p1.released, 0);
+  assert.equal(p2.released, 1);
+  await Promise.all([waiting, r0, r1, rMid, r2]);
+  await scheduler.close();
+});

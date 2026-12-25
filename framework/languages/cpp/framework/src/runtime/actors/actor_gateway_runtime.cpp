@@ -1436,7 +1436,7 @@ result_t<std::shared_ptr<detail::deferred_barrier_t>> actor_context_t::reserve_j
       });
     if (!reserved)
         return result_t<std::shared_ptr<detail::deferred_barrier_t>>::failure (
-          reserved.error_kind (),
+          detail::failure_kind (reserved),
           reserved.error () ? reserved.error ()->what () : "Actor join barrier failed");
     actor = std::move (reserved.value ().first);
     reserver = std::move (reserved.value ().second);
@@ -1459,10 +1459,8 @@ actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message
             detail::observe_task_completion (
               joining, [completed] (const result_t<detail::actor_join_reply_t> &joined) mutable {
                   if (!joined) {
-                      const auto *error = joined.error ();
-                      completed->complete (result_t<void>::failure (
-                        joined.error_kind (),
-                        error != nullptr ? error->what () : "actor join entry spot failed"));
+                      completed->complete (
+                        detail::propagate_failure<void> (joined, "actor join entry spot failed"));
                       return;
                   }
                   completed->complete (result_t<void>::success ());
@@ -1673,7 +1671,7 @@ task_t<void> session_actor_t::relay_internal (
                   dispatcher (actor, std::move (*actor_context), relay_header, payload,
                               std::move (relay_source), std::chrono::milliseconds::zero ()));
                 if (!dispatched) {
-                    co_return result_t<void>::failure (dispatched.error_kind (),
+                    co_return result_t<void>::failure (detail::failure_kind (dispatched),
                                                        dispatched.error () != nullptr
                                                          ? dispatched.error ()->what ()
                                                          : "actor session relay failed");

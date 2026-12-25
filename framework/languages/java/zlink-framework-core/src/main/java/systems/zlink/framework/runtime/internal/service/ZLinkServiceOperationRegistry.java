@@ -1084,6 +1084,9 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
         /** Null, the count this request is in, or {@code ENDED} after its terminal. */
         private volatile Object sent;
 
+        /** The operation the application holds, when this request is only one step of it. */
+        private Operation<?> application;
+
         private final UUID id;
 
         private ZLinkFlowContext.State flow;
@@ -1110,14 +1113,30 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
             if (SENT.getAndSet(this, ENDED) instanceof ZLinkSentRequests requests) requests.end();
         }
 
+        /**
+         * Makes this request a step of {@code application}: Shutdown waits for the result the
+         * application receives, not for the reply that leads to it. Called before submission.
+         */
+        public void sentFor(Operation<?> application) {
+            this.application = Objects.requireNonNull(application, "application");
+        }
+
         /** Counts this request as sent until its terminal, which may have come first. */
         public void beginSent(ZLinkSentRequests requests) {
+            if (application != null) {
+                application.beginSent(requests);
+                return;
+            }
             requests.begin();
             if (!SENT.compareAndSet(this, null, requests)) requests.end();
         }
 
-        /** Takes back {@link #beginSent}: the transport did not accept the request yet. */
+        /** Takes back {@link #beginSent}: the request still waits to be sent. */
         public void retractSent(ZLinkSentRequests requests) {
+            if (application != null) {
+                application.retractSent(requests);
+                return;
+            }
             if (SENT.compareAndSet(this, requests, null)) requests.end();
         }
 

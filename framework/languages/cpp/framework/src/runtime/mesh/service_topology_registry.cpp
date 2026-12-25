@@ -463,8 +463,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
             || (descriptor.descriptor_revision == current->descriptor_revision
                 && *current != descriptor)
             || (descriptor.descriptor_revision > current->descriptor_revision
-                && (command != protocol::service_command_t::kUpdate
-                    || !immutable_fields_match (*current, descriptor))))) {
+                && !immutable_fields_match (*current, descriptor)))) {
         return std::pair{peer_admission_result_t::stale_descriptor, std::function<void ()>{}};
     }
     if (route_mesh_connection_not_required (topology->local, descriptor)) {
@@ -487,7 +486,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
         if (!connection)
             connection =
               _liveness_owner->admit_owned (descriptor.node_routing_id, connection_id, now);
-        _liveness_owner->received_owned (*connection, now);
+        (void) _liveness_owner->received_owned (*connection, now);
     }
     const bool ready =
       command == protocol::service_command_t::kAdmit

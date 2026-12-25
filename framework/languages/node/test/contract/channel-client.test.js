@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const { once } = require('node:events');
 const { fork } = require('node:child_process');
 const { inspect } = require('node:util');
@@ -316,7 +317,8 @@ test('raw RouteMesh applies current receive-flow state before bind and unregiste
     )
   );
   const permits = [];
-  for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  for (let index = 0; index < 4; index += 1) permits.push(queue.takeResident('remote'));
+  for (const permit of [...permits]) permit.markApplicationQueued(0);
   const runtime = new RawServiceMeshRuntime({
     descriptor: {
       meshName: 'flow',
@@ -360,8 +362,8 @@ test('raw RouteMesh applies current receive-flow state before bind and unregiste
   assert.deepEqual(calls.slice(-2), ['flow:running', 'router:close']);
   const countAfterClose = calls.length;
   const afterClose = [];
-  for (let index = 0; index < 4; index += 1)
-    afterClose.push(await queue.acquire(undefined, 'remote'));
+  for (let index = 0; index < 4; index += 1) afterClose.push(queue.takeResident('remote'));
+  for (const permit of afterClose) permit.markApplicationQueued(0);
   assert.equal(calls.length, countAfterClose);
   for (const permit of afterClose) permit.releaseAfterInternalProcessing();
 });
@@ -444,7 +446,8 @@ test('raw RouteMesh receive-flow controller preserves the latest reentrant trans
   });
 
   runtime.start();
-  for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  for (let index = 0; index < 4; index += 1) permits.push(queue.takeResident('remote'));
+  for (const permit of [...permits]) permit.markApplicationQueued(0);
 
   assert.equal(queue.pressureState(), 'running');
   assert.deepEqual(calls, ['flow:running', 'bind', 'flow:paused', 'flow:running']);
@@ -526,7 +529,8 @@ test('raw RouteMesh reports a receive-flow configuration failure once', async ()
   });
   runtime.start();
   const permits = [];
-  for (let index = 0; index < 4; index += 1) permits.push(await queue.acquire(undefined, 'remote'));
+  for (let index = 0; index < 4; index += 1) permits.push(queue.takeResident('remote'));
+  for (const permit of [...permits]) permit.markApplicationQueued(0);
 
   assert.deepEqual(reported, [expected]);
   assert.equal(queue.snapshot().flowStateConfigFailureCount, 1n);
@@ -6093,10 +6097,14 @@ test('self-RID RouteMesh waits on the shared application job queue without local
 
   const firstDispatch = scheduled.shift()();
   await waitUntil(() => handled === 1);
+  // Only job memory holds a same-host job back; the job count does not.
+  const memory = holdJobMemory(host.applicationJobQueue);
   const secondDispatch = scheduled.shift()();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(handled, 1);
   assert.equal(host.status.capacity.applicationJobQueue.capacityWaiters, 1n);
+  memory.releaseAfterInternalProcessing();
+  await waitUntil(() => handled === 2);
   releaseFirstHandler();
   await Promise.all([firstDispatch, secondDispatch]);
   assert.equal(scheduled.length, 1);
@@ -6913,7 +6921,7 @@ function fakeRuntimeBackendAdapterFactory(calls, router) {
             nativeInstance: {},
             configureCoreHwm() {},
             getCoreHwmBudgetSnapshot() {
-              return undefined;
+              return { resolvedMemoryLimitBytes: 0n };
             },
             resetCoreHwmBudgetMetrics() {},
             shutdown() {

@@ -21,6 +21,6 @@ else
   dist=${3:?artifact directory required}
 fi
 mkdir -p "$context/image/data"
-cp "$dist/zlink-location" "$dist/LICENSE" "$dist/THIRD-PARTY-NOTICES.txt" \
-  "$root/scripts/location-server/location.json" "$context/image/"
+cp "$dist/zlink-location" "$dist/LICENSE" "$dist/THIRD-PARTY-NOTICES.txt" "$context/image/"
+install -m 0644 "$root/scripts/location-server/location.json" "$context/image/"
 docker build --platform "$platform" -t "$tag" -f "$root/scripts/location-server/Dockerfile" "$context/image"

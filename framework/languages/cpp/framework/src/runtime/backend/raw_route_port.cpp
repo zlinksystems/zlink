@@ -19,6 +19,23 @@ namespace zlink::framework::detail::backend
 {
 namespace
 {
+zlink::poll_event_flag_t poll_interest_events (zlink::poll_event_flag_t receive_events,
+                                               bool pollin_enabled,
+                                               bool pollout_enabled) noexcept
+{
+    const auto completion_events =
+      pollout_enabled ? zlink::poll_event_flag_t::pollout | zlink::poll_event_flag_t::pollcompletion
+                      : zlink::poll_event_flag_t::pollcompletion;
+    // Without a supply permit only ordinary receive (pollin) is withheld;
+    // route observation and completion progress stay armed.
+    const auto events = pollin_enabled
+                          ? receive_events
+                          : static_cast<zlink::poll_event_flag_t> (
+                              static_cast<short> (receive_events)
+                              & ~static_cast<short> (zlink::poll_event_flag_t::pollin));
+    return events | completion_events;
+}
+
 raw_reply_outcome_t reply_outcome (const zlink::submit_error_t &error) noexcept
 {
     if (runtime::messaging::is_submit_message_too_large (error))
@@ -358,36 +375,57 @@ raw_route_port_t::request (const raw_bytes_t &target_routing_id,
     return result;
 }
 
-void raw_route_port_t::request (std::span<const std::uint8_t> target_routing_id,
-                                raw_message_t &&parts,
-                                std::chrono::milliseconds timeout,
-                                raw_request_callback_t completion,
-                                runtime::mesh::service_liveness_registry_t::connection_t admission,
-                                std::shared_ptr<task_completion_source_t<void>> admitted)
+raw_route_port_t::waiting_request_t
+raw_route_port_t::request (std::span<const std::uint8_t> target_routing_id,
+                           raw_message_t &&parts,
+                           std::chrono::milliseconds timeout,
+                           raw_request_callback_t completion,
+                           runtime::mesh::service_liveness_registry_t::connection_t admission,
+                           std::shared_ptr<task_completion_source_t<void>> admitted)
 {
     return request_impl (target_routing_id, std::move (parts), timeout, std::move (completion),
                          std::move (admission), std::move (admitted));
 }
 
-void raw_route_port_t::request (std::span<const std::uint8_t> target_routing_id,
-                                std::vector<zlink::message_t> &&parts,
-                                std::chrono::milliseconds timeout,
-                                raw_request_callback_t completion,
-                                runtime::mesh::service_liveness_registry_t::connection_t admission,
-                                std::shared_ptr<task_completion_source_t<void>> admitted)
+raw_route_port_t::waiting_request_t
+raw_route_port_t::request (std::span<const std::uint8_t> target_routing_id,
+                           std::vector<zlink::message_t> &&parts,
+                           std::chrono::milliseconds timeout,
+                           raw_request_callback_t completion,
+                           runtime::mesh::service_liveness_registry_t::connection_t admission,
+                           std::shared_ptr<task_completion_source_t<void>> admitted)
 {
     return request_impl (target_routing_id, std::move (parts), timeout, std::move (completion),
                          std::move (admission), std::move (admitted));
 }
+
+namespace
+{
+class waiting_route_request_t final : public runtime::foundation::waiting_submission_t
+{
+  public:
+    explicit waiting_route_request_t (std::shared_ptr<request_withdrawal_t> withdrawal) noexcept :
+        _withdrawal (std::move (withdrawal))
+    {
+    }
+    void withdraw (std::exception_ptr failure) noexcept override
+    {
+        _withdrawal->withdraw (std::move (failure));
+    }
+
+  private:
+    std::shared_ptr<request_withdrawal_t> _withdrawal;
+};
+} // namespace
 
 template <typename Parts>
-void raw_route_port_t::request_impl (
-  std::span<const std::uint8_t> target_routing_id,
-  Parts &&parts,
-  std::chrono::milliseconds timeout,
-  raw_request_callback_t completion,
-  runtime::mesh::service_liveness_registry_t::connection_t admission,
-  std::shared_ptr<task_completion_source_t<void>> admitted)
+raw_route_port_t::waiting_request_t
+raw_route_port_t::request_impl (std::span<const std::uint8_t> target_routing_id,
+                                Parts &&parts,
+                                std::chrono::milliseconds timeout,
+                                raw_request_callback_t completion,
+                                runtime::mesh::service_liveness_registry_t::connection_t admission,
+                                std::shared_ptr<task_completion_source_t<void>> admitted)
 {
     auto finish = [completion = std::move (completion),
                    admitted] (result_t<raw_request_completion_t> result) mutable {
@@ -409,7 +447,7 @@ void raw_route_port_t::request_impl (
             if (_socket == nullptr) {
                 finish (result_t<raw_request_completion_t>::success (
                   raw_request_completion_t{zlink::request_result_t::terminated, {}}));
-                return;
+                return {};
             }
             if (!admission && _request_receive_source)
                 admission = _request_receive_source (target_routing_id);
@@ -423,12 +461,26 @@ void raw_route_port_t::request_impl (
             stages.emplace (submit_request_once (
               [&] { return std::move (operation).timeout (timeout).async (); }));
         }
-        observe_request_completion (
-          std::move (*stages),
+        // Allocate the withdrawal before finish moves into the observer, so that a failure
+        // here still reaches it.
+        std::shared_ptr<request_withdrawal_t> withdrawal;
+        waiting_request_t waiting;
+        if (stages->admission) {
+            withdrawal = std::make_shared<request_withdrawal_t> ();
+            waiting = std::make_unique<waiting_route_request_t> (withdrawal);
+        }
+        auto observe =
           [finish = std::move (finish)] (result_t<raw_request_completion_t> completion) mutable {
               finish (std::move (completion));
-          },
-          std::move (admission), admitted);
+          };
+        if (waiting)
+            observe_request_completion (std::move (*stages), std::move (observe),
+                                        std::move (admission), admitted, {}, {},
+                                        request_waiting_t{std::move (withdrawal)});
+        else
+            observe_request_completion (std::move (*stages), std::move (observe),
+                                        std::move (admission), admitted);
+        return waiting;
     }
     catch (const std::exception &error) {
         finish (raw_request_failure_result (error, raw_request_failure_phase_t::initial_admission));
@@ -437,21 +489,15 @@ void raw_route_port_t::request_impl (
         finish (result_t<raw_request_completion_t>::failure (
           framework_error_kind_t::internal_failure, "raw route request submission failed"));
     }
+    return {};
 }
 
-void raw_route_port_t::apply_interest_locked (bool accept_application_receive)
+void raw_route_port_t::set_pollin_enabled_locked (bool enabled)
 {
-    const auto completion_events = _pollout_enabled ? zlink::poll_event_flag_t::pollout
-                                                        | zlink::poll_event_flag_t::pollcompletion
-                                                    : zlink::poll_event_flag_t::pollcompletion;
-    // Without a supply permit only ordinary receive (pollin) is withheld;
-    // route observation and completion progress stay armed.
-    const auto events = accept_application_receive
-                          ? _receive_events
-                          : static_cast<zlink::poll_event_flag_t> (
-                              static_cast<short> (_receive_events)
-                              & ~static_cast<short> (zlink::poll_event_flag_t::pollin));
-    _poller->modify (*_socket, events | completion_events);
+    if (_pollin_enabled == enabled)
+        return;
+    _poller->modify (*_socket, poll_interest_events (_receive_events, enabled, _pollout_enabled));
+    _pollin_enabled = enabled;
 }
 
 std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::milliseconds timeout,
@@ -461,20 +507,8 @@ std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::mil
     if (_socket == nullptr)
         return std::nullopt;
     zlink::poll_event_t events[3];
-    const bool suppress_pollin = !accept_application_receive && _pollin_enabled;
-    if (suppress_pollin)
-        apply_interest_locked (false);
-    std::size_t count;
-    try {
-        count = _poller->wait (events, 3, timeout);
-    }
-    catch (...) {
-        if (suppress_pollin)
-            apply_interest_locked (_pollin_enabled);
-        throw;
-    }
-    if (suppress_pollin)
-        apply_interest_locked (_pollin_enabled);
+    set_pollin_enabled_locked (accept_application_receive);
+    const auto count = _poller->wait (events, 3, timeout);
     auto readiness = zlink::poll_event_flag_t::none;
     bool wake = false;
     for (int index = 0; index < count; ++index) {
@@ -498,17 +532,17 @@ std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::mil
     return std::nullopt;
 }
 
-void raw_route_port_t::set_pollin_enabled (bool enabled) noexcept
+bool raw_route_port_t::pollin_differs (bool enabled)
 {
     std::lock_guard lock (_poller_mutex);
-    if (_socket == nullptr || _poller == nullptr || _pollin_enabled == enabled)
-        return;
-    try {
-        apply_interest_locked (enabled);
-        _pollin_enabled = enabled;
-    }
-    catch (...) {
-    }
+    return _socket != nullptr && _pollin_enabled != enabled;
+}
+
+void raw_route_port_t::set_pollin_enabled (bool enabled)
+{
+    std::lock_guard lock (_poller_mutex);
+    if (_socket != nullptr)
+        set_pollin_enabled_locked (enabled);
 }
 
 bool raw_route_port_t::set_pollout_enabled (bool enabled) noexcept
@@ -516,13 +550,13 @@ bool raw_route_port_t::set_pollout_enabled (bool enabled) noexcept
     std::lock_guard lock (_poller_mutex);
     if (_socket == nullptr || _poller == nullptr || _pollout_enabled == enabled)
         return true;
-    const auto before = std::exchange (_pollout_enabled, enabled);
     try {
-        apply_interest_locked (_pollin_enabled);
+        _poller->modify (*_socket,
+                         poll_interest_events (_receive_events, _pollin_enabled, enabled));
+        _pollout_enabled = enabled;
         return true;
     }
     catch (...) {
-        _pollout_enabled = before;
         return false;
     }
 }

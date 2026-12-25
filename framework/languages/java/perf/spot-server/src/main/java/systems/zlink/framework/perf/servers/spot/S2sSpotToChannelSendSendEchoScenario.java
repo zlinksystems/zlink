@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
 // (§13). One operation:
 // correlation registration / first send -> return handler echo validation. The DTO's returnSpotId
 // names the source User
-// SpotId. send-send; ordinary; payload 4096 bytes. Store: run Docker Redis. Null: physical
+// SpotId. send-send; ordinary; payload 4096 bytes. Store: Location server. Null: physical
 // connections, worker, Actor,
 // fanout; Spot internals are not observable.
 public final class S2sSpotToChannelSendSendEchoScenario {

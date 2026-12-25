@@ -82,14 +82,15 @@ authority. The framework ensures a single authority by reserving, in the
 Location Store, both the object to create and the target node's capacity
 together. This record is called a placement reservation.
 
-When creating an Actor and User Spot via manager, versus creating an
-[Instance Spot](../00-foundation/02-glossary.en.md#entry-spot-user-spot-and-instance-spot)
-from its first message, the location requesting the reservation differs.
+**For all three kinds the selected target requests the reservation with itself as owner.** The source picks the target and
+sends what it needs; it reserves nothing. The reason and the exact conditions are in
+[Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot).
+What the source sends to the target depends on how the object is created.
 
-| Creation method | Who requests the reservation, and when |
+| Creation method | What the source sends to the target |
 |---|---|
-| Actor/User Spot manager create | The coordinator requests the reservation before sending the request over target transport. |
-| Instance Spot created via [Spot direct](../00-foundation/02-glossary.en.md#spot-direct)(specifying one global [Spot ID](../00-foundation/02-glossary.en.md#spot-id) — a globally unique logical address identifying a Spot — to send/request to that Spot) [cold activation](../00-foundation/02-glossary.en.md#cold-activation) | The source first sends the first message and creation info to the target. If the target has no currently usable Spot, the target requests the Location Store for permission to create this Spot itself. |
+| Actor/User Spot manager create | The creation request, in command 47 for a User Spot and command 49 for an Actor. |
+| [Instance Spot](../00-foundation/02-glossary.en.md#entry-spot-user-spot-and-instance-spot) created via [Spot direct](../00-foundation/02-glossary.en.md#spot-direct)(specifying one global [Spot ID](../00-foundation/02-glossary.en.md#spot-id) — a globally unique logical address identifying a Spot — to send/request to that Spot) [cold activation](../00-foundation/02-glossary.en.md#cold-activation) | The first message and the creation info. The target requests a reservation only when it has no currently usable Spot. |
 
 The common result of both methods is the same. The Location Store grants
 creation authority to only one target, and other targets don't start a
@@ -98,13 +99,10 @@ separate [factory](../00-foundation/02-glossary.en.md#factory).
 The unchanging name used to register an object factory and compare whether
 objects have the same type is called the stable type.
 
-Remote User Spot manager create sends a separate terminal service operation
-to that target after reservation. This operation fixes the source and
-target node lifecycle, global Spot key/[stable type](../00-foundation/02-glossary.en.md#stable-type),
-the provider-issued reservation, `StoreVersion`, and deadline. The target
-reads the `Reserved` allocation's `pendingCreation` directly from the
-Location Store, then runs factory/initialize/Commit. Location row polling or
-an application control packet isn't the terminal result.
+Remote Actor and User Spot manager create sends a separate terminal service operation to the target. This operation
+fixes the source and target node lifecycle, global key/[stable type](../00-foundation/02-glossary.en.md#stable-type), the
+creation request, and the deadline. The target runs the reservation, factory/initialize, and Commit in that order.
+Location row polling or an application control packet isn't the terminal result.
 
 Remote User Spot close is also a separate terminal service operation
 carrying the `SpotRef` being closed, owner generation/`StoreVersion`, and target
@@ -114,13 +112,12 @@ before admission.
 1. If a record of the same ID remains, the decision in
    [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) comes first. The steps below start from
    `Missing`. The runtime fixes the global key, stable type, optional Mesh/placement,
-   and durable creation input, then selects a positive-node-wide-weight
+   and creation input, then selects a positive-node-wide-weight
    candidate satisfying role, type capability, and typed population
    capacity.
-2. For Actor/User Spot manager create, the coordinator calls `Reserve`. For
-   Instance Spot, the source first submits a first-message activation
-   envelope to a candidate target, and the target activation registry calls
-   `Reserve`.
+2. The source submits the creation request of an Actor or User Spot, or the first-message activation envelope of an
+   Instance Spot, to a candidate target, and the target calls `Reserve`. If the target can't create the object, the
+   source picks the next candidate or reads the current record again, depending on the answer.
 3. Store `Reserve` changes the object state from `Missing` to `Creating`,
    and fixes the allocation and typed capacity bundle needed to create that
    object on the target as `Reserved`, in the same transaction. This
@@ -142,9 +139,9 @@ before admission.
    create Ready or active capacity — it cleans up the Creating authority and
    reserved allocation/typed capacity bundle and publishes a `Rejected`
    result.
-7. On a callback exception or timeout, that target's `Abort` cleans up the Creating
-   authority and the `Reserved` allocation/typed capacity bundle and publishes a
-   `Failed` failure. A reservation left behind by node termination is cleaned up by
+7. On a callback exception, that target cleans up the Creating authority and the `Reserved` allocation/typed
+   capacity bundle and publishes a `Failed` failure. When the deadline or a shutdown cancels the callback, `Abort`
+   cleans up the same things and creates no terminal record. A reservation left behind by node termination is cleaned up by
    recovery cleanup's `Abort`, which creates no terminal record (the terminal-record
    paragraph below).
 
@@ -157,11 +154,8 @@ target, and cancellation are decided by checking the recorded `Creating`
 state and target owner lease together. Actor and Spot share this common
 reservation operation.
 
-An encoded creation request is at most 1 MiB. The framework records an
-unchangeable content reference and hash into the creation intent before
-reservation, and keeps it until the object becomes Ready or a failed
-creation is cleaned up. Only the target that obtained creation authority
-passes this request to the factory. Since factory execution and initialization
+An encoded creation request is at most 1 MiB. The source sends it to the target, and it isn't stored in the
+Location Store. Only the target that obtained creation authority passes this request to the factory. Since factory execution and initialization
 can run more than once per `(logical key, ObjectGeneration, attempt)`, they must
 safely handle re-execution with the same input.
 
@@ -192,7 +186,7 @@ retained terminal record to clean up or continue an interrupted attempt.
 `Missing`, `Creating`, and Store failure aren't stored in a negative cache.
 
 If multiple processes concurrently call `GetOrCreate` for the same
-ActorId, only the Location Store reservation CAS winner runs factory and
+ActorId, only the target whose `Reserve` succeeded runs factory and
 `OnCreateActor`. If the same Actor is Creating, other callers don't create a
 new reservation — they wait for the authority change.
 
@@ -216,7 +210,7 @@ capacity transition together. A `Rejected` terminal publish doesn't create
 Ready authority or active capacity — it cleans up Creating authority and
 reserved capacity. A terminal record is identified only when the source Node
 RID/lifecycle generation/`OperationId` all match, and is used only when the same
-operation arrives again. The `creation-operation-terminal-v1` semantic envelope —
+operation arrives again. The `creation-operation-terminal-v2` semantic envelope —
 with no request correlation or reply route — and its SHA-256 are preserved
 up to 5 minutes after the original deadline. When the same operation arrives
 again, the framework encodes a new command reply using that request's
@@ -352,6 +346,19 @@ This callback delivers the final result of a Join that proceeded
 asynchronously after the handler ended. `Accepted` is received by the
 target Actor that committed the location change. `Rejected` and `Failed`
 before relay-ready is accepted are received by the existing source Actor.
+After relay-ready is accepted, the Framework chooses the Actor that receives the completion callback from the confirmed
+owner.
+
+- If success of the source `Preserve` in
+  [common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover)
+  is confirmed, the source Actor receives `Failed(DeadlineExceeded)`. The source runs this completion callback and
+  then resumes the retained work behind the barrier in its original acceptance order.
+- If the target commit is confirmed, the source Actor receives no result. The target Actor receives it.
+- While neither is confirmed, neither the source nor the target delivers a result. If the source lease ends before
+  the source confirms that it is still the owner, the source Actor does not receive `Failed`.
+
+One `OperationId` has one result. When the source Actor received `Failed` for a Join, the target Actor receives no
+result for it, and the reverse is also true.
 
 Before the target's `OnJoinedActor` callback finishes, the completion
 callback and application payload waiting behind it aren't run. The
@@ -392,7 +399,7 @@ together.
 |---|---|---|
 | `Accepted` | The target Actor that committed the location change receives it. For a same-target no-op, the current Actor receives it. | Receives the current `ActorRef` and the optional reply the target User Spot's `OnActorJoin` callback returned. |
 | `Rejected` | The existing source Actor receives it. | Receives the optional reply the target User Spot's `OnActorJoin` callback returned. |
-| `Failed` | Before relay-ready is accepted, the source Actor receives it. If it fails on the same target runtime afterward, the target Actor may receive it. If the process terminates, the callback isn't re-run on a different runtime. | Receives a typed framework error kind. |
+| `Failed` | Before relay-ready is accepted, the source Actor receives it. The source Actor also receives it afterward if success of the source `Preserve` is confirmed. If it fails on the same target runtime after target commit, the target Actor may receive it. If the process terminates, the callback isn't re-run on a different runtime. | Receives a typed framework error kind. |
 
 The target doesn't send a separate completion reply to the source after
 queue opening and lifecycle finish. The source sends cutover one-way and
@@ -410,14 +417,14 @@ declines isn't an error, so it's `Rejected`, not `Failed`.
 | There's no Entry Spot to move to, or no compatible target node. | `Unavailable` |
 | The target node cannot take any more. | `Unavailable` |
 | The Actor's relocation policy forbids cross-node moves. | `Rejected` |
-| The location change wasn't committed by the deadline. | `DeadlineExceeded` |
+| The location change wasn't committed by the deadline. This includes confirmed success of the source `Preserve` after relay-ready is accepted. | `DeadlineExceeded` |
 | Capture/factory/restore/staging fails with an internal error. | `InternalFailure` |
 | Authority generation issuance fails with `GenerationExhausted` as defined in [Location runtime §3.2](../05-location-relocation/01-location-runtime.en.md#32-object-re-creation-and-owner-change-use-different-generation-numbers). | `InternalFailure` |
 | Chunk assembly or checksum verification of the transferred relocation payload fails. | `DataLost` |
 | The Actor generation differs from the current value. | `InvalidOperation` |
 | The owner or membership fence differs, or the Actor is moving. This also includes a membership change to the target User Spot rejected under the `SpotWide` aggregate constraints in [Location runtime §8.1](../05-location-relocation/01-location-runtime.en.md#81-values-distinguishing-the-same-move-and-target-request). | `Unavailable` |
 | Runtime shutdown started first and interrupted before relay-ready was accepted. | `ShuttingDown` |
-| The target User Spot was discarded under [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage) and interrupted before relay-ready was accepted ([Relocation flow §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover)). | `Unavailable` |
+| The target User Spot was discarded under [Location runtime §5.1](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin) and interrupted before relay-ready was accepted ([Relocation flow §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover)). | `Unavailable` |
 
 `Accepted` means location and membership change was committed. It doesn't
 mean the completion callback execution has finished too. The framework
@@ -1025,10 +1032,11 @@ Because of retries within the same process, factory, `Restore`, and
 lifecycle callback can be called more than once. A callback must converge
 even when it receives the same object generation and input again, and
 must not assume exactly-once external side effects. A previous owner that
-resumes after a process pause can't perform message, timer, phase update,
+resumes after a process pause can't perform new message, timer, phase update,
 or cleanup work, due to a stale
 [AuthorityOwnerGeneration](../00-foundation/02-glossary.en.md#authorityownergeneration),
-owner lease, and local admission deadline.
+owner lease, and the
+[execution right decision](../05-location-relocation/01-location-runtime.en.md#51-decide-the-execution-right-and-rejoin).
 
 ## 9. Message Follow
 
@@ -1068,8 +1076,8 @@ The Session route contract is defined by
 - A creation reservation atomically fixes global key authority and
   pending capacity.
 - Even when the same Actor creation is requested concurrently, only the
-  reservation CAS winner runs factory and the creation callback, while the
-  loser waits for the authority change.
+  target whose `Reserve` succeeded runs factory and the creation callback, while
+  the other requests wait for the authority change.
 - A different operation receives `Existing` once Ready, and competes for a
   new reservation after cleanup — only a resend with the same source
   lifecycle/`OperationId` replays the terminal.
@@ -1081,6 +1089,11 @@ The Session route contract is defined by
 - The target User Spot's `OnActorJoin` runs before `Capture`, and an
   explicit failure before the relay-ready reply is accepted keeps the
   whole source. Later source resumption follows common relocation §4.4's `Preserve` fence.
+- When relay-ready is accepted, no target commit happens by the deadline, and success of the source `Preserve` is
+  confirmed, the source Actor receives `Failed(DeadlineExceeded)`. Only after that callback ends does it process the
+  messages behind the barrier, in their original acceptance order. The target Actor receives no result for the same
+  `OperationId`. `Failed` is not delivered while the result of `Preserve` is unknown. If the source lease ends while it
+  is unknown, a late success reply of `Preserve` runs neither the source callback nor the retained work.
 - Actor join doesn't provide `Yield`, regardless of execution mode.
 - `Defer()` leaves only Join registration and an inactive barrier on the
   current handler, without a target lookup or Store I/O, and runs once

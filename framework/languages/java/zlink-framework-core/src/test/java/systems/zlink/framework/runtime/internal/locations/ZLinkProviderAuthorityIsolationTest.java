@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.locations;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -47,6 +48,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -62,6 +64,7 @@ final class ZLinkProviderAuthorityIsolationTest {
     private static final String AGGREGATE_ROWS = "zlink:v11:aggregate";
 
     private static final Duration ELIGIBLE = Duration.ofMinutes(65);
+    private static final Duration RELEASE_WAIT = Duration.ofSeconds(35);
 
     private static void isolate(
             ZLinkProviderCreationTerminalTest.Fixture fixture, String key, byte[] bytes) {
@@ -88,10 +91,7 @@ final class ZLinkProviderAuthorityIsolationTest {
     }
 
     private static boolean cleanup(ZLinkProviderCreationTerminalTest.Fixture fixture, String key) {
-        return fixture.repository
-                .cleanupIsolation(key, ELIGIBLE, REPO_OPEN)
-                .toCompletableFuture()
-                .join();
+        return fixture.repository.cleanupIsolation(key, REPO_OPEN).toCompletableFuture().join();
     }
 
     @Test
@@ -101,10 +101,7 @@ final class ZLinkProviderAuthorityIsolationTest {
         isolate(fixture, key, new byte[] {'{'});
         assertEquals(
                 false,
-                fixture.repository
-                        .cleanupIsolation(key, Duration.ZERO, REPO_OPEN)
-                        .toCompletableFuture()
-                        .join());
+                fixture.repository.cleanupIsolation(key, REPO_OPEN).toCompletableFuture().join());
         assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
         assertThrows(
                 CompletionException.class,
@@ -173,9 +170,7 @@ final class ZLinkProviderAuthorityIsolationTest {
                         () ->
                                 fixture.repository
                                         .cleanupIsolation(
-                                                ZLinkAuthorityKeyCodec.actor(id),
-                                                ELIGIBLE,
-                                                REPO_OPEN)
+                                                ZLinkAuthorityKeyCodec.actor(id), REPO_OPEN)
                                         .toCompletableFuture()
                                         .join());
         assertEquals(
@@ -250,8 +245,7 @@ final class ZLinkProviderAuthorityIsolationTest {
     }
 
     @Test
-    void completeScanAfterDeadlineExcludesTheGenerationThatExpiredBeforeTheFirstScan()
-            throws Exception {
+    void aGenerationThatExpiredBeforeTheFirstScanStillKeepsTheReleaseWait() throws Exception {
         var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
         var key = fixture.reservation.authorityKey();
         var row = ZLinkAuthorityKeyCodec.storeKey(key);
@@ -265,62 +259,180 @@ final class ZLinkProviderAuthorityIsolationTest {
         fields.put("payload", "AA==");
         isolate(fixture, key, json.writeValueAsBytes(fields));
         fixture.clock.advance(ELIGIBLE);
-        var repository =
-                new ZLinkProviderLocationRepository(
-                        fixture.provider, () -> 0L, Duration.ofNanos(10));
-        assertTrue(
-                repository.cleanupIsolation(key, ELIGIBLE, REPO_OPEN).toCompletableFuture().join());
+        var host = new CleaningHost(fixture);
+        assertFalse(host.cleanup(key));
+        host.advance(RELEASE_WAIT);
+        assertTrue(host.cleanup(key));
         assertInstanceOf(
                 ZLinkStoreReadMissing.class,
                 fixture.provider.read(row, OPEN).toCompletableFuture().join());
     }
 
     @Test
-    void observedUnacknowledgedLeaseRequiresTheFullInvalidationWaitAndFinalCondition() {
+    void anUnacknowledgedLeaseCountsFromItsExpiryOnBothClocks() {
         var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
         var key = ZLinkAuthorityKeyCodec.spot("unacknowledged");
-        var now = new java.util.concurrent.atomic.AtomicLong();
-        var repository =
-                new ZLinkProviderLocationRepository(
-                        fixture.provider, now::get, Duration.ofNanos(10));
         isolate(fixture, key, new byte[] {'{'});
-        var intervalAndTtl = Duration.ofMinutes(30);
-        fixture.clock.advance(intervalAndTtl);
-        assertEquals(
-                false,
-                repository
-                        .cleanupIsolation(key, intervalAndTtl, REPO_OPEN)
+        var host = new CleaningHost(fixture);
+        assertFalse(host.cleanup(key));
+        var lease = Duration.ofHours(1);
+
+        host.advance(lease.plus(RELEASE_WAIT).minusMillis(1));
+        assertFalse(host.cleanup(key));
+        host.advanceStore(Duration.ofMillis(1));
+        assertFalse(host.cleanup(key), "The own clock did not reach the wait");
+        host.advanceMonotonic(Duration.ofMillis(1).minusNanos(1));
+        assertFalse(host.cleanup(key), "The own clock is one nanosecond short");
+        host.advanceMonotonic(Duration.ofNanos(1));
+        assertTrue(host.cleanup(key));
+    }
+
+    @Test
+    void storeTimeMustReachTheDeadlineEvenAfterTheOwnClockDid() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("stopped-store");
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        var host = new CleaningHost(fixture);
+        assertFalse(host.cleanup(key));
+
+        host.advanceMonotonic(Duration.ofDays(1));
+        host.advanceStore(RELEASE_WAIT.minusMillis(1));
+        assertFalse(host.cleanup(key));
+        host.advanceStore(Duration.ofMillis(1));
+        assertTrue(host.cleanup(key));
+    }
+
+    @Test
+    void aLiveLeaseWithoutAnAcknowledgmentKeepsTheIsolationAfterTheWait() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("late-holder");
+        isolate(fixture, key, new byte[] {'{'});
+        var host = new CleaningHost(fixture);
+        assertFalse(host.cleanup(key));
+        host.advance(Duration.ofHours(1).plus(RELEASE_WAIT));
+        // A row that bypassed the claim protocol stands for any live lease without its record.
+        fixture.provider
+                .delegate
+                .write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(),
+                                List.of(
+                                        new ZLinkStorePut(
+                                                ZLinkOwnerLeaseRecordCodec.key("late"),
+                                                ZLinkOwnerLeaseRecordCodec.encode("late", 99),
+                                                Duration.ofMinutes(1)))),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+
+        assertFalse(host.cleanup(key));
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation\0").size());
+        // That scan showed the lease, so the wait counts again from the end of the lease.
+        host.advance(Duration.ofMinutes(1).plus(RELEASE_WAIT).minusMillis(1));
+        assertFalse(host.cleanup(key));
+        host.advance(Duration.ofMillis(1));
+        assertTrue(host.cleanup(key));
+    }
+
+    @Test
+    void anAcknowledgmentThatIsPutOffDoesNotHoldTheLeaseBack() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("put-off");
+        isolate(fixture, key, new byte[] {'{'});
+        var before =
+                assertInstanceOf(
+                        ZLinkOwnerLeaseFound.class,
+                        fixture.repository
+                                .readOwnerLease(fixture.owner.ownerId())
+                                .toCompletableFuture()
+                                .join());
+        fixture.clock.advance(Duration.ofSeconds(1));
+        assertInstanceOf(
+                ZLinkOwnerLeaseRenewed.class,
+                fixture.repository
+                        .renewOwnerLease(
+                                fixture.owner,
+                                Duration.ofHours(2),
+                                isolated -> CompletableFuture.completedFuture(isolated))
                         .toCompletableFuture()
                         .join());
-        fixture.clock.advance(intervalAndTtl);
-        assertEquals(
-                false,
-                repository
-                        .cleanupIsolation(key, intervalAndTtl, REPO_OPEN)
-                        .toCompletableFuture()
-                        .join());
-        now.set(29);
-        assertEquals(
-                false,
-                repository
-                        .cleanupIsolation(key, intervalAndTtl, REPO_OPEN)
-                        .toCompletableFuture()
-                        .join());
-        now.set(30);
-        assertTrue(
-                repository
-                        .cleanupIsolation(key, intervalAndTtl, REPO_OPEN)
-                        .toCompletableFuture()
-                        .join());
-        assertTrue(
-                fixture.provider
-                        .writes
-                        .getLast()
-                        .conditions()
-                        .contains(
-                                new systems.zlink.framework.locationprovider
-                                        .ZLinkStoreMissingCondition(
-                                        ZLinkOwnerLeaseRecordCodec.key(fixture.owner.ownerId()))));
+        var renewed =
+                assertInstanceOf(
+                        ZLinkOwnerLeaseFound.class,
+                        fixture.repository
+                                .readOwnerLease(fixture.owner.ownerId())
+                                .toCompletableFuture()
+                                .join());
+        assertTrue(renewed.leaseExpiresAt().isAfter(before.leaseExpiresAt()));
+        assertEquals(0, snapshot(fixture.provider, "authority-isolation-ack\0").size());
+
+        acknowledge(fixture);
+        assertEquals(1, snapshot(fixture.provider, "authority-isolation-ack\0").size());
+    }
+
+    @Test
+    void aRestartedHostScansAndWaitsAgain() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("restart");
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        var first = new CleaningHost(fixture);
+        assertFalse(first.cleanup(key));
+        first.advance(RELEASE_WAIT);
+
+        var restarted = new CleaningHost(fixture);
+        assertFalse(restarted.cleanup(key));
+        restarted.advance(RELEASE_WAIT);
+        assertTrue(restarted.cleanup(key));
+    }
+
+    /** A Store that went back shows leases from before the isolation. */
+    @Test
+    void aLeaseScanFromBeforeTheIsolationDoesNotStartTheWait() {
+        var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
+        var key = ZLinkAuthorityKeyCodec.actor("store-went-back");
+        isolate(fixture, key, new byte[] {'{'});
+        acknowledge(fixture);
+        var host = new CleaningHost(fixture);
+        fixture.clock.goBack(Duration.ofMinutes(1));
+        assertFalse(host.cleanup(key));
+
+        host.advance(Duration.ofMinutes(1).plus(RELEASE_WAIT));
+        assertFalse(host.cleanup(key), "The first scan after the isolation starts the wait");
+        host.advance(RELEASE_WAIT);
+        assertTrue(host.cleanup(key));
+    }
+
+    /** A second host whose Store clock and own clock move separately. */
+    private static final class CleaningHost {
+        private final ZLinkProviderCreationTerminalTest.Fixture fixture;
+        private final AtomicLong monotonicNanos = new AtomicLong();
+        private final ZLinkProviderLocationRepository repository;
+
+        CleaningHost(ZLinkProviderCreationTerminalTest.Fixture fixture) {
+            this.fixture = fixture;
+            repository =
+                    new ZLinkProviderLocationRepository(
+                            fixture.provider, monotonicNanos::get, RELEASE_WAIT);
+        }
+
+        boolean cleanup(String key) {
+            return repository.cleanupIsolation(key, REPO_OPEN).toCompletableFuture().join();
+        }
+
+        void advance(Duration elapsed) {
+            advanceStore(elapsed);
+            advanceMonotonic(elapsed);
+        }
+
+        void advanceStore(Duration elapsed) {
+            fixture.clock.advance(elapsed);
+        }
+
+        void advanceMonotonic(Duration elapsed) {
+            monotonicNanos.addAndGet(elapsed.toNanos());
+        }
     }
 
     @Test
@@ -449,15 +561,17 @@ final class ZLinkProviderAuthorityIsolationTest {
     }
 
     @Test
-    void unallocatedAuthorityEndsOnlyAtTheStoreDeadlineAndWithBothCountersMissing() {
+    void unallocatedAuthorityEndsOnlyAfterTheReleaseWaitAndWithBothCountersMissing() {
         var fixture = new ZLinkProviderCreationTerminalTest.Fixture();
         var key = ZLinkAuthorityKeyCodec.actor("unallocated");
         isolate(fixture, key, new byte[] {'{'});
         acknowledge(fixture);
-        fixture.clock.advance(ELIGIBLE.minusMillis(1));
-        assertEquals(false, cleanup(fixture, key));
-        fixture.clock.advance(Duration.ofMillis(1));
-        assertTrue(cleanup(fixture, key));
+        var host = new CleaningHost(fixture);
+        assertFalse(host.cleanup(key));
+        host.advance(RELEASE_WAIT.minusMillis(1));
+        assertFalse(host.cleanup(key));
+        host.advance(Duration.ofMillis(1));
+        assertTrue(host.cleanup(key));
         var batch = fixture.provider.writes.getLast();
         for (String counter : List.of("object-counter", "authority-owner-counter"))
             assertTrue(
@@ -688,12 +802,15 @@ final class ZLinkProviderAuthorityIsolationTest {
                 store,
                 new ZLinkStoreKey("zlink:v11:owner-counter"),
                 owner.required("leaseGeneration").asText().getBytes(StandardCharsets.UTF_8));
+        var claimant = new ZLinkProviderLocationRepository(store);
         assertInstanceOf(
                 ZLinkOwnerLeaseClaimed.class,
-                new ZLinkProviderLocationRepository(store)
-                        .claimOwnerLease(
+                claimant.claimOwnerLease(
                                 owner.required("ownerId").asText(),
                                 Duration.ofSeconds(30),
+                                claimant.readOrCreateStoreId(REPO_OPEN)
+                                        .toCompletableFuture()
+                                        .join(),
                                 ignored -> CompletableFuture.completedFuture(null))
                         .toCompletableFuture()
                         .join());

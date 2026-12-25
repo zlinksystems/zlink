@@ -4,6 +4,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 
@@ -13,6 +17,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,6 +37,93 @@ class ZLinkRequestStagesTest {
                 admission.getNumberOfDependents(),
                 "admission cancellation should use the existing terminal future");
         assertTrue(admission.cancel(false));
+        assertTrue(reply.isCancelled());
+    }
+
+    /** The admission fails on the terminal's thread; the reply of a handler ends on its lane. */
+    @Test
+    void failedAdmissionLeavesTheReplyToItsOwnFailure() {
+        var failure =
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        "framework runtime is shutting down");
+        for (boolean obtruded : new boolean[] {false, true}) {
+            var reply = new CompletableFuture<String>();
+            var admission = ZLinkCompletionBridge.<Void>newCancellationFuture();
+            var stage = ZLinkRequestStages.observe(reply, admission);
+
+            if (obtruded) admission.obtrudeException(failure);
+            else assertTrue(admission.completeExceptionally(failure));
+
+            assertFalse(reply.isDone(), "the reply has not ended yet");
+            assertTrue(reply.completeExceptionally(failure));
+            var observed =
+                    assertThrows(
+                            CompletionException.class, () -> stage.toCompletableFuture().join());
+            assertSame(failure, observed.getCause());
+        }
+    }
+
+    /**
+     * A handler's request ends on the source's thread, and its reply is handed to the handler's
+     * lane from there. Here the lane runs only after the source has failed the admission too.
+     */
+    @Test
+    void handlerObservesTheFailureOfTheRequestWhenItsLaneRunsLate() throws Exception {
+        var failure =
+                new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        "framework runtime is shutting down");
+        var lane = new LinkedBlockingQueue<Runnable>();
+        var source = new CompletableFuture<String>();
+        var admission = ZLinkCompletionBridge.<Void>newCancellationFuture();
+        source.whenComplete((ignored, error) -> admission.completeExceptionally(error));
+        var request = new CompletableFuture<CompletableFuture<String>>();
+        var queue = new ZLinkSerialExecutionQueue(lane::add, ZLinkExecutionLanePolicy.spot());
+        try {
+            var handler =
+                    queue.enqueue(
+                            () -> {
+                                var stage =
+                                        ZLinkRequestStages.observe(
+                                                ZLinkSerialExecutionQueue.manageCurrent(source),
+                                                admission);
+                                request.complete(stage.toCompletableFuture());
+                                return stage.handle((ignored, error) -> null);
+                            },
+                            null);
+            runUntilDone(lane, request);
+            assertFalse(request.join().isDone());
+
+            source.completeExceptionally(failure);
+            assertTrue(admission.isCompletedExceptionally());
+            assertFalse(request.join().isDone(), "the lane has not delivered the reply yet");
+            runUntilDone(lane, handler.toCompletableFuture());
+
+            var observed = assertThrows(CompletionException.class, request.join()::join);
+            assertSame(failure, observed.getCause());
+        } finally {
+            queue.close();
+        }
+    }
+
+    private static void runUntilDone(
+            LinkedBlockingQueue<Runnable> lane, CompletableFuture<?> expected) throws Exception {
+        while (!expected.isDone()) {
+            Runnable next = lane.poll(20, TimeUnit.SECONDS);
+            assertNotNull(next, "the lane received no further work");
+            next.run();
+        }
+    }
+
+    @Test
+    void cancellationExceptionOfTheAdmissionStillCancelsTheReply() {
+        var reply = new CompletableFuture<String>();
+        var admission = ZLinkCompletionBridge.<Void>newCancellationFuture();
+        ZLinkRequestStages.observe(reply, admission);
+
+        assertTrue(admission.completeExceptionally(new CancellationException("cancelled")));
+
         assertTrue(reply.isCancelled());
     }
 

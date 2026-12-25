@@ -25,7 +25,7 @@ test('Nest fresh Spot creation preserves constructor failure', async (t) => {
   const options = nestjs
     .zlinkFramework()
     .addLocationStore(new integration.ZLinkInMemoryProviderLocationStore());
-  options.configureLocations().ownerLeaseFencingMarginMs(1);
+  options.configureLocations().ownerLeaseFencingMarginMs(1_100);
   const mesh = options
     .addRouteMesh('nest-audit-fresh')
     .listen('tcp://127.0.0.1:*')
@@ -77,7 +77,7 @@ test('Nest fresh Spot creation uses its owning module private dependencies', asy
   const options = nestjs
     .zlinkFramework()
     .addLocationStore(new integration.ZLinkInMemoryProviderLocationStore());
-  options.configureLocations().ownerLeaseFencingMarginMs(1);
+  options.configureLocations().ownerLeaseFencingMarginMs(1_100);
   const mesh = options
     .addRouteMesh('nest-audit-owner')
     .listen('tcp://127.0.0.1:*')
@@ -346,7 +346,7 @@ test('Nest Actor decorators dispatch selected methods through public Actor clien
   const options = nestjs
     .zlinkFramework()
     .addLocationStore(new integration.ZLinkInMemoryProviderLocationStore());
-  options.configureLocations().ownerLeaseFencingMarginMs(1);
+  options.configureLocations().ownerLeaseFencingMarginMs(1_100);
   const mesh = options
     .addRouteMesh('nest-audit-method')
     .listen('tcp://127.0.0.1:*')

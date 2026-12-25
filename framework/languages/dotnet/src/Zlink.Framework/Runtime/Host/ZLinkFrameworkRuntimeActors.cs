@@ -258,6 +258,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             while (true)
             {
+                var workChanged = RelocationWorkChanged;
                 //  Spec 28: relocation seals new admission while an already
                 //  accepted application turn may finish at its Spot boundary.
                 //  Waiting for the host-wide operation count here would make an
@@ -338,12 +339,15 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (targetBlocker != ZLinkFrameworkRelocationReason.TargetUnavailable)
                     return targetBlocker;
                 preflightStage = "target_wait";
+                if (workChanged.IsCompleted)
+                    continue;
                 if (!HasExactAutomaticRouteMeshPeerReadiness())
                 {
                     if (
                         await WaitForTargetAvailabilityAsync(
                                 Registration.Locations.Options.PollingInterval,
-                                cancellationToken
+                                cancellationToken,
+                                workChanged
                             )
                             .ConfigureAwait(false) is
                         { } unavailable
@@ -355,7 +359,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (
                     await WaitForTargetAvailabilityAsync(
                             Registration.Locations.Options.PollingInterval,
-                            cancellationToken
+                            cancellationToken,
+                            workChanged
                         )
                         .ConfigureAwait(false) is
                     { } unavailableAfterReadiness
@@ -378,18 +383,31 @@ internal sealed partial class ZLinkFrameworkRuntime
     // cancelled the shared relocation operation.
     internal static async ValueTask<ZLinkFrameworkRelocationReason?> WaitForTargetAvailabilityAsync(
         TimeSpan pollingInterval,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Task? wake = null
     )
     {
-        try
+        if (wake is null)
         {
-            await Task.Delay(pollingInterval, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(pollingInterval, cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return ZLinkFrameworkRelocationReason.TargetUnavailable;
+            }
+        }
+        if (wake.IsCompleted)
             return null;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return ZLinkFrameworkRelocationReason.TargetUnavailable;
-        }
+        var delay = Task.Delay(pollingInterval, cancellationToken);
+        await Task.WhenAny(delay, wake).ConfigureAwait(false);
+        if (wake.IsCompleted)
+            return null;
+        return cancellationToken.IsCancellationRequested
+            ? ZLinkFrameworkRelocationReason.TargetUnavailable
+            : null;
     }
 
     internal async ValueTask<bool> PublishRetiringAsync(CancellationToken cancellationToken)
@@ -2916,6 +2934,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         );
     }
 
+    // A stopping host still finishes the activations it accepted, so their jobs count until
+    // its state is gone. Before the start nothing arrives and there is no queue.
+    internal ZLinkApplicationJobQueue? ApplicationJobQueue =>
+        Volatile.Read(ref _state)?.ApplicationJobQueue;
+
     // Both a restored source and a committed target transfer record ownership
     // through this existing Actor FIFO admission. The returned Task is its
     // handler terminal, which the restoring lifecycle turn must not await.
@@ -2933,7 +2956,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             ?? throw new ZLinkRelocationDataLostException(
                 "Actor reference is missing during FIFO admission."
             );
-        ZLinkApplicationJobQueueLease? prepared = null;
         var record = new ZLinkActorDurableRecord(
             async ct =>
             {
@@ -2941,7 +2963,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (frame.TargetAdmission is { IsCompletedSuccessfully: true, Result: false })
                     return;
                 using var dispatchScope = actorState.EnterDispatch();
-                using var invocation = ZLinkApplicationJobQueueInvocation.Enter(prepared!);
+                // This host already holds the frame, so its permit does not wait (spec 04 §3).
+                using var invocation = ZLinkApplicationJobQueueInvocation.Enter(
+                    hostQueue.CountHeld(frame.Origin, (long)frame.Header.Length + frame.Body.Length)
+                );
                 if (dispatch is not null)
                     await dispatch(frame).ConfigureAwait(false);
                 else if (actorState.LiveActivation is { } activation)
@@ -2966,16 +2991,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 await start.WaitAsync(ct).ConfigureAwait(false);
                 if (frame.TargetAdmission is { } authorization)
                     await authorization.WaitAsync(ct).ConfigureAwait(false);
-                var acquired = await hostQueue.AcquireAsync(ct, frame.Origin).ConfigureAwait(false);
-                Interlocked.Exchange(ref prepared, acquired);
-                if (ct.IsCancellationRequested)
-                {
-                    Interlocked.Exchange(ref prepared, null)?.Dispose();
-                    ct.ThrowIfCancellationRequested();
-                }
-                acquired.MarkQueued();
             },
-            () => Interlocked.Exchange(ref prepared, null)?.Dispose(),
             OnWithdrawable: withdraw => frame.Withdraw = withdraw,
             Ready: () => actorState.Handoff.DurablePrefixCanRun,
             ReportFailure: ErrorSink.CaptureGenerationReporter()
@@ -3263,7 +3279,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                         return false;
                     if (!string.IsNullOrEmpty(rejectionMessage))
                     {
-                        reply(RequestResult.Rejected, 0, rejectionMessage);
+                        reply(
+                            RequestResult.Rejected,
+                            (uint)Pb.FrameworkErrorCode.RequestRejected,
+                            rejectionMessage
+                        );
                         return true;
                     }
                     bindingCommitted.TrySetResult(ReplaceBinding());

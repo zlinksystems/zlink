@@ -47,6 +47,69 @@ test('fanout subscriber registered for order receives order.created but not paym
   }
 });
 
+test('fanout subscriber receives an event over its receive HWM and later events in order', async () => {
+  // Only the subscriber host gets a small HWM budget. The large event exceeds the receive HWM of
+  // its connection but stays below the default send HWM of the publisher.
+  const subscriberHwmBudget = 128 * 1024;
+  const topics = ['before-1', 'before-2', 'before-3', 'large', 'after-1', 'after-2', 'after-3'];
+  const receivedTopics = [];
+  const gate = { closed: false, held: false };
+  gate.opened = new Promise((resolve) => {
+    gate.open = resolve;
+  });
+  class GateFilter {
+    async invoke(_context, next) {
+      if (gate.closed) {
+        gate.held = true;
+        await gate.opened;
+      }
+      await next();
+    }
+  }
+  const runtime = await startFanoutPair([], receivedTopics, {
+    noDrop: true,
+    configureSubscriber(builder) {
+      // The held event keeps the only permit, so later events stay in the socket.
+      builder
+        .configureInboundDispatch()
+        .coreHwmBudgetBytes(BigInt(subscriberHwmBudget))
+        .maxQueuedApplicationJobs(1n);
+    },
+    subscriberFilters: [GateFilter]
+  });
+
+  try {
+    await publishUntil(runtime.fanout, 'warm-up', () => receivedTopics.includes('warm-up'));
+    gate.closed = true;
+    await publishUntil(runtime.fanout, 'warm-up', () => gate.held);
+    for (const topic of topics) {
+      const data = 'x'.repeat(topic === 'large' ? 2 * subscriberHwmBudget : 1);
+      await runtime.fanout
+        .publish('events', topic, typedPacket('FanoutSubscriptionEvent', { data }))
+        .submit();
+    }
+
+    // Bytes of an unfinished message show that the large event reached the full queue.
+    const timeout = AbortSignal.timeout(10_000);
+    while (runtime.subscriberCoreHwm().provisionalAccountedBytes === 0n) {
+      timeout.throwIfAborted();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    gate.open();
+    while (!receivedTopics.includes(topics.at(-1)) && !timeout.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(
+      receivedTopics.filter((topic) => topic !== 'warm-up'),
+      topics
+    );
+  } finally {
+    gate.open();
+    await runtime.stop();
+  }
+});
+
 test('fanout subscriber with application filters becomes ready and stays ready from beacons alone', async () => {
   const registration = framework.createFrameworkRegistration({
     channels: {
@@ -139,9 +202,13 @@ test('fanout builder treats duplicate subscribe calls as one subscription', () =
  * The publisher binds an OS-assigned port; the subscriber connects to the
  * endpoint the publisher's listener status reports after start.
  */
-async function startFanoutPair(subscriptions, receivedTopics) {
+async function startFanoutPair(
+  subscriptions,
+  receivedTopics,
+  { noDrop, configureSubscriber, subscriberFilters } = {}
+) {
   const publisherRegistration = framework.createFrameworkRegistration({
-    channels: { events: { publisher: { bind: 'tcp://127.0.0.1:*' } } }
+    channels: { events: { publisher: { bind: 'tcp://127.0.0.1:*' }, noDrop } }
   });
   const publisherRuntime = new framework.ZLinkFrameworkRuntimeHost({ registration: publisherRegistration });
   const fanout = new framework.DefaultZLinkFanoutClient(
@@ -153,6 +220,7 @@ async function startFanoutPair(subscriptions, receivedTopics) {
   const subscriberOptions = framework.createFrameworkOptions((builder) => {
     const channel = builder.addFanoutChannel('events').enableSubscriber(endpoint);
     for (const topic of subscriptions) channel.subscribe(topic);
+    configureSubscriber?.(builder);
   });
   subscriberOptions.channels.events.publishHandlers = [{
     packetName: 'FanoutSubscriptionEvent',
@@ -162,7 +230,10 @@ async function startFanoutPair(subscriptions, receivedTopics) {
       }
     }
   }];
-  const subscriberRegistration = framework.createFrameworkRegistration(subscriberOptions);
+  const subscriberRegistration = framework.createFrameworkRegistration({
+    ...subscriberOptions,
+    filters: subscriberFilters
+  });
   const subscriberRuntime = new framework.ZLinkFrameworkRuntimeHost({ registration: subscriberRegistration });
   try {
     await subscriberRuntime.start();
@@ -172,6 +243,7 @@ async function startFanoutPair(subscriptions, receivedTopics) {
   }
   return {
     fanout,
+    subscriberCoreHwm: () => subscriberRuntime.status.capacity.coreHwm,
     async stop() {
       await subscriberRuntime.stop();
       await publisherRuntime.stop();

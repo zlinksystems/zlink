@@ -1,6 +1,5 @@
 package systems.zlink.framework.locationprovider.internal;
 
-import systems.zlink.framework.locationprovider.ZLinkBlobReference;
 import systems.zlink.framework.locationprovider.ZLinkStoreAdd;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
@@ -32,8 +31,6 @@ public final class ZLinkLocationStoreLimits {
     public static final int MAXIMUM_VERSION_BYTES = 4096;
     public static final int MAXIMUM_CURSOR_BYTES = 4096;
     public static final int MAXIMUM_NAMESPACE_BYTES = 64;
-    public static final int MAXIMUM_REFERENCE_BYTES = 4096;
-    public static final int MAX_ENCODED_BLOB_BYTES = 64 * 1024 * 1024 + 23;
     public static final int MAXIMUM_ENCODED_PAGE_BYTES = 4 * 1024 * 1024;
     public static final int MAXIMUM_SCAN_ITEMS = 1000;
     public static final long MAXIMUM_ENCODED_BATCH_BYTES = 4L * 1024 * 1024;
@@ -141,11 +138,6 @@ public final class ZLinkLocationStoreLimits {
 
     public static void validateCursor(String value) {
         validateUtf8(value, MAXIMUM_CURSOR_BYTES, false);
-    }
-
-    public static byte[] relocationReferenceBytes(ZLinkBlobReference reference) {
-        return validateUtf8(
-                reference == null ? null : reference.value(), MAXIMUM_REFERENCE_BYTES, false);
     }
 
     /** Validates a Store namespace (1..64 UTF-8 bytes, no NUL) and returns its UTF-8 bytes. */

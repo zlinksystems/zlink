@@ -63,10 +63,10 @@ server와 [Classic fanout](../00-foundation/02-glossary.ko.md#classic-fanout) pu
 방법, cutover 뒤 source resource를 정리하는 전체 순서와 handoff 결과를 소유한다.
 Actor·Spot을 현재 처리하는 node를 [owner](../00-foundation/02-glossary.ko.md#owner)라고 한다.
 Actor·Spot의 owner와 위치를 여러 node가 함께 판단하는 record를
-[authority](../00-foundation/02-glossary.ko.md#authority)라고 한다. Framework가 authority와 두 Store를
+[authority](../00-foundation/02-glossary.ko.md#authority)라고 한다. Framework가 authority와 Location Store를
 사용하는 순서는 [Location runtime](01-location-runtime.ko.md)이 정의한다. 현재 owner와
 위치를 저장하는 [Location Store](../00-foundation/02-glossary.ko.md#location-store) provider 계약은
-[Location Store (Redis)](02-location-store-redis.ko.md)가 정의한다. 이전할 application
+[Location Store](02-location-store.ko.md)가 정의한다. 이전할 application
 state와 실행하지 않은 queue·timer payload는 저장소를 거치지 않고 source memory에서
 target으로 직접 전송하며, 그 전달 계약은
 [Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md)이 소유한다. 이 문서는 전달
@@ -297,7 +297,8 @@ Instance Spot이 모두 없으면 옮길 것이 없으므로 target을 찾지 �
 이전할 unit이 있는데 요청한 version의 target이 없으면 source state와 admission을 유지한 채
 deadline까지 descriptor와 Core peer table의 수렴을 기다린다. 여러 Mesh를 가진 process는
 모든 Mesh에서 조건을 만족해야 한다. Deadline까지 target을 확보하지 못하면 tentative
-coordination을 정리하고 `Blocked/TargetUnavailable`을 반환한다.
+coordination을 정리하고 `Blocked/TargetUnavailable`을 반환한다. 기다리는 동안 이전할 unit이 모두 없어지면 더 기다리지 않고
+`Relocated/None`으로 끝낸다.
 
 ```mermaid
 sequenceDiagram
@@ -367,12 +368,28 @@ Entry Spot 자체는 이전하지 않는다. Source Entry Spot의 Actor는 Actor
 Entry Spot에 이전한다. `PerActor` User Spot도 Spot application state를 이전하지 않고 Actor를
 같은 단위로 이전한다.
 
-Source runtime은 host가 `Relocating`으로 바뀌기 직전의 active state를 한 번 읽어 inventory를
-확정한다. User Spot membership에 포함된 Actor는 해당 Spot의 execution mode에 따라 `PerActor`
-Actor unit 또는 `SpotWide` aggregate에 한 번만 포함한다. Entry Spot Actor와 User Spot
+Source runtime은 새 create, Join과 `LeaveActor`의 수락을 먼저 닫는다. Join에서는 이 시점이 `Relocate` seal이며, 그전에 claim을
+얻은 Join이 먼저 수락한 것이다. 먼저 수락한 것이 모두 terminal 상태가 되면
+active state를 한 번 읽어 inventory를 확정하고 host를 `Relocating`으로 바꾼다. 이 기다림은 `Relocate`의 deadline까지다. Host가
+`Relocating`이 되지 못하고 `Serving`으로 남으면 수락을 다시 연다.
+
+User Spot membership에 포함된 Actor는 해당 Spot의 execution mode에 따라 `PerActor` Actor unit 또는 `SpotWide` aggregate에 한 번만 포함한다. Entry Spot Actor와 User Spot
 membership에 포함되지 않은 standalone Actor는 각각 Actor unit으로 포함한다. 같은 Actor를
 Spot unit과 standalone unit에 중복으로 넣지 않는다. Inventory를 확정한 뒤 생긴 새 stateful
 placement는 받지 않는다.
+
+**수락을 닫은 뒤에는 Actor membership도 새로 바꾸지 않는다.** 바뀐 membership은 inventory에 없어 어느 unit에도 들지 않기
+때문이다. 다음 셋을 모두 `Unavailable`로 거부한다.
+
+- 이 host의 Actor가 시작하는 Join
+- 다른 node에서 이 host가 owner인 Spot으로 들어오는 Join
+- 이 host의 Actor를 Entry Spot으로 보내는 `LeaveActor`
+
+거부된 요청은 membership을 바꾸지 않고 `OnLeaveActor`도 호출하지 않는다. 이전이 성공하면 이 host의 Actor는 원래
+membership으로 target에 있고, 다른 node에서 Join을 요청한 Actor는 원래 node에 남는다.
+수락을 닫은 것만으로 Actor destroy와 Spot `Close`를 거부하지는 않는다. 두 작업의 결과는
+`Closing` CAS와 source seal 가운데 먼저 확정된 쪽을 따른다. `PerActor` User Spot의 authority가 target으로 바뀐 뒤 그 Spot으로
+오는 Join은 target이 처리한다.
 
 Host relocation은 다음 batch 순서로 실행한다. 여기서 batch는 dependency가 같은 unit 묶음을
 뜻하며, unit 수를 숫자로 나눈 고정 크기 묶음이 아니다.
@@ -668,9 +685,22 @@ message를 임시 보관하는 구간을
 [Location runtime §7.3](01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다)가 정의한다.
 같은 ActorId로 새로 만든 Actor는 application이 다시 bind해야 한다.
 
-Instance Spot의 `Close`와 relocation은 같은 authority commit에서 순서를 정한다. `Closing`이
-먼저면 close를 완료하고 이전하지 않으며, relocation 중인 host이므로 그 Close는 이 host에 새 generation을 만들지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계) 3단계). Relocation이 먼저면 늦은 `Close`는 moving 결과이며
-자동 재제출하지 않는다.
+**Source seal보다 먼저 authority가 `Closing`이 된 object는 이전하지 않는다.** Actor, User Spot과 Instance Spot이
+모두 같다. 기준은 destroy나 `Close`를 호출한 때가 아니라 `Closing` CAS의 성공이다. Source runtime은 진행 중인
+`Closing` CAS의 결과가 정해지기 전에는 그 object를 seal하지 않는다. CAS의 응답을 받지 못했으면 authority를 다시
+읽어 정한다.
+
+| 상황 | 결과 |
+|---|---|
+| `Closing`이 먼저다. | Destroy나 `Close`를 계속하고 그 object의 unit은 이전하지 않는다. 이 unit은 실패가 아니다. 남은 target 선택과 [§13](#13-relocate-완료와-실패)의 host 결과는 이 unit을 빼고 정하며, 이미 commit한 unit은 바꾸지 않는다. Instance Spot의 `Close`는 relocation 중인 host에서 새 generation을 만들지 않는다([Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계) 3단계). |
+| `Closing` CAS가 실패했다. | Object는 `Ready`로 남고 이전한다. |
+| Source seal이 걸려 있다. | Source는 새 destroy나 `Close`를 시작하지 않는다. 호출이 받는 결과는 [Actor 모델 §6.8](../03-spot-actor/04-actor-model.ko.md#68-종료와-destroy)과 [Spot 주소 메시징 §7](../03-spot-actor/06-spot-address-messaging.ko.md#7-close와-generation-경계)이 정한다. Framework는 이 호출을 자동으로 다시 제출하지 않는다. |
+
+Member가 있는 User Spot의 `Close`는 `false`이므로, `SpotWide` aggregate를 이전하지 않는 것은 member가 없는 Spot이
+`Closing`이 됐을 때뿐이다.
+
+Host는 이전하지 않는 object의 남은 정리를 기다리지 않고 `Relocated`가 된다. 남은 정리는 이미 수락한 작업이며,
+그동안 `Shutdown`이 시작되면 [§14](#14-shutdown과-relocate의-경쟁)가 처리한다.
 
 ## 13. Relocate 완료와 실패
 
@@ -718,6 +748,9 @@ queue를 복원한다 — 위 표의 `Blocked/RelocationFailed` 경로와 같다
 목록의 내용 확인값이 처음 저장한 목록과 다르면 다시 시도해도 복구할 수 없는 `DataLost`다.
 이전 목록을 추측하거나 source로 되돌리지 않는다.
 
+Host는 descriptor를 바꾸기 전에 Location Store에 닿지 못하는 것을 확인하면 아무것도 바꾸지 않고
+`Blocked/StoreUnavailable`로 끝나며 `Serving`을 유지한다. 다음 문단은 descriptor 기록을 시도한 뒤에만 적용한다.
+
 일부 MeshNode의 `Relocating` descriptor 기록 결과를 확인하지 못하면 시도한 모든 descriptor를
 `Serving`으로 되돌린다. 모든 변경 취소를 확인해야 `Blocked/StoreUnavailable`이다. 하나라도
 확인할 수 없으면 새 작업을 받지 않고 정해진 최대 시간 동안 정리한 뒤
@@ -740,7 +773,8 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
 2. `Draining` descriptor를 게시해 새 selection과 placement에서 제외한다. 게시의 terminal
    (성공 또는 실패)만 기다리며, 게시 뒤 전파를 위한 시간 대기는 두지 않는다.
 3. 이미 수락한 handler, request completion, relocation unit과 session barrier를 deadline까지
-   처리한다. Target으로 수락한 relocation attempt 중 검증된 cutover 전인 것은
+   처리한다. 이 host가 보내 아직 결과를 받지 못한 request도 여기에 든다. 아직 나가지 못한 request는
+   종료를 늦추지 않는다. Target으로 수락한 relocation attempt 중 검증된 cutover 전인 것은
    [공통 relocation §4.4](04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)에 따라 이 seal로 끝난다.
 4. 새 object relocation은 시작하지 않는다. [Cancellation과 shutdown §5.1](../01-execution/03-cancellation-and-shutdown.ko.md#51-application-완료-소스를-기다리는-대기의-종료)을
    따른 뒤, Actor membership과 local instance가 유효한 상태에서 모든 Entry, User, Instance
@@ -751,13 +785,16 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
 6. Deadline 안에 끝나면 `Stopped/None`, 끝나지 않으면 bounded teardown 뒤
    `ForceStopped/DeadlineExceeded` 또는 `ForceStopped/TeardownFailed`로 끝난다.
 
+Host를 닫는 공개 API(Java와 Kotlin의 `close()`)를 `Shutdown` 없이 부르면 이 host가 보내 아직 결과를
+받지 못한 request의 답을 기다리지 않는다. 그 request는 `ShuttingDown`으로 끝난다.
+
 Store 정리는 Shutdown의 단일 절대 deadline 안에서 수행한다. 만료 뒤에는 새 Store 작업을
 시작하지 않는다. 만료 때 진행 중인 Store 호출에 취소를 요청한다. 그때까지 terminal을
 관찰하지 못한 provider 호출은 그 호출의 **수명 보관자**에게 인계한다. 수명 보관자는 호출
 입력, provider instance 참조와 늦은 완료를 받는 데 필요한 상태만 가지며 host·실행 문맥·
 runtime을 참조하지 않는다. Framework는 인계 전에 그 호출을 기다리던 runtime continuation과
 후속 Store 제출을 끝내고, 인계 뒤에는 늦은 결과로 runtime 코드를 실행하지 않는다. 늦게 끝난
-쓰기의 commit 여부는 [Location Store §6](02-location-store-redis.ko.md#6-cancellation-결과-유실과-오류)의
+쓰기의 commit 여부는 [Location Store §6](02-location-store.ko.md#6-cancellation-결과-유실과-오류)의
 불명확한 결과로 다룬다. Provider가 응답하지 않는다는 이유로 로컬 teardown을 더 기다리지
 않는다. 로컬 resource 정리를 관찰한 뒤, 인계한 호출이 있으면 `ForceStopped/TeardownFailed`,
 없으면 `ForceStopped/DeadlineExceeded`를 한 번만 반환한다. 반환 뒤에는 runtime callback이
@@ -844,7 +881,7 @@ Source runtime에서 현재 owner까지 message를 보내는 경로를
 | Node direct application request | 기존 owner request는 unit seal 전까지 수락한다. | Local stateful owner가 없으므로 새 request를 받지 않는다. | 새 request를 shutdown 결과로 끝낸다. |
 | Node direct infrastructure control | Relocation, completion, binding과 recovery control을 계속 수락한다. | Monitoring과 shutdown control을 계속 수락한다. | Termination barrier에 필요한 control만 deadline까지 수락한다. |
 | Spot·Actor direct | Unit seal 전까지 payload와 timer를 계속 처리한다. | Local stateful owner가 없으므로 새 payload를 받지 않는다. | 새 payload를 거부하고 이미 수락한 turn만 처리한다. |
-| Spot·Actor create와 join | 새 owner와 membership admission을 거부한다. | 같은 거부를 유지한다. | 같은 거부를 유지한다. |
+| Spot·Actor create, Join과 `LeaveActor` | 새 owner와 membership admission을 거부한다(§7). | 같은 거부를 유지한다. | 새 admission을 거부한다. 오류는 `ShuttingDown`이다. |
 | Instance Spot placement | 새 target claim에서 제외하고 기존 direct route는 seal 전까지 유지한다. | 새 target claim에서 제외한다. | Seal 전에 수락한 activation만 terminal 상태까지 처리한다. |
 | STREAM | 새 binding에서 제외하고 기존 session은 unit barrier로 처리한다. | 새 binding에서 제외하고 infrastructure connection은 유지한다. | 새 session을 받지 않고 pending reply와 binding barrier만 처리한다. |
 | ClientServer server | 새 selection에서 제외하고 accepted handler와 reply route를 유지한다. | Service connection은 유지하지만 새 selection에서 제외한다. | Handler admission을 닫고 accepted request의 reply route만 유지한다. |
@@ -880,8 +917,9 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
 
 ## 17. 구현 및 contract test 검증 요구
 
-공개 표면(`Relocate`·`Shutdown`의 옵션과 반환값, host status·observe stream, Location Store
-record 조회, metric·event)만으로 다음을 확인한다. Unit 하나의 handoff mechanics 검증은
+공개 표면(`Relocate`·`Shutdown`의 옵션과 반환값, destroy·`Close`의 반환값, Join의 completion,
+`LeaveActor`의 결과와 `OnLeaveActor` 호출 수, host status·observe stream, Location Store record 조회, metric·event)만으로 다음을
+확인한다. Unit 하나의 handoff mechanics 검증은
 [Actor와 Spot relocation 전체 흐름 §13](04-relocation-flow.ko.md#13-구현-및-contract-test-검증-요구)이
 소유하며, 이 절은 host 단위로만 관찰되는 항목을 다룬다. 각 항목은 test 하나로 이어진다.
 
@@ -912,6 +950,23 @@ record 조회, metric·event)만으로 다음을 확인한다. Unit 하나의 ha
 - Relocation 전용 unit 수, participant 수 또는 relay record 수 상한을 요구하지 않는다.
   In-flight payload 예산 도달은 seal 전 대기로만 나타나며, 이미 시작한 unit을 실패시키지
   않는다.
+
+- 앞 batch의 unit이 아직 끝나지 않은 동안 뒤 batch의 Entry Spot Actor를 destroy하거나, member가 없는 `SpotWide` User
+  Spot이나 Instance Spot을 `Close`해 `true`를 받으면 그 object는 target에 생기지 않는다. 나머지 unit을 모두 이전하면
+  `Relocated/None`이다.
+- Target을 기다리는 동안 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
+- 상태를 보존하는 Actor와 Spot의 `Capture`가 실행되는 동안 owner node에서 호출한 destroy와 `Close`는 `Unavailable`로
+  끝난다. 이어서 이전이 성공하면 그 object는 target에 있다.
+- Host가 `Relocating`이고 source가 User Spot과 그 member인 Actor A와 B의 owner일 때 다음 셋을 요청한다. `SpotWide`는 aggregate를
+  seal하기 전, `PerActor`는 A와 B를 각각 seal하기 전이다. 셋 모두 `Unavailable`로 끝나고 `OnLeaveActor`는 호출되지 않는다.
+  - A에 `LeaveActor`
+  - B가 다른 node의 Spot으로 Join
+  - 다른 node가 owner인 Actor C가 이 User Spot으로 Join
+
+  이어서 `Relocated/None`으로 끝나면 A와 B는 원래 membership으로 target에 있고 C는 원래 node에 남는다.
+- 수락을 닫기 전에 받은 create, Join이나 `LeaveActor`가 진행 중일 때 `Relocate`를 호출하면, 그것이 terminal 상태가 되기 전에는
+  host가 `Relocating`이 되지 않는다. 이어서 `Relocated/None`으로 끝나면, inventory를 확정할 때 source가 owner인 Actor는 최종
+  membership으로 한 번만 이전되고 그전에 다른 node의 Spot으로 Join한 Actor는 그 node에 남는다.
 
 **SpotWide·PerActor handoff**
 

@@ -16,9 +16,7 @@ specifies mode and target application version, is the authority for
 object relocation, and `Shutdown` for host termination. Planned
 maintenance only moves to the same version as source, and rolling
 update only to a higher version the caller specifies. The Location
-provider provides an atomic storage primitive for opaque records, and
-the Relocation provider stores an immutable blob at a Framework-issued
-reference.
+provider provides an atomic storage primitive for opaque records.
 
 | Document | Scope |
 |---|---|

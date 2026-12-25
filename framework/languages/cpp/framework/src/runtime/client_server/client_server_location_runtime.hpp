@@ -124,6 +124,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::vector<std::shared_ptr<raw_client_server_server_t>> live_servers ();
     bool wait_for_handlers_until (std::chrono::steady_clock::time_point deadline) noexcept;
     task_t<bool> publish_servers_task (location_write_intent_t intent);
+    void change_receive_interest (raw_client_server_server_t &server, bool enabled);
     task_t<void> pump ();
     task_t<worker_lane_snapshot_t> run_worker_turn ();
     task_t<void> publish_snapshot_changes ();

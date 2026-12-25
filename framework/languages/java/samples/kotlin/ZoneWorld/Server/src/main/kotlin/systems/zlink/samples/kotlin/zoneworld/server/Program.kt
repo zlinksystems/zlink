@@ -1,7 +1,6 @@
 package systems.zlink.samples.kotlin.zoneworld.server
 
 import java.nio.file.Path
-import java.time.Duration
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.ApplicationRunner
 import org.springframework.boot.WebApplicationType
@@ -19,10 +18,8 @@ import systems.zlink.framework.channels.ZLinkRouteClient
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime
 import systems.zlink.framework.spots.ZLinkSpotManager
@@ -55,21 +52,11 @@ import systems.zlink.samples.kotlin.zoneworld.shared.ZoneWorldNames
 )
 class Program {
     @Bean
-    fun locationStore(topology: SampleTopology): ZLinkRedisLocationStore =
-        ZLinkRedisLocationStore(
-            ZLinkRedisLocationOptions()
-                .setConnectionString(topology.redisValue())
-                .setKeyPrefix("${topology.prefixValue()}locations:")
-                .setCommandTimeout(Duration.ofMillis(500))
-        )
-
-    @Bean
-    fun relocationStore(topology: SampleTopology) =
-        ZLinkRedisRelocationStore(
-            ZLinkRedisRelocationOptions()
-                .setConnectionString(topology.redisValue())
-                .setKeyPrefix("${topology.prefixValue()}relocation:")
-                .setCommandTimeout(Duration.ofMillis(500))
+    fun locationStore(topology: SampleTopology): ZLinkEtcdLocationStore =
+        ZLinkEtcdLocationStore(
+            ZLinkEtcdLocationOptions()
+                .setEndpoints(listOf(topology.locationEndpointValue()))
+                .setNamespace(topology.locationNamespaceValue())
         )
 
     @Bean(destroyMethod = "close")
@@ -105,13 +92,11 @@ class Program {
     @Bean
     fun framework(
         topology: SampleTopology,
-        locations: ZLinkRedisLocationStore,
-        relocation: ZLinkRedisRelocationStore,
+        locations: ZLinkEtcdLocationStore,
     ): ZLinkFrameworkConfigurer = ZLinkFrameworkConfigurer { options ->
         topology.validate()
         options.configureLocations()
         options.addLocationStore(locations)
-        options.addRelocationStore(relocation)
         options.addHandlersFromPackageOf<Program>()
         // --8<-- [start:doc-monitoring-flow]
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)

@@ -478,6 +478,31 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         assertEquals(0, admission.snapshot().active());
     }
 
+    /** Host relocation §7: a relocating host takes no inbound Spot and waits for a staged one. */
+    @Test
+    void hostRelocationRefusesANewInboundSpotAndWaitsForTheStagedOne() {
+        var admission = new ZLinkActivationAdmission(8);
+        var backend = new FakeBackend();
+        var owner = new ZLinkUserSpotAggregateStagingOwner(backend, admission);
+        var staged = owner.stage(request(), () -> false).toCompletableFuture().join();
+        var settled = admission.beginRelocation().toCompletableFuture();
+        var operations = List.copyOf(backend.operations);
+
+        var refused =
+                assertThrows(
+                        CompletionException.class,
+                        () -> owner.stage(request(), () -> false).toCompletableFuture().join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                assertInstanceOf(ZLinkFrameworkException.class, refused.getCause()).kind());
+        assertEquals(operations, backend.operations);
+        assertFalse(settled.isDone(), "the staged Spot is not published yet");
+        owner.publishAndReplay(staged, (lane, record) -> CompletableFuture.completedFuture(null))
+                .toCompletableFuture()
+                .join();
+        assertTrue(settled.isDone());
+    }
+
     @Test
     void partialActorRestoreFailureDiscardsAllStagingWithoutPublication() {
         FakeBackend backend = new FakeBackend();

@@ -31,7 +31,7 @@ request/response/notify 이름, 상태 필드와 smoke 검증 순서를 따른�
 | 샘플 | 목적 | 서버 구성 | 연결 방식 | Handler 등록 방식 | 기본 payload codec |
 |------|------|-----------|-----------|-------------------|--------------------|
 | [Bingo](bingo/README.ko.md) | 레벨별 matchmaking Instance Spot, session gateway, actor binding, room User Spot, timer와 bound push를 한 흐름으로 보여 준다. | `Session`, `Api`, `Matchmaking`, `Play` 분리 | location store 기반 자동 연결 | **자동 등록** | Protobuf |
-| [TicTacToe](tictactoe/README.ko.md) | 2개 API와 2개 Play로 수동 endpoint scale-out, 공식 Redis Location Store 기반 room routing과 실시간 게임 흐름을 보여 준다. | `Api` 2개, `Play` 2개, 별도 `Session` 서버 없이 `Play`가 stream session을 함께 소유 | **수동 endpoint 연결** | **수동 등록** | JSON |
+| [TicTacToe](tictactoe/README.ko.md) | 2개 API와 2개 Play로 수동 endpoint scale-out, Location Store 기반 room routing과 실시간 게임 흐름을 보여 준다. | `Api` 2개, `Play` 2개, 별도 `Session` 서버 없이 `Play`가 stream session을 함께 소유 | **수동 endpoint 연결** | **수동 등록** | JSON |
 | [SupportChat](supportchat/README.ko.md) | 고객과 상담원이 같은 conversation Spot에서 대화하고, reconnect, idle timer, close, bound push를 확인한다. | `Session`, `Api`, `Support` 분리 | location store 기반 자동 연결 | **자동 등록** | JSON |
 | [DeliveryDispatch](deliverydispatch/README.ko.md) | 배송 배차, timeout 재배정, 상태 push, 고객 stream push를 확인한다. | `Dispatch`, `CourierSession`, `CourierMeshNode` 2개, `Tracking`, `CustomerGateway` 분리 | location store 기반 자동 연결 | **자동 등록** | JSON |
 | [ShoppingMall](event/shoppingmall.ko.md) | `CommerceApi`(HTTP edge)와 `OrderWorkflow`(주문 owner)를 분리해 event-sourced 주문 처리와 조회 모델을 구성한다. | `CommerceApi`, `OrderWorkflow` 분리 | location store 기반 자동 연결 | **자동 등록** | JSON |
@@ -53,16 +53,16 @@ policy로 고정하고, sample은 아래 범위만 검증한다.
 
 | Sample | relocation 범위 | factory policy와 자원 |
 |---|---|---|
-| Bingo | room `SpotWide` unit과 member Actor의 planned relocation을 검증한다. | Matchmaker Instance Spot은 `RecreateOnRelocation`, Room Spot과 Player Actor는 `PreserveStateWith`를 사용한다. Location Store와 별도 Relocation Store가 필요하다. |
-| ZoneWorld | zone 경계를 넘을 때 발생하는 cross-node Player Actor relocation을 검증한다. | Player Actor는 `PreserveStateWith`, 이동하지 않는 Zone Spot은 `DisableRelocation`을 사용한다. Location Store와 별도 Relocation Store가 필요하다. |
-| ShoppingMall | `OrderWorkflowSpot`의 planned relocation 뒤 event replay로 다음 단계부터 재개하는 흐름을 검증한다. | `RecreateOnRelocation`과 별도 Relocation Store를 사용한다. |
-| GameQuest | Missing Instance Spot의 cold activation과 explicit close 뒤 새 generation만 검증한다. | `PlayerQuestSpot`은 `DisableRelocation`을 사용한다. Instance activation record 때문에 별도 Relocation Store는 필요하다. |
-| DeliveryDispatch | planned relocation을 검증하지 않는다. | 모든 Actor·Spot factory가 `DisableRelocation`을 사용하며 Relocation Store를 등록하지 않는다. |
-| SupportChat | planned relocation을 검증하지 않는다. | Conversation Spot과 Actor factory가 `DisableRelocation`을 사용하며 Relocation Store를 등록하지 않는다. |
-| TicTacToe | 다른 node가 소유한 Room Spot에 Player Actor가 참가할 때 발생하는 cross-node relocation을 검증한다. 별도의 planned relocation 시나리오는 실행하지 않는다. | Player Actor는 `PreserveStateWith`, 이동하지 않는 Room Spot은 `DisableRelocation`을 사용한다. Location Store와 별도 Relocation Store가 필요하다. |
+| Bingo | room `SpotWide` unit과 member Actor의 planned relocation을 검증한다. | Matchmaker Instance Spot은 `RecreateOnRelocation`, Room Spot과 Player Actor는 `PreserveStateWith`를 사용한다. |
+| ZoneWorld | zone 경계를 넘을 때 발생하는 cross-node Player Actor relocation을 검증한다. | Player Actor는 `PreserveStateWith`, 이동하지 않는 Zone Spot은 `DisableRelocation`을 사용한다. |
+| ShoppingMall | `OrderWorkflowSpot`의 planned relocation 뒤 event replay로 다음 단계부터 재개하는 흐름을 검증한다. | `OrderWorkflowSpot`은 `RecreateOnRelocation`을 사용한다. |
+| GameQuest | Missing Instance Spot의 cold activation과 explicit close 뒤 새 generation만 검증한다. | `PlayerQuestSpot`은 `RecreateOnRelocation`을 사용한다. |
+| DeliveryDispatch | planned relocation을 검증하지 않는다. | 모든 Actor·Spot factory가 `DisableRelocation`을 사용한다. |
+| SupportChat | planned relocation을 검증하지 않는다. | Conversation Spot과 Actor factory가 `DisableRelocation`을 사용한다. |
+| TicTacToe | 다른 node가 소유한 Room Spot에 Player Actor가 참가할 때 발생하는 cross-node relocation을 검증한다. 별도의 planned relocation 시나리오는 실행하지 않는다. | Player Actor는 `PreserveStateWith`, 이동하지 않는 Room Spot은 `DisableRelocation`을 사용한다. |
 
-Relocation Store와 Location Store에 같은 Redis deployment를 사용할 수는 있지만 provider와 key prefix는
-분리한다. 두 store는 authority 조회와 relocation payload 보존이라는 서로 다른 계약을 소유한다.
+모든 sample은 Location Store 하나를 등록한다. Relocation을 검증하는 sample도 별도 저장소를 준비하지 않는다.
+옮기는 state는 source에서 target으로 직접 전송된다.
 
 ## Channel 역할과 물리 topology 기준
 
@@ -116,7 +116,7 @@ Fixture의 `channelKinds`는 각 `channels` entry가 물리 RouteMesh connection
 | sample | RouteMesh 범위 | ClientServer 범위 | 별도 연결 |
 |---|---|---|---|
 | Bingo | Api·Matchmaking이 `bingo.matchmaking`, Session·Api·Play가 `bingo.play`를 사용한다. 두 Mesh는 object provider와 배치 pool을 공유하지 않는다. RouteMesh Channel Server가 없는 Object Client끼리는 연결하지 않는다. | `bingo.api`: Session·Play Client → Api Server | Session STREAM, Redis matchmaking state |
-| TicTacToe | Api Object Client와 두 Play Object Server가 `tictactoe`를 수동 연결한다. 두 Play는 milestone multicast Server membership도 제공한다. | `tictactoe.api`: Play Client → Api Server | Play STREAM, Redis location store |
+| TicTacToe | Api Object Client와 두 Play Object Server가 `tictactoe`를 수동 연결한다. 두 Play는 milestone multicast Server membership도 제공한다. | `tictactoe.api`: Play Client → Api Server | Play STREAM, Location Store |
 | SupportChat | Session·Api는 Object Client, Support는 Object Server로 `supportchat`을 공유한다. 두 Object Client에는 RouteMesh Channel Server가 없으므로 서로 연결하지 않는다. | `supportchat.api`: Session·Support Client → Api Server | Session STREAM |
 | DeliveryDispatch | Dispatch·CourierSession은 Object Client, CourierActorNode는 Object Server로 `deliverydispatch.courier`를 공유한다. Tracking은 Object Client, CustomerGateway는 Object Server로 `deliverydispatch.customer`를 공유한다. | `deliverydispatch.dispatch`: CourierActorNode Client → Dispatch Server; `deliverydispatch.tracking`: Dispatch Client → Tracking Server | Courier STREAM, Customer STREAM |
 | ShoppingMall | CommerceApi·OrderWorkflow가 `shoppingmall.workflow` 하나를 공유하고 OrderWorkflow만 Instance factory 제공 | 없음 | Commerce HTTP, shared event·projection store |
@@ -201,7 +201,7 @@ rollback하지 않는다. 자세한 기준은
 따른다.
 
 SpotWide User Spot은 Spot state와 member Actor state를 하나의 relocation unit으로 옮긴다.
-여러 Actor payload는 Relocation Store를 경유하지 않고 source에서 target으로 직접 전송되며, chunk
+여러 Actor payload는 Location Store에 저장하지 않고 source에서 target으로 직접 전송되며, chunk
 상한과 in-flight payload 예산 안에서 병렬 처리한다. Queue, accepted journal과 logical timer는
 Framework가 보존하고 target에서 순서를 유지해 복원한다.
 
@@ -404,49 +404,53 @@ Structured log로 제공하는 구현은 같은 spec의 fallback key인 `event`,
 role 설정 파일을 만들고 framework host에는 설정 파일 경로만 전달한다. Framework host가 아닌
 standalone client는 직접 연결하는 endpoint, 요청 timeout과 scenario selector를 명시적인 CLI
 option으로 받되 시작할 때 한 번 검증한다.
-Endpoint, Redis, routing id, timeout과 로그 경로를 환경 변수나 JVM system property로 전달하지
+Endpoint, Location Store, routing id, timeout과 로그 경로를 환경 변수나 JVM system property로 전달하지
 않으며, server와 client 애플리케이션 코드에서 직접 사용할 수 있는 환경 변수는 0개다.
 
 환경 변수 interface를 호환 경로로 함께 제공하지 않는다. Framework host는 설정 파일과 typed
 binding을 사용하고, standalone client는 검증된 CLI 입력 또는 필요한 경우 typed 설정 파일을
 사용한다.
 
-## 샘플 실행 스크립트와 Redis 격리 기준
+## 샘플 실행 스크립트와 Location 서버 격리 기준
 
-모든 언어의 sample runner는 같은 사용 의미와 같은 Redis 구동 방식을 가져야 한다.
+모든 언어의 sample runner는 같은 사용 의미와 같은 Location 서버 구동 방식을 가져야 한다.
 언어별 구현은 shell, PowerShell, npm, Gradle, dotnet, CMake처럼 도구가 달라도 아래 실행
 계약을 맞춘다.
 
 **샘플은 하나씩 실행한다.** 확인하려는 sample의 디렉토리에서 그 sample의 `run_sample.sh`
 또는 `run_sample.ps1`을 직접 부른다. 여러 sample을 한 번에 도는 집계 runner는 두지 않는다.
 한 sample이 멈추면 그 언어의 실행 전체가 함께 멈추고, sample 사이의 간섭이 어느 한 sample의
-결함처럼 보이기 때문이다. 같은 언어의 sample을 동시에 돌리지 않는다 — 고정 port와 Redis
-container를 쓰므로 서로 섞인다. 서로 다른 언어의 실행은 동시에 진행해도 된다.
+결함처럼 보이기 때문이다. 같은 언어의 sample을 동시에 돌리지 않는다 — 같은 port 구간을 나눠
+쓰므로 서로 섞인다. 서로 다른 언어의 실행은 동시에 진행해도 된다.
 
 한 sample의 통과 여부는 그 sample runner의 종료 상태가 정한다. 여러 sample의 결과를 모아
 판정하는 자리를 따로 두지 않는다.
 
-**필수 격리 규칙:** Redis가 필요한 각 sample 실행은 그 실행만 사용하는 전용 Docker Redis
-container를 새로 만들어야 한다. 이미 실행 중인 container, host Redis, 다른 sample이나 E2E가 만든
-Redis endpoint를 공유하거나 fallback으로 사용하면 안 된다. key prefix만 다르게 지정하는 것도
+**필수 격리 규칙:** 각 sample 실행은 그 실행만 사용하는 전용 Location 서버 container를 새로 만들어야
+한다. 이미 실행 중인 container, host에서 실행 중인 Location 서버, 다른 sample이나 E2E가 만든
+endpoint를 공유하거나 fallback으로 사용하면 안 된다. Namespace만 다르게 지정하는 것도
 인스턴스 공유를 허용하지 않는다. cleanup 시점과 저장 데이터가 다른 실행에 영향을 주지 않게 하는
 것이 이 규칙의 목적이다.
 
 이 격리 규칙은 같은 언어의 반복 실행뿐 아니라, 서로 다른 언어에서 같은 sample을 동시에 실행할
-때도 적용한다. 언어별 구현이 같은 Mesh·Channel·Actor·Spot 이름을 사용해도 Redis endpoint와 직접
+때도 적용한다. 언어별 구현이 같은 Mesh·Channel·Actor·Spot 이름을 사용해도 Location 서버 endpoint와 직접
 연결 endpoint가 실행별로 분리되어야 하며, 다른 언어의 node를 discovery 대상으로 인식하면 안 된다.
-Redis DB 번호를 나누는 방식이 아니라 실행마다 별도 Redis container와 key prefix를 사용한다. Docker가
-host port를 임의로 정하게 두지 않고, 아래 언어별 Redis 구간에서 bind 가능한 port를 골라 명시적으로
+Location 서버 하나는 namespace 하나만 관리하므로 실행마다 별도 container와 namespace를 사용한다. Docker가
+host port를 임의로 정하게 두지 않고, 아래 언어별 Location 서버 구간에서 bind 가능한 port를 골라 명시적으로
 publish한다. Docker bind가 실패하면 해당 시도에서 만든 container만 제거한 뒤 같은 구간의 다른 port로
 재시도한다.
 
-| 언어 | Redis host port | Application listener port |
+| 언어 | Location 서버 host port | Application listener port |
 |------|-----------------|---------------------------|
 | C++ | `20000-20099` | `20100-21999` |
 | .NET | `22000-22099` | `22100-23999` |
 | Java | `24000-24099` | `24100-25999` |
 | Kotlin | `26000-26099` | `26100-27999` |
 | Node.js | `28000-28099` | `28100-29999` |
+
+Sample이 자기 data를 Redis에 두면 runner는 Location 서버와 별도로 Redis container를 하나 더 만든다. 예를
+들어 Bingo는 match reservation을 Redis에 둔다. 이 Redis는 application의 저장소이며 Location Store가 아니다.
+격리와 정리 규칙은 Location 서버 container와 같고, host port는 같은 언어의 Location 서버 구간에서 다른 port를 고른다.
 
 Runner가 미리 정하는 application listener port도 해당 언어 구간 안에서 OS bind로 사용 가능 여부를
 확인해 배정한다. Runtime이 `port 0`으로 socket을 바로 bind한 뒤 실제 endpoint를 보고하는 방식은
@@ -455,57 +459,64 @@ port block은 사용하지 않는다. Java와 Kotlin runner는 같은 Gradle
 output을 사용하므로 build 구간만 공통 file lock으로 직렬화하고, 서버 process를 시작하기 전에 lock을
 해제한다. 이 lock은 같은 runner 실행 환경 안에서 공유한다. 동일 checkout을 WSL Bash와 Windows
 PowerShell에서 동시에 실행하는 조합은 서로 다른 OS lock namespace를 사용하므로 지원하지 않는다.
-임시 설정은 실행별로 만들고, cleanup은 그 실행이 시작한 PID 또는 process handle과 정확한 Redis
+임시 설정은 실행별로 만들고, cleanup은 그 실행이 시작한 PID 또는 process handle과 정확한
 container ID만 대상으로 삼는다. Runtime log root는 다른 언어 구현과 공유하지 않는다.
 
 기준 템플릿은 이 디렉토리의 `runner-templates/` 아래에 둔다.
 
-- `runner-templates/redis-common.template.sh`: Redis helper 기준
+- `runner-templates/location-common.template.sh`: Location 서버 helper 기준
+- `runner-templates/redis-common.template.sh`: sample이 자기 data를 두는 Redis helper 기준
 - `runner-templates/run_sample.template.sh`: sample runner 기준
 
-- `run_sample.*`는 build → 로그 디렉토리 생성 → 필요한 Redis 준비 → 서버 시작
-  → readiness 확인 → client self-check 실행 → 서버와 Redis 정리 순서를 책임진다.
-- 각 언어는 sample runner들이 공유하는 Redis helper를 둔다. helper는 실행별 Redis container
+- `run_sample.*`는 build → 로그 디렉토리 생성 → Location 서버 준비 → 서버 시작
+  → readiness 확인 → client self-check 실행 → 서버와 Location 서버 정리 순서를 책임진다.
+- 각 언어는 sample runner들이 공유하는 Location 서버 helper를 둔다. helper는 실행별 container
   시작과 그 실행이 만든 container id 정리를 공통 함수로 제공하고, 개별 sample script가 Docker
   명령을 직접 조합하지 않게 한다.
-- Redis가 필요한 sample은 runner가 실행마다 전용 Docker Redis container를 직접 시작한다.
-  이미 실행 중인 Redis container나 host Redis endpoint를 재사용하면 안 된다. Redis key prefix가
+- Runner는 실행마다 전용 Location 서버 container를 직접 시작한다.
+  이미 실행 중인 container나 host에서 실행 중인 Location 서버를 재사용하면 안 된다. Namespace가
   달라도 cleanup, 장애 주입, latency injection, sample 간 데이터 정리 시점이 섞이면 테스트
-  간섭이 발생할 수 있기 때문이다. 샘플 애플리케이션 코드가 Docker를 호출하거나 Redis container
+  간섭이 발생할 수 있기 때문이다. 샘플 애플리케이션 코드가 Docker를 호출하거나 container
   생명주기를 소유하면 안 된다.
-- Docker Redis를 만들지 못하면 runner는 즉시 실패한다. host Redis나 다른 실행의 endpoint로
+- Location 서버 container를 만들지 못하면 runner는 즉시 실패한다. host의 Location 서버나 다른 실행의 endpoint로
   자동 전환해서 성공 처리하면 안 된다.
-- Redis container 시작은 모든 언어에서 같은 순서를 쓴다.
-  언어별 Redis 구간에서 OS bind가 가능한 `<redis-port>`를 고른 뒤
-  `docker create --name <scoped-name> --tmpfs /data -p 127.0.0.1:<redis-port>:6379 <pinned-redis-image>`로
-  container를 만든다. `docker start <container-id>`로 시작한 뒤 `docker inspect`로 실행 상태와
+- Image는 `ghcr.io/zlinksystems/zlink-location:<버전>`이다. 이름과 버전은 언어마다 파일 하나
+  (`framework/languages/<언어>/location-server-image.txt`)에만 적고, 그 언어의 sample과 e2e runner가 함께
+  읽는다. Kotlin은 Java의 파일을 함께 읽는다. 게시되지 않은 버전은 저장소의
+  `scripts/location-server/Dockerfile`로 같은 이름의 image를 만든다.
+- Location 서버 container 시작은 모든 언어에서 같은 순서를 쓴다.
+  언어별 Location 서버 구간에서 OS bind가 가능한 `<location-port>`를 고른 뒤
+  `docker create --name <scoped-name> -p 127.0.0.1:<location-port>:2379 <image>`로
+  container를 만든다. 실행별 namespace를 담은 서버 설정 파일을 `docker cp`로 image의 기본 설정 파일
+  `/etc/zlink-location/location.json` 자리에 넣고
+  `docker start <container-id>`로 시작한다. 서버가 준비된 뒤 `docker inspect`로 실행 상태와
   publish된 host port가 선택값과 같은지 확인한다. Bind conflict가 발생하면 해당 시도의
   container만 제거하고 같은 구간의 다른 port로 재시도한다. `docker run -d` 출력에 의존해
   container id와 port를 동시에 처리하는 방식은 쓰지 않는다.
-- sample Redis 데이터는 실행 중에만 필요하므로 Docker volume을 만들지 않는다. Redis 이미지가
-  선언한 `/data` volume은 `--tmpfs /data`로 덮어쓰고, container 정리에는 `docker rm -fv`를
-  사용한다. 이렇게 해야 반복 실행 후 anonymous volume이 남지 않는다.
-- 개별 `run_sample.*`가 Redis를 시작할 때는 container 이름에 언어와 sample 실행 범위를
-  드러내는 prefix를 추가한다. 예를 들어 Java sample은 `zlink-redis-java-sample...`,
-  Kotlin sample은 `zlink-redis-kotlin-sample...`처럼 같은 언어·sample 범위를 한눈에
+- Sample의 위치 기록은 실행 중에만 필요하므로 container 안의 `/data`에 두고 Docker volume을 만들지 않는다.
+  Container 정리에는 `docker rm -fv`를 사용한다. 이렇게 해야 반복 실행 후 anonymous volume이 남지 않는다.
+- 개별 `run_sample.*`가 Location 서버를 시작할 때는 container 이름에 언어와 sample 실행 범위를
+  드러내는 prefix를 추가한다. 예를 들어 Java sample은 `zlink-location-java-sample...`,
+  Kotlin sample은 `zlink-location-kotlin-sample...`처럼 같은 언어·sample 범위를 한눈에
   알 수 있어야 한다.
 - `run_sample.*`는 시작 시 같은 prefix의 다른 container를 지우지 않는다. 서로 다른 언어의
-  runner가 동시에 실행될 수 있으므로 prefix cleanup은 다른 실행의 전용 Redis를 제거할 수 있다.
-- `run_sample.*`는 정상 종료와 실패 종료 모두에서 자신이 만든 Redis container id만
+  runner가 동시에 실행될 수 있으므로 prefix cleanup은 다른 실행의 전용 container를 제거할 수 있다.
+- `run_sample.*`는 정상 종료와 실패 종료 모두에서 자신이 만든 container id만
   정리한다. prefix로 넓게 지우는 cleanup을 exit trap에 넣지 않는다.
-- Redis host port는 언어별 Redis 구간 안에서 실행할 때마다 선택한다. Runner는 OS bind로
+- Location 서버 host port는 언어별 Location 서버 구간 안에서 실행할 때마다 선택한다. Runner는 OS bind로
   사용 가능 여부를 확인한 뒤 그 port를 Docker에 명시하고, `inspect` 결과가 선택값과 같은지
-  확인해서 애플리케이션 설정에 전달한다. Redis key prefix도 실행마다 고유하게 만든다.
-- 같은 host에서 다른 sample/e2e가 Redis를 사용 중이어도 그 endpoint를 빌려 쓰지 않는다. 새
-  Docker Redis container를 만들고 해당 실행에 배정된 언어별 Redis port를 사용해야 테스트 간섭을
+  확인해서 애플리케이션 설정에 전달한다. Namespace도 실행마다 고유하게 만든다.
+- 같은 host에서 다른 sample/e2e가 Location 서버를 사용 중이어도 그 endpoint를 빌려 쓰지 않는다. 새
+  container를 만들고 해당 언어의 Location 서버 구간에서 고른 port를 사용해야 테스트 간섭을
   막을 수 있다.
-- Redis container 생성은 오래 걸릴 수 있으므로 Docker 명령 자체에는 짧은 timeout을 두고,
-  실제 Redis readiness는 별도의 port/readiness 대기 함수로 확인한다. Docker 명령이
-  응답하지 않는 문제와 Redis가 아직 준비되지 않은 문제를 같은 sleep으로 숨기지 않는다.
-- Redis helper가 실패하면 개별 runner도 즉시 실패해야 한다. shell runner에서는
-  `read ... < <(redis_start_function)`처럼 process substitution 결과를 읽는 방식으로 container id를
-  받지 않는다. 이 방식은 helper가 실패해도 `read` 자체는 성공할 수 있어 Redis 없이 서버를 시작하는
-  잘못된 실행으로 이어진다. helper는 `zlink_redis_start_scoped_assign`처럼 호출부 변수에 값을
+- Container 생성은 오래 걸릴 수 있으므로 Docker 명령 자체에는 짧은 timeout을 두고,
+  Location 서버의 준비는 별도의 대기 함수로 확인한다. 서버는 요청을 받을 수 있게 되면 stdout에
+  version과 listen 주소를 담은 JSON 한 줄을 쓰며, 대기 함수는 이 줄을 기다린다. Docker 명령이
+  응답하지 않는 문제와 서버가 아직 준비되지 않은 문제를 같은 sleep으로 숨기지 않는다.
+- Location 서버 helper가 실패하면 개별 runner도 즉시 실패해야 한다. shell runner에서는
+  `read ... < <(location_start_function)`처럼 process substitution 결과를 읽는 방식으로 container id를
+  받지 않는다. 이 방식은 helper가 실패해도 `read` 자체는 성공할 수 있어 Location 서버 없이 역할 서버를 시작하는
+  잘못된 실행으로 이어진다. helper는 `zlink_location_start_scoped_assign`처럼 호출부 변수에 값을
   대입하는 함수로 제공하고, 함수 실패가 그대로 runner 실패가 되게 한다.
 - 통합 sample runner는 개별 sample 실패를 임의로 재시도하지 않는다. 다만 보존한 출력이 transient
   bind conflict임을 명확히 보여 주는 경우에만 정해진 작은 횟수로 전체 sample을 다시 실행할 수 있다.

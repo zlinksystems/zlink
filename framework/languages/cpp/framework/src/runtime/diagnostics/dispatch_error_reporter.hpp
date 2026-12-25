@@ -10,7 +10,6 @@
 
 #include <zlink/Contracts/Sockets/results.hpp>
 
-#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_diagnostics_names.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 

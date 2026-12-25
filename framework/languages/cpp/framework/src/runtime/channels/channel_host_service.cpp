@@ -232,15 +232,19 @@ class channel_host_service_t::server_loop_t
 
     bool receive ()
     {
+        bool supplied = true;
         while (!_stop->load (std::memory_order_acquire)) {
             apply_runtime_options ();
             drain_monitor_events ();
             try {
-                const auto readiness = _source->poll (send_waiting_replies ());
+                // Without supply only a wake or management input ends the wait.
+                const auto readiness =
+                  _source->poll (send_waiting_replies (), std::exchange (supplied, true));
                 if (!readiness || *readiness == zlink::poll_event_flag_t::none)
                     continue;
             }
             catch (...) {
+                _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
                 break;
             }
             if (_stop->load (std::memory_order_acquire))
@@ -252,7 +256,7 @@ class channel_host_service_t::server_loop_t
               static_cast<std::uint32_t> (dispatch_limits::receive_batch_messages),
               application_job_queue_t::source_kind_t::pausable);
             if (!permit) {
-                (void) _source->poll (send_waiting_replies (), false);
+                supplied = false;
                 continue;
             }
             if (!*permit)
@@ -691,6 +695,18 @@ std::size_t manual_channel_server_test_access_t::pending_messages () const
 std::size_t manual_channel_server_test_access_t::peer_count () const
 {
     return _loop->_source->router ().routes_snapshot ().size ();
+}
+
+bool manual_channel_server_test_access_t::wait_for_receive_exit (
+  const channel_host_service_t &service, std::chrono::steady_clock::time_point deadline)
+{
+    for (const auto &loop : service._loops) {
+        if (!loop->_handler_executor->wait_for_idle_until (deadline))
+            return false;
+        if (!loop->_source || !loop->_source->mailbox ().is_closed ())
+            return false;
+    }
+    return !service._loops.empty ();
 }
 
 class channel_host_service_t::subscriber_loop_t

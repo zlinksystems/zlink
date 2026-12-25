@@ -261,16 +261,68 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal Message EncodeClientServerChannelCall<TMessage>(
         ZLinkEnvelopeHeader header,
-        TMessage message
-    ) => ZLinkClientCallCodec.EncodeClientServerRecordMessage(header, message, Registration.Codecs);
+        TMessage message,
+        IZLinkRequestTerminalTrace? terminal = null
+    ) =>
+        ZLinkOutboundEncoding.Encode(
+            Flow,
+            OutboundChannelMessage(ZLinkDispatchErrorSurface.Channel, header, terminal),
+            (header, message, Registration.Codecs),
+            static state =>
+                ZLinkClientCallCodec.EncodeClientServerRecordMessage(
+                    state.header,
+                    state.message,
+                    state.Codecs
+                )
+        );
 
     internal IReadOnlyList<Message> EncodeChannelCall<TMessage>(
         ZLinkEnvelopeHeader header,
-        TMessage message
+        TMessage message,
+        IZLinkRequestTerminalTrace? terminal = null
+    )
+    {
+        var clientServer = IsClientServerClientChannel(header.ChannelName);
+        return ZLinkOutboundEncoding.Encode(
+            Flow,
+            OutboundChannelMessage(
+                clientServer
+                    ? ZLinkDispatchErrorSurface.Channel
+                    : ZLinkDispatchErrorSurface.RouteMeshChannel,
+                header,
+                terminal
+            ),
+            (header, message, Registration.Codecs, clientServer),
+            static state =>
+                state.clientServer
+                    ? ZLinkClientCallCodec.EncodeClientServerRecord(
+                        state.header,
+                        state.message,
+                        state.Codecs
+                    )
+                    : ZLinkClientCallCodec.EncodeEnvelopeParts(
+                        state.header,
+                        state.message,
+                        state.Codecs
+                    )
+        );
+    }
+
+    private static ZLinkOutboundMessage OutboundChannelMessage(
+        ZLinkDispatchErrorSurface surface,
+        ZLinkEnvelopeHeader header,
+        IZLinkRequestTerminalTrace? terminal
     ) =>
-        IsClientServerClientChannel(header.ChannelName)
-            ? ZLinkClientCallCodec.EncodeClientServerRecord(header, message, Registration.Codecs)
-            : ZLinkClientCallCodec.EncodeEnvelopeParts(header, message, Registration.Codecs);
+        new(
+            surface,
+            header.Kind == ZLinkMessageKind.Request
+                ? ZLinkDispatchMessageKind.Request
+                : ZLinkDispatchMessageKind.Send,
+            header.MessageName,
+            header.ChannelName,
+            CorrelationId: header.CorrelationId,
+            Terminal: terminal
+        );
 
     internal bool IsClientServerClientChannel(string channelName) =>
         FindClientServerChannel(channelName) is not null;

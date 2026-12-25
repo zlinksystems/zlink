@@ -229,7 +229,7 @@ The path to a bound session and the refresh after reconnecting are covered by
 
 ## 9. Running and Verifying
 
-One runner starts the Redis container, the server processes and the client scenario together.
+One runner starts the Location server container, the server processes and the client scenario together.
 
 ```bash
 framework/languages/java/samples/java/DeliveryDispatch/run_sample.sh

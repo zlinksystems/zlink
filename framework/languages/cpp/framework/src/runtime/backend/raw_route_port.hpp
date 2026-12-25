@@ -4,6 +4,7 @@
 
 #include <span>
 
+#include "runtime/foundation/operation_terminal.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/mesh/service_liveness_registry.hpp"
 
@@ -243,18 +244,23 @@ class raw_route_port_t
     {
         _request_receive_source = std::move (source);
     }
-    void request (std::span<const std::uint8_t> target_routing_id,
-                  raw_message_t &&parts,
-                  std::chrono::milliseconds timeout,
-                  raw_request_callback_t completion,
-                  runtime::mesh::service_liveness_registry_t::connection_t admission = {},
-                  std::shared_ptr<task_completion_source_t<void>> admitted = {});
-    void request (std::span<const std::uint8_t> target_routing_id,
-                  std::vector<zlink::message_t> &&parts,
-                  std::chrono::milliseconds timeout,
-                  raw_request_callback_t completion,
-                  runtime::mesh::service_liveness_registry_t::connection_t admission = {},
-                  std::shared_ptr<task_completion_source_t<void>> admitted = {});
+    // Returns the submission only while it waits for admission. The caller that
+    // decides the operation's deadline and cancellation withdraws it.
+    using waiting_request_t = std::unique_ptr<runtime::foundation::waiting_submission_t>;
+    waiting_request_t
+    request (std::span<const std::uint8_t> target_routing_id,
+             raw_message_t &&parts,
+             std::chrono::milliseconds timeout,
+             raw_request_callback_t completion,
+             runtime::mesh::service_liveness_registry_t::connection_t admission = {},
+             std::shared_ptr<task_completion_source_t<void>> admitted = {});
+    waiting_request_t
+    request (std::span<const std::uint8_t> target_routing_id,
+             std::vector<zlink::message_t> &&parts,
+             std::chrono::milliseconds timeout,
+             raw_request_callback_t completion,
+             runtime::mesh::service_liveness_registry_t::connection_t admission = {},
+             std::shared_ptr<task_completion_source_t<void>> admitted = {});
     task_t<raw_request_completion_t>
     request (const raw_bytes_t &target_routing_id,
              raw_message_t parts,
@@ -263,7 +269,11 @@ class raw_route_port_t
              std::shared_ptr<task_completion_source_t<void>> admitted = {});
     std::optional<zlink::poll_event_flag_t> poll (std::chrono::milliseconds timeout,
                                                   bool accept_application_receive = true);
-    void set_pollin_enabled (bool enabled) noexcept;
+    // For an owner that waits on the shared poller itself; poll() sets its own interest.
+    // Only the waiting thread may change it. A failure leaves the poller as it was, so the
+    // owner must stop waiting on this port. A closed port differs from nothing.
+    bool pollin_differs (bool enabled);
+    void set_pollin_enabled (bool enabled);
     // Armed at construction. Belongs to the thread that polls, like poll().
     // False when the poller did not take the change; the earlier setting stays.
     bool set_pollout_enabled (bool enabled) noexcept;
@@ -299,14 +309,15 @@ class raw_route_port_t
                                             Parts parts,
                                             raw_send_stage_trace_t trace);
     template <typename Parts>
-    void request_impl (std::span<const std::uint8_t> target_routing_id,
-                       Parts &&parts,
-                       std::chrono::milliseconds timeout,
-                       raw_request_callback_t completion,
-                       runtime::mesh::service_liveness_registry_t::connection_t admission,
-                       std::shared_ptr<task_completion_source_t<void>> admitted);
+    waiting_request_t
+    request_impl (std::span<const std::uint8_t> target_routing_id,
+                  Parts &&parts,
+                  std::chrono::milliseconds timeout,
+                  raw_request_callback_t completion,
+                  runtime::mesh::service_liveness_registry_t::connection_t admission,
+                  std::shared_ptr<task_completion_source_t<void>> admitted);
 
-    void apply_interest_locked (bool accept_application_receive);
+    void set_pollin_enabled_locked (bool enabled);
     std::function<runtime::mesh::service_liveness_registry_t::connection_t (
       std::span<const std::uint8_t>)>
       _request_receive_source;
@@ -319,6 +330,7 @@ class raw_route_port_t
     std::mutex _poller_mutex;
     std::shared_ptr<std::mutex> _socket_mutex;
     zlink::poll_event_flag_t _receive_events;
+    // The interest the poller holds now.
     bool _pollin_enabled = true;
     bool _pollout_enabled = true;
     runtime::eventing::runtime_wake_timer_t _wake_timer;

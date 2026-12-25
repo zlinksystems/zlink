@@ -31,7 +31,7 @@ function sessionBindingControlPorts() {
   return {
     async reserveLocalIngress() {
       const permit = await queue.acquire(undefined, 'local');
-      return ApplicationIngressRecordOwner.create(queue, permit, { close() {} });
+      return ApplicationIngressRecordOwner.create(queue, permit, { close() {} }, 0);
     },
     mailbox: {
       tryEnqueue(record) {

@@ -49,7 +49,7 @@ for (const present of [false, true]) {
       for (const hold of [true, false, true]) {
         gate.hold = hold;
         const permit = await runtime.applicationJobQueue.acquire(undefined, 'remote');
-        permit.markApplicationQueued();
+        permit.markApplicationQueued(0);
         permit.releaseBeforeHandler();
         assert.equal(
           runtime.applicationJobQueue.snapshot().permitsInUse,

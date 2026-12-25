@@ -105,7 +105,6 @@ final class ZLinkEmptyHostRelocationTest {
     private static DefaultZLinkFrameworkOptions options(String rid, boolean withSpots) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")

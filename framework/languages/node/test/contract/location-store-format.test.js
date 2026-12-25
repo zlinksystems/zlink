@@ -13,10 +13,12 @@ const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
 const { ownerLeaseClaimMutation } = require('./helpers/owner-lease-claim-mutation');
 const {
   concurrentStartupConversion: fixture,
+  storeFormatCases,
   v11ConversionCases
 } = require('../../../../runtime/conformance/location-contention-v1.json');
 
-const FORMAT = 'zlink:v12:format';
+const FORMAT = storeFormatCases.key;
+const SINGLE_STORE = storeFormatCases.value;
 const FLOOR = 'zlink:v12:generation-floor';
 const LEGACY_CAPACITY = 'zlink:v11:capacity:';
 const legacyKey = (rid) => LEGACY_CAPACITY + encodeURIComponent(fixture.mesh) + ':' + rid;
@@ -106,7 +108,7 @@ for (const [name, { descriptorRoutingIdHexes, rows, expected }] of Object.entrie
 
     assert.equal(expected.startup, 'converted');
     await starting;
-    assert.equal(await read(store, FORMAT), 'converted');
+    assert.equal(await read(store, FORMAT), SINGLE_STORE);
     for (const { key } of rows) assert.equal(await read(store, key), undefined, key);
     for (const [key, value] of Object.entries(expected.counters)) {
       assert.equal(await read(store, key), value, key);
@@ -157,8 +159,7 @@ for (const backend of ['memory', 'redis']) {
     let writesBeforeConversion = 0;
     const provider = intercept(store, async (request, signal) => {
       const lease = ownerLeaseClaimMutation(request);
-      if (lease && (await read(store, FORMAT)) !== fixture.expected.format)
-        writesBeforeConversion++;
+      if (lease && (await read(store, FORMAT)) !== SINGLE_STORE) writesBeforeConversion++;
       return store.write(request, signal);
     });
     const runtimes = Array.from({ length: fixture.startupCount }, () => createRuntime(provider));
@@ -166,7 +167,7 @@ for (const backend of ['memory', 'redis']) {
       await Promise.all(runtimes.map((runtime, index) => runtime.start(`conversion-${index}`)));
       assert.equal(writesBeforeConversion, fixture.expected.writesBeforeConversion);
       assert.equal(await read(store, FLOOR), String(fixture.expected.generationFloor));
-      assert.equal(await read(store, FORMAT), fixture.expected.format);
+      assert.equal(await read(store, FORMAT), SINGLE_STORE);
       const page = await store.scan({ prefix: LEGACY_CAPACITY, limit: 1000 });
       assert.equal(page.value.items.length, fixture.expected.remainingLegacyRecords);
       for (const record of fixture.records) {
@@ -273,7 +274,8 @@ test('malformed v11 aggregate blocks both floor and marker', async (t) => {
   assert.equal(await read(store, aggregate), '{"state":"staging"}');
 });
 
-for (const targets of [2047, 2048]) {
+// The Store ID condition takes one of the 2,048 keys.
+for (const targets of [2046, 2047]) {
   test(`startup applies the 2,048-key bound to ${targets} counters plus the legacy row`, async (t) => {
     const store = new framework.ZLinkInMemoryProviderLocationStore();
     const oldKey = legacyKey('bound');
@@ -285,12 +287,12 @@ for (const targets of [2047, 2048]) {
       oldKey,
       JSON.stringify({ active: { ...usage(), spotTypes }, pending: usage() })
     );
-    if (targets === 2047) {
+    if (targets === 2046) {
       await startup(t, store, 0);
       assert.equal(await read(store, oldKey), undefined);
-      assert.equal(await read(store, FORMAT), 'converted');
+      assert.equal(await read(store, FORMAT), SINGLE_STORE);
       assert.equal(
-        await read(store, counter('626f756e64', 'spot-type\0instanceSpot\0type-2046', 'active')),
+        await read(store, counter('626f756e64', 'spot-type\0instanceSpot\0type-2045', 'active')),
         '1'
       );
     } else {
@@ -345,7 +347,7 @@ test('startup confirms applied floor, row and marker writes after their response
   assert.equal(await read(store, oldKey), undefined);
   assert.equal(await read(store, emptyKey), undefined);
   assert.equal(await read(store, counter('6c6f7374', 'actors', 'pending')), '2');
-  assert.equal(await read(store, FORMAT), 'converted');
+  assert.equal(await read(store, FORMAT), SINGLE_STORE);
 });
 
 test(
@@ -358,7 +360,7 @@ test(
     const provider = intercept(store, async (request, signal) => {
       writes++;
       if (!available) throw new Error('injected unavailable floor write');
-      if (ownerLeaseClaimMutation(request)) assert.equal(await read(store, FORMAT), 'converted');
+      if (ownerLeaseClaimMutation(request)) assert.equal(await read(store, FORMAT), SINGLE_STORE);
       return store.write(request, signal);
     });
     const runtime = createRuntime(provider);
@@ -371,7 +373,7 @@ test(
 
     available = true;
     assert.equal(await runtime.renewOwnerLeaseOnce(t.signal), true);
-    assert.equal(await read(store, FORMAT), 'converted');
+    assert.equal(await read(store, FORMAT), SINGLE_STORE);
   }
 );
 
@@ -412,7 +414,7 @@ test('startup resumes an interrupted migration and restarts an expired paged sna
   await startup(t, resumed, 1);
   assert.equal(expirations, 1);
   assert.equal(await read(store, FLOOR), '17');
-  assert.equal(await read(store, FORMAT), 'converted');
+  assert.equal(await read(store, FORMAT), SINGLE_STORE);
   assert.equal(await read(store, counter('61', 'actors', 'active')), '1');
   assert.equal(await read(store, counter('62', 'actors', 'pending')), '2');
   assert.equal((await store.scan({ prefix: LEGACY_CAPACITY, limit: 1 })).value.items.length, 0);
@@ -460,7 +462,7 @@ for (const scenario of ['removed', 'replaced', 'unchanged', 'zero']) {
     await startup(t, provider, 0);
     assert.equal(attempts, scenario === 'removed' ? 1 : 2);
     assert.equal(await read(store, oldKey), undefined);
-    assert.equal(await read(store, FORMAT), 'converted');
+    assert.equal(await read(store, FORMAT), SINGLE_STORE);
     assert.equal(
       await read(store, active),
       {
@@ -489,8 +491,8 @@ test('startup rejects a destination already present while its v11 row remains', 
 });
 
 for (const [format, floor] of [
-  ['converted', undefined],
-  ['converted', '01'],
+  [SINGLE_STORE, undefined],
+  [SINGLE_STORE, '01'],
   ['unknown', '1']
 ]) {
   test(`startup rejects format ${format} with floor ${String(floor)}`, async (t) => {
@@ -499,6 +501,185 @@ for (const [format, floor] of [
     if (floor !== undefined) await put(store, FLOOR, floor);
     await assert.rejects(startup(t, store, 0), { name: 'ZLinkConfigurationException' });
     assert.equal(await read(store, 'zlink:v11:owner-counter'), undefined);
+  });
+}
+
+async function storedRows(store) {
+  const rows = {};
+  let cursor;
+  do {
+    const page = await store.scan({ prefix: '', cursor, limit: 1000 });
+    for (const { key, value } of page.value.items) {
+      rows[key.value] = Buffer.from(value.bytes).toString();
+    }
+    cursor = page.value.nextCursor;
+  } while (cursor !== undefined);
+  return rows;
+}
+
+const putsFormat = (request) => request.mutations.some(({ key }) => key.value === FORMAT);
+const formatError = (format) => ({
+  name: 'ZLinkConfigurationException',
+  message:
+    format === 'converted'
+      ? storeFormatCases.earlierVersionError
+      : 'The Location Store format is unrecognized.'
+});
+
+for (const [name, { rows, writtenBeforeMarker, expected }] of Object.entries(
+  storeFormatCases.cases
+)) {
+  test(`shared store format fixture: ${name}`, async () => {
+    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    for (const { key, value } of rows) await put(store, key, value);
+    const seeded = await storedRows(store);
+    const writes = [];
+    let rowsAtEarlierWrite;
+    const provider = intercept(store, async (request, signal) => {
+      if (writtenBeforeMarker && !rowsAtEarlierWrite && putsFormat(request)) {
+        await put(store, writtenBeforeMarker.key, writtenBeforeMarker.value);
+        rowsAtEarlierWrite = await storedRows(store);
+      }
+      const result = await store.write(request, signal);
+      writes.push({ request, result });
+      return result;
+    });
+    const runtime = createRuntime(provider);
+    try {
+      const starting = runtime.start('store-format');
+      if (expected.startup === 'started') {
+        await starting;
+        assert.equal(runtime.ownerLeaseUsable, true);
+        assert.equal(writes.filter(({ request }) => ownerLeaseClaimMutation(request)).length, 1);
+        const stored = await storedRows(store);
+        assert.equal(stored[FORMAT], expected.format);
+        for (const { key, value } of rows) assert.equal(stored[key], value, key);
+        const formatWrites = writes.filter(({ request }) => putsFormat(request));
+        assert.equal(formatWrites.length, rows.some(({ key }) => key === FORMAT) ? 0 : 1);
+        return;
+      }
+
+      assert.equal(expected.startup, 'configurationError');
+      await assert.rejects(starting, formatError(expected.format));
+      await runtime.stop();
+      assert.equal(runtime.ownerLeaseUsable, false);
+      const stored = await storedRows(store);
+      assert.equal(stored[FORMAT], expected.format);
+      if (writtenBeforeMarker === undefined) {
+        assert.deepEqual(writes, []);
+        assert.deepEqual(stored, seeded);
+        return;
+      }
+      const last = writes.at(-1);
+      assert.equal(putsFormat(last.request), true);
+      assert.equal(last.result.kind, 'conflict');
+      assert.equal(writes.filter(({ request }) => putsFormat(request)).length, 1);
+      assert.equal(
+        writes.some(({ request }) => ownerLeaseClaimMutation(request)),
+        false
+      );
+      assert.deepEqual(stored, rowsAtEarlierWrite);
+    } finally {
+      await runtime.stop();
+    }
+  });
+}
+
+test('startup rejects an earlier marker read back after an unconfirmed marker write', async () => {
+  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const { key: earlierKey, value: earlierValue } =
+    storeFormatCases.cases.earlierVersionStartsMeanwhile.writtenBeforeMarker;
+  const writesAfterMarker = [];
+  let rowsAtEarlierWrite;
+  const provider = intercept(store, async (request, signal) => {
+    if (rowsAtEarlierWrite !== undefined) {
+      writesAfterMarker.push(request);
+      return store.write(request, signal);
+    }
+    if (!putsFormat(request)) return store.write(request, signal);
+    await put(store, earlierKey, earlierValue);
+    rowsAtEarlierWrite = await storedRows(store);
+    throw new Error('injected lost write response');
+  });
+  const runtime = createRuntime(provider);
+  try {
+    await assert.rejects(runtime.start('store-format-earlier-marker'), formatError(earlierValue));
+    await runtime.stop();
+    assert.equal(runtime.ownerLeaseUsable, false);
+    assert.deepEqual(writesAfterMarker, []);
+    assert.deepEqual(await storedRows(store), rowsAtEarlierWrite);
+  } finally {
+    await runtime.stop();
+  }
+});
+
+test('a claim retried after startup rejects an earlier marker and writes nothing', async () => {
+  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const [marker] = storeFormatCases.cases.earlierVersion.rows;
+  await put(store, marker.key, marker.value);
+  const seeded = await storedRows(store);
+  let available = false;
+  const writes = [];
+  const provider = {
+    async read(key, signal) {
+      if (!available) throw new Error('injected unavailable read');
+      return store.read(key, signal);
+    },
+    write(request, signal) {
+      writes.push(request);
+      return store.write(request, signal);
+    },
+    scan: store.scan.bind(store)
+  };
+  const runtime = createRuntime(provider);
+  try {
+    await runtime.start('store-format-later-claim');
+    assert.equal(runtime.ownerLeaseUsable, false);
+
+    available = true;
+    await assert.rejects(runtime.renewOwnerLeaseOnce(), formatError(marker.value));
+    assert.equal(runtime.ownerLeaseUsable, false);
+    await runtime.stop();
+    assert.deepEqual(writes, []);
+    assert.deepEqual(await storedRows(store), seeded);
+  } finally {
+    await runtime.stop();
+  }
+});
+
+for (const name of ['earlierVersion', 'unknownFormat']) {
+  test(`host startup rejects a populated Store with the ${name} marker and writes nothing`, async () => {
+    const store = new framework.ZLinkInMemoryProviderLocationStore();
+    const [marker] = storeFormatCases.cases[name].rows;
+    // Rows of an earlier version, and v11 rows that a conversion would move.
+    await put(store, FLOOR, '17');
+    await seedDescriptor(store, '00000001');
+    await put(store, legacyKey('left'), legacyRow(1, 2));
+    await put(store, 'zlink:v11:aggregate:left:1', '{"state":"staging"}');
+    await put(store, marker.key, marker.value);
+    const seeded = await storedRows(store);
+    const writes = [];
+    const provider = intercept(store, (request, signal) => {
+      writes.push(request);
+      return store.write(request, signal);
+    });
+    const registration = framework.createFrameworkRegistration({
+      locations: { storeInstance: provider }
+    });
+    const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+    let started = false;
+    try {
+      await assert.rejects(
+        host.start().then(() => {
+          started = true;
+        }),
+        formatError(marker.value)
+      );
+      assert.deepEqual(writes, []);
+      assert.deepEqual(await storedRows(store), seeded);
+    } finally {
+      if (started) await host.shutdown();
+    }
   });
 }
 
@@ -545,7 +726,7 @@ test('a late converter accepts an aggregate created after another startup comple
     releaseScan();
   }
   await late;
-  assert.equal(await read(store, FORMAT), 'converted');
+  assert.equal(await read(store, FORMAT), SINGLE_STORE);
 });
 
 test('lease renewals after a completed conversion do not read the format marker again', async () => {
@@ -561,7 +742,7 @@ test('lease renewals after a completed conversion do not read the format marker 
   };
   const repository = new framework.ZLinkLocationStoreRepository(counted);
   await repository.ensureStoreFormat();
-  assert.equal(await read(store, FORMAT), 'converted');
+  assert.equal(await read(store, FORMAT), SINGLE_STORE);
   const afterConversion = markerReads;
   await repository.ensureStoreFormat();
   await repository.ensureStoreFormat();

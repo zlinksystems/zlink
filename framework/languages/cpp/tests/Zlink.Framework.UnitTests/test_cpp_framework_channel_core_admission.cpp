@@ -13,6 +13,7 @@
 
 #include <zlink/framework.hpp>
 
+#include "../support/accepted_request_hook.hpp"
 #include "../support/read_text_file.hpp"
 #include "test_completion_poller_driver.hpp"
 
@@ -44,6 +45,7 @@
 #include <limits>
 #include <mutex>
 #include <sstream>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -100,8 +102,15 @@ struct gated_request_state_t
         _changed.notify_all ();
     }
 
+    std::vector<int> received ()
+    {
+        std::lock_guard lock (_mutex);
+        return _received;
+    }
+
     std::mutex _mutex;
     std::condition_variable _changed;
+    std::vector<int> _received;
     bool _entered = false;
     bool _released = false;
 };
@@ -113,8 +122,9 @@ class gated_request_handler_t
 
     reply_t handle (const request_t &request)
     {
+        std::unique_lock lock (state._mutex);
+        state._received.push_back (request.value);
         if (request.value == 1) {
-            std::unique_lock lock (state._mutex);
             state._entered = true;
             state._changed.notify_all ();
             state._changed.wait (lock, [this] { return state._released; });
@@ -439,10 +449,10 @@ TEST (ChannelCoreAdmissionContract, ClientClassifiesByBindingTypedResultOnly)
 
 TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
 {
-    constexpr auto reply_budget = 50ms;
-    constexpr auto admission_observation = 200ms;
+    constexpr auto request_budget = 50ms;
+    constexpr auto step_limit = 10s;
     auto context = std::make_shared<zlink::context_t> ();
-    const std::string channel = "core-admission-reply-budget";
+    const std::string channel = "core-admission-request-budget";
     const auto endpoint = unique_inproc_endpoint ();
     zlink::framework::serializer_registry_t serializers;
     add_serializers (serializers);
@@ -468,26 +478,133 @@ TEST (ChannelCoreAdmission, RequestTimeoutIncludesCoreAdmission)
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
       server.message_bus (), server_runtime.channel_snapshots (), handlers, serializers, {});
     auto pending = client.request_client (channel)
-                     .request (request_t{1})
-                     .timeout (reply_budget)
+                     .request (request_t{2})
+                     .timeout (request_budget)
                      .async<reply_t> ();
-    // No server can admit the request yet. Waiting longer than the reply
-    // budget must leave the public task pending without cancelling it.
-    const auto before_admission = pending.result_for (admission_observation);
+    // No server can admit the request yet, so only its own budget can end it. The server
+    // starts after that end, however late the deadline is served.
+    const auto before_admission = pending.result_for (step_limit);
     host.start (provider);
-    const bool entered = handler.wait_until_entered (2s);
-    // The admitted handler holds its reply until the caller's timeout wins.
-    // This observes the budget without assuming a successful 50 ms round trip.
-    const auto reply = pending.result ();
-    handler.release ();
+    // The expired request was withdrawn. A server that appears later answers new requests and
+    // never receives the expired one. If it had stayed in line, it would have gone out before
+    // the client handled the first reply, so the second new request would come after it.
+    const auto request = [&] (int value) {
+        return client.request_client (channel)
+          .request (request_t{value})
+          .timeout (10s)
+          .async<reply_t> ()
+          .result ();
+    };
+    const auto reply = request (3);
+    const auto next = request (4);
     host.stop ();
     ASSERT_TRUE (before_admission.has_value ()) << "request budget did not include admission";
     EXPECT_EQ (zlink::framework::framework_error_kind_t::deadline_exceeded,
                before_admission->error_kind ());
-    EXPECT_TRUE (entered) << "Core admission did not deliver the request to the handler";
-    EXPECT_FALSE (reply);
-    EXPECT_EQ (zlink::framework::framework_error_kind_t::deadline_exceeded, reply.error_kind ());
+    ASSERT_TRUE (reply) << (reply.error () != nullptr ? reply.error ()->what () : "no error");
+    EXPECT_EQ (103, reply.value ().value);
+    ASSERT_TRUE (next) << (next.error () != nullptr ? next.error ()->what () : "no error");
+    EXPECT_EQ (104, next.value ().value);
+    EXPECT_EQ ((std::vector<int>{3, 4}), handler.received ())
+      << "the handler received a request that had expired";
 }
+
+#ifdef ZLINK_TEST_ACCEPTED_REQUEST_HOOK
+// A request holds an outbound credit on the client while the binding has it, and an application
+// job permit on the server from receive to handler entry. Three requests end without their
+// caller taking a reply: withdrawn by a cancellation, withdrawn by the deadline, and cancelled
+// after Core accepted the resubmission. Each returns what it held, once.
+TEST (ChannelCoreAdmission, RequestsThatEndEarlyReturnTheirPermitsOnce)
+{
+    constexpr std::uint32_t permits = 4;
+    auto context = std::make_shared<zlink::context_t> ();
+    const std::string channel = "core-admission-permits";
+    const auto endpoint = unique_inproc_endpoint ();
+    zlink::framework::serializer_registry_t serializers;
+    add_serializers (serializers);
+    zlink::framework::service_collection_t services;
+    services.add_singleton<gated_request_state_t> ();
+    auto provider = services.build_provider ();
+    auto &handler = provider.get_required<gated_request_state_t> ();
+    zlink::framework::handler_registry_t handlers;
+    handlers.on_request<gated_request_handler_t, request_t, reply_t> (
+      channel, "request", &gated_request_handler_t::handle,
+      {.packet_name = request_t::packet_name});
+    zlink::framework::zlink_builder_t client = zlink::framework::test::runtime_failure_builder ();
+    client.channel (channel).enable_client ().connect (endpoint);
+    auto client_runtime = zlink::framework::detail::channel_runtime_t::from (client.message_bus ());
+    client_runtime.bind_core_context (context);
+    client_runtime.bind_serializers (serializers);
+    zlink::framework::zlink_builder_t server = zlink::framework::test::runtime_failure_builder ();
+    server.channel (channel).enable_server ().bind (endpoint);
+    auto server_runtime = zlink::framework::detail::channel_runtime_t::from (server.message_bus ());
+    server_runtime.bind_core_context (context);
+    server_runtime.bind_serializers (serializers);
+    auto jobs = std::make_shared<zlink::framework::runtime::application_job_queue_t> (
+      zlink::framework::runtime::application_job_queue_configuration_t{
+        zlink::framework::application_job_queue_profile_t::balanced, std::nullopt, 1, permits});
+    zlink::framework::runtime::channel_host_service_t host (
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
+      server.message_bus (), server_runtime.channel_snapshots (), handlers, serializers, {}, jobs);
+
+    const auto request = [&] (int value, std::chrono::milliseconds timeout, std::stop_token owner) {
+        const zlink::framework::detail::ambient_context_scope_t scope (nullptr, nullptr,
+                                                                       std::move (owner));
+        return client.request_client (channel)
+          .request (request_t{value})
+          .timeout (timeout)
+          .async<reply_t> ();
+    };
+    // Stopping the owner ends the caller's wait with ShuttingDown and withdraws the request.
+    const auto ended_by_owner = [] (const zlink::framework::result_t<reply_t> &result) {
+        return !result
+               && result.error_kind () == zlink::framework::framework_error_kind_t::shutting_down;
+    };
+
+    std::stop_source withdrawn_owner;
+    auto withdrawn = request (2, 10s, withdrawn_owner.get_token ());
+    EXPECT_EQ (1u, client_runtime.pending_count ());
+    withdrawn_owner.request_stop ();
+    EXPECT_TRUE (ended_by_owner (withdrawn.result ()));
+    EXPECT_EQ (0u, client_runtime.pending_count ());
+    auto expired = request (3, 50ms, {});
+    EXPECT_EQ (zlink::framework::framework_error_kind_t::deadline_exceeded,
+               expired.result ().error_kind ());
+    EXPECT_EQ (0u, client_runtime.pending_count ());
+
+    std::stop_source sent_owner;
+    auto sent = request (1, 10s, sent_owner.get_token ());
+    EXPECT_EQ (1u, client_runtime.pending_count ());
+    {
+        std::promise<void> stopped;
+        const zlink::framework::test::accepted_request_hook_t hook ([&] {
+            std::thread ([&] { sent_owner.request_stop (); }).join ();
+            stopped.set_value ();
+        });
+        host.start (provider);
+        // The caller's result comes first; the stop ends after the withdrawal.
+        ASSERT_EQ (std::future_status::ready, stopped.get_future ().wait_for (10s));
+        EXPECT_TRUE (ended_by_owner (sent.result ()));
+    }
+    EXPECT_EQ (0u, client_runtime.pending_count ());
+    EXPECT_TRUE (handler.wait_until_entered (2s)) << "the accepted request did not arrive";
+    // The reply goes out only now, long after its caller left. Replies keep their order, so the
+    // client has dropped it when the next request ends.
+    handler.release ();
+    const auto next = request (4, 10s, {}).result ();
+    ASSERT_TRUE (next) << (next.error () != nullptr ? next.error ()->what () : "no error");
+    EXPECT_EQ (104, next.value ().value);
+    EXPECT_EQ ((std::vector<int>{1, 4}), handler.received ());
+
+    EXPECT_EQ (0u, client_runtime.pending_count ());
+
+    // The receive loop borrows free permits while it looks for the next record, so count them
+    // after it has stopped. A permit that is lost leaves the count above zero, and one that is
+    // returned twice wraps it below.
+    host.stop ();
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+}
+#endif
 
 TEST (ChannelCoreAdmission, MissingServerExpiresAtRequestTimeout)
 {

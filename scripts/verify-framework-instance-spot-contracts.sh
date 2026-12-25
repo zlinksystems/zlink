@@ -93,7 +93,7 @@ const formalFixtures = [
       '`ClosingContext`는 닫힌 reason 네 값(`ExplicitClose`·`HostShutdown`·`RelocationOut`·`IdleEvicted`)과 operation의 absolute deadline을 제공한다.',
       '[Spot 모델 §3.4](01-spot-model.ko.md#34-spot-instance가-종료될-때-호출하는-callback)의 표가 소유한다.',
       'Actor별 closing callback을 제공하지 않는다.',
-      'Instance Spot은 source가 first-message activation envelope를 후보 target에 먼저 제출하고 target activation registry가 `Reserve`를 호출한다.',
+      'Source가 후보 target에 Actor·User Spot의 생성 요청이나 Instance Spot의 first-message activation envelope를 제출하고, target이 `Reserve`를 호출한다.',
       'Spot closing만을 위한 별도 Framework cancellation 타입을 만들지는 않는다.',
     ],
   },

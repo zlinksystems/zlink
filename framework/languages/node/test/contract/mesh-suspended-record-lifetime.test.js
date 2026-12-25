@@ -71,7 +71,7 @@ for (const kind of ['SpotSend', 'SpotRequest', 'ActorSend', 'ActorRequest']) {
       const records = [];
       for (const id of [0, 1]) {
         const permit = await queue.acquire(undefined, 'remote');
-        permit.markApplicationQueued();
+        permit.markApplicationQueued(0);
         records.push({
           id, kind: ReceiveKind[kind], applicationJobPermit: permit,
           parts: [{ data() { return Buffer.alloc(0); }, close() { events.push(`close:${id}`); } }],

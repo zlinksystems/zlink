@@ -37,8 +37,6 @@ import systems.zlink.framework.kotlin.kotlin
 import systems.zlink.framework.kotlin.requestToSpot
 import systems.zlink.framework.kotlin.sendToSpot
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.messaging.ZLinkMessage
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.spots.ZLinkEntrySpotContext
@@ -110,14 +108,6 @@ class Program {
         return ZLinkFrameworkConfigurer { options ->
             options.configureLocations()
             options.addLocationStore(SampleLocationStore.create(topology))
-            val location = topology.location()
-            options.addRelocationStore(
-                ZLinkRedisRelocationStore(
-                    ZLinkRedisRelocationOptions()
-                        .setConnectionString(location.redisEndpoint)
-                        .setKeyPrefix("${location.redisKeyPrefix}relocation:")
-                )
-            )
             options.useCoroutineHandlers(Dispatchers.Default)
             options.addHandlersFromPackageOf<Program>()
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)

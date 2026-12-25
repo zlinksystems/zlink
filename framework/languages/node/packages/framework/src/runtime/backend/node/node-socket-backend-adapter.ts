@@ -18,6 +18,7 @@ import {
   submitBindingReply,
   submitBindingAsyncSend,
   submitBindingSyncSend,
+  toNativeMessageLike,
   toNativeRoutingId,
   translateBindingResultError,
   zlink,
@@ -40,12 +41,14 @@ const eventLoopPollers = new WeakMap<object, ZLinkNodeEventLoopPoller>();
  */
 class NodeBackendReceivedRecord {
   readonly routingId: unknown;
+  readonly routeGeneration: bigint;
   readonly replyToken: unknown | null;
   readonly payload: Buffer | undefined;
   private _parts: readonly Message[] | undefined;
 
   constructor(received: InstanceType<ZLinkBindingModule['Received']>) {
     this.routingId = received.routingId;
+    this.routeGeneration = received.routeGeneration;
     this.replyToken = received.replyToken;
     const rawParts = received.parts;
     if (rawParts.length === 1) {
@@ -164,6 +167,14 @@ export function wrapSocket<T extends { close(): void }>(
       eventLoopPoller?.setReadableHandler((receiveReady, _routeReady, connectReady) => {
         handler(receiveReady, connectReady);
       });
+    },
+    setWritableHandler(handler: (() => void) | undefined): void {
+      eventLoopPoller?.setWritableHandler(handler);
+    },
+    retainReply(parts: readonly unknown[]): readonly unknown[] {
+      return parts.map((part) =>
+        zlink.Message.from(toNativeMessageLike(part) as Parameters<typeof zlink.Message.from>[0])
+      );
     },
     connectionAttemptsSnapshot(): readonly {
       readonly endpoint: string;

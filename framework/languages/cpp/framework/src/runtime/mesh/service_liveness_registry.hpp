@@ -119,13 +119,15 @@ class service_liveness_registry_t
     // A turn that may not read pauses every peer whose deadline has not passed.
     // A pause outlives the return of supply: it ends for one peer when a record
     // of that peer is read, and for every peer when the socket reports none.
-    // The ROUTER serves its peers in turn, one record each, so a second record
-    // of one peer also proves that every other peer had its turn; a socket that
-    // never empties cannot keep a silent peer paused.
     // Returns true while some peer still waits for that first read. Without a
     // pause a turn and a record cost one load each.
     bool begin_receive_turn (bool readable, clock_t::time_point now);
-    void received (peer_t &peer, clock_t::time_point now);
+    // True for the second record of one peer during that wait. The ROUTER serves
+    // its peers in turn, one record each, so every other peer had its turn too and
+    // a socket that never empties cannot keep a silent peer paused. A pipe that
+    // leaves the ROUTER moves another one past its turn, so the caller first
+    // applies the current routes, asks again and only then reports the drain.
+    bool received (peer_t &peer, clock_t::time_point now);
     void receive_drained (clock_t::time_point now);
     service_liveness_tick_t tick (clock_t::time_point now);
     std::optional<clock_t::time_point> next_activity () const;
@@ -139,7 +141,9 @@ class service_liveness_registry_t
     friend class raw_mesh_node_owner_t;
     friend class service_topology_registry_t;
     void set_admission_pending_owned (bool pending);
-    void received_owned (peer_t &peer, clock_t::time_point now);
+    bool received_owned (peer_t &peer, clock_t::time_point now);
+    // A changed route starts the count of first reads over.
+    void restart_first_read_owned ();
     connection_t admit_owned (std::vector<std::uint8_t> node_routing_id,
                               std::vector<std::uint8_t> connection_id,
                               clock_t::time_point now);

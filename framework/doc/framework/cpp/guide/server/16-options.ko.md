@@ -58,7 +58,7 @@ host가 시작된 뒤에 builder를 다시 호출하는 표면은 없다. 잘못
 | worker `idle_timeout` | 유휴 스레드를 정리하기까지의 시간 | 30초 |
 | `application_version` · `maintenance_wave` | rolling update가 비교할 버전과 점검 묶음 | 0 · 지정 안 함 |
 | handler 탐색 · filter · metadata 정책 | 등록 대상과 전달 허용 key | 등록한 것만 |
-| location store · relocation store | 위치 결정과 상태 이전 저장소 | Object role이 `Client`·`Server`이거나 자동 discovery를 쓰면 location store 필수. `RecreateOnRelocation`·`PreserveStateWith` factory나 Instance Spot factory가 있으면 relocation store 필수 |
+| location store | 위치를 적어 두는 저장소 | Object role이 `Client`·`Server`이거나 자동 discovery를 쓰면 필수 |
 
 - **bind 주소의 기본값은 loopback이다.** 다른 host의 node나 client가 접속해야 한다면 bind
   주소와 광고 주소를 각각 지정한다.
@@ -157,7 +157,7 @@ ClientServer listener가 소유한다([Backpressure](33-backpressure.ko.md)).
 | `owner_lease_fencing_margin` | 만료 전에 권한을 반납하는 여유 | 5초 |
 | `polling_interval` | 변경 알림이 없는 store를 다시 읽는 주기 | 1초 |
 | `store_failure_grace` | store 장애를 견디는 기간 | 30초 |
-| `store_outage_retention` | store 장애 중 장애 전에 준비된 객체를 lease 만료 뒤에도 일정 시간 계속 실행할지. domain의 모든 host가 0.33.0 이상일 때만 켠다 | `false` |
+| `OwnerIsolationTimeout` | store에 닿지 못하고 다른 host와도 이어져 있지 않은 host가 새 작업을 닫을 때까지의 시간. 같은 namespace의 모든 host에서 `owner_lease_ttl`과의 차이를 같게 둔다 | `owner_lease_ttl` + 30초(60초) |
 | `route_cache_max_age` | 조회한 위치를 재사용하는 기간 | 15초 |
 | `message_follow_duration` | 이전 owner가 새 owner로 message를 전달하는 기간 | 30초 |
 | `session_relocation_seal_timeout` | session 경로 갱신을 기다리는 상한 | 3초 |
@@ -168,7 +168,10 @@ ClientServer listener가 소유한다([Backpressure](33-backpressure.ko.md)).
 
 **lease 값은 함께 움직인다.** `max(OwnerLeaseRenewInterval, OwnerLeaseRenewTimeout) + OwnerLeaseRenewTimeout`이
 `OwnerLeaseTtl - OwnerLeaseFencingMargin`보다 작아야 한다. 기본값은 8초와 25초로 이 관계를
-만족한다. `route_cache_max_age`는 `message_follow_duration`
+만족한다. `OwnerIsolationTimeout`이 들어가는 관계도 둘 있으며, 이 값을 따로 정하지 않아도 확인한다. `15초 + OwnerLeaseTtl + OwnerLeaseRenewInterval + 2 × OwnerLeaseRenewTimeout`이
+`OwnerIsolationTimeout + OwnerLeaseFencingMargin`보다 작아야 하고(기본값 56초와 65초),
+`0.0005 × (OwnerIsolationTimeout + OwnerLeaseFencingMargin) + 1초`가 `owner_lease_fencing_margin` 이하여야 한다. 하나라도 어기면 시작이
+실패한다. `route_cache_max_age`는 `message_follow_duration`
 보다 5초 이상 작아야 하고, 각각 `0`이면 경로 캐시와 message 전달을 끈다. 위치 결정과 이전
 동작은 [Location](25-location.ko.md)과 [Relocation](37-relocation.ko.md)이 다룬다.
 
@@ -216,7 +219,6 @@ object와 연결은 유지된다. 무중단 배포에서 이 node로 새 트래�
 | MeshNode의 channel 역할 또는 object 역할 하나 이상 | 시작 단계에서 설정 오류 |
 | STREAM node의 `bind` 주소와 session 타입 | 시작 단계에서 설정 오류 |
 | Spot · Actor factory의 relocation 정책 정확히 하나 | 시작 단계에서 설정 오류 |
-| `RecreateOnRelocation` · `PreserveStateWith` factory나 Instance Spot factory가 있을 때의 relocation store | 시작 단계에서 설정 오류 |
 | Object role이 `Client` 또는 `Server`인 MeshNode의 location store | 시작 단계에서 설정 오류(단일 node 포함) |
 | 연결과 Actor 사이로 전달할 metadata key | 오류 없이 값만 전달되지 않는다 |
 
