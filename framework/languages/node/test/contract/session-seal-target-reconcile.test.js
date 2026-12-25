@@ -231,7 +231,7 @@ test('RouteMesh does not report the empty message of a new connection', async ()
     descriptor: serviceNodeDescriptor('receiver'),
     onProtocolError: (error) => errors.push(error)
   });
-  const receive = async (parts, requestSeq) => {
+  const receive = async (parts, requestSeq, expected = 'dropped') => {
     errors.length = 0;
     mesh.records.push({
       parts,
@@ -241,7 +241,7 @@ test('RouteMesh does not report the empty message of a new connection', async ()
       routeGeneration: 1n,
       close() {}
     });
-    assert.equal(await mesh.runtime.pumpOne(performance.now()), 'dropped');
+    assert.equal(await mesh.runtime.pumpOne(performance.now()), expected);
     return errors.length;
   };
   const empty = Buffer.alloc(0);
@@ -250,6 +250,12 @@ test('RouteMesh does not report the empty message of a new connection', async ()
     assert.equal(await receive([empty], 1n), 1, 'an empty request');
     assert.equal(await receive([empty, empty]), 1, 'two empty parts');
     assert.equal(await receive([Buffer.from([1])]), 1, 'one byte');
+    admitRawMeshPeer(mesh.runtime, serviceNodeDescriptor('source'), 1n, performance.now());
+    assert.equal(
+      await receive([empty], undefined, 'protocolError'),
+      1,
+      'an empty message from an admitted peer'
+    );
   } finally {
     mesh.runtime.close();
   }
