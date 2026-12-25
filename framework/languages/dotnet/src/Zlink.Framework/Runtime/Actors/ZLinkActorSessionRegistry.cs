@@ -318,6 +318,7 @@ internal sealed class ZLinkActorSessionRegistry(
                 sessionBindingTombstoneRetention: sessionBindingTombstoneRetention,
                 services: services
             );
+            created.IsolationCreationRenewal = _locations?.CurrentIsolationRenewalSequence() ?? 0;
             created._dispatchMailbox.ExecutionAllowed = () => created.ExecutionStatus;
             _states.Add(actorId, created);
             return created;

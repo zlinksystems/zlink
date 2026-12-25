@@ -78,6 +78,14 @@ internal sealed class ZLinkActorRuntimeState(
 
     internal ZLinkActorId RuntimeActorId => _actorId;
 
+    private long _isolationCreationRenewal;
+
+    internal long IsolationCreationRenewal
+    {
+        get => Volatile.Read(ref _isolationCreationRenewal);
+        set => Volatile.Write(ref _isolationCreationRenewal, value);
+    }
+
     public ZLinkActorHandoffState Handoff { get; } =
         new(
             actorId.Value,

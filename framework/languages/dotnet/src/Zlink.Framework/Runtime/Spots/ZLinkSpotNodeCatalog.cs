@@ -1827,6 +1827,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     {
         // Ready includes the Location Store commit. Until publication the existing
         // Spot ingress queue owns multicast payloads without running handlers.
+        activation.IsolationCreationRenewal = lifecycle?.CurrentIsolationRenewalSequence() ?? 0;
         activation.AttachNativeDispatch();
         _spots.Add(activation.SpotId, activation);
     }
@@ -2161,6 +2162,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                                 if (outcome.Successor is { } successor)
                                 {
                                     lifecycle?.EnsureSpotAvailable(successor.SpotId);
+                                    successor.IsolationCreationRenewal =
+                                        lifecycle?.CurrentIsolationRenewalSequence() ?? 0;
                                     _spots[activation.RuntimeSpotId] = successor;
                                 }
                                 await ZLinkRuntimeTaskRunner
