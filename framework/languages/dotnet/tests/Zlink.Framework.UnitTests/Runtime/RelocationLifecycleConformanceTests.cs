@@ -868,8 +868,30 @@ public sealed class RelocationLifecycleConformanceTests
             CancellationToken.None,
             readyRoute: readyRoute
         );
+        var reqParts = EncodeSpotCallParts(
+            source.Runtime,
+            preSnapshot,
+            ZLinkMessageKind.Request,
+            new LifecycleSpotPing("first-req"),
+            instanceSpotType: LifecycleInstanceSpot.StableType
+        );
+        var reply = await sourceNode.RequestToSpotDirectAsync(
+            string.Empty,
+            preSnapshot.NodeRid,
+            preSnapshot.SpotId,
+            (ulong)preSnapshot.Generation,
+            reqParts,
+            SendFlags.None,
+            null,
+            DefaultTimeout,
+            CancellationToken.None,
+            readyRoute: readyRoute
+        );
+        var ack = DecodeSpotAck(source.Runtime, reply.Parts);
+        Assert.Equal("first-req", ack.Marker);
         await oneWayDone.Task.WaitAsync(DefaultTimeout);
         Assert.Contains(targetDelivered, item => item.Marker == "first-send");
+        Assert.Contains(targetDelivered, item => item.Marker == "first-req");
     }
 
     [Fact]
