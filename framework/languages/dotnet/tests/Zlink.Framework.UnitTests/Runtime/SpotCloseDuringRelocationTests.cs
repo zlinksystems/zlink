@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
@@ -80,8 +81,10 @@ public sealed class SpotCloseDuringRelocationTests
                 Volatile.Write(ref actorRelocated, true);
             }
 
-            await Task.WhenAny(relocationTask, polledWhileHeld.Task.WaitAsync(Wait));
-            Assert.False(relocationTask.IsCompleted);
+            var pollWait = polledWhileHeld.Task.WaitAsync(Wait);
+            var finished = await Task.WhenAny(relocationTask, pollWait);
+            Assert.Same(pollWait, finished);
+            await pollWait;
 
             source.State.ReleaseOnClosing.TrySetResult();
             Assert.True(await closeTask.WaitAsync(Wait));
@@ -250,8 +253,10 @@ public sealed class SpotCloseDuringRelocationTests
         try
         {
             await WaitForStateAsync(hostRuntime, ZLinkFrameworkRuntimeState.Relocating, Wait);
-            await Task.WhenAny(relocationTask, polledWhileHeld.Task.WaitAsync(Wait));
-            Assert.False(relocationTask.IsCompleted);
+            var pollWait = polledWhileHeld.Task.WaitAsync(Wait);
+            var finished = await Task.WhenAny(relocationTask, pollWait);
+            Assert.Same(pollWait, finished);
+            await pollWait;
 
             source.Store.ReleasePut.TrySetResult();
             var closeFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
@@ -861,8 +866,10 @@ public sealed class SpotCloseDuringRelocationTests
             }
             if (holdPoint != "finished")
             {
-                await Task.WhenAny(relocationTask, polledWhileHeld.Task.WaitAsync(Wait));
-                Assert.False(relocationTask.IsCompleted);
+                var pollWait = polledWhileHeld.Task.WaitAsync(Wait);
+                var finished = await Task.WhenAny(relocationTask, pollWait);
+                Assert.Same(pollWait, finished);
+                await pollWait;
             }
 
             if (holdPoint == "beforeClosing")
@@ -899,6 +906,144 @@ public sealed class SpotCloseDuringRelocationTests
             source.Store.ReleasePut.TrySetResult();
             source.Store.ReleaseAuthorityDelete.TrySetResult();
             await AwaitIgnoringFailureAsync(destroyTask);
+        }
+    }
+
+    [Fact]
+    public async Task Actor_relocation_entry_defers_after_destroy_completes()
+    {
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await StartHostAsync(store: null, roots);
+        var actorId = await source.CreateActorAsync();
+        var actorManager = source.Runtime.Services.GetRequiredService<IZLinkActorManager>();
+        var actorRef = Assert
+            .IsType<ZLinkActorCreateResult.Existing>(await source.GetExistingActorAsync(actorId))
+            .Actor;
+        var actorState = source
+            .Runtime._actorSessionManager.SnapshotStates()
+            .Single(state => state.ActorId == actorId);
+
+        await using var target = await StartHostAsync(source.Store, roots);
+        using var deadline = new CancellationTokenSource(Wait);
+        await source.WaitForPeerAsync(target, deadline.Token);
+        await target.WaitForPeerAsync(source, deadline.Token);
+
+        var targetRid = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node.RoutingId;
+        var nodes = await source
+            .Runtime.Registration.Locations.ResolveStore()!
+            .ListAllMeshNodesAsync(SpotCloseHost.MeshName, CancellationToken.None);
+        var targetDescriptor = nodes.Single(node => node.Rid == targetRid);
+
+        Assert.True(await actorManager.DestroyAsync(actorRef).AsTask().WaitAsync(Wait));
+        Assert.Null(actorState.Actor);
+        Assert.Null(actorState.NativeActorRef);
+        Assert.True(string.IsNullOrWhiteSpace(actorState.ActorType));
+
+        // Calls the entry check with the destroyed actor state and a single candidate.
+        var result = await source
+            .Runtime.StandaloneActorRelocationRuntime.RelocateSourceAsync(
+                actorState,
+                targetDescriptor,
+                DateTimeOffset.UtcNow + Wait,
+                CancellationToken.None
+            )
+            .AsTask()
+            .WaitAsync(Wait);
+        Assert.Equal(ZLinkStandaloneActorRelocationResult.Deferred, result);
+    }
+
+    [Fact]
+    public async Task Closing_cleanup_failure_aborts_target_reservation_once()
+    {
+        var roots = new SynchronizedRelocationStore();
+        var reserveEntered = new TaskCompletionSource<string>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReserve = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var abortEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var holdOneReserve = 1;
+        var abortCalls = 0;
+        await using var source = await SpotCloseHost.StartAsync(
+            sharedStore: null,
+            registerInstanceFactory: true,
+            registerUserSpotFactory: false,
+            configureServer: static (_, server) =>
+            {
+                server.AddSpotFactory<SpotCloseProbeSpot>(
+                    SpotCloseHost.SpotType,
+                    static factory => factory.RecreateOnRelocation()
+                );
+            },
+            actorRelocationEnabled: true,
+            relocationStore: roots,
+            relocateInstances: true,
+            configureServices: services =>
+            {
+                services.Replace(
+                    ServiceDescriptor.Singleton<IZLinkSpotRetireTarget>(
+                        provider => new GatedSpotRetireTarget(
+                            provider.GetRequiredService<ZLinkSpotRetireTargetRuntime>(),
+                            async (inventory, cancellationToken) =>
+                            {
+                                if (Interlocked.Exchange(ref holdOneReserve, 0) == 1)
+                                {
+                                    reserveEntered.TrySetResult(inventory.SpotId);
+                                    await releaseReserve.Task.WaitAsync(cancellationToken);
+                                }
+                            },
+                            (_, _) =>
+                            {
+                                Interlocked.Increment(ref abortCalls);
+                                abortEntered.TrySetResult();
+                                throw new InvalidOperationException(
+                                    "Injected target abort failure."
+                                );
+                            }
+                        )
+                    )
+                );
+            }
+        );
+        var (spotId, userSpot) = await CreateSpotAsync(source, instanceSpot: false);
+
+        await using var target = await StartHostAsync(source.Store, roots);
+        using var deadline = new CancellationTokenSource(Wait);
+        await source.WaitForPeerAsync(target, deadline.Token);
+        await target.WaitForPeerAsync(source, deadline.Token);
+
+        var hostRuntime = source.Runtime.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        var closeTask = await BeginHeldCloseAsync(source, instanceSpot: false, spotId, userSpot);
+        var relocationTask = hostRuntime
+            .RelocateAsync(
+                new ZLinkFrameworkRelocationOptions
+                {
+                    Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                    Deadline = Wait,
+                }
+            )
+            .AsTask();
+
+        try
+        {
+            Assert.Equal(spotId, await reserveEntered.Task.WaitAsync(Wait));
+            releaseReserve.TrySetResult();
+            await abortEntered.Task.WaitAsync(Wait);
+            source.State.ReleaseOnClosing.TrySetResult();
+            Assert.True(await closeTask.WaitAsync(Wait));
+
+            var result = await relocationTask.WaitAsync(Wait);
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
+            Assert.Equal(1, Volatile.Read(ref abortCalls));
+        }
+        finally
+        {
+            source.State.ReleaseOnClosing.TrySetResult();
+            releaseReserve.TrySetResult();
+            await AwaitIgnoringFailureAsync(closeTask);
         }
     }
 
@@ -1027,7 +1172,8 @@ public sealed class SpotCloseDuringRelocationTests
 
     private sealed class GatedSpotRetireTarget(
         IZLinkSpotRetireTarget inner,
-        Func<ZLinkSpotRetireInventory, CancellationToken, Task> onReserve
+        Func<ZLinkSpotRetireInventory, CancellationToken, Task> onReserve,
+        Action<ZLinkSpotRetireReservation, ZLinkAggregateFence?>? onAbort = null
     ) : IZLinkSpotRetireTarget
     {
         public async ValueTask<ZLinkSpotRetireReservation?> TryReserveAsync(
@@ -1065,7 +1211,11 @@ public sealed class SpotCloseDuringRelocationTests
         public ValueTask AbortAsync(
             ZLinkSpotRetireReservation reservation,
             ZLinkAggregateFence? fence
-        ) => inner.AbortAsync(reservation, fence);
+        )
+        {
+            onAbort?.Invoke(reservation, fence);
+            return inner.AbortAsync(reservation, fence);
+        }
 
         public ValueTask RelayCommittedAsync(
             ZLinkSpotRetireReservation reservation,

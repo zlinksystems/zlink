@@ -82,6 +82,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         //  통과한 후보가 여기서 전부 거부된다. 어느 쪽인지 남긴다.
         if (actor is null || sourceRef is null || string.IsNullOrWhiteSpace(actorType))
         {
+            if (ZLinkActorDrainCoordinator.IsDestroyedOrBeingDestroyed(actorState))
+                return ZLinkStandaloneActorRelocationResult.Deferred;
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"relocation_target_rejected reason=incomplete_actor_state actor={actorState.ActorId}"
             );

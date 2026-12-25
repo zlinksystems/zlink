@@ -343,7 +343,7 @@ internal sealed class ZLinkSpotRetireScheduler(
         var sessionRelocationContext = default(ZLinkSessionRelocationContext);
         try
         {
-            ZLinkSpotRelocationSeal admittedSeal;
+            ZLinkSpotRelocationSeal? acquiredSealOrNull;
             try
             {
                 // Relocation 04 §4.1: the Session owner seals each bound member's
@@ -422,20 +422,27 @@ internal sealed class ZLinkSpotRetireScheduler(
                 if (sealAttempt.Seal is not { } acquiredSeal)
                 {
                     if (sealAttempt.Closing)
-                    {
-                        await CleanupBeforeSealAsync(primary: null).ConfigureAwait(false);
-                        return ZLinkRelocationUnitResult.Pending();
-                    }
-                    throw new InvalidOperationException(
-                        "SPOT execution lanes are already sealed for relocation."
-                    );
+                        acquiredSealOrNull = null;
+                    else
+                        throw new InvalidOperationException(
+                            "SPOT execution lanes are already sealed for relocation."
+                        );
                 }
-                admittedSeal = acquiredSeal;
+                else
+                {
+                    acquiredSealOrNull = acquiredSeal;
+                }
             }
             catch (Exception exception)
             {
                 await CleanupBeforeSealAsync(exception).ConfigureAwait(false);
                 throw;
+            }
+
+            if (acquiredSealOrNull is not { } admittedSeal)
+            {
+                await CleanupBeforeSealAsync(primary: null).ConfigureAwait(false);
+                return ZLinkRelocationUnitResult.Pending();
             }
 
             async ValueTask CleanupBeforeSealAsync(Exception? primary)
