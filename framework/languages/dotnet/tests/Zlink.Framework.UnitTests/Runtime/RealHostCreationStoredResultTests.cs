@@ -622,6 +622,9 @@ public sealed class RealHostCreationStoredResultTests
         );
         targetStore.HoldFirstWriteFor(firstMetaKey, reserveEntered, releaseReserve.Task);
 
+        Task<(ActorCreateCompletion? Completion, IReadOnlyList<Message> Reply)>? firstCreateTask =
+            null;
+        var firstReplyDisposed = false;
         try
         {
             var firstOp = new ZLinkCreationOperationId(
@@ -630,18 +633,20 @@ public sealed class RealHostCreationStoredResultTests
                 921,
                 922
             );
-            var firstCreate = sourceNode.CreateActorRemoteAsync(
-                harness.TargetRid,
-                targetStatus.LifecycleGeneration,
-                firstActorId,
-                ActorType,
-                firstOp,
-                encodedReq.ContentType,
-                encodedReq.Payload.Bytes,
-                deadlineMs,
-                TimeSpan.FromSeconds(15),
-                CancellationToken.None
-            );
+            firstCreateTask = sourceNode
+                .CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    firstActorId,
+                    ActorType,
+                    firstOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
 
             await reserveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(
@@ -714,7 +719,7 @@ public sealed class RealHostCreationStoredResultTests
 
             releaseReserve.TrySetResult();
 
-            var firstReply = await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var firstReply = await firstCreateTask.WaitAsync(TimeSpan.FromSeconds(10));
             try
             {
                 Assert.NotNull(firstReply.Completion);
@@ -722,6 +727,7 @@ public sealed class RealHostCreationStoredResultTests
             }
             finally
             {
+                firstReplyDisposed = true;
                 ZLinkMessageParts.DisposeAll(firstReply.Reply);
             }
 
@@ -744,6 +750,18 @@ public sealed class RealHostCreationStoredResultTests
         finally
         {
             releaseReserve.TrySetResult();
+            if (!firstReplyDisposed && firstCreateTask is not null)
+            {
+                try
+                {
+                    var pending = await firstCreateTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    ZLinkMessageParts.DisposeAll(pending.Reply);
+                }
+                catch
+                {
+                    // Test cleanup ignores secondary failures after an earlier assertion failure.
+                }
+            }
             LookupEntrySpot.Reset(true);
         }
     }
@@ -785,6 +803,9 @@ public sealed class RealHostCreationStoredResultTests
         );
         targetStore.HoldFirstWriteFor(firstMetaKey, reserveEntered, releaseReserve.Task);
 
+        Task<(UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply)>? firstCreateTask =
+            null;
+        var firstReplyDisposed = false;
         try
         {
             var firstOp = new ZLinkCreationOperationId(
@@ -793,18 +814,20 @@ public sealed class RealHostCreationStoredResultTests
                 931,
                 932
             );
-            var firstCreate = sourceNode.CreateUserSpotAsync(
-                harness.TargetRid,
-                targetStatus.LifecycleGeneration,
-                firstSpotId,
-                SpotType,
-                firstOp,
-                encodedReq.ContentType,
-                encodedReq.Payload.Bytes,
-                deadlineMs,
-                TimeSpan.FromSeconds(15),
-                CancellationToken.None
-            );
+            firstCreateTask = sourceNode
+                .CreateUserSpotAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    firstSpotId,
+                    SpotType,
+                    firstOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
 
             await reserveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(
@@ -877,7 +900,7 @@ public sealed class RealHostCreationStoredResultTests
 
             releaseReserve.TrySetResult();
 
-            var firstReply = await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var firstReply = await firstCreateTask.WaitAsync(TimeSpan.FromSeconds(10));
             try
             {
                 Assert.NotNull(firstReply.Completion);
@@ -885,6 +908,7 @@ public sealed class RealHostCreationStoredResultTests
             }
             finally
             {
+                firstReplyDisposed = true;
                 ZLinkMessageParts.DisposeAll(firstReply.Reply);
             }
 
@@ -907,6 +931,18 @@ public sealed class RealHostCreationStoredResultTests
         finally
         {
             releaseReserve.TrySetResult();
+            if (!firstReplyDisposed && firstCreateTask is not null)
+            {
+                try
+                {
+                    var pending = await firstCreateTask.WaitAsync(TimeSpan.FromSeconds(5));
+                    ZLinkMessageParts.DisposeAll(pending.Reply);
+                }
+                catch
+                {
+                    // Test cleanup ignores secondary failures after an earlier assertion failure.
+                }
+            }
             LookupUserSpot.Reset(true);
         }
     }
@@ -1445,86 +1481,144 @@ public sealed class RealHostCreationStoredResultTests
                 return services.BuildServiceProvider();
             }
 
-            var targetProvider = Build($"adm-target-{suffix}", true, targetStore);
-            var peerProvider = Build($"adm-peer-{suffix}", true, sharedStore);
-            var sourceProvider = Build($"adm-source-{suffix}", false, sharedStore);
-
-            var targetHosted = targetProvider
-                .GetServices<IHostedService>()
-                .Single(static s => s is ZLinkFrameworkHostedService);
-            var peerHosted = peerProvider
-                .GetServices<IHostedService>()
-                .Single(static s => s is ZLinkFrameworkHostedService);
-            var sourceHosted = sourceProvider
-                .GetServices<IHostedService>()
-                .Single(static s => s is ZLinkFrameworkHostedService);
-
-            await targetHosted.StartAsync(CancellationToken.None);
-            await peerHosted.StartAsync(CancellationToken.None);
-            await sourceHosted.StartAsync(CancellationToken.None);
-
-            var target = targetProvider.GetRequiredService<ZLinkFrameworkRuntime>();
-            var peer = peerProvider.GetRequiredService<ZLinkFrameworkRuntime>();
-            var source = sourceProvider.GetRequiredService<ZLinkFrameworkRuntime>();
-
-            var targetNode = target.GetSpotNodeRuntime(Mesh).Node;
-            var peerNode = peer.GetSpotNodeRuntime(Mesh).Node;
-            var sourceNode = source.GetSpotNodeRuntime(Mesh).Node;
-
-            var sourceEndpoint = Assert.IsType<string>(sourceNode.MeshStatus().LocalEndpoint);
-            var peerEndpoint = Assert.IsType<string>(peerNode.MeshStatus().LocalEndpoint);
-            var targetRid = targetNode.RoutingId;
-            var peerRid = peerNode.RoutingId;
-            var sourceRid = sourceNode.RoutingId;
-
-            targetNode.ConnectPeer(sourceRid, sourceEndpoint);
-            targetNode.ConnectPeer(peerRid, peerEndpoint);
-            peerNode.ConnectPeer(sourceRid, sourceEndpoint);
-
-            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            while (
-                sourceNode.MeshStatus().AdmittedPeerCount < 2
-                || targetNode.MeshStatus().AdmittedPeerCount < 2
-                || peerNode.MeshStatus().AdmittedPeerCount < 2
-                || targetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
-                    != ZLinkFrameworkRuntimeState.Serving
-                || peerProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
-                    != ZLinkFrameworkRuntimeState.Serving
-            )
-                await Task.Delay(10, wait.Token);
-
-            var repository = new ZLinkProviderLocationRepository(sharedStore);
-            while (true)
+            ServiceProvider? targetProvider = null;
+            ServiceProvider? peerProvider = null;
+            ServiceProvider? sourceProvider = null;
+            IHostedService? targetHosted = null;
+            IHostedService? peerHosted = null;
+            IHostedService? sourceHosted = null;
+            var targetStarted = false;
+            var peerStarted = false;
+            var sourceStarted = false;
+            try
             {
-                var nodes = (
-                    await repository.ListMeshNodesAsync(Mesh, new ZLinkPageRequest(100), wait.Token)
-                ).Items;
-                if (
-                    nodes.Any(item =>
-                        item.Rid == targetRid && item.State == ZLinkFrameworkRuntimeState.Serving
-                    )
-                    && nodes.Any(item =>
-                        item.Rid == peerRid && item.State == ZLinkFrameworkRuntimeState.Serving
-                    )
+                targetProvider = Build($"adm-target-{suffix}", true, targetStore);
+                peerProvider = Build($"adm-peer-{suffix}", true, sharedStore);
+                sourceProvider = Build($"adm-source-{suffix}", false, sharedStore);
+
+                targetHosted = targetProvider
+                    .GetServices<IHostedService>()
+                    .Single(static s => s is ZLinkFrameworkHostedService);
+                peerHosted = peerProvider
+                    .GetServices<IHostedService>()
+                    .Single(static s => s is ZLinkFrameworkHostedService);
+                sourceHosted = sourceProvider
+                    .GetServices<IHostedService>()
+                    .Single(static s => s is ZLinkFrameworkHostedService);
+
+                await targetHosted.StartAsync(CancellationToken.None);
+                targetStarted = true;
+                await peerHosted.StartAsync(CancellationToken.None);
+                peerStarted = true;
+                await sourceHosted.StartAsync(CancellationToken.None);
+                sourceStarted = true;
+
+                var target = targetProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+                var peer = peerProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+                var source = sourceProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+
+                var targetNode = target.GetSpotNodeRuntime(Mesh).Node;
+                var peerNode = peer.GetSpotNodeRuntime(Mesh).Node;
+                var sourceNode = source.GetSpotNodeRuntime(Mesh).Node;
+
+                var sourceEndpoint = Assert.IsType<string>(sourceNode.MeshStatus().LocalEndpoint);
+                var peerEndpoint = Assert.IsType<string>(peerNode.MeshStatus().LocalEndpoint);
+                var targetRid = targetNode.RoutingId;
+                var peerRid = peerNode.RoutingId;
+                var sourceRid = sourceNode.RoutingId;
+
+                targetNode.ConnectPeer(sourceRid, sourceEndpoint);
+                targetNode.ConnectPeer(peerRid, peerEndpoint);
+                peerNode.ConnectPeer(sourceRid, sourceEndpoint);
+
+                using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while (
+                    sourceNode.MeshStatus().AdmittedPeerCount < 2
+                    || targetNode.MeshStatus().AdmittedPeerCount < 2
+                    || peerNode.MeshStatus().AdmittedPeerCount < 2
+                    || targetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+                        != ZLinkFrameworkRuntimeState.Serving
+                    || peerProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+                        != ZLinkFrameworkRuntimeState.Serving
                 )
-                    break;
-                await Task.Delay(10, wait.Token);
+                    await Task.Delay(10, wait.Token);
+
+                var repository = new ZLinkProviderLocationRepository(sharedStore);
+                while (true)
+                {
+                    var nodes = (
+                        await repository.ListMeshNodesAsync(
+                            Mesh,
+                            new ZLinkPageRequest(100),
+                            wait.Token
+                        )
+                    ).Items;
+                    if (
+                        nodes.Any(item =>
+                            item.Rid == targetRid
+                            && item.State == ZLinkFrameworkRuntimeState.Serving
+                        )
+                        && nodes.Any(item =>
+                            item.Rid == peerRid && item.State == ZLinkFrameworkRuntimeState.Serving
+                        )
+                    )
+                        break;
+                    await Task.Delay(10, wait.Token);
+                }
+
+                return new RelocatableTwoServerHarness
+                {
+                    SourceProvider = sourceProvider,
+                    TargetProvider = targetProvider,
+                    PeerProvider = peerProvider,
+                    SourceHosted = sourceHosted,
+                    TargetHosted = targetHosted,
+                    PeerHosted = peerHosted,
+                    SourceRuntime = source,
+                    TargetRuntime = target,
+                    PeerRuntime = peer,
+                    TargetRid = targetRid,
+                    PeerRid = peerRid,
+                };
+            }
+            catch
+            {
+                await StopIfStartedAsync(sourceStarted ? sourceHosted : null);
+                await StopIfStartedAsync(targetStarted ? targetHosted : null);
+                await StopIfStartedAsync(peerStarted ? peerHosted : null);
+                await DisposeIfCreatedAsync(sourceProvider);
+                await DisposeIfCreatedAsync(targetProvider);
+                await DisposeIfCreatedAsync(peerProvider);
+                throw;
             }
 
-            return new RelocatableTwoServerHarness
+            static async Task StopIfStartedAsync(IHostedService? hosted)
             {
-                SourceProvider = sourceProvider,
-                TargetProvider = targetProvider,
-                PeerProvider = peerProvider,
-                SourceHosted = sourceHosted,
-                TargetHosted = targetHosted,
-                PeerHosted = peerHosted,
-                SourceRuntime = source,
-                TargetRuntime = target,
-                PeerRuntime = peer,
-                TargetRid = targetRid,
-                PeerRid = peerRid,
-            };
+                if (hosted is null)
+                    return;
+                try
+                {
+                    await hosted.StopAsync(CancellationToken.None);
+                }
+                catch
+                {
+                    // Cleanup preserves the original startup exception.
+                }
+            }
+
+            static async Task DisposeIfCreatedAsync(ServiceProvider? provider)
+            {
+                if (provider is null)
+                    return;
+                try
+                {
+                    await provider.DisposeAsync();
+                }
+                catch
+                {
+                    // Cleanup preserves the original startup exception.
+                }
+            }
         }
 
         public async ValueTask DisposeAsync()
