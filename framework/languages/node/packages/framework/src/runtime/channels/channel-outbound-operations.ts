@@ -768,22 +768,20 @@ export class ZLinkChannelOutboundOperations {
       ) as readonly Message[];
     } catch (error) {
       // The reporter gives a publish the Classic fanout surface.
-      this.dispatchServices
-        .outboundDispatchErrors()
-        .reportEncodeFailure(
-          error,
-          message,
-          packetName,
-          {
-            surface: ZLinkDispatchErrorSurface.RouteMeshChannel,
-            messageKind,
-            channelName,
-            topic,
-            targetRid,
-            correlationId
-          },
-          call
-        );
+      this.dispatchServices.outboundDispatchErrors().reportEncodeFailure(
+        error,
+        message,
+        packetName,
+        {
+          surface: ZLinkDispatchErrorSurface.RouteMeshChannel,
+          messageKind,
+          channelName,
+          topic,
+          targetRid,
+          correlationId
+        },
+        call
+      );
       throw error;
     }
   }
