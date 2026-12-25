@@ -453,6 +453,25 @@ message가 모두 빠져 그 record만 남았을 때 마지막 frame에 이 예�
 받는 쪽의 HWM을 넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로 보내거나 받는 쪽의 HWM을 키운다. 어느 쪽이든 frame이 제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
 추가하지 않는다.
 
+PAIR·DEALER·ROUTER·STREAM에서 message의 accounted 크기만큼 자리가 없으면, 그 자리가 날 때까지
+같은 peer로 보내는 뒤의 message도 받아들이지 않는다. 뒤의 message가 남은 자리에 들어갈 만큼
+작아도 그렇다. HWM보다 큰 message의 자리는 앞의 message가 모두 pipe에서 빠졌을 때 난다.
+그동안 뒤의 `NONE` 제출은 함께 기다리고, `DONTWAIT` 제출은 `ZLINK_SUBMIT_BACKPRESSURED`로
+끝난다. 다른 peer로 보내는 message에는 영향이 없다. DEALER는 이렇게 막힌 peer를 건너뛰고 다른
+후보를 고른다. 받아들일 후보가 하나도 없을 때만 `NONE`은 기다리고 `DONTWAIT`은
+`ZLINK_SUBMIT_BACKPRESSURED`로 끝난다.
+
+기다리던 `NONE` 제출이 시한이나 대상의 제거처럼 성공하지 못하고 끝나면 그 제출 때문에 생긴
+막힘도 끝난다. 같은 peer를 막는 다른 message가 없으면 뒤의 message는 자기 크기로 자리를 판정한다.
+
+`DONTWAIT`으로 거절된 message는 다르다. 그 message를 다시 보내지 않아도, 그 크기만큼 자리가 날
+때까지 뒤의 message를 받아들이지 않는다. 자리가 나면 풀린다. WRITABLE은 그만한 자리가 나기 전에도
+올 수 있다. `ZLINK_OPT_SNDTIMEO`가 0인 `NONE` 제출이 자리가 없어 거절될 때도 같은 막힘이 남지만,
+대기 토큰은 만들지 않는다.
+
+자리가 난 뒤 여러 thread의 제출 가운데 어느 것이 먼저 들어가는지는 정하지 않는다. Frame
+단위로 판정하는 multipart record는 앞쪽 frame의 자리가 날 때마다 그렇다.
+
 admission은 frame 단위로 charge한다. 일반 frame의 charge는 payload byte 수에
 `sizeof(zlink_msg_t)`를 더한 값이므로 빈 frame도 비용이 0이 아니고, 작은 frame을 많이
 보관한 pipe는 payload 합계보다 먼저 HWM에 도달한다. delimiter, join과 leave frame은
@@ -1471,6 +1490,9 @@ reconnect, TCP keepalive, kernel buffer, TOS, handshake interval과 TLS field는
 
 **HWM admission** ([Transport/Buffer](#transportbuffer) 참조)
 - Queue byte 회계와 oversize 수용 검증은 [Auto HWM의 message 처리 순서](../systems/06-auto-hwm.ko.md#message-처리-순서)를, Completion lane HWM·회계 검증은 [Auto HWM §2 Completion lane HWM·회계](../systems/06-auto-hwm.ko.md#2-auto-hwm-budget-계산)를 참조한다.
+- HWM보다 큰 message가 자리를 기다리는 동안 같은 peer로 보내는 뒤의 작은 message는 `DONTWAIT`이면 `ZLINK_SUBMIT_BACKPRESSURED`이고, ROUTER가 다른 peer로 보내는 message는 받아들인다. 앞의 message를 모두 읽은 뒤 다른 제출과 경쟁하지 않으면 기다리던 큰 message를 받아들인다.
+- 기다리던 `NONE` 제출이 성공하지 못하고 끝나면, 남은 자리에 들어가는 뒤의 message를 받아들인다.
+- `DONTWAIT`으로 거절된 큰 message를 다시 보내지 않아도, 앞의 message를 모두 읽으면 뒤의 message를 받아들인다.
 
 **수신**
 - `zlink_recv`는 raw `PAIR`·`DEALER`·`STREAM`에서만 성공하고, raw `PUB`·`XPUB`·`SUB`·`XSUB`·`ROUTER`에서는 `ZLINK_RECV_NOT_SUPPORTED`와 `ENOTSUP`이다.
