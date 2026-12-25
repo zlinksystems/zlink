@@ -32,6 +32,8 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
 )
 {
     private const int MaxConflictRetries = 8;
+    private const string TargetFenceChangedMessage =
+        "Standalone Actor relocation target attempt fence changed.";
 
     // Dispatch opens before the last phase is written, and an Actor with open dispatch is selected
     // for preservation when an outage is observed. Each stored phase is recorded, so its record
@@ -68,15 +70,60 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
     internal ValueTask<ZLinkStandaloneActorRelocationProgress> ReadAsync(
         ZLinkRelocationEnvelope identity,
         ZLinkLocationOwnerToken targetOwner,
-        CancellationToken cancellationToken
-    ) => ReadCurrentAsync(identity, targetOwner, cancellationToken);
+        CancellationToken cancellationToken,
+        TimeSpan? pollingInterval = null
+    ) => ReadWithRetryAsync(identity, targetOwner, cancellationToken, pollingInterval);
+
+    private async ValueTask<ZLinkStandaloneActorRelocationProgress> ReadWithRetryAsync(
+        ZLinkRelocationEnvelope identity,
+        ZLinkLocationOwnerToken targetOwner,
+        CancellationToken cancellationToken,
+        TimeSpan? pollingInterval
+    )
+    {
+        if (pollingInterval is not { TotalMilliseconds: > 0 } delay)
+            return await ReadCurrentAsync(identity, targetOwner, cancellationToken)
+                .ConfigureAwait(false);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    "Standalone Actor target owner lease is no longer valid during replay read.",
+                    ZLinkRetryAdvice.DoNotRetry
+                );
+            try
+            {
+                return await ReadCurrentAsync(identity, targetOwner, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error)
+                when (!IsTargetFenceError(error)
+                    && (
+                        ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
+                        || ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
+                    )
+                )
+            {
+                if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
+                    throw;
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static bool IsTargetFenceError(Exception error) =>
+        error is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.Unavailable }
+        && string.Equals(error.Message, TargetFenceChangedMessage, StringComparison.Ordinal);
 
     internal async ValueTask<ZLinkStandaloneActorRelocationProgress> AdvanceCanonicalPhaseAsync(
         ZLinkRelocationEnvelope identity,
         Pb.RelocationPhase expected,
         Pb.RelocationPhase next,
         ZLinkLocationOwnerToken targetOwner,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? pollingInterval = null
     )
     {
         if (
@@ -92,9 +139,17 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 nameof(next),
                 "Canonical standalone Actor phases must advance by one durable boundary."
             );
-        for (var attempt = 0; attempt < MaxConflictRetries; attempt++)
+        var retryTransient = pollingInterval is { TotalMilliseconds: > 0 };
+        var delay = retryTransient ? pollingInterval!.Value : TimeSpan.Zero;
+        var conflictRetries = 0;
+        while (true)
         {
-            var current = await ReadCurrentAsync(identity, targetOwner, cancellationToken)
+            var current = await ReadWithRetryAsync(
+                    identity,
+                    targetOwner,
+                    cancellationToken,
+                    pollingInterval
+                )
                 .ConfigureAwait(false);
             var canonical =
                 current.Canonical
@@ -123,41 +178,93 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                     Phase = next,
                 }
                 : null;
-            var exchanged = await WriteAsync(
-                    identity.Participants.Single().AuthorityKey,
-                    current.Authority.StoreVersion,
-                    new ZLinkAuthorityMutation.Put(
-                        payload,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
+            ZLinkAuthorityCompareExchangeResult exchanged;
+            try
+            {
+                exchanged = await WriteAsync(
+                        identity.Participants.Single().AuthorityKey,
+                        current.Authority.StoreVersion,
+                        new ZLinkAuthorityMutation.Put(
+                            payload,
+                            ZLinkAuthorityGenerationTransition.Preserve,
+                            null,
+                            null
+                        )
+                        {
+                            Relocation = relocation,
+                        },
+                        cancellationToken
                     )
-                    {
-                        Relocation = relocation,
-                    },
-                    cancellationToken
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error)
+                when (retryTransient
+                    && !IsTargetFenceError(error)
+                    && (
+                        ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
+                        || ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
+                    )
                 )
-                .ConfigureAwait(false);
+            {
+                if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
+                    throw;
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
             if (exchanged is ZLinkAuthorityCompareExchangeResult.Stored)
                 continue;
             if (exchanged is not ZLinkAuthorityCompareExchangeResult.Conflict)
                 throw new InvalidOperationException(
                     "Authority Store rejected canonical standalone Actor phase progress."
                 );
+            if (++conflictRetries >= MaxConflictRetries)
+                throw Moving("canonical phase advance conflicted after the bounded retry limit");
         }
-        throw Moving("canonical phase advance conflicted after the bounded retry limit");
     }
 
     internal async ValueTask<ZLinkAuthoritySnapshot> NormalizeSteadyAsync(
         ZLinkRelocationEnvelope identity,
         ZLinkLocationOwnerToken targetOwner,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? pollingInterval = null
     )
     {
-        for (var attempt = 0; attempt < MaxConflictRetries; attempt++)
+        var retryTransient = pollingInterval is { TotalMilliseconds: > 0 };
+        var delay = retryTransient ? pollingInterval!.Value : TimeSpan.Zero;
+        var conflictRetries = 0;
+        while (true)
         {
-            var current = await ReadCurrentAsync(identity, targetOwner, cancellationToken)
-                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    "Standalone Actor target owner lease is no longer valid during steady normalization.",
+                    ZLinkRetryAdvice.DoNotRetry
+                );
+            ZLinkStandaloneActorRelocationProgress current;
+            try
+            {
+                current = await ReadCurrentAsync(identity, targetOwner, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (AlreadyNormalizedException already)
+            {
+                return already.Snapshot;
+            }
+            catch (Exception error)
+                when (retryTransient
+                    && !IsTargetFenceError(error)
+                    && (
+                        ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
+                        || ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
+                    )
+                )
+            {
+                if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
+                    throw;
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
             var phaseReady = current.Canonical is { } canonicalPhase
                 ? canonicalPhase.RuntimePhase
                     is >= Pb.RelocationPhase.Activated
@@ -199,7 +306,13 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                         )
                         .ConfigureAwait(false);
                     if (completed is ZLinkAuthorityCompareExchangeResult.Conflict)
+                    {
+                        if (++conflictRetries >= MaxConflictRetries)
+                            throw Moving(
+                                "steady normalization conflicted after the bounded retry limit"
+                            );
                         continue;
+                    }
                     if (
                         completed is not ZLinkAuthorityCompareExchangeResult.Stored storedCompletion
                     )
@@ -210,8 +323,17 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                     relocation = authority.Relocation;
                 }
                 catch (Exception error)
-                    when (ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken))
+                    when (retryTransient
+                        && !IsTargetFenceError(error)
+                        && (
+                            ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
+                            || ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
+                        )
+                    )
                 {
+                    if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
+                        throw;
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
             }
@@ -246,9 +368,28 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                         .ConfigureAwait(false);
                 }
                 catch (Exception error)
-                    when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken))
+                    when (retryTransient
+                        && ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
+                    )
                 {
-                    var read = await ReadBackAsync(key, cancellationToken).ConfigureAwait(false);
+                    if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
+                        throw;
+                    ZLinkAuthorityReadResult read;
+                    try
+                    {
+                        read = await ReadBackAsync(key, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception readError)
+                        when (ZLinkLocationStoreFailure.IsUnavailable(readError, cancellationToken)
+                            || ZLinkLocationStoreFailure.IsIndeterminate(
+                                readError,
+                                cancellationToken
+                            )
+                        )
+                    {
+                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
                     if (
                         read is not ZLinkAuthorityReadResult.Found observed
                         || observed.Snapshot.ObjectGeneration != authority.ObjectGeneration
@@ -270,7 +411,10 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                         observed.Snapshot.Relocation?.RelocationId == relocation?.RelocationId
                         && observed.Snapshot.Relocation?.Target == relocation?.Target
                     )
+                    {
+                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
                         continue;
+                    }
                     throw;
                 }
                 if (direct is ZLinkAuthorityCompareExchangeResult.Stored directStored)
@@ -278,7 +422,13 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                     return directStored.Snapshot;
                 }
                 if (direct is ZLinkAuthorityCompareExchangeResult.Conflict)
+                {
+                    if (++conflictRetries >= MaxConflictRetries)
+                        throw Moving(
+                            "steady normalization conflicted after the bounded retry limit"
+                        );
                     continue;
+                }
                 throw new InvalidOperationException(
                     "Authority Store rejected direct standalone Actor steady normalization."
                 );
@@ -294,32 +444,82 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
                 );
             var relocationReference =
                 current.Canonical?.RelocationReference ?? publication.Reference;
-            var exchanged = await WriteAsync(
-                    key,
-                    authority.StoreVersion,
-                    new ZLinkAuthorityMutation.Put(
-                        payload,
-                        ZLinkAuthorityGenerationTransition.Preserve,
-                        null,
-                        null
+            ZLinkAuthorityCompareExchangeResult exchanged;
+            try
+            {
+                exchanged = await WriteAsync(
+                        key,
+                        authority.StoreVersion,
+                        new ZLinkAuthorityMutation.Put(
+                            payload,
+                            ZLinkAuthorityGenerationTransition.Preserve,
+                            null,
+                            null
+                        )
+                        {
+                            ClearRelocation = true,
+                        },
+                        cancellationToken
                     )
-                    {
-                        ClearRelocation = true,
-                    },
-                    cancellationToken
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error)
+                when (retryTransient
+                    && ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
                 )
-                .ConfigureAwait(false);
+            {
+                if (locations is not null && !locations.IsOwnerLeaseValid(targetOwner))
+                    throw;
+                ZLinkAuthorityReadResult read;
+                try
+                {
+                    read = await ReadBackAsync(key, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception readError)
+                    when (ZLinkLocationStoreFailure.IsUnavailable(readError, cancellationToken)
+                        || ZLinkLocationStoreFailure.IsIndeterminate(readError, cancellationToken)
+                    )
+                {
+                    await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+                if (
+                    read is ZLinkAuthorityReadResult.Found observed
+                    && observed.Snapshot.ObjectGeneration == authority.ObjectGeneration
+                    && observed.Snapshot.AuthorityOwnerGeneration
+                        == authority.AuthorityOwnerGeneration
+                    && observed.Snapshot.OwnerId == authority.OwnerId
+                    && observed.Snapshot.OwnerLeaseGeneration == authority.OwnerLeaseGeneration
+                    && observed.Snapshot.Relocation is null
+                    && observed.Snapshot.Payload.Span.SequenceEqual(payload.Span)
+                )
+                {
+                    await ReleaseUnreferencedRootAsync(relocationReference).ConfigureAwait(false);
+                    return observed.Snapshot;
+                }
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
             if (exchanged is ZLinkAuthorityCompareExchangeResult.Stored stored)
             {
                 await ReleaseUnreferencedRootAsync(relocationReference).ConfigureAwait(false);
                 return stored.Snapshot;
             }
-            if (exchanged is not ZLinkAuthorityCompareExchangeResult.Conflict)
-                throw new InvalidOperationException(
-                    "Authority Store rejected standalone Actor steady normalization."
-                );
+            if (exchanged is ZLinkAuthorityCompareExchangeResult.Conflict)
+            {
+                if (++conflictRetries >= MaxConflictRetries)
+                    throw Moving("steady normalization conflicted after the bounded retry limit");
+                continue;
+            }
+            throw new InvalidOperationException(
+                "Authority Store rejected standalone Actor steady normalization."
+            );
         }
-        throw Moving("steady normalization conflicted after the bounded retry limit");
+    }
+
+    private sealed class AlreadyNormalizedException(ZLinkAuthoritySnapshot snapshot) : Exception
+    {
+        internal ZLinkAuthoritySnapshot Snapshot { get; } = snapshot;
     }
 
     private async ValueTask ReleaseUnreferencedRootAsync(string? reference)
@@ -360,6 +560,15 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
             throw new ZLinkRelocationDataLostException(
                 "Standalone Actor relocation authority changed during replay."
             );
+        if (
+            found.Snapshot.Relocation is null
+            && found.Snapshot.ObjectGeneration == participant.ObjectGeneration
+            && found.Snapshot.AuthorityOwnerGeneration >= participant.AuthorityOwnerGeneration
+            && !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(found.Snapshot, out _)
+            && !ZLinkRelocationAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out _)
+            && ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out _)
+        )
+            throw new AlreadyNormalizedException(found.Snapshot);
         if (
             ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
                 found.Snapshot,
@@ -487,7 +696,7 @@ internal sealed class ZLinkStandaloneActorRelocationProgressCoordinator(
         )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
-                "Standalone Actor relocation target attempt fence changed.",
+                TargetFenceChangedMessage,
                 retryAdvice: ZLinkRetryAdvice.RetryAfterBackoff
             );
     }

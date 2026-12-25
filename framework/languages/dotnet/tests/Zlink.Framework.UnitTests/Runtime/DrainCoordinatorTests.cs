@@ -2745,14 +2745,22 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var gate = new ZLinkDrainAdmissionGate();
         Assert.True(gate.BeginDrain());
 
+        var relocatingSpot = Assert.Throws<ZLinkFrameworkException>(gate.RequireSpotAdmission);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, relocatingSpot.Kind);
+
+        var relocatingActor = Assert.Throws<ZLinkFrameworkException>(gate.RequireActorAdmission);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, relocatingActor.Kind);
+
+        Assert.False(gate.TryEnterActorAdmission(out var rejectedJoin));
+        rejectedJoin.Dispose();
+
+        Assert.True(gate.BeginDrain(ZLinkDrainOwner.Shutdown));
+
         var spot = Assert.Throws<ZLinkFrameworkException>(gate.RequireSpotAdmission);
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, spot.Kind);
 
         var actor = Assert.Throws<ZLinkFrameworkException>(gate.RequireActorAdmission);
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, actor.Kind);
-
-        Assert.False(gate.TryEnterActorAdmission(out var rejectedJoin));
-        rejectedJoin.Dispose();
     }
 
     [Fact]

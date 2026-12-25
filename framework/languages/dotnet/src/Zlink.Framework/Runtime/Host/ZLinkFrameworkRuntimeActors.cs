@@ -160,7 +160,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         return JoinActorAsync(spotId, actor, request, operationId: null, cancellationToken);
     }
 
-    internal ValueTask<ZLinkActorJoinResult> JoinActorAsync(
+    internal async ValueTask<ZLinkActorJoinResult> JoinActorAsync(
         string spotId,
         IZLinkActor actor,
         ZLinkMessage request,
@@ -169,15 +169,43 @@ internal sealed partial class ZLinkFrameworkRuntime
         DateTimeOffset? absoluteDeadline = null
     )
     {
-        _drainAdmission.RequireSpotAdmission();
-        return _actors.JoinActorAsync(
-            spotId,
-            actor,
-            request,
-            operationId,
-            cancellationToken,
-            absoluteDeadline
-        );
+        if (!_drainAdmission.TryEnterActorAdmission(out var joinLease))
+            _drainAdmission.RequireSpotAdmission();
+        var transferred = false;
+        try
+        {
+            var result = await _actors
+                .JoinActorAsync(
+                    spotId,
+                    actor,
+                    request,
+                    operationId,
+                    cancellationToken,
+                    absoluteDeadline
+                )
+                .ConfigureAwait(false);
+            if (result is ZLinkActorJoinResult.Relayed relayed)
+            {
+                transferred = true;
+                return new ZLinkActorJoinResult.Relayed(async () =>
+                {
+                    try
+                    {
+                        return await relayed.SourceCleanup().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        joinLease.Dispose();
+                    }
+                });
+            }
+            return result;
+        }
+        finally
+        {
+            if (!transferred)
+                joinLease.Dispose();
+        }
     }
 
     internal ValueTask<ZLinkActorJoinResult> JoinActorAsync(
@@ -191,7 +219,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         return JoinActorAsync(spotId, managedActor, request, cancellationToken);
     }
 
-    internal ValueTask<ZLinkActorJoinResult> JoinActorEntrySpotAsync(
+    internal async ValueTask<ZLinkActorJoinResult> JoinActorEntrySpotAsync(
         IZLinkActor actor,
         ZLinkMessage request,
         ZLinkActorJoinOperationId? operationId,
@@ -199,26 +227,90 @@ internal sealed partial class ZLinkFrameworkRuntime
         DateTimeOffset? absoluteDeadline = null
     )
     {
-        _drainAdmission.RequireSpotAdmission();
-        return _actors.JoinActorEntrySpotAsync(
-            actor,
-            request,
-            operationId,
-            cancellationToken,
-            absoluteDeadline
-        );
+        if (!_drainAdmission.TryEnterActorAdmission(out var joinLease))
+            _drainAdmission.RequireSpotAdmission();
+        var transferred = false;
+        try
+        {
+            var result = await _actors
+                .JoinActorEntrySpotAsync(
+                    actor,
+                    request,
+                    operationId,
+                    cancellationToken,
+                    absoluteDeadline
+                )
+                .ConfigureAwait(false);
+            if (result is ZLinkActorJoinResult.Relayed relayed)
+            {
+                transferred = true;
+                return new ZLinkActorJoinResult.Relayed(async () =>
+                {
+                    try
+                    {
+                        return await relayed.SourceCleanup().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        joinLease.Dispose();
+                    }
+                });
+            }
+            return result;
+        }
+        finally
+        {
+            if (!transferred)
+                joinLease.Dispose();
+        }
     }
 
-    internal ValueTask<ZLinkActorJoinResult> JoinActorEntrySpotAsync(
+    internal async ValueTask<ZLinkActorJoinResult> JoinActorEntrySpotAsync(
         RoutingId spotNodeRid,
         IZLinkActor actor,
         ZLinkMessage request,
         CancellationToken cancellationToken = default
     )
     {
-        _drainAdmission.RequireSpotAdmission();
-        return _actors.JoinActorEntrySpotAsync(spotNodeRid, actor, request, cancellationToken);
+        if (!_drainAdmission.TryEnterActorAdmission(out var joinLease))
+            _drainAdmission.RequireSpotAdmission();
+        var transferred = false;
+        try
+        {
+            var result = await _actors
+                .JoinActorEntrySpotAsync(spotNodeRid, actor, request, cancellationToken)
+                .ConfigureAwait(false);
+            if (result is ZLinkActorJoinResult.Relayed relayed)
+            {
+                transferred = true;
+                return new ZLinkActorJoinResult.Relayed(async () =>
+                {
+                    try
+                    {
+                        return await relayed.SourceCleanup().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        joinLease.Dispose();
+                    }
+                });
+            }
+            return result;
+        }
+        finally
+        {
+            if (!transferred)
+                joinLease.Dispose();
+        }
     }
+
+    // Called only by an already-accepted LeaveActor holding its admission lease.
+    internal ValueTask<ZLinkActorJoinResult> JoinActorEntrySpotFromLeaveAsync(
+        RoutingId spotNodeRid,
+        IZLinkActor actor,
+        ZLinkMessage request,
+        CancellationToken cancellationToken = default
+    ) => _actors.JoinActorEntrySpotAsync(spotNodeRid, actor, request, cancellationToken);
 
     internal ValueTask<ZLinkActorJoinResult> JoinActorEntrySpotAsync(
         RoutingId spotNodeRid,
@@ -1159,11 +1251,12 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (
                     !TryRunDetached(
                         $"actor-relocation-normalize:{request.HandoffId}",
-                        async _ =>
+                        async token =>
                         {
                             try
                             {
-                                await releasePublication().ConfigureAwait(false);
+                                await RetryPostCommitNormalizationAsync(releasePublication, token)
+                                    .ConfigureAwait(false);
                                 await _actorHandoffAdmissions
                                     .RecordCompletionAsync(completion, spotId)
                                     .ConfigureAwait(false);
@@ -1637,11 +1730,12 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (
                     !TryRunDetached(
                         $"routed-actor-relocation-normalize:{request.HandoffId}",
-                        async _ =>
+                        async token =>
                         {
                             try
                             {
-                                await normalizeAuthority().ConfigureAwait(false);
+                                await RetryPostCommitNormalizationAsync(normalizeAuthority, token)
+                                    .ConfigureAwait(false);
                                 await _actorHandoffAdmissions
                                     .RecordCompletionAsync(request, spotId)
                                     .ConfigureAwait(false);
@@ -1701,6 +1795,41 @@ internal sealed partial class ZLinkFrameworkRuntime
                     .ConfigureAwait(false);
             ExceptionDispatchInfo.Capture(handoffFailure).Throw();
             throw;
+        }
+    }
+
+    private async ValueTask RetryPostCommitNormalizationAsync(
+        Func<ValueTask> normalize,
+        CancellationToken cancellationToken
+    )
+    {
+        var delay = Registration.Locations.Options.PollingInterval;
+        if (delay <= TimeSpan.Zero)
+            delay = TimeSpan.FromMilliseconds(50);
+        var owner = LocationLifecycle?.OwnerToken;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (owner is { } token && LocationLifecycle?.IsOwnerLeaseValid(token) == false)
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    "Target owner lease is no longer valid during post-commit normalization.",
+                    ZLinkRetryAdvice.DoNotRetry
+                );
+            try
+            {
+                await normalize().ConfigureAwait(false);
+                return;
+            }
+            catch (Exception error)
+                when (ZLinkLocationStoreFailure.IsUnavailable(error, cancellationToken)
+                    || ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken)
+                )
+            {
+                if (owner is { } current && LocationLifecycle?.IsOwnerLeaseValid(current) == false)
+                    throw;
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
@@ -2087,12 +2216,16 @@ internal sealed partial class ZLinkFrameworkRuntime
             $"admit_entry actor={request.ActorId} spot={spotId} draining={_drainAdmission.IsDraining}"
         );
         if (!_drainAdmission.TryEnterActorAdmission(out var admissionLease))
+        {
+            if (request.Canonical is not null)
+                _drainAdmission.RequireActorAdmission();
             return ZLinkRemoteActorJoinPackets.CreateAdmissionReply(
                 false,
                 ZLinkMessage.Empty,
                 Registration.Codecs,
                 request.DeadlineUnixTimeMilliseconds
             );
+        }
         using (admissionLease)
         {
             var target = ResolveActorHandoffTarget(spotId);

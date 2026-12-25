@@ -343,9 +343,9 @@ internal sealed class ZLinkDrainAdmissionGate
     {
         if (IsDraining)
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ShuttingDown,
-                "The framework runtime is draining and does not accept new SPOT assignments.",
-                ZLinkRetryAdvice.DoNotRetry
+                RejectionKind(),
+                RejectionMessage("SPOT"),
+                RejectionAdvice()
             );
     }
 
@@ -353,11 +353,29 @@ internal sealed class ZLinkDrainAdmissionGate
     {
         if (IsDraining)
             throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ShuttingDown,
-                "The framework runtime is draining and does not accept new actor assignments.",
-                ZLinkRetryAdvice.DoNotRetry
+                RejectionKind(),
+                RejectionMessage("actor"),
+                RejectionAdvice()
             );
     }
+
+    private ZLinkFrameworkErrorKind RejectionKind() =>
+        DrainOwner
+            is ZLinkDrainOwner.Relocation
+                or ZLinkDrainOwner.RelocationRollback
+                or ZLinkDrainOwner.Relocated
+            ? ZLinkFrameworkErrorKind.Unavailable
+            : ZLinkFrameworkErrorKind.ShuttingDown;
+
+    private string RejectionMessage(string objectKind) =>
+        RejectionKind() == ZLinkFrameworkErrorKind.Unavailable
+            ? $"The framework runtime is relocating and does not accept new {objectKind} assignments."
+            : $"The framework runtime is draining and does not accept new {objectKind} assignments.";
+
+    private ZLinkRetryAdvice RejectionAdvice() =>
+        RejectionKind() == ZLinkFrameworkErrorKind.Unavailable
+            ? ZLinkRetryAdvice.RetryAfterBackoff
+            : ZLinkRetryAdvice.DoNotRetry;
 
     private void ExitActorAdmission()
     {
