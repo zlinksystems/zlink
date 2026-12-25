@@ -33,6 +33,11 @@ find_package(Threads REQUIRED)
 
 option(ZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE "Build bindings/cpp from the workspace (explicit opt-in)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_TESTS "Build C++ framework tests" ON)
+set(ZLINK_FRAMEWORK_CPP_ONLY_TESTS "" CACHE STRING
+  "Regular expression of the tests that the target zlink_cpp_picked_tests builds (cmake/zlink-cpp-test-programs.cmake)")
+if(NOT "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" STREQUAL "" AND NOT ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
+  message(FATAL_ERROR "ZLINK_FRAMEWORK_CPP_ONLY_TESTS requires ZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON")
+endif()
 option(ZLINK_FRAMEWORK_CPP_WITH_ETCD "Build the etcd location store extension (requires gRPC)" OFF)
 option(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL "Build the PostgreSQL location store extension (requires libpq)" OFF)
 option(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS "Build isolated C++ service foundation tests" ON)
@@ -819,6 +824,9 @@ function(zlink_framework_cpp_add_test)
   endif()
   if(ZLINK_TEST_PROPERTIES)
     set_tests_properties("${ZLINK_TEST_NAME}" PROPERTIES ${ZLINK_TEST_PROPERTIES})
+  endif()
+  if(NOT "${ZLINK_FRAMEWORK_CPP_ONLY_TESTS}" STREQUAL "")
+    set_property(GLOBAL APPEND PROPERTY ZLINK_TEST_COMMANDS "${ZLINK_TEST_NAME}|${command_target}")
   endif()
 endfunction()
 
@@ -2092,6 +2100,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     COMMAND test_cpp_framework_instance_spot_relocation
     LABELS "framework-unit;framework-m6-runtime;relocation"
     TIMEOUT 30)
+
+  zlink_framework_cpp_add_test_program(test_cpp_framework_relocation_publish_receive
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_publish_receive.cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_relocation_publish_receive)
+  target_compile_features(test_cpp_framework_relocation_publish_receive PRIVATE cxx_std_20)
+  target_include_directories(test_cpp_framework_relocation_publish_receive PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_relocation_publish_receive zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_relocation_publish_receive PRIVATE
+    zlink_framework protobuf::libprotobuf opentelemetry-cpp::metrics Threads::Threads)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_relocation_publish_receive
+    COMMAND test_cpp_framework_relocation_publish_receive
+    LABELS "framework-unit;framework-m6-runtime;spot;relocation"
+    TIER unit
+    TIMEOUT 60)
 
   zlink_framework_cpp_add_test_program(test_cpp_framework_instance_spot_request_identity
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_request_identity.cpp)
@@ -4100,6 +4127,14 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_spot_subscribe PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_spot_subscribe)
+  add_zlink_framework_test(
+    test_cpp_framework_spot_handler_same_name
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_handler_same_name_first.cpp
+    "framework-unit;framework-contract;spot"
+    contract)
+  target_sources(test_cpp_framework_spot_handler_same_name PRIVATE
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_spot_handler_same_name_second.cpp)
+  target_use_zlink_gtest_main(test_cpp_framework_spot_handler_same_name)
   add_zlink_framework_test(
     test_cpp_framework_instance_spot_activation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_admission_join.cpp

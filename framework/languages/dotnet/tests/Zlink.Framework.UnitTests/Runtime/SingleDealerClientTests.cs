@@ -1780,6 +1780,8 @@ public sealed class SingleDealerClientTests
 
         public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
 
+        public void Shutdown() => inner.Shutdown();
+
         public IPubSocket CreatePublisherSocket() => inner.CreatePublisherSocket();
 
         public ISubSocket CreateSubscriberSocket() => inner.CreateSubscriberSocket();
