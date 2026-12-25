@@ -1934,7 +1934,22 @@ test('reserveTargetCreation clears prior in-flight write when store retries onRe
           nodeLifecycleGeneration: TARGET_GEN,
           owner
         },
-        creatingPayload: Buffer.from('creating'),
+        creatingPayload: encodeActorAuthorityIdentity({
+          actorType: 'Player',
+          actor: {
+            actorId: 'actor-retry-cleanup',
+            objectGeneration: 1n,
+            meshName: MESH,
+            nodeRid: TARGET_RID
+          },
+          meshName: MESH,
+          ownerNodeGeneration: TARGET_GEN,
+          owner,
+          state: 'creating',
+          spotId: ENTRY_SPOT_ID,
+          spotGeneration: TARGET_GEN,
+          spotKind: ZLinkSpotKind.Entry
+        }),
         capacity: { actors: 1, spots: 0 },
         reservationId,
         operation: {
@@ -1986,7 +2001,22 @@ test('reserveTargetCreation throws TargetOutcomeUnconfirmedError when abort is u
             nodeLifecycleGeneration: TARGET_GEN,
             owner
           },
-          creatingPayload: Buffer.from('creating'),
+          creatingPayload: encodeActorAuthorityIdentity({
+            actorType: 'Player',
+            actor: {
+              actorId: 'actor-abort-unconfirmed',
+              objectGeneration: 1n,
+              meshName: MESH,
+              nodeRid: TARGET_RID
+            },
+            meshName: MESH,
+            ownerNodeGeneration: TARGET_GEN,
+            owner,
+            state: 'creating',
+            spotId: ENTRY_SPOT_ID,
+            spotGeneration: TARGET_GEN,
+            spotKind: ZLinkSpotKind.Entry
+          }),
           capacity: { actors: 1, spots: 0 },
           reservationId: 'res-abort-unconfirmed',
           operation: {
