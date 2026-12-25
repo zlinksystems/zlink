@@ -508,25 +508,20 @@ TEST (ZLinkFrameworkLocationRuntime, ManualRenewAfterStaleDoesNotReclaimLease)
     {
       public:
         task_t<owner_lease_claim_result_t>
-        claim_owner_lease (std::string owner_id,
-                           std::chrono::milliseconds ttl,
-                           isolation_attempt_t attempt = {}) override
+        claim_owner_lease (std::string owner_id, std::chrono::milliseconds ttl) override
         {
             ++claim_calls;
-            return in_memory_location_repository_t::claim_owner_lease (std::move (owner_id), ttl,
-                                                                       std::move (attempt));
+            return in_memory_location_repository_t::claim_owner_lease (std::move (owner_id), ttl);
         }
 
         task_t<owner_lease_renew_result_t>
-        renew_owner_lease (location_owner_token_t owner,
-                           std::chrono::milliseconds ttl,
-                           isolation_attempt_t attempt = {}) override
+        renew_owner_lease (location_owner_token_t owner, std::chrono::milliseconds ttl) override
         {
             ++renew_calls;
             if (fail_renew_stale)
                 co_return owner_lease_stale_t{};
             co_return co_await in_memory_location_repository_t::renew_owner_lease (
-              std::move (owner), ttl, std::move (attempt));
+              std::move (owner), ttl);
         }
 
         std::atomic<int> claim_calls{0};
