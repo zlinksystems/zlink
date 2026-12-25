@@ -1245,8 +1245,7 @@ function matchesUserSpotReservation(
     current.objectGeneration === record.reservation.objectGeneration &&
     current.authorityOwnerGeneration === record.reservation.authorityOwnerGeneration &&
     routingIdsEqual(current.allocation.descriptor.rid, record.reservation.targetNodeRid) &&
-    current.allocation.descriptorLifecycleGeneration ===
-      record.reservation.targetNodeGeneration &&
+    current.allocation.descriptorLifecycleGeneration === record.reservation.targetNodeGeneration &&
     current.ownerId === record.reservation.targetOwnerId &&
     current.ownerLeaseGeneration === record.reservation.targetOwnerLeaseGeneration &&
     current.allocation.capacity.actors === 0 &&

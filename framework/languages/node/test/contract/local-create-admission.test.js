@@ -13,9 +13,7 @@ const {
   internalFrameworkErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
-const {
-  DefaultZLinkActorManager
-} = require('../../packages/framework/dist/runtime/actors');
+const { DefaultZLinkActorManager } = require('../../packages/framework/dist/runtime/actors');
 const {
   ZLinkPublicSpotManager
 } = require('../../packages/framework/dist/runtime/spots/spot-manager-public');
@@ -34,18 +32,12 @@ const {
 const {
   encodeCreationOperationTerminal
 } = require('../../packages/framework/dist/runtime/foundation/creation-operation-terminal-codec');
-const {
-  RequestResult
-} = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
   ServiceWireFrameworkErrorCode
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const {
-  ZLinkFrameworkRuntimeHost
-} = require('../../packages/framework/dist/runtime/host');
-const {
-  ZLinkFrameworkRuntimeState
-} = require('../../packages/framework/dist/contracts');
+const { ZLinkFrameworkRuntimeHost } = require('../../packages/framework/dist/runtime/host');
+const { ZLinkFrameworkRuntimeState } = require('../../packages/framework/dist/contracts');
 
 const MESH = 'play-mesh';
 const SOURCE_RID = 'source-node';
@@ -54,12 +46,17 @@ const OWNER = { ownerId: 'owner-1', leaseGeneration: 1n };
 
 const detachedTaskRunner = {
   runDetached(_label, task) {
-    Promise.resolve().then(task).catch(() => undefined);
+    Promise.resolve()
+      .then(task)
+      .catch(() => undefined);
   }
 };
 
 function assertFrameworkError(error, expectedKind, expectedInternalKind) {
-  assert.ok(error instanceof ZLinkFrameworkException, `Expected ZLinkFrameworkException, got ${error}`);
+  assert.ok(
+    error instanceof ZLinkFrameworkException,
+    `Expected ZLinkFrameworkException, got ${error}`
+  );
   assert.equal(error.kind, expectedKind);
   if (expectedInternalKind !== undefined) {
     assert.equal(internalFrameworkErrorKind(error), expectedInternalKind);
@@ -74,7 +71,11 @@ function createGate({ ownerOpen = () => true, runtimeRefusal } = {}) {
 }
 
 function applyClosedState(gate, stateName) {
-  if (stateName === 'relocation-closed' || stateName === 'relocating' || stateName === 'relocated') {
+  if (
+    stateName === 'relocation-closed' ||
+    stateName === 'relocating' ||
+    stateName === 'relocated'
+  ) {
     gate.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
     return ZLinkFrameworkErrorKind.Unavailable;
   }
@@ -140,7 +141,11 @@ function createCountingActorHarness({ existingActorId, hasRemoteTarget = true } 
 
   const coordinator = new ZLinkActorPlacementCoordinator({
     store,
-    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
     target: async () => {
       if (!hasRemoteTarget) return undefined;
       return {
@@ -223,7 +228,11 @@ function createCountingSpotHarness({ existingSpotId, hasRemoteTarget = true } = 
         stableType: 'room',
         descriptor: { meshName: MESH, rid: REMOTE_RID },
         descriptorLifecycleGeneration: 2n,
-        capacity: { actors: 0, spots: 1, spotType: { objectKind: 'user_spot', stableType: 'room', count: 1 } }
+        capacity: {
+          actors: 0,
+          spots: 1,
+          spotType: { objectKind: 'user_spot', stableType: 'room', count: 1 }
+        }
       },
       payload: encodeServiceUserSpotAuthorityPayload({
         state: 'ready',
@@ -257,7 +266,11 @@ function createCountingSpotHarness({ existingSpotId, hasRemoteTarget = true } = 
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     store,
     admission,
-    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
     target: async () => {
       if (!hasRemoteTarget) return undefined;
       return {
@@ -295,10 +308,7 @@ function createCountingSpotHarness({ existingSpotId, hasRemoteTarget = true } = 
         counts.reads += 1;
         const found = authorities.get(String(spotId));
         if (found === undefined) {
-          throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.NotFound,
-            'spot missing'
-          );
+          throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NotFound, 'spot missing');
         }
         return {
           spotKind: ZLinkSpotKind.User,
@@ -418,10 +428,7 @@ for (const stateName of ['relocating', 'draining']) {
   test(`public Actor and User Spot Create/GetOrCreate called inside an accepted factory callback fail before Store read when ${stateName}`, async () => {
     const actorHarness = createCountingActorHarness({ hasRemoteTarget: true });
     const spotHarness = createCountingSpotHarness({ hasRemoteTarget: true });
-    const expectedActor = applyClosedState(
-      new ZLinkRuntimeAdmissionGate(),
-      stateName
-    );
+    const expectedActor = applyClosedState(new ZLinkRuntimeAdmissionGate(), stateName);
 
     await actorHarness.admission.runMembershipOperation('Outer accepted create', async () => {
       applyClosedState(actorHarness.admission, stateName);
@@ -578,7 +585,16 @@ test('local Actor and User Spot create returns Unavailable over paused execution
   actorGate.closeMembershipAdmission(ZLinkFrameworkInternalErrorKind.SpotMoving);
   const actorManager = new DefaultZLinkActorManager(
     {
-      actorFactories: new Map([['player', { create() { throw new Error('factory must not run'); } }]]),
+      actorFactories: new Map([
+        [
+          'player',
+          {
+            create() {
+              throw new Error('factory must not run');
+            }
+          }
+        ]
+      ]),
       actorMeshNameProvider: () => MESH,
       admission: actorGate,
       placementCreate: async () => {
@@ -610,7 +626,11 @@ test('local Actor and User Spot create returns Unavailable over paused execution
       }
     },
     admission: actorGate,
-    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
     target: async () => undefined
   });
   await assert.rejects(
@@ -688,7 +708,11 @@ test('non-serving remote Actor and User Spot create distinguishes relocation fro
         return { kind: 'aborted' };
       }
     },
-    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
     target: async () => undefined,
     remoteCreate: async () => {
       throw new Error('unused');
@@ -801,7 +825,11 @@ test('non-serving remote Actor and User Spot create distinguishes relocation fro
         return { kind: 'aborted' };
       }
     },
-    leaseTracker: { async isOwnerTokenLive() { return true; } },
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
     target: async () => undefined
   });
 
