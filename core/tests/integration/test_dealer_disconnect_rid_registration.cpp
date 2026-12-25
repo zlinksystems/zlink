@@ -10,6 +10,10 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 
+#ifdef ZLINK_BUILD_TESTS
+#include "api/socket/socket_api_internal.hpp"
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <errno.h>
@@ -120,6 +124,27 @@ void wait_ready_and_paused (int expected_ready_, int expected_paused_)
     }
     TEST_ASSERT_GREATER_OR_EQUAL_INT (expected_ready_, ready_count);
     TEST_ASSERT_GREATER_OR_EQUAL_INT (expected_paused_, paused_count);
+}
+
+bool wait_empty_target_waiters (void *dealer_, uint32_t expected_)
+{
+#ifdef ZLINK_BUILD_TESTS
+    zlink::socket_base_t *const socket = as_socket_handle (dealer_).socket;
+    if (!socket)
+        return false;
+    const clock_type::time_point deadline =
+      clock_type::now () + std::chrono::milliseconds (wait_ms);
+    while (clock_type::now () < deadline) {
+        if (socket->test_empty_target_blocking_send_waiter_count () >= expected_)
+            return true;
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+    return false;
+#else
+    LIBZLINK_UNUSED (dealer_);
+    LIBZLINK_UNUSED (expected_);
+    return true;
+#endif
 }
 
 zlink_submit_result_t send_payload (void *dealer_,
@@ -414,7 +439,7 @@ void run_two_active_candidates_case (bool tcp_, bool disconnect_first_)
         req_done.store (true, std::memory_order_release);
     });
 
-    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    const bool waiters_registered = wait_empty_target_waiters (dealer, 2);
 
     if (disconnect_first_)
         TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect (dealer, endpoint1));
@@ -475,6 +500,7 @@ void run_two_active_candidates_case (bool tcp_, bool disconnect_first_)
         test_context_socket_close_zero_linger (dealer);
     test_context_socket_close_zero_linger (router1);
     test_context_socket_close_zero_linger (router2);
+    TEST_ASSERT_TRUE (waiters_registered);
     TEST_ASSERT_FALSE (got_record_before_resume);
     TEST_ASSERT_FALSE (send_done_before_resume);
     TEST_ASSERT_FALSE (req_done_before_resume);
@@ -554,7 +580,7 @@ void run_reconnecting_second_candidate_case (bool tcp_)
         req_done.store (true, std::memory_order_release);
     });
 
-    std::this_thread::sleep_for (std::chrono::milliseconds (50));
+    const bool waiters_registered = wait_empty_target_waiters (dealer, 2);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint2));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect (dealer, endpoint1));
 
@@ -606,6 +632,7 @@ void run_reconnecting_second_candidate_case (bool tcp_)
         test_context_socket_close_zero_linger (dealer);
     test_context_socket_close_zero_linger (router1);
 
+    TEST_ASSERT_TRUE (waiters_registered);
     TEST_ASSERT_FALSE (got_record_before_last);
     TEST_ASSERT_FALSE (send_done_before_last);
     TEST_ASSERT_FALSE (req_done_before_last);

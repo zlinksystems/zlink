@@ -691,6 +691,21 @@ void zlink::socket_base_t::fail_blocking_send_waits_for_logical_endpoint (
         notify_submit_progress ();
 }
 
+#ifdef ZLINK_BUILD_TESTS
+uint32_t
+zlink::socket_base_t::test_empty_target_blocking_send_waiter_count () const
+{
+    socket_blocking_send_runtime_t &wait_runtime =
+      const_cast<socket_base_t *> (this)->blocking_send_runtime ();
+    scoped_lock_t lock (wait_runtime.sync);
+    const routed_send_target_key_t empty_target;
+    const std::map<routed_send_target_key_t,
+                   blocking_send_wait_state_t>::const_iterator it =
+      wait_runtime.logical_waits.find (empty_target);
+    return it != wait_runtime.logical_waits.end () ? it->second.waiters : 0;
+}
+#endif
+
 // Close / context termination wakes synchronous SEND waiters.
 void zlink::socket_base_t::fail_all_blocking_send_waits (int terminal_errno_)
 {

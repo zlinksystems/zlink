@@ -1508,6 +1508,7 @@ class socket_base_t : public own_t,
         return _test_received_source_pipe_pin_count.load (
           std::memory_order_acquire);
     }
+    uint32_t test_empty_target_blocking_send_waiter_count () const;
   private:
 #endif
     bool has_dealer_candidate (const std::string &excluded_endpoint_,

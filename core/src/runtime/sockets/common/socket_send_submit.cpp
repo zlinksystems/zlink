@@ -504,6 +504,13 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
             if (!physical_scope.acquired ())
                 return -1;
             if (process_submit_commands () == 0) {
+                explicit_failure =
+                  normalize_wait_failure (logical_wait.failure_errno ());
+                if (explicit_failure != 0) {
+                    physical_scope.unlock_sync ();
+                    errno = explicit_failure;
+                    return -1;
+                }
                 // The registered wait already owns this submission's first
                 // admission; a wake must not add another metric attempt.
                 admission_rc = try_admit_send_parts_scoped (
@@ -943,6 +950,13 @@ int zlink::socket_base_t::wait_for_dealer_request_submit_admission (
         if (!begin_complete_send_scope (&physical_scope))
             return -1;
         if (process_submit_commands () == 0) {
+            explicit_failure =
+              normalize_wait_failure (logical_wait.failure_errno ());
+            if (explicit_failure != 0) {
+                physical_scope->unlock_sync ();
+                errno = explicit_failure;
+                return -1;
+            }
             pipe_message_admission_t admission = pipe_message_admission_invalid;
             rc = xsend_request_record (parts_, part_count_, &admission,
                                        admission_observer_,
