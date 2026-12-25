@@ -1583,13 +1583,6 @@ class socket_base_t : public own_t,
     struct submit_timeout_budget_t;
     struct completion_submit_wait_context_t;
     struct request_submit_selection_t;
-    enum completion_submit_fast_result_t
-    {
-        completion_submit_fast_failed = -1,
-        completion_submit_fast_select_required,
-        completion_submit_fast_admitted,
-        completion_submit_fast_target_committed
-    };
     enum request_admission_fast_result_t
     {
         request_admission_fast_failed = -1,
@@ -1597,28 +1590,39 @@ class socket_base_t : public own_t,
         request_admission_fast_admitted,
         request_admission_fast_target_selected
     };
-    completion_submit_fast_result_t try_completion_submit_selected_pipe_fast (
-      zlink_msg_t *parts_, size_t part_count_,
-      std::optional<routed_send_target_key_t> *target_out_);
+    int wait_after_first_send_turn (
+      zlink_msg_t *parts_, size_t part_count_, int sndtimeo_ms_,
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_,
+      socket_public_send_scope_t &first_turn_);
     int wait_for_completion_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *transient_routed_target_or_null_,
       completion_submit_wait_context_t &wait_,
-      pipe_record_credit_wait_owner_t *wait_owner_or_null_);
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_,
+      bool logical_wait_registered_ = false);
     int wait_for_dealer_request_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
       submit_timeout_budget_t &timeout_,
       bool *owner_progress_held_,
-      pipe_record_credit_wait_owner_t *wait_owner_or_null_);
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_,
+      request_submit_selection_t &selection_);
     request_admission_fast_result_t try_request_admission_submit_fast (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
-      request_submit_selection_t *selection_out_,
+      bool has_wait_selection_,
       std::optional<socket_public_send_scope_t> &send_scope_);
+    int wait_after_first_request_turn (
+      zlink_msg_t *parts_, size_t part_count_,
+      const zlink_routing_id_t *target_rid_or_null_,
+      pipe_write_observer_fn admission_observer_,
+      void *admission_observer_userdata_,
+      bool target_selected_, int sndtimeo_ms_, int first_errno_,
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_,
+      std::optional<socket_public_send_scope_t> &first_turn_);
     int commit_request_submit_target (request_submit_selection_t *selection_);
     int prepare_request_submit_target (
       const zlink_routing_id_t *target_rid_or_null_,
