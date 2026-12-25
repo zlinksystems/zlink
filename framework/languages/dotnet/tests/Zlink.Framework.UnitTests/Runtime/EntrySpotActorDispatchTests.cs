@@ -17235,7 +17235,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 
         public void SetLocalActorAuthority(
             ZLinkBackendActorRef actor,
-            ulong authorityOwnerGeneration
+            ulong authorityOwnerGeneration,
+            ZLinkRelocatedOwner? relocatedOwner = null
         )
         {
             if (!_localActorAuthorities.TryGetValue(actor, out var current))

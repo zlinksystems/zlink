@@ -191,6 +191,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             )
             {
                 SavedRecords = savedRecords,
+                MessageFollowDuration = Registration.Locations.Options.MessageFollowDuration,
             };
         }
         catch (Exception primaryFailure)
@@ -628,7 +629,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             )
             .ConfigureAwait(false);
         ((ZLinkBackendSpotWrapper)stage.Spot.Activation.NativeSpot).SetAuthorityOwnerGeneration(
-            authorityOwnerGeneration
+            authorityOwnerGeneration,
+            stage.RelocatedOwner(stage.SourceAuthorityOwnerGeneration)
         );
         AdmitInboundAggregateActors(stage);
         var terminals = new List<Task> { stage.AdmissionDrainTask! };

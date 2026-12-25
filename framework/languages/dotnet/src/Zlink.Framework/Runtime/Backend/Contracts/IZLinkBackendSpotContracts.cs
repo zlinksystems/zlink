@@ -126,7 +126,11 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         out bool created
     );
 
-    void SetLocalActorAuthority(ZLinkBackendActorRef actor, ulong authorityOwnerGeneration);
+    void SetLocalActorAuthority(
+        ZLinkBackendActorRef actor,
+        ulong authorityOwnerGeneration,
+        ZLinkRelocatedOwner? relocatedOwner = null
+    );
 
     ZLinkSpotNodeStatus Status();
 
