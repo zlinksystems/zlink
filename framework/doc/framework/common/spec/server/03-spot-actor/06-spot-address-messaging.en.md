@@ -541,7 +541,8 @@ before a message received after the Spot became `Ready`.
   [§7](#7-close-and-the-generation-boundary) when it enters the queue.
 - **End of the wait:** A request uses its own deadline. The Store read for a one-way send, which has no
   deadline, uses the target MeshNode's default request timeout. If the read doesn't finish within it, that
-  send ends as a failure and is recorded in diagnostics.
+  send ends as a failure and is recorded in diagnostics. This limit doesn't apply to the time the factory
+  takes to prepare the local Spot, which has no limit of its own.
 - **Other work isn't blocked:** This wait doesn't stop receiving on that connection. Messages for other
   Spots proceed on their own within the shared limits of
   [Application job queue and backpressure](../01-execution/04-application-job-queue-and-backpressure.en.md).
@@ -808,10 +809,10 @@ item maps to one contract test.
 - Only the target that obtained creation authority records itself as owner
   and runs the factory, and the first message of cold activation is
   always processed first among the messages that Spot handles.
-- Send A and then B to the same `Ready` Spot over one connection, and delay the Store response for A.
-  With no close or relocation and with room to accept messages, C, sent to another Spot meanwhile, runs
-  and B doesn't start. When the response for A arrives, the handlers of A and B start in that order. If
-  the read for A fails or times out, B starts.
+- Over one connection, send one-way messages A and B to the same `Ready` Spot and then C to another Spot,
+  and hold the Store read for A. With no close or relocation and with room to accept messages, C runs
+  meanwhile and B doesn't start. If the read for A succeeds in time, the handlers of A and B start in that
+  order. If it fails or times out, only the handler of B starts. The read for B succeeds.
 - A message isn't delivered to a local instance that doesn't match the
   Store's current authority. A target that didn't obtain creation
   authority doesn't create a separate instance.

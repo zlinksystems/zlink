@@ -454,7 +454,8 @@ source와 연결에서 온 message, 같은 host에서 보낸 message에 같은 �
   실패하거나 만료되면 그 message만 끝내고 다음 message로 넘어간다. 각 message는 queue에 들어갈 때 이 절과
   [§7](#7-close와-generation-경계)의 수락 조건을 따른다.
 - **기다림의 끝:** Request는 자기 deadline을 쓴다. Deadline이 없는 one-way send를 위한 Store 읽기에는 target MeshNode의 기본
-  request timeout을 쓴다. 그 안에 읽지 못하면 그 send를 실패로 끝내고 diagnostics에 남긴다.
+  request timeout을 쓴다. 그 안에 읽지 못하면 그 send를 실패로 끝내고 diagnostics에 남긴다. 이 시한은
+  factory가 local Spot을 준비하는 시간에는 적용하지 않으며, 준비 시간에는 따로 정한 상한이 없다.
 - **다른 일을 막지 않음:** 이 기다림은 그 연결의 receive를 멈추지 않는다. 다른 Spot의 message는
   [Application job queue와 backpressure](../01-execution/04-application-job-queue-and-backpressure.ko.md)의 공용 한도 안에서 따로 진행한다.
 - **정하지 않는 순서:** 재연결 앞뒤로 source가 제출한 순서는 보장하지 않는다. Relocation 중 source가 보관한 message의 순서는
@@ -671,9 +672,9 @@ Instance intent·`InMesh`, `SpotRef`, command 47·20·48의 wire tail, 반환값
   target에 제출한다.
 - 생성 권한을 얻은 target만 자신을 owner로 기록하고 factory를 실행하며, 그 Spot이 처리하는
   message 중 cold activation의 최초 message가 항상 먼저 처리된다.
-- 한 연결로 같은 `Ready` Spot에 A와 B를 차례로 보내고 A의 Store 응답을 늦춘다. Close와 relocation이 없고 수용 여력이 있을 때,
-  그동안 다른 Spot으로 보낸 C는 실행되고 B는 시작하지 않는다. A의 응답이 오면 A와 B의 handler가 차례로 시작하고, A의 읽기가
-  실패하거나 시한을 넘기면 B가 시작한다.
+- 한 연결로 one-way message A와 B를 같은 `Ready` Spot에, 이어서 C를 다른 Spot에 보내고 A를 위한 Store 읽기를 붙잡아 둔다.
+  Close와 relocation이 없고 수용 여력이 있을 때, 그동안 C는 실행되고 B는 시작하지 않는다. A의 읽기가 시한 안에 성공하면
+  A와 B의 handler가 차례로 시작한다. A의 읽기가 실패하거나 시한을 넘기면 B의 handler만 시작한다. B를 위한 읽기는 성공한다.
 - Store의 현재 authority와 일치하지 않는 local Instance에는 message를 전달하지 않는다. 생성
   권한을 얻지 못한 target은 별도 instance를 만들지 않는다.
 
