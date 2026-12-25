@@ -338,8 +338,8 @@ sequenceDiagram
    값이므로 결과가 같다. 함께 읽을 때는 metadata를 보기 전이라 필요 없는 payload도 올 수 있다. 응답이 최대
    크기여도 §9.2의 수신 한도를 넘지 않는 만큼만 함께 읽고, 필요 없는 payload는 판정과 손상 확인에 쓰지 않는다.
    이어서 읽는 읽기가 compaction으로 실패하면 1단계부터 다시 수행한다.
-2. **Condition 판정.** 읽은 metadata의 `formatTag`가 알 수 없는 값이거나, 1단계에서 읽은 payload가 없거나
-   길이·`mod_revision`이 metadata와 다르면 Store failure로 끝낸다. 그다음
+2. **Condition 판정.** 읽은 metadata의 `formatTag`가 알 수 없는 값이거나, 1단계에서 판정에 필요하다고 정한
+   payload가 없거나 그 길이·`mod_revision`이 metadata와 다르면 Store failure로 끝낸다. 그다음
    [SPI §4](02-location-store-redis.ko.md#4-conditional-atomic-batch)의 정의를 `c` 기준으로 판정한다.
    - `Missing`은 metadata가 없거나 `expiresAtMs ≤ c`일 때 참이다.
    - `Version`은 만료되지 않았고 읽은 metadata로 만든 version이 기대값과 같을 때 참이다.
@@ -348,9 +348,9 @@ sequenceDiagram
    - `SumAtMost`와 `Add`는 [SPI §4.1](02-location-store-redis.ko.md#41-수용-공간-counter)을 따른다. Metadata가 없거나
      만료된 key의 값은 `0`이고, `payloadLength`가 19보다 크면 canonical decimal이 아닌 값이다.
 
-   Condition을 먼저 모두 판정한다. `SumAtMost`가 읽은 값이 올바른 counter가 아니면 `Corrupt(c)`를, condition이 거짓이면
-   `Conflict(c)`를 반환한다. 모든 condition이 참일 때만 `Add`를 계산하고, 읽은 값이나 결과가 SPI §4.1의 범위를 벗어나면
-   `Corrupt(c)`를 반환한다. 두 결과 모두 아무것도 쓰지 않는다. Commit은 payload를 읽은 key에 대해서만
+   Condition은 요청에 적힌 순서로 판정하고, 처음 만난 결과로 끝낸다. Condition이 거짓이면 `Conflict(c)`를, `SumAtMost`가
+   읽은 값이 올바른 counter가 아니면 `Corrupt(c)`를 반환한다. 모든 condition이 참일 때만 `Add`를 계산하고, 읽은 값이나 결과가 SPI §4.1의 범위를 벗어나면
+   `Corrupt(c)`를 반환한다. 두 결과 모두 아무것도 쓰지 않는다. Commit은 판정에 payload가 필요한 key에 대해서만
    §3.1의 손상을 확인한다. 나머지 key의 손상은 그 key의 exact read가 Store failure로 드러낸다.
 3. **적용 transaction.** Provider는 다음 비교를 모두 담은 transaction 하나를 보낸다.
    - Store 시각 key가 있다(`create_revision > 0`). 없으면 비교가 거짓이 되고, 다시 수행한 1단계가 Store
@@ -395,7 +395,7 @@ transaction의 결과를 받지 못한 경우에는 commit 여부가 불명확�
 - **묶을 수 있는 batch.** 앞 batch가 `Put`이나 `Delete`로 바꾸는 key를 뒤 batch가 판정하거나 바꾸면 함께 묶지
   않는다. 앞 batch가 `Add`로 바꾸는 key는 뒤 batch가 `SumAtMost`와 `Add`로만 쓸 때 함께 묶는다. 묶음 전체의 unique
   key와 encoded 크기는 batch 하나의 한도(§9.1)를 넘지 않는다.
-- **판정.** Batch마다 2단계를 따로 판정한다. Counter 값은 앞에서 받아들인 batch의 `Add`를 더한 값을 쓴다. 한
+- **판정.** Batch마다 2단계를 따로 판정하고, 손상도 그 batch의 판정에 필요한 payload만 확인한다. Counter 값은 앞에서 받아들인 batch의 `Add`를 더한 값을 쓴다. 한
   batch의 `Conflict`, `Corrupt`, 저장 형식 손상이나 입력 오류는 다른 batch의 결과를 바꾸지 않는다.
 - **같은 key의 `Add`.** 받아들인 batch마다 순서대로 더하면서 SPI §4.1의 범위를 검사하고, transaction에는 마지막 값만 key마다
   한 번 쓴다. etcd는 한 transaction에서 같은 key를 두 번 쓰는 것을 거절한다.

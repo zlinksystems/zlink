@@ -384,8 +384,8 @@ sequenceDiagram
    keep a response of maximum-size values within the receive limit in §9.2, and uses a payload that isn't needed
    neither for the decision nor for the damage check. If the read at `R` fails because of compaction, step 1 is
    performed again.
-2. **Condition decision.** If the `formatTag` in any metadata read in step 1 is unknown, or a payload read in step 1
-   is missing or its length or `mod_revision` differs from the metadata, end with a Store failure.
+2. **Condition decision.** If the `formatTag` in any metadata read in step 1 is unknown, or a payload that step 1
+   needs for the decision is missing or its length or `mod_revision` differs from the metadata, end with a Store failure.
    Then decide by the definitions in [SPI §4](02-location-store-redis.en.md#4-conditional-atomic-batch)
    at `c`.
    - `Missing` is true if there is no metadata or `expiresAtMs ≤ c`.
@@ -397,10 +397,11 @@ sequenceDiagram
      without metadata or that has expired is `0`, and a value whose `payloadLength` is over 19 isn't a canonical
      decimal.
 
-   All conditions are decided first. If a value that `SumAtMost` read isn't a valid counter, return `Corrupt(c)`, and if a
-   condition is false, return `Conflict(c)`. Only when every condition is true is `Add` computed, and if the value read or
+   Conditions are decided in the order in which the request lists them, and the first of these results ends the decision.
+   If a condition is false, return `Conflict(c)`, and if a value that `SumAtMost` read isn't a valid counter, return
+   `Corrupt(c)`. Only when every condition is true is `Add` computed, and if the value read or
    the result is outside the range of SPI §4.1, return `Corrupt(c)`. Neither result writes anything. A commit checks §3.1 damage only for keys
-   whose payload it read. Damage on other keys is surfaced as a Store failure by that key's exact
+   whose payload the decision needs. Damage on other keys is surfaced as a Store failure by that key's exact
    read.
 3. **Apply transaction.** The provider sends one transaction that carries all of the following
    comparisons.
@@ -455,7 +456,8 @@ chosen order.**
   earlier one changes with `Put` or `Delete`. If the earlier batch changes a key with `Add`, the later one is combined
   only if it uses that key only in `SumAtMost` and `Add`. The unique keys and the encoded size of the whole group don't
   exceed the limits of a single batch (§9.1).
-- **Decision.** Step 2 is decided for each batch separately. A counter's value includes the `Add` of the batches accepted
+- **Decision.** Step 2 is decided for each batch separately, and damage is checked only on the payloads that the decision
+  of that batch needs. A counter's value includes the `Add` of the batches accepted
   before it. A `Conflict`, `Corrupt`, storage format damage or input error of one batch doesn't change the result of
   another.
 - **`Add` on the same key.** The `Add` of each accepted batch is applied in order and checked against the range of SPI §4.1,
