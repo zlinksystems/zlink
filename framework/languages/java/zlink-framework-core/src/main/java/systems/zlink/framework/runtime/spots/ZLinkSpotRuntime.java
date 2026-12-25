@@ -814,6 +814,17 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 }
 
                                                 @Override
+                                                public RuntimeException expiryRefusal(
+                                                        boolean request, long deadlineUnixMs) {
+                                                    return request
+                                                                    && instanceSpotActivationExpired(
+                                                                            deadlineUnixMs)
+                                                            ? instanceSpotActivationDeadlineFailure(
+                                                                    null)
+                                                            : null;
+                                                }
+
+                                                @Override
                                                 public CompletionStage<
                                                                 systems.zlink.framework.runtime
                                                                         .internal.service
