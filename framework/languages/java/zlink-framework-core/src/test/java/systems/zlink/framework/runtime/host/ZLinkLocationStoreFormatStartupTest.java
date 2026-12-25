@@ -47,6 +47,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 final class ZLinkLocationStoreFormatStartupTest {
     private static final ZLinkStoreKey FORMAT = new ZLinkStoreKey("zlink:v12:format");
@@ -216,12 +217,12 @@ final class ZLinkLocationStoreFormatStartupTest {
     }
 
     private static Throwable conversionFailure(
-            ZLinkLocationStore store, ZLinkStoreCancellation cancellation) {
+            ZLinkLocationStore store, BooleanSupplier cancelled) {
         return assertThrows(
                         CompletionException.class,
                         () ->
                                 new ZLinkProviderLocationRepository(store)
-                                        .convertStoreFormat(cancellation)
+                                        .convertStoreFormat(cancelled::getAsBoolean)
                                         .toCompletableFuture()
                                         .orTimeout(10, TimeUnit.SECONDS)
                                         .join())
