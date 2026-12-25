@@ -1037,10 +1037,6 @@ class socket_base_t : public own_t,
     //  routing report ENOTSUP and the caller uses the general path.
     virtual int xselect_routed_submit_pipe (pipe_t **pipe_out_,
                                             bool request_only_);
-    // REQUEST route history is needed only if direct admission falls back to
-    // a configured-endpoint retry. Keep its string/map work off the selected
-    // pipe fast path.
-    virtual int xcommit_request_submit_pipe (pipe_t *pipe_);
     virtual int xsend_selected_pipe (pipe_t *pipe_, msg_t *msg_, int flags_,
                                      bool request_only_,
                                      pipe_message_admission_t *admission_out_,
@@ -1592,12 +1588,8 @@ class socket_base_t : public own_t,
     completion_submit_fast_result_t try_completion_submit_selected_pipe_fast (
       zlink_msg_t *parts_, size_t part_count_,
       std::optional<routed_send_target_key_t> *target_out_);
-    int wait_for_dealer_completion_submit_target (
-      completion_submit_wait_context_t &wait_,
-      std::optional<routed_send_target_key_t> *target_out_);
     int wait_for_completion_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
-      const routed_send_target_key_t *committed_dealer_target_or_null_,
       const zlink_routing_id_t *transient_routed_target_or_null_,
       completion_submit_wait_context_t &wait_,
       pipe_record_credit_wait_owner_t *wait_owner_or_null_);
@@ -1618,9 +1610,7 @@ class socket_base_t : public own_t,
     int commit_request_submit_target (request_submit_selection_t *selection_);
     int prepare_request_submit_target (
       const zlink_routing_id_t *target_rid_or_null_,
-      submit_timeout_budget_t &timeout_,
-      request_submit_selection_t *selection_,
-      bool *owner_progress_held_);
+      request_submit_selection_t *selection_);
     int wait_for_request_submit_admission (
       zlink_msg_t *parts_, size_t part_count_,
       const request_submit_selection_t &selection_,

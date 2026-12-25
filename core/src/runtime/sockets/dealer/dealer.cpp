@@ -246,23 +246,6 @@ int zlink::dealer_t::xselect_routed_submit_pipe (pipe_t **pipe_out_,
     return 0;
 }
 
-int zlink::dealer_t::xcommit_request_submit_pipe (pipe_t *pipe_)
-{
-    if (!pipe_) {
-        errno = EFAULT;
-        return -1;
-    }
-    const std::string &endpoint = pipe_->get_endpoint_pair ().identifier ();
-    if (endpoint.empty ()) {
-        errno = EHOSTUNREACH;
-        return -1;
-    }
-    if (_request_route_history.find (endpoint)
-        == _request_route_history.end ())
-        remember_request_route (pipe_, _lb.weight (pipe_));
-    return 0;
-}
-
 bool zlink::dealer_t::xtry_send_complete_record (
   const zlink_routing_id_t *target_rid_,
   pipe_t *selected_pipe_,

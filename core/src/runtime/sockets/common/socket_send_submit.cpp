@@ -457,79 +457,8 @@ zlink::socket_base_t::try_completion_submit_selected_pipe_fast (
                             : completion_submit_fast_select_required;
 }
 
-int zlink::socket_base_t::wait_for_dealer_completion_submit_target (
-  completion_submit_wait_context_t &wait_,
-  std::optional<routed_send_target_key_t> *target_out_)
-{
-    // Selection is committed once, at FINAL. A never-handshaken endpoint may
-    // become eligible during the same entry budget; after selection, retries
-    // use only its configured endpoint.
-    while (true) {
-        const uint64_t observed_progress = observe_submit_progress ();
-        zlink_routed_submit_target_t resolved;
-        memset (&resolved, 0, sizeof (resolved));
-        std::optional<std::string> logical_endpoint;
-        int select_errno = 0;
-        {
-            socket_public_send_scope_t selection_scope (
-              lifecycle_coordinator (), true,
-              socket_send_admission_complete);
-            if (!selection_scope.acquired ())
-                return -1;
-            if (process_submit_commands () != 0)
-                return -1;
-            if (xselect_routed_submit_target (NULL, &resolved) == 0) {
-                std::vector<pipe_t *> attached;
-                snapshot_attached_pipes (&attached);
-                for (size_t i = 0; i != attached.size (); ++i) {
-                    pipe_t *const pipe = attached[i];
-                    if (!pipe
-                        || pipe->get_transport_lane ()
-                             != transport_lane_application
-                        || pipe->get_transport_pair_id ()
-                             != resolved.transport_pair_id
-                        || pipe->get_transport_pair_generation ()
-                             != resolved.transport_pair_generation)
-                        continue;
-                    try {
-                        logical_endpoint.emplace (
-                          pipe->get_endpoint_pair ().identifier ());
-                    } catch (...) {
-                        errno = ENOMEM;
-                        return -1;
-                    }
-                    break;
-                }
-                if (!logical_endpoint || logical_endpoint->empty ())
-                    select_errno = EHOSTUNREACH;
-            } else {
-                select_errno = errno;
-            }
-        }
-
-        if (logical_endpoint && !logical_endpoint->empty ()) {
-            try {
-                target_out_->emplace (
-                  resolved.peer_rid.data, resolved.peer_rid.size, 0, 0, 0,
-                  *logical_endpoint);
-            } catch (...) {
-                errno = ENOMEM;
-                return -1;
-            }
-            return 0;
-        }
-        if (!retryable_logical_send_errno (select_errno)) {
-            errno = select_errno;
-            return -1;
-        }
-        if (wait_.wait_for_progress (observed_progress) != 0)
-            return -1;
-    }
-}
-
 int zlink::socket_base_t::wait_for_completion_submit_admission (
   zlink_msg_t *parts_, size_t part_count_,
-  const routed_send_target_key_t *committed_dealer_target_or_null_,
   const zlink_routing_id_t *transient_routed_target_or_null_,
   completion_submit_wait_context_t &wait_,
   pipe_record_credit_wait_owner_t *wait_owner_or_null_)
@@ -537,14 +466,11 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
     const bool has_routed_target = transient_routed_target_or_null_ != NULL;
     bool transient_raw_target = has_routed_target;
     std::optional<routed_send_target_key_t> materialized_routed_target;
-    const routed_send_target_key_t *target =
-      committed_dealer_target_or_null_;
+    const routed_send_target_key_t *target = NULL;
 
     socket_blocking_send_runtime_t &wait_runtime = blocking_send_runtime ();
     blocking_send_wait_guard_t logical_wait (&wait_runtime);
-    if (target)
-        logical_wait.bind_target (target);
-    else if (!has_routed_target)
+    if (!has_routed_target)
         logical_wait.bind_target (&empty_routed_send_target);
     bool logical_wait_registered = false;
 
@@ -711,7 +637,6 @@ int zlink::socket_base_t::send_completion_submit_blocking (
             return 0;
     }
     completion_submit_wait_context_t wait (this, sndtimeo_ms);
-    std::optional<routed_send_target_key_t> target;
 
     if (type == ZLINK_CORE_SOCKET_DEALER) {
         std::optional<pipe_record_credit_wait_scope_t> credit_scope;
@@ -731,8 +656,7 @@ int zlink::socket_base_t::send_completion_submit_blocking (
         ? target_rid_or_null_
         : NULL;
     return wait_for_completion_submit_admission (
-      parts_, part_count_, NULL, transient_routed_target, wait,
-      active_wait_owner);
+      parts_, part_count_, transient_routed_target, wait, active_wait_owner);
 }
 
 int zlink::socket_base_t::request_admission_submit (
@@ -910,49 +834,25 @@ int zlink::socket_base_t::commit_request_submit_target (
 
 int zlink::socket_base_t::prepare_request_submit_target (
   const zlink_routing_id_t *target_rid_or_null_,
-  submit_timeout_budget_t &timeout_,
-  request_submit_selection_t *selection_,
-  bool *owner_progress_held_)
+  request_submit_selection_t *selection_)
 {
-    while (true) {
-        if (options.type == ZLINK_CORE_SOCKET_DEALER
-            && !selection_->logical_endpoint)
-            selection_->logical_endpoint.emplace ();
-        const uint64_t observed_progress = observe_submit_progress ();
-        int selection_errno = 0;
-        {
-            socket_public_send_scope_t selection_scope (
-              lifecycle_coordinator (), true,
-              socket_send_admission_complete);
-            if (!selection_scope.acquired ())
-                return -1;
-            if (process_submit_commands () != 0)
-                return -1;
-            if (xselect_request_submit_target (
-                  target_rid_or_null_, &selection_->resolved,
-                  &selection_->transport_connection_id,
-                  &selection_->route_incarnation_id,
-                  selection_->logical_endpoint
-                    ? &*selection_->logical_endpoint
-                    : NULL)
-                == 0)
-                return commit_request_submit_target (selection_);
-            selection_errno = errno;
-        }
-
-        const bool dealer_wait =
-          options.type == ZLINK_CORE_SOCKET_DEALER
-          && selection_errno == ENOTCONN;
-        const int wait_ms = timeout_.refresh_timeout ();
-        if (!dealer_wait || wait_ms == 0) {
-            errno = selection_errno;
-            return -1;
-        }
-        const int wait_rc = wait_submit_progress (
-          observed_progress, wait_ms, owner_progress_held_);
-        if (wait_rc != 0 && errno != EAGAIN)
-            return -1;
-    }
+    socket_public_send_scope_t selection_scope (
+      lifecycle_coordinator (), true,
+      socket_send_admission_complete);
+    if (!selection_scope.acquired ())
+        return -1;
+    if (process_submit_commands () != 0)
+        return -1;
+    if (xselect_request_submit_target (
+          target_rid_or_null_, &selection_->resolved,
+          &selection_->transport_connection_id,
+          &selection_->route_incarnation_id,
+          selection_->logical_endpoint
+            ? &*selection_->logical_endpoint
+            : NULL)
+        == 0)
+        return commit_request_submit_target (selection_);
+    return -1;
 }
 
 int zlink::socket_base_t::wait_for_request_submit_admission (
@@ -1214,10 +1114,7 @@ int zlink::socket_base_t::request_admission_submit_blocking (
     }
 
     if (!target_selected
-        && prepare_request_submit_target (target_rid_or_null_, timeout,
-                                          &selection,
-                                          progress_owner.held_state ())
-             != 0)
+        && prepare_request_submit_target (target_rid_or_null_, &selection) != 0)
         return -1;
     return wait_for_request_submit_admission (
       parts_, part_count_, selection, admission_observer_,
