@@ -132,8 +132,8 @@ final class EtcdSharedWrites {
         this.releaseOperations = releaseOperations;
     }
 
-    void failEntries(List<Entry> entries, boolean closed) {
-        if (entries.isEmpty()) return;
+    private List<Entry.Delivery> claimAndReleaseStopped(List<Entry> entries, boolean closed) {
+        if (entries.isEmpty()) return List.of();
         List<Entry.Delivery> deliveries = new ArrayList<>(entries.size());
         List<EtcdClient.Operation> ops = new ArrayList<>(entries.size());
         for (var entry : entries) {
@@ -144,7 +144,20 @@ final class EtcdSharedWrites {
             }
         }
         if (!ops.isEmpty()) releaseOperations.accept(ops);
-        for (var delivery : deliveries) delivery.deliver();
+        return deliveries;
+    }
+
+    void failEntries(List<Entry> entries, boolean closed) {
+        for (var delivery : claimAndReleaseStopped(entries, closed)) delivery.deliver();
+    }
+
+    void failEntriesAsync(List<Entry> entries, boolean closed) {
+        List<Entry.Delivery> deliveries = claimAndReleaseStopped(entries, closed);
+        if (!deliveries.isEmpty())
+            CompletableFuture.runAsync(
+                    () -> {
+                        for (var delivery : deliveries) delivery.deliver();
+                    });
     }
 
     static boolean hasAdd(ZLinkStoreWriteRequest request) {
@@ -183,10 +196,10 @@ final class EtcdSharedWrites {
             removed = waiting.remove(entry);
             if (removed) entry.detach();
         }
-        if (removed) failEntries(List.of(entry), false);
+        if (removed) failEntriesAsync(List.of(entry), false);
     }
 
-    void close() {
+    List<Entry.Delivery> close() {
         List<Entry> drained;
         synchronized (this) {
             closed = true;
@@ -194,7 +207,7 @@ final class EtcdSharedWrites {
             waiting.clear();
             for (var entry : drained) entry.detach();
         }
-        failEntries(drained, true);
+        return claimAndReleaseStopped(drained, true);
     }
 
     private void dispatchLoop(List<Entry> initial) {

@@ -366,7 +366,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             List<Outcome> outcomes,
             int acceptedCount,
             long minimumExpiry,
-            Set<ZLinkStoreKey> acceptedKeys,
+            Set<ZLinkStoreKey> comparedKeys,
             List<ZLinkStoreMutation> opaqueMutations,
             Map<ZLinkStoreKey, byte[]> counterOverlay) {}
 
@@ -444,7 +444,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 cancelShared = live.isEmpty();
             }
             if (cancelShared && ownsSharedOp) sharedOp.context.cancel(null);
-            sharedWrites.failEntries(List.of(entry), false);
+            sharedWrites.failEntriesAsync(List.of(entry), false);
         }
 
         boolean detachStopped(EtcdSharedWrites.Entry entry) {
@@ -798,7 +798,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     applyRequest(
                             appliedEval.opaqueMutations(),
                             appliedEval.counterOverlay(),
-                            appliedEval.acceptedKeys(),
+                            appliedEval.comparedKeys(),
                             decision,
                             appliedEval.minimumExpiry(),
                             retryPlan);
@@ -859,6 +859,12 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         return null;
     }
 
+    private static void addDecisionKeys(Set<ZLinkStoreKey> target, ZLinkStoreWriteRequest request) {
+        for (var condition : request.conditions()) target.addAll(condition.keys());
+        for (var mutation : request.mutations())
+            if (mutation instanceof ZLinkStoreAdd add) target.add(add.key());
+    }
+
     private static Evaluation evaluate(
             List<EtcdSharedWrites.Entry> entries,
             Decision decision,
@@ -868,12 +874,16 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
         Instant now = Instant.ofEpochMilli(decision.now());
         Map<ZLinkStoreKey, byte[]> counterOverlay = new HashMap<>();
         List<ZLinkStoreMutation> opaqueMutations = new ArrayList<>();
-        Set<ZLinkStoreKey> acceptedKeys = new LinkedHashSet<>();
+        Set<ZLinkStoreKey> comparedKeys = new LinkedHashSet<>();
         List<Outcome> outcomes = new ArrayList<>(entries.size());
         int acceptedCount = 0;
+        boolean[] readOverlay = {false};
         Function<ZLinkStoreKey, byte[]> counter =
                 key -> {
-                    if (counterOverlay.containsKey(key)) return counterOverlay.get(key);
+                    if (counterOverlay.containsKey(key)) {
+                        readOverlay[0] = true;
+                        return counterOverlay.get(key);
+                    }
                     if (!decision.live(key)) return null;
                     byte[] bytes = values.get(key);
                     if (bytes == null)
@@ -892,6 +902,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 outcomes.add(new Outcome(entry, null, corruptKey));
                 continue;
             }
+            readOverlay[0] = false;
             try {
                 boolean allMatch = true;
                 for (var condition : request.conditions()) {
@@ -920,6 +931,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                     }
                 }
                 if (!allMatch) {
+                    if (readOverlay[0]) addDecisionKeys(comparedKeys, request);
                     outcomes.add(new Outcome(entry, new ZLinkStoreWriteConflict(now), null));
                     continue;
                 }
@@ -943,19 +955,18 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 }
                 counterOverlay.putAll(entryCounters);
                 opaqueMutations.addAll(entryOpaque);
-                for (var condition : request.conditions()) acceptedKeys.addAll(condition.keys());
-                for (var mutation : request.mutations())
-                    if (mutation instanceof ZLinkStoreAdd add) acceptedKeys.add(add.key());
+                addDecisionKeys(comparedKeys, request);
                 outcomes.add(new Outcome(entry, null, null));
                 acceptedCount++;
             } catch (ArithmeticException corrupt) {
+                if (readOverlay[0]) addDecisionKeys(comparedKeys, request);
                 outcomes.add(new Outcome(entry, new ZLinkStoreWriteCorrupt(now), null));
             } catch (IllegalArgumentException invalid) {
                 outcomes.add(new Outcome(entry, null, invalid));
             }
         }
         long minimumExpiry = Long.MAX_VALUE;
-        for (var key : acceptedKeys) {
+        for (var key : comparedKeys) {
             var info = decision.observations().get(key).info();
             if (info != null && info.hasExpiry() && !info.expired(decision.now()))
                 minimumExpiry = Math.min(minimumExpiry, info.expiresAt());
@@ -964,7 +975,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 outcomes,
                 acceptedCount,
                 minimumExpiry,
-                acceptedKeys,
+                comparedKeys,
                 opaqueMutations,
                 counterOverlay);
     }
@@ -972,7 +983,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
     private TxnRequest applyRequest(
             List<ZLinkStoreMutation> opaqueMutations,
             Map<ZLinkStoreKey, byte[]> counterOverlay,
-            Set<ZLinkStoreKey> acceptedKeys,
+            Set<ZLinkStoreKey> comparedKeys,
             Decision decision,
             long minimumExpiry,
             ReadPlan retryPlan) {
@@ -984,7 +995,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                             .setTarget(Compare.CompareTarget.VALUE)
                             .setResult(Compare.CompareResult.LESS)
                             .setValue(EtcdEncoding.clock(minimumExpiry)));
-        for (var key : acceptedKeys) {
+        for (var key : comparedKeys) {
             ByteString encoded = metadataKey(keyBytes(key));
             KeyValue metadata = decision.observations().get(key).metadata();
             apply.addCompare(
@@ -1260,7 +1271,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
             closing = true;
         }
         if (owner) {
-            sharedWrites.close();
+            List<EtcdSharedWrites.Entry.Delivery> drainedDeliveries = sharedWrites.close();
             synchronized (lifetime) {
                 while (active != 0)
                     try {
@@ -1284,6 +1295,7 @@ public final class ZLinkEtcdLocationStore implements ZLinkLocationStore, AutoClo
                 closed.completeExceptionally(error);
                 throw error;
             } finally {
+                for (var delivery : drainedDeliveries) delivery.deliver();
                 if (interrupted) Thread.currentThread().interrupt();
             }
         } else closed.join();

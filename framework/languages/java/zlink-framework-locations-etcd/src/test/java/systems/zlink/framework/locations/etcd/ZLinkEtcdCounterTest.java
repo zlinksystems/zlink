@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
@@ -648,12 +649,30 @@ class ZLinkEtcdCounterTest {
                                     store.close();
                                     return null;
                                 });
-                assertFailure(IllegalStateException.class, () -> await(q1));
-                assertFailure(IllegalStateException.class, () -> await(q2));
+                long waitUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                boolean observedClosing = false;
+                while (System.nanoTime() < waitUntil) {
+                    var cancelProbe = new AtomicBoolean();
+                    var probe = store.read(KEY, cancelProbe::get).toCompletableFuture();
+                    if (probe.isCompletedExceptionally()) {
+                        assertFailure(IllegalStateException.class, probe::join);
+                        observedClosing = true;
+                        break;
+                    }
+                    cancelProbe.set(true);
+                    probe.handle((ignored, error) -> null).get(2, TimeUnit.SECONDS);
+                    Thread.sleep(5);
+                }
+                assertTrue(observedClosing);
+                Thread.sleep(30);
                 assertFalse(closing.isDone());
+                assertFalse(q1.toCompletableFuture().isDone());
+                assertFalse(q2.toCompletableFuture().isDone());
                 holder.release();
                 assertInstanceOf(ZLinkStoreWriteApplied.class, await(active));
                 closing.get(5, TimeUnit.SECONDS);
+                assertFailure(IllegalStateException.class, () -> await(q1));
+                assertFailure(IllegalStateException.class, () -> await(q2));
                 assertArrayEquals(
                         decimal("1"),
                         backend.records
@@ -1118,6 +1137,393 @@ class ZLinkEtcdCounterTest {
             assertFailure(CancellationException.class, () -> await(s2));
             assertTrue(closeDone.await(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void overlayConflictComparesDecisionKeysAndMinimumExpiry() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store = new ZLinkEtcdLocationStore(backend.options())) {
+            // Case 1: decision key changed between read and apply must force re-evaluation.
+            var other = new ZLinkStoreKey("other");
+            backend.record(KEY.value(), decimal("0"), null);
+            backend.record(other.value(), new byte[] {1}, null);
+            var v1 = found(store, other.value()).value().version();
+
+            var gate1 = holdFirstTxn(backend, true);
+            var first1 = store.write(add(new ZLinkStoreKey("gate1"), 1), NEVER);
+            assertTrue(gate1.entered.await(2, TimeUnit.SECONDS));
+
+            var a1 = store.write(add(KEY, 1), NEVER);
+            var b1 =
+                    store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(
+                                            new ZLinkStoreVersionCondition(other, v1),
+                                            new ZLinkStoreSumAtMostCondition(List.of(KEY), 1, 1)),
+                                    List.of(new ZLinkStoreAdd(KEY, 1))),
+                            NEVER);
+
+            var attempts1 = new AtomicInteger();
+            var comparedOther = new AtomicBoolean();
+            backend.txnFault =
+                    (request, out) -> {
+                        if (applying(request) && attempts1.getAndIncrement() == 0) {
+                            comparedOther.set(comparesKey(request, "test\0m\0other"));
+                            backend.record(other.value(), new byte[] {2}, null);
+                            backend.clock(1005);
+                        }
+                        backend.transact(request, out);
+                    };
+            gate1.release();
+
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(first1));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(a1));
+            var b1Result = assertInstanceOf(ZLinkStoreWriteConflict.class, await(b1));
+            assertTrue(comparedOther.get());
+            assertEquals(2, attempts1.get());
+            assertEquals(java.time.Instant.ofEpochMilli(1005), b1Result.storeNow());
+            assertArrayEquals(decimal("1"), found(store, KEY.value()).value().bytes());
+
+            // Case 2: minimumExpiry must include expiring decision keys of overlay Conflict.
+            var expiring = new ZLinkStoreKey("expiring");
+            backend.clock(1000);
+            backend.record(KEY.value(), decimal("0"), null);
+            backend.record(expiring.value(), new byte[] {1}, 1005L);
+            var ev = found(store, expiring.value()).value().version();
+
+            var gate2 = holdFirstTxn(backend, true);
+            var first2 = store.write(add(new ZLinkStoreKey("gate2"), 1), NEVER);
+            assertTrue(gate2.entered.await(2, TimeUnit.SECONDS));
+
+            var a2 = store.write(add(KEY, 1), NEVER);
+            var b2 =
+                    store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(
+                                            new ZLinkStoreVersionCondition(expiring, ev),
+                                            new ZLinkStoreSumAtMostCondition(List.of(KEY), 1, 1)),
+                                    List.of(new ZLinkStoreAdd(KEY, 1))),
+                            NEVER);
+
+            var attempts2 = new AtomicInteger();
+            backend.txnFault =
+                    (request, out) -> {
+                        if (applying(request) && attempts2.getAndIncrement() == 0)
+                            backend.clock(1005);
+                        backend.transact(request, out);
+                    };
+            gate2.release();
+
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(first2));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(a2));
+            var b2Result = assertInstanceOf(ZLinkStoreWriteConflict.class, await(b2));
+            assertEquals(2, attempts2.get());
+            assertEquals(java.time.Instant.ofEpochMilli(1005), b2Result.storeNow());
+
+            // Case 3: Corrupt caused by reading counterOverlay must compare decision keys too.
+            var guard = new ZLinkStoreKey("guard");
+            backend.clock(1000);
+            backend.record(KEY.value(), decimal(Long.toString(Long.MAX_VALUE - 1)), null);
+            backend.record(guard.value(), new byte[] {1}, null);
+            var gv = found(store, guard.value()).value().version();
+
+            var gate3 = holdFirstTxn(backend, true);
+            var first3 = store.write(add(new ZLinkStoreKey("gate3"), 1), NEVER);
+            assertTrue(gate3.entered.await(2, TimeUnit.SECONDS));
+
+            var a3 = store.write(add(KEY, 1), NEVER);
+            var b3 =
+                    store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(new ZLinkStoreVersionCondition(guard, gv)),
+                                    List.of(new ZLinkStoreAdd(KEY, 1))),
+                            NEVER);
+
+            var attempts3 = new AtomicInteger();
+            var comparedGuard = new AtomicBoolean();
+            backend.txnFault =
+                    (request, out) -> {
+                        if (applying(request) && attempts3.getAndIncrement() == 0) {
+                            comparedGuard.set(comparesKey(request, "test\0m\0guard"));
+                            backend.record(guard.value(), new byte[] {2}, null);
+                            backend.clock(1010);
+                        }
+                        backend.transact(request, out);
+                    };
+            gate3.release();
+
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(first3));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(a3));
+            var b3Result = assertInstanceOf(ZLinkStoreWriteConflict.class, await(b3));
+            assertTrue(comparedGuard.get());
+            assertEquals(2, attempts3.get());
+            assertEquals(java.time.Instant.ofEpochMilli(1010), b3Result.storeNow());
+        }
+    }
+
+    @Test
+    void nonOverlayConflictDoesNotCompareDecisionKeys() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store = new ZLinkEtcdLocationStore(backend.options())) {
+            var blocker = new ZLinkStoreKey("blocker");
+            var otherCounter = new ZLinkStoreKey("other-counter");
+            backend.record(KEY.value(), decimal("0"), null);
+            backend.record(blocker.value(), new byte[] {1}, null);
+            backend.record(otherCounter.value(), decimal("0"), null);
+
+            var gate = holdFirstTxn(backend, true);
+            var first = store.write(add(new ZLinkStoreKey("gate"), 1), NEVER);
+            assertTrue(gate.entered.await(2, TimeUnit.SECONDS));
+
+            var a = store.write(add(KEY, 1), NEVER);
+            // Missing(blocker) is false before SumAtMost([KEY]) runs, so counterOverlay is unread.
+            var b =
+                    store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(
+                                            new ZLinkStoreMissingCondition(blocker),
+                                            new ZLinkStoreSumAtMostCondition(List.of(KEY), 1, 1)),
+                                    List.of(new ZLinkStoreAdd(KEY, 1))),
+                            NEVER);
+            // SumAtMost([otherCounter]) reads only a counter not touched by A.
+            var c =
+                    store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(
+                                            new ZLinkStoreSumAtMostCondition(
+                                                    List.of(otherCounter), 1, 0)),
+                                    List.of(new ZLinkStoreAdd(otherCounter, 1))),
+                            NEVER);
+
+            var attempts = new AtomicInteger();
+            var comparedBlocker = new AtomicBoolean();
+            var comparedOtherCounter = new AtomicBoolean();
+            backend.txnFault =
+                    (request, out) -> {
+                        if (applying(request) && attempts.getAndIncrement() == 0) {
+                            comparedBlocker.set(comparesKey(request, "test\0m\0blocker"));
+                            comparedOtherCounter.set(
+                                    comparesKey(request, "test\0m\0other-counter"));
+                            backend.records.remove(EtcdTestServer.bytes("test\0m\0blocker"));
+                            backend.records.remove(EtcdTestServer.bytes("test\0p\0blocker"));
+                            backend.record(otherCounter.value(), decimal("1"), null);
+                            backend.clock(1005);
+                        }
+                        backend.transact(request, out);
+                    };
+            gate.release();
+
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(first));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(a));
+            var bResult = assertInstanceOf(ZLinkStoreWriteConflict.class, await(b));
+            var cResult = assertInstanceOf(ZLinkStoreWriteConflict.class, await(c));
+            assertFalse(comparedBlocker.get());
+            assertFalse(comparedOtherCounter.get());
+            assertEquals(1, attempts.get());
+            assertEquals(java.time.Instant.ofEpochMilli(1000), bResult.storeNow());
+            assertEquals(java.time.Instant.ofEpochMilli(1000), cResult.storeNow());
+        }
+    }
+
+    @Test
+    void closeInsideDrainedWaitingWriteCallbackFinishesWithoutDeadlock() throws Exception {
+        try (var backend = new EtcdTestServer()) {
+            var store = new ZLinkEtcdLocationStore(backend.options());
+            var gate = holdFirstTxn(backend, true);
+            var active = store.write(add(KEY, 1), NEVER);
+            assertTrue(gate.entered.await(2, TimeUnit.SECONDS));
+
+            var callbackDone = new CountDownLatch(1);
+            var q1 = store.write(add(KEY, 1), NEVER);
+            var q2 = store.write(add(KEY, 1), NEVER);
+            q1.handle(
+                    (ignored, error) -> {
+                        store.close();
+                        callbackDone.countDown();
+                        return null;
+                    });
+            var closer = Executors.newSingleThreadExecutor();
+            try {
+                var closing =
+                        closer.submit(
+                                () -> {
+                                    store.close();
+                                    return null;
+                                });
+                long waitUntil = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                boolean observedClosing = false;
+                while (System.nanoTime() < waitUntil) {
+                    var cancelProbe = new AtomicBoolean();
+                    var probe = store.read(KEY, cancelProbe::get).toCompletableFuture();
+                    if (probe.isCompletedExceptionally()) {
+                        assertFailure(IllegalStateException.class, probe::join);
+                        observedClosing = true;
+                        break;
+                    }
+                    cancelProbe.set(true);
+                    probe.handle((ignored, error) -> null).get(2, TimeUnit.SECONDS);
+                    Thread.sleep(5);
+                }
+                assertTrue(observedClosing);
+                gate.release();
+                assertInstanceOf(ZLinkStoreWriteApplied.class, await(active));
+                closing.get(5, TimeUnit.SECONDS);
+                assertTrue(callbackDone.await(5, TimeUnit.SECONDS));
+                assertFailure(IllegalStateException.class, () -> await(q1));
+                assertFailure(IllegalStateException.class, () -> await(q2));
+            } finally {
+                gate.release();
+                closer.shutdownNow();
+                if (callbackDone.getCount() == 0) store.close();
+            }
+        }
+    }
+
+    @Test
+    void closeInsideCancellationThreadCallbackFinishesWithoutDeadlock() throws Exception {
+        try (var backend = new EtcdTestServer()) {
+            var store = new ZLinkEtcdLocationStore(backend.options());
+            var gate = holdFirstTxn(backend, true);
+            var active = store.write(add(KEY, 1), NEVER);
+            assertTrue(gate.entered.await(2, TimeUnit.SECONDS));
+
+            var cancel = new AtomicBoolean();
+            var callbackStarted = new CountDownLatch(1);
+            var callbackDone = new CountDownLatch(1);
+            var q1 = store.write(add(KEY, 1), cancel::get);
+            q1.handle(
+                    (ignored, error) -> {
+                        callbackStarted.countDown();
+                        store.close();
+                        callbackDone.countDown();
+                        return null;
+                    });
+            try {
+                cancel.set(true);
+                assertTrue(callbackStarted.await(5, TimeUnit.SECONDS));
+                gate.release();
+                assertInstanceOf(ZLinkStoreWriteApplied.class, await(active));
+                assertTrue(callbackDone.await(5, TimeUnit.SECONDS));
+                assertFailure(CancellationException.class, () -> await(q1));
+            } finally {
+                gate.release();
+                if (callbackStarted.getCount() != 0 || callbackDone.getCount() == 0) store.close();
+            }
+        }
+    }
+
+    @Test
+    void multipleProvidersAndNonCanonicalCounterFollowSpec() throws Exception {
+        try (var backend = new EtcdTestServer()) {
+            int providerCount = 4;
+            int perProvider = 8;
+            int limit = 10;
+            var stores = new ArrayList<ZLinkEtcdLocationStore>();
+            try {
+                for (int i = 0; i < providerCount; i++)
+                    stores.add(new ZLinkEtcdLocationStore(backend.options()));
+
+                var exec = Executors.newFixedThreadPool(providerCount * perProvider);
+                var ready = new CountDownLatch(providerCount * perProvider);
+                var go = new CountDownLatch(1);
+                var futures =
+                        new ArrayList<
+                                java.util.concurrent.Future<
+                                        Map.Entry<ZLinkStoreKey, ZLinkStoreWriteResult>>>();
+                try {
+                    for (int p = 0; p < providerCount; p++) {
+                        var s = stores.get(p);
+                        for (int j = 0; j < perProvider; j++) {
+                            var obj = new ZLinkStoreKey("obj/" + p + "/" + j);
+                            futures.add(
+                                    exec.submit(
+                                            () -> {
+                                                ready.countDown();
+                                                go.await();
+                                                var res =
+                                                        await(
+                                                                s.write(
+                                                                        new ZLinkStoreWriteRequest(
+                                                                                List.of(
+                                                                                        new ZLinkStoreSumAtMostCondition(
+                                                                                                List
+                                                                                                        .of(
+                                                                                                                KEY),
+                                                                                                1,
+                                                                                                limit)),
+                                                                                List.of(
+                                                                                        new ZLinkStorePut(
+                                                                                                obj,
+                                                                                                new byte
+                                                                                                        [] {
+                                                                                                    1
+                                                                                                },
+                                                                                                null),
+                                                                                        new ZLinkStoreAdd(
+                                                                                                KEY,
+                                                                                                1))),
+                                                                        NEVER));
+                                                return Map.entry(obj, res);
+                                            }));
+                        }
+                    }
+                    assertTrue(ready.await(5, TimeUnit.SECONDS));
+                    go.countDown();
+                    int applied = 0;
+                    int conflicts = 0;
+                    for (var f : futures) {
+                        var entry = f.get(10, TimeUnit.SECONDS);
+                        if (entry.getValue() instanceof ZLinkStoreWriteApplied) {
+                            applied++;
+                            assertInstanceOf(
+                                    ZLinkStoreReadFound.class,
+                                    await(stores.get(0).read(entry.getKey(), NEVER)));
+                        } else if (entry.getValue() instanceof ZLinkStoreWriteConflict) {
+                            conflicts++;
+                            assertInstanceOf(
+                                    ZLinkStoreReadMissing.class,
+                                    await(stores.get(0).read(entry.getKey(), NEVER)));
+                        }
+                    }
+                    assertEquals(limit, applied);
+                    assertEquals(providerCount * perProvider - limit, conflicts);
+                    assertArrayEquals(
+                            decimal(Integer.toString(limit)),
+                            found(stores.get(0), KEY.value()).value().bytes());
+                } finally {
+                    exec.shutdownNow();
+                }
+
+                // Same instance: non-canonical decimal counter returns Corrupt only for that batch;
+                // a sibling batch updating a different counter returns Applied.
+                var badCounter = new ZLinkStoreKey("non-canonical");
+                var goodCounter = new ZLinkStoreKey("good-counter");
+                backend.record(badCounter.value(), decimal("01"), null);
+
+                var gate = holdFirstTxn(backend, true);
+                var first = stores.get(0).write(add(new ZLinkStoreKey("gate"), 1), NEVER);
+                assertTrue(gate.entered.await(2, TimeUnit.SECONDS));
+
+                var bad = stores.get(0).write(add(badCounter, 1), NEVER);
+                var good = stores.get(0).write(add(goodCounter, 1), NEVER);
+                gate.release();
+
+                assertInstanceOf(ZLinkStoreWriteApplied.class, await(first));
+                assertInstanceOf(ZLinkStoreWriteCorrupt.class, await(bad));
+                assertInstanceOf(ZLinkStoreWriteApplied.class, await(good));
+                assertArrayEquals(
+                        decimal("1"), found(stores.get(0), goodCounter.value()).value().bytes());
+                assertArrayEquals(
+                        decimal("01"), found(stores.get(0), badCounter.value()).value().bytes());
+            } finally {
+                for (var s : stores) s.close();
+            }
+        }
+    }
+
+    private static boolean comparesKey(TxnRequest request, String etcdKey) {
+        ByteString target = EtcdTestServer.bytes(etcdKey);
+        return request.getCompareList().stream().anyMatch(c -> c.getKey().equals(target));
     }
 
     private record Hold(
