@@ -60,6 +60,17 @@ final class ActorPacketFrames {
                 ZLinkStreamFrameCodec.encode(replyHeader, reply.payload().toByteArray()));
     }
 
+    /** Frames the payload a replayed request returned, as the caller expects a routed reply. */
+    static byte[] encodeReplayedReply(ZLinkStreamHeader requestHeader, byte[] payload) {
+        try (var message = Message.from(payload);
+                var frame =
+                        encodeRoutedReply(
+                                requestHeader,
+                                new LocalActorReply(message, requestHeader.codec()))) {
+            return frame.toByteArray();
+        }
+    }
+
     static LocalActorReply decodeRoutedReply(ZLinkStreamHeader requestHeader, Message frame) {
         try {
             ZLinkStreamFrameCodec.DecodedFrame decoded =
