@@ -1224,7 +1224,7 @@ sequenceDiagram
 | Callback 결과 | Location Store에 함께 기록하는 결과 |
 |---|---|
 | 승인 | `Creating → Ready`, 확보한 공간을 사용 중으로 바꾸고 `Created`를 기록한다. Actor와 User Spot이 같다. |
-| Application 거절 | `Creating`을 삭제하고 공간을 반환하며 `Rejected`를 기록한다. |
+| Application 거절 | `Creating`을 삭제하고 공간을 반환하며 `Rejected`를 기록한다. 거절된 예약의 object ID와 `ObjectGeneration`을 함께 적는다. Actor와 User Spot이 같다. |
 | Exception | `Creating`을 삭제하고 공간을 반환하며 typed `Failed`를 기록한다. |
 | Callback 전에 Framework 처리 실패 | 정확히 같은 생성 record를 취소하고 공간을 반환한다. 최종 application 결과는 만들지 않는다. |
 | Callback 실행 중 취소(operation deadline·종료) | 위 행과 같다. 취소는 생성 결과가 아니므로 `Failed`를 기록하지 않는다. |
@@ -1272,13 +1272,15 @@ authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 
 
 같은 target의 다른 생성이 수용 공간 record를 먼저 바꾸면 이 batch는 `Conflict`가 된다. 그때 그만두면 owner lease가
 유효한 동안 `Creating`과 pending 공간이 남는다. 그래서 다시 제출하는 데에는 deadline을 두지 않으며, 이 예약이 끝난 것을
-확인하거나 target의 owner lease나 lifecycle이 끝날 때까지 한다. 뒤의 경우는 [§6.1](#61-read와-cas)의 해제를 따른다.
+확인하거나 target의 owner lease나 lifecycle이 끝날 때까지 한다. 뒤의 경우는 [§6.1](#61-read와-cas)의 해제를 따르며,
+target은 답을 보내지 않는다. 결과가 기록됐는지 모르기 때문이다. Source는 답을 잃은 것으로 다룬다.
 최종 결과의 보관 기한이 지났으면 그 record 없이 나머지만 제출한다. 최종 결과 없이 예약만 취소하는 batch도 같은
 방법으로 끝낸다.
 
 Remote 생성에서 source는 command 20으로 받은 결과로 호출을 끝낸다. 성공 응답은 `Existing | Created | Rejected`와 정확한
 ref이고, application reply는 `Created`와 `Rejected`에만 있을 수 있다. `Failed`는 실패 응답이다. `Existing`은 이미 있는
-object의 ref를 돌려주는 답이며 저장하지 않는다.
+object의 ref를 돌려주는 답이며 저장하지 않는다. `Rejected`의 ref는 거절된 예약의 object ID와 `ObjectGeneration`이며, 저장된
+`Rejected`로 답하거나 source가 그것을 직접 읽어도 같은 값이다. Actor의 공개 결과는 이 ref를 돌려주지 않는다.
 
 **취소, timeout 또는 response loss만으로 생성이 실패했다고 판단하지 않는다.** Source는 보낸 요청의 답을 잃으면 그 요청을
 다시 보내지 않고 다른 target에도 보내지 않는다. Target이 아직 처리하고 있는지 알 수 없기 때문이다. 같은 `OperationId`의
@@ -1356,7 +1358,8 @@ message는 이미 있는 Spot에 온 message로 다룬다.
 `Missing`을 한 번 읽은 것으로 끝났다고 보지 않는다. Target은 결과를 모르는 `reservationId`를 memory에 두고, owner lease를
 갱신할 때마다 그 authority를 다시 읽는다. 자기 예약이 있으면 fence를 조건으로 지운다. 지운 것을 확인했거나,
 제출한 쓰기가 모두 반영되지 않은 것으로 확정됐으면 그만둔다. 그 예약의 owner lease나 target lifecycle이 먼저 끝나면
-[§6.1](#61-read와-cas)의 해제를 따른다. 새 timer를 두지 않는다.
+[§6.1](#61-read와-cas)의 해제를 따른다. 새 timer를 두지 않는다. 이 정리는 생성 처리가 끝난 예약에만 하며, `Ready`를 확인해
+object를 연 예약은 대상이 아니다.
 
 | Target process가 종료된 시점 | 그 뒤의 처리 |
 |---|---|
@@ -2249,6 +2252,10 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - Actor와 User Spot에서 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고, 요청을 다시 보내지 않는다.
 - 거절된 operation의 요청이 deadline 안에 다시 도착하고 그 `Reserve`의 응답까지 잃어도, target은 다시 제출하지 않고
   저장된 `Rejected`로 답한다.
+- User Spot 생성이 거절되면 처음 받은 답, 다시 도착한 요청의 답과 source가 저장된 결과를 읽어 만든 답의 `SpotRef`와
+  reply가 모두 같다.
+- 최종 결과를 기록하는 요청의 응답을 잃고 확인하기 전에 target의 owner lease가 끝나면, target은 답을 보내지 않고 source는
+  다른 target에 요청을 보내지 않는다.
 - Callback이 끝난 뒤 같은 target의 다른 생성이 수용 공간 record를 먼저 바꿔 결과를 기록하는 batch가 `Conflict`가 돼도,
   callback은 한 번만 실행되고 그 결과가 기록되며 `Creating`과 pending 공간이 남지 않는다.
 - 최종 결과가 저장된 operation의 요청이 deadline 안에 다른 target에 도착하면 factory를 실행하지 않고 그 결과로 답한다. 만든
