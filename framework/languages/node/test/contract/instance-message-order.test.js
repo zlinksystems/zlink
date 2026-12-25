@@ -2,9 +2,11 @@
 // Location runtime §7.1, Spot messaging §4.1: messages of one Instance Spot run in arrival order,
 // also when they arrive while the Spot is made.
 const assert = require('node:assert/strict');
+const { getEventListeners } = require('node:events');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
+const backend = require('../../packages/framework/dist/runtime/backend');
 const {
   ReadyDomain
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
@@ -71,6 +73,7 @@ function fixture(t, { lifecycle, defaultRequestTimeoutMs, requestSourceAcceptanc
   const store = {
     heldReads: undefined,
     heldCommit: undefined,
+    reserveFailure: undefined,
     readQueue: [],
     readCount: 0,
     onRead: undefined,
@@ -97,6 +100,9 @@ function fixture(t, { lifecycle, defaultRequestTimeoutMs, requestSourceAcceptanc
         ),
       setServiceIngress(handler) {
         ingress = handler;
+      },
+      replyService(record, parts) {
+        record.reply(parts);
       },
       mailbox: {
         tryEnqueue(record) {
@@ -146,6 +152,7 @@ function fixture(t, { lifecycle, defaultRequestTimeoutMs, requestSourceAcceptanc
       return committed ? { kind: 'ready', route: ROUTE } : { kind: 'missing' };
     },
     async reserve() {
+      if (store.reserveFailure !== undefined) throw store.reserveFailure;
       return {
         kind: 'reserved',
         reservation: {
@@ -189,8 +196,7 @@ function fixture(t, { lifecycle, defaultRequestTimeoutMs, requestSourceAcceptanc
       applicationJobOwner.close();
     }
   };
-  const receiveRequest = async (header, source = SOURCE) => {
-    const replies = [];
+  const receiveRequest = async (header, source = SOURCE, replies = []) => {
     const parts = [header, Buffer.from('{}')];
     const applicationJobOwner = ApplicationIngressRecordOwner.create(
       jobs,
@@ -273,23 +279,30 @@ function fixture(t, { lifecycle, defaultRequestTimeoutMs, requestSourceAcceptanc
         ),
         source
       ),
-    receiveFirstRequest: (name, { spotId = 'room', source = SOURCE, deadlineUnixMs } = {}) => {
+    receiveFirstRequest: (
+      name,
+      { spotId = 'room', source = SOURCE, deadlineUnixMs, replies } = {}
+    ) => {
       const id = ++operations;
-      return receiveRequest(
-        wire.encodeInstanceSpotActivationHeader(
-          placementFor(spotId),
-          source.generation,
-          source.rid,
-          undefined,
-          'request',
-          { high: source.generation, low: id },
-          deadlineUnixMs ?? BigInt(Date.now() + 60_000),
-          id,
-          undefined,
-          payload(name)
-        ),
-        source
-      );
+      return {
+        correlation: id,
+        submitted: receiveRequest(
+          wire.encodeInstanceSpotActivationHeader(
+            placementFor(spotId),
+            source.generation,
+            source.rid,
+            undefined,
+            'request',
+            { high: source.generation, low: id },
+            deadlineUnixMs ?? BigInt(Date.now() + 60_000),
+            id,
+            undefined,
+            payload(name)
+          ),
+          source,
+          replies
+        )
+      };
     },
     /** A message whose sender read the Ready record. */
     receiveReady: (name, { spotId = 'room', source = SOURCE } = {}) =>
@@ -308,6 +321,28 @@ function fixture(t, { lifecycle, defaultRequestTimeoutMs, requestSourceAcceptanc
         ),
         source
       ),
+    receiveReadyRequest: (name, { spotId = 'room', source = SOURCE, replies } = {}) => {
+      const id = ++operations;
+      return {
+        correlation: id,
+        submitted: receiveRequest(
+          wire.encodeInstanceSpotHeader(
+            routeFor(spotId),
+            source.generation,
+            source.rid,
+            undefined,
+            'request',
+            { high: source.generation, low: id },
+            id,
+            undefined,
+            false,
+            payload(name)
+          ),
+          source,
+          replies
+        )
+      };
+    },
     registerUserSpot: (spotId = 'user-room') => {
       runtime.restoreUserSpotAuthority(spotId, 'UserRoom', 1n, 1n);
       runtime.rememberSpotRoute(userRouteFor(spotId));
@@ -546,30 +581,17 @@ test(
   'a Ready Spot ends only a one-way send whose Store read exceeds the target default request timeout',
   { timeout: 2000 },
   async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
     const f = fixture(t, { defaultRequestTimeoutMs: 40 });
     f.markReady('room');
-    const diagnosticSeen = deferred();
-    f.runtime.setDispatchErrorReporter(
-      {
-        captureEnabled: () => true,
-        report: (record) => {
-          f.diagnostics.push(record);
-          diagnosticSeen.resolve(record);
-        },
-        flow: {
-          flowCreationEnabled: () => false,
-          enabled: () => false,
-          accepts: () => false
-        }
-      },
-      PLACEMENT.targetMeshName
-    );
     const readA = deferred();
     const readB = deferred();
     f.store.readQueue.push(readA, readB);
     await f.receiveFirst('A');
     await f.receiveFirst('B');
-    await diagnosticSeen.promise;
+    await settled();
+    t.mock.timers.tick(40);
+    await settled();
     assert.equal(f.diagnostics.length, 1);
     assert.equal(f.diagnostics[0].packetName, 'A');
     assert.equal(f.diagnostics[0].error?.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
@@ -577,6 +599,9 @@ test(
     await settled();
     assert.deepEqual(f.order(), ['B']);
     readA.resolve();
+    await settled();
+    assert.deepEqual(f.order(), ['B']);
+    assert.equal(f.diagnostics.length, 1);
   }
 );
 
@@ -584,6 +609,7 @@ test(
   'a Ready Spot keeps the own deadline of a request while B continues',
   { timeout: 2000 },
   async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
     const f = fixture(t, { defaultRequestTimeoutMs: 60_000 });
     f.markReady('room');
     const readA = deferred();
@@ -594,16 +620,46 @@ test(
       if (count >= 2) secondReadStarted.resolve();
     };
     const replies = [];
-    await f
-      .receiveFirstRequest('A', { deadlineUnixMs: BigInt(Date.now() + 40) })
-      .then((r) => replies.push(...r));
+    const req = f.receiveFirstRequest('A', {
+      deadlineUnixMs: BigInt(Date.now() + 40),
+      replies
+    });
+    await req.submitted;
     await f.receiveFirst('B');
+    await settled();
+    t.mock.timers.tick(40);
     await secondReadStarted.promise;
     assert.deepEqual(f.order(), []);
     readB.resolve();
     await settled();
     assert.deepEqual(f.order(), ['B']);
     readA.resolve();
+    await settled();
+    assert.deepEqual(f.order(), ['B']);
+    // Spec §4.2: a request whose deadline already expired receives no late wire reply.
+    assert.equal(replies.length, 0);
+
+    const readC = deferred();
+    f.store.readQueue.push(readC);
+    const direct = f.runtime.activateMissingInstanceAsync(
+      {
+        kind: 'instanceSpot',
+        activation: 'missing',
+        operationKind: 'request',
+        deadlineUnixMs: BigInt(Date.now() + 40),
+        operation: { high: SOURCE.generation, low: 999n },
+        sourceNodeRid: SOURCE.rid,
+        sourceNodeGeneration: SOURCE.generation,
+        replyRouteId: 999n,
+        target: PLACEMENT
+      },
+      () => assert.fail('expired request must not be admitted')
+    );
+    await settled();
+    t.mock.timers.tick(40);
+    await assert.rejects(direct, { kind: ZLinkFrameworkErrorKind.DeadlineExceeded });
+    readC.resolve();
+    await settled();
   }
 );
 
@@ -624,6 +680,7 @@ test('a missing Spot shares a read failure with messages that joined the activat
 });
 
 test('the target default request timeout does not limit local Spot preparation', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
   let materialized = false;
   const finishPrep = deferred();
   const prepStarted = deferred();
@@ -648,7 +705,8 @@ test('the target default request timeout does not limit local Spot preparation',
   await f.receiveReady('A');
   await f.receiveReady('B');
   await prepStarted.promise;
-  await new Promise((resolve) => setTimeout(resolve, 70));
+  t.mock.timers.tick(70);
+  await settled();
   assert.equal(f.diagnostics.length, 0);
   finishPrep.resolve();
   await settled();
@@ -659,6 +717,7 @@ test(
   'a User Spot one-way send drops only the timed-out source read and lets the next run',
   { timeout: 2000 },
   async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
     const readA = deferred();
     const readB = deferred();
     const pendingReads = [readA, readB];
@@ -678,11 +737,13 @@ test(
     const ac = new AbortController();
     const firstPrep = f.runtime.prepareDispatch(first, ac.signal);
     await settled();
-    const secondPrep = f.runtime.prepareDispatch(second, ac.signal);
+    t.mock.timers.tick(40);
     assert.equal(await firstPrep, false);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
     assert.equal(f.diagnostics.length, 1);
     assert.equal(f.diagnostics[0].packetName, 'A');
     assert.equal(f.diagnostics[0].error?.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+    const secondPrep = f.runtime.prepareDispatch(second, ac.signal);
     readB.resolve({
       ownerId: 'owner',
       leaseGeneration: 1n,
@@ -690,7 +751,11 @@ test(
       nodeGeneration: SOURCE.generation
     });
     assert.equal(await secondPrep, true);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
     readA.resolve(undefined);
+    await settled();
+    assert.equal(f.diagnostics.length, 1);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
   }
 );
 
@@ -847,3 +912,357 @@ test('dispatch pump keeps A ahead of B for one Spot while A waits on source prep
   assert.deepEqual(dispatched, ['C', 'A', 'B']);
   assert.equal(released, 203);
 });
+
+test('closing ends waiting ready-form messages once and skips late route publication', async (t) => {
+  let materialized = false;
+  const prepStarted = deferred();
+  const prepTurn = deferred();
+  const published = [];
+  const f = fixture(t, {
+    lifecycle: {
+      isMaterialized: () => materialized,
+      materialize() {
+        prepStarted.resolve();
+        return prepTurn.promise.then(() => {
+          materialized = true;
+        });
+      },
+      publish(target) {
+        published.push(target);
+      },
+      async discard() {},
+      beginTerminal() {},
+      async completeTerminal() {
+        return false;
+      }
+    }
+  });
+  f.markReady('room');
+  const repliesA = [];
+  const repliesC = [];
+  const reqA = f.receiveReadyRequest('A', { replies: repliesA });
+  await reqA.submitted;
+  await f.receiveReady('B');
+  const reqC = f.receiveReadyRequest('C', { replies: repliesC });
+  await reqC.submitted;
+  await prepStarted.promise;
+  assert.deepEqual(f.waiting(), { jobs: 3, memory: 3 * JOB_MEMORY_BYTES });
+
+  f.runtime.close();
+  assert.deepEqual(f.waiting(), { jobs: 0, memory: 0 });
+  // Closing suppresses remote wire replies (replyFailure checks !this.closed; cold-activation-reply contract).
+  assert.equal(repliesA.length, 0);
+  assert.equal(repliesC.length, 0);
+  assert.equal(f.diagnostics.length, 1);
+  assert.equal(f.diagnostics[0].surface, 'instance_spot');
+  assert.equal(f.diagnostics[0].spotId, 'room');
+  assert.equal(f.diagnostics[0].messageKind, 'send');
+  assert.equal(f.diagnostics[0].error?.kind, ZLinkFrameworkErrorKind.ShuttingDown);
+
+  prepTurn.resolve();
+  await settled();
+  assert.equal(published.length, 0);
+  assert.deepEqual(f.order(), []);
+  assert.equal(repliesA.length, 0);
+  assert.equal(repliesC.length, 0);
+  assert.equal(f.diagnostics.length, 1);
+});
+
+test('closing ends waiting missing-form messages once and skips late route publication', async (t) => {
+  let materialized = false;
+  const prepStarted = deferred();
+  const prepTurn = deferred();
+  const published = [];
+  const f = fixture(t, {
+    lifecycle: {
+      isMaterialized: () => materialized,
+      materialize() {
+        prepStarted.resolve();
+        return prepTurn.promise.then(() => {
+          materialized = true;
+        });
+      },
+      publish(target) {
+        published.push(target);
+      },
+      async discard() {},
+      beginTerminal() {},
+      async completeTerminal() {
+        return false;
+      }
+    }
+  });
+  const repliesA = [];
+  const reqA = f.receiveFirstRequest('A', { replies: repliesA });
+  await reqA.submitted;
+  await f.receiveFirst('B');
+  await prepStarted.promise;
+  assert.deepEqual(f.waiting(), { jobs: 2, memory: 2 * JOB_MEMORY_BYTES });
+
+  f.runtime.close();
+  assert.deepEqual(f.waiting(), { jobs: 0, memory: 0 });
+  // Closing suppresses remote wire replies (replyFailure checks !this.closed; cold-activation-reply contract).
+  assert.equal(repliesA.length, 0);
+  assert.equal(f.diagnostics.length, 1);
+  assert.equal(f.diagnostics[0].surface, 'instance_spot');
+  assert.equal(f.diagnostics[0].spotId, 'room');
+  assert.equal(f.diagnostics[0].messageKind, 'send');
+  assert.equal(f.diagnostics[0].error?.kind, ZLinkFrameworkErrorKind.ShuttingDown);
+  assert.equal(f.diagnostics[0].reason, 'shutdown');
+
+  prepTurn.resolve();
+  await settled();
+  assert.equal(published.length, 0);
+  assert.deepEqual(f.order(), []);
+  assert.equal(repliesA.length, 0);
+  assert.equal(f.diagnostics.length, 1);
+});
+
+test('a Spot whose Store read answered missing shares failure even with a stale local intent', async (t) => {
+  const f = fixture(t, {
+    lifecycle: {
+      isMaterialized: () => false,
+      async materialize() {},
+      async discard() {},
+      beginTerminal() {},
+      async completeTerminal() {
+        return false;
+      }
+    }
+  });
+  f.markReady('room');
+  // The Store no longer holds the Ready authority while the stale local intent remains.
+  f.store.readySpots.delete('room');
+  f.store.reserveFailure = new Error('reserve failed after Store answered missing');
+  const readA = deferred();
+  f.store.readQueue.push(readA);
+  await f.receiveFirst('A');
+  await f.receiveFirst('B');
+  await f.receiveReady('R');
+  readA.resolve();
+  await settled();
+  assert.equal(f.store.readCount, 1);
+  assert.deepEqual(f.order(), []);
+  assert.equal(f.diagnostics.length, 3);
+  assert.deepEqual(
+    f.diagnostics.slice(0, 2).map((record) => record.packetName),
+    ['A', 'B']
+  );
+  assert.equal(f.diagnostics[2].surface, 'instance_spot');
+  assert.equal(f.diagnostics[2].spotId, 'room');
+});
+
+let realBackendSeq = 0;
+
+test(
+  'real backend receive batch reset keeps detached records and permits alive across reuse',
+  { timeout: 5000 },
+  async (t) => {
+    const id = ++realBackendSeq;
+    const factory = new backend.ZLinkNodeBackendAdapterFactory();
+    const context = factory.createChannelAdapter().createContext();
+    const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}));
+    const node = factory.createMeshAdapter().createMeshNode(context, {
+      meshName: 'order-batch-reuse',
+      routingId: `order-batch-reuse-${process.pid}-${id}`,
+      applicationJobQueue: queue
+    });
+    const prepA = deferred();
+    const prepAStarted = deferred();
+    const cDone = deferred();
+    const abDone = deferred();
+    const dispatched = [];
+    let resets = 0;
+    let injected = false;
+    const createReceiveBatch = node.createReceiveBatch.bind(node);
+    node.createReceiveBatch = (capacity, partCapacity) => {
+      const batch = createReceiveBatch(capacity, partCapacity);
+      const reset = batch.reset.bind(batch);
+      batch.reset = (...args) => {
+        resets += 1;
+        return reset(...args);
+      };
+      return batch;
+    };
+    const createReadyBatch = node.createReadyBatch.bind(node);
+    node.createReadyBatch = (capacity) => {
+      const batch = createReadyBatch(capacity);
+      const takeClaim = batch.takeClaim.bind(batch);
+      batch.takeClaim = (index) => {
+        const claim = takeClaim(index);
+        const recvBatch = claim.recvBatch.bind(claim);
+        claim.recvBatch = (...args) => {
+          const result = recvBatch(...args);
+          if (!injected && result.ok && result.records.length === 2) {
+            injected = true;
+            result.records[0].prepareDispatch = () => {
+              prepAStarted.resolve();
+              return prepA.promise.then(() => true);
+            };
+          }
+          return result;
+        };
+        return claim;
+      };
+      return batch;
+    };
+    let pump;
+    try {
+      node.setBind(`inproc://order-batch-reuse-${process.pid}-${id}`);
+      node.start();
+      const spot = node.entrySpot();
+      const status = node.status();
+      const otherSpot = node.restoreUserSpotAuthority('other-room', 'Room', 1n, 1n);
+      const otherRoute = {
+        spot: { spotId: otherSpot.routingId, generation: otherSpot.lifecycleGeneration },
+        targetNodeRid: status.routingId,
+        targetNodeGeneration: status.lifecycleGeneration,
+        authorityOwnerGeneration: 1n,
+        ownerLeaseGeneration: 1n,
+        storeVersion: 'v1'
+      };
+      node.rememberSpotRoute(otherRoute);
+      await spot.sendToSpot(
+        status.routingId,
+        status.routingId,
+        status.lifecycleGeneration,
+        Buffer.from('A'),
+        { entrySpot: true }
+      );
+      await spot.sendToSpot(
+        status.routingId,
+        status.routingId,
+        status.lifecycleGeneration,
+        Buffer.from('B'),
+        { entrySpot: true }
+      );
+      pump = new backend.ZLinkMeshDispatchPump(node, {
+        applicationJobQueue: queue,
+        monotonicNowMs: () => 0,
+        dispatch(_owner, record) {
+          const name = record.parts[0].data().toString();
+          dispatched.push(name);
+          if (name === 'C') cDone.resolve();
+          if (dispatched.length === 3) abDone.resolve();
+        }
+      });
+      pump.start();
+      await prepAStarted.promise;
+      await settled();
+      const resetsBeforeC = resets;
+      await otherSpot.sendToSpot(
+        status.routingId,
+        otherSpot.routingId,
+        otherSpot.lifecycleGeneration,
+        Buffer.from('C'),
+        { routeFence: otherRoute }
+      );
+      await cDone.promise;
+      await settled();
+      assert.ok(resets > resetsBeforeC, 'real receive batch must be reset while A prepares');
+      assert.deepEqual(dispatched, ['C']);
+      prepA.resolve();
+      await abDone.promise;
+      await settled();
+      assert.deepEqual(dispatched, ['C', 'A', 'B']);
+      assert.equal(queue.snapshot().permitsInUse, 0n);
+      assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    } finally {
+      prepA.resolve();
+      await pump?.dispose();
+      await node.close();
+      await context.dispose();
+    }
+  }
+);
+
+test(
+  'real backend detachPendingPreparation releases unstarted permit once when dispose overlaps',
+  { timeout: 5000 },
+  async (t) => {
+    const id = ++realBackendSeq;
+    const factory = new backend.ZLinkNodeBackendAdapterFactory();
+    const context = factory.createChannelAdapter().createContext();
+    const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}));
+    const node = factory.createMeshAdapter().createMeshNode(context, {
+      meshName: 'order-batch-dispose',
+      routingId: `order-batch-dispose-${process.pid}-${id}`,
+      applicationJobQueue: queue
+    });
+    const prepA = deferred();
+    const prepAStarted = deferred();
+    const dispatched = [];
+    let bPermitReleases = 0;
+    let injected = false;
+    const createReadyBatch = node.createReadyBatch.bind(node);
+    node.createReadyBatch = (capacity) => {
+      const batch = createReadyBatch(capacity);
+      const takeClaim = batch.takeClaim.bind(batch);
+      batch.takeClaim = (index) => {
+        const claim = takeClaim(index);
+        const recvBatch = claim.recvBatch.bind(claim);
+        claim.recvBatch = (...args) => {
+          const result = recvBatch(...args);
+          if (!injected && result.ok && result.records.length === 2) {
+            injected = true;
+            result.records[0].prepareDispatch = () => {
+              prepAStarted.resolve();
+              return prepA.promise.then(() => true);
+            };
+            const permitB = result.records[1].applicationJobPermit;
+            const release = permitB.releaseAfterInternalProcessing.bind(permitB);
+            permitB.releaseAfterInternalProcessing = () => {
+              bPermitReleases += 1;
+              return release();
+            };
+          }
+          return result;
+        };
+        return claim;
+      };
+      return batch;
+    };
+    let pump;
+    try {
+      node.setBind(`inproc://order-batch-dispose-${process.pid}-${id}`);
+      node.start();
+      const spot = node.entrySpot();
+      const status = node.status();
+      await spot.sendToSpot(
+        status.routingId,
+        status.routingId,
+        status.lifecycleGeneration,
+        Buffer.from('A'),
+        { entrySpot: true }
+      );
+      await spot.sendToSpot(
+        status.routingId,
+        status.routingId,
+        status.lifecycleGeneration,
+        Buffer.from('B'),
+        { entrySpot: true }
+      );
+      pump = new backend.ZLinkMeshDispatchPump(node, {
+        applicationJobQueue: queue,
+        monotonicNowMs: () => 0,
+        dispatch(_owner, record) {
+          dispatched.push(record.parts[0].data().toString());
+        }
+      });
+      pump.start();
+      await prepAStarted.promise;
+      const stopping = pump.dispose();
+      prepA.resolve();
+      await stopping;
+      assert.deepEqual(dispatched, []);
+      assert.equal(bPermitReleases, 1);
+      assert.equal(queue.snapshot().permitsInUse, 0n);
+      assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    } finally {
+      prepA.resolve();
+      await pump?.dispose();
+      await node.close();
+      await context.dispose();
+    }
+  }
+);
