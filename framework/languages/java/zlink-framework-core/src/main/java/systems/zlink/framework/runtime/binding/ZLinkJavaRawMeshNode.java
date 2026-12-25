@@ -99,6 +99,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegi
 import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketConfig;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.spots.ZLinkActorJoinAdvertisedChunkLimit;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
@@ -176,6 +177,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private final String meshName;
     private final ZLinkMeshMessageMetrics messageMetrics;
     private volatile ZLinkDispatchErrorReporter dispatchErrorReporter;
+    private volatile Duration defaultRequestTimeout = Duration.ofSeconds(30);
     private final java.util.function.BiConsumer<
                     String, ZLinkServiceTopologyRegistry.ChannelSelectionFailure>
             selectionFailureObserver = this::recordChannelSelectionFailure;
@@ -206,6 +208,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             new ZLinkIngressOrder<>();
     final ZLinkIngressOrder<Optional<AcceptedAuthorities>> spotIngressOrder =
             new ZLinkIngressOrder<>();
+    final ZLinkIngressOrder<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>
+            instanceSpotIngressOrder = new ZLinkIngressOrder<>();
     // Descriptor mutation and deferred-ready state are one C2 group.
     final ZLinkStateLane descriptorStateLane = new ZLinkStateLane();
     // User operation slots and their retention sweep form one C2 group.
@@ -214,7 +218,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     private final ZLinkServiceM6BWireCodec statefulWire = new ZLinkServiceM6BWireCodec();
     final ZLinkServiceLivenessRegistry liveness;
     private final ZLinkMeshStoreContacts storeContacts;
-    private final Executor applicationDispatch;
+    final Executor applicationDispatch;
     private final ZLinkServiceOperationRegistry operations;
     private final BiFunction<
                     ZLinkServiceNodeDescriptor, ZLinkStateLane, ZLinkServiceTopologyRegistry>
@@ -843,6 +847,51 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     @Override
     public void setPeerAuthorityResolver(ZLinkInternalMeshNode.PeerAuthorityResolver resolver) {
         peerAuthorityResolver = Objects.requireNonNull(resolver, "resolver");
+    }
+
+    @Override
+    public void setDefaultRequestTimeout(Duration timeout) {
+        defaultRequestTimeout = Objects.requireNonNull(timeout, "timeout");
+    }
+
+    /**
+     * Ends a message that still waits when its limit passes, and only that message. A request with
+     * a deadline ends at its own deadline, also behind an earlier message. A message without one (a
+     * one-way send, or an Actor message whose header carries no deadline) gets the default request
+     * timeout of this node for its Store read (06-spot-address-messaging §5). A read that ends
+     * later finds the message ended.
+     *
+     * <p>Returns the {@link #nanoTime} deadline for a waiting request. Callers inspect it only when
+     * {@code place != null && request}.
+     */
+    <T> long limitWait(
+            ZLinkIngressOrder.Place<T> place,
+            CompletableFuture<T> read,
+            boolean request,
+            List<Message> parts) {
+        if (place == null) return 0L;
+        var remaining =
+                request
+                        ? ZLinkChannelEnvelope.remainingTime(parts).orElse(defaultRequestTimeout)
+                        : defaultRequestTimeout;
+        long delayNanos = TimeUnit.NANOSECONDS.convert(remaining);
+        long deadlineNanos = request ? nanoTime.getAsLong() + delayNanos : 0L;
+        ZLinkExecutionSubmission.orTimeout(
+                request ? place.accepted() : read,
+                delayNanos,
+                TimeUnit.NANOSECONDS,
+                ZLinkJavaRawMeshNode::waitDeadlineExceeded);
+        return deadlineNanos;
+    }
+
+    static ZLinkFrameworkException waitDeadlineExceeded() {
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                "the message could not enter the queue in time");
+    }
+
+    boolean waitExpired(long deadlineNanos) {
+        return nanoTime.getAsLong() - deadlineNanos >= 0;
     }
 
     @Override
@@ -6001,6 +6050,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         });
                 actorIngressOrder.close(new IllegalStateException("MeshNode is closed"));
                 spotIngressOrder.close(new IllegalStateException("MeshNode is closed"));
+                instanceSpotIngressOrder.close(
+                        ZLinkFrameworkErrorOrigin.framework(
+                                ZLinkFrameworkErrorKind.SHUTTING_DOWN, "MeshNode is closed"));
                 operations.close();
                 // Stop receiving queue transitions before the service port closes its
                 // ROUTER. The controller waits for any in-flight apply on this socket.
@@ -7455,6 +7507,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                 ZLinkApplicationJobContext.transferToQueuedJob();
         var authority = readAcceptedAuthorities(inbound.source(), sourceLifecycle);
         var place = spotIngressOrder.arrive(header.target().spotId(), false, authority);
+        long waitDeadline = limitWait(place, authority, header.request(), messages);
+        boolean checkDeadline = place != null && header.request();
         try {
             var acceptance = place == null ? authority : place.accepted();
             var dispatched =
@@ -7462,13 +7516,30 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                             (authorities, failure) -> {
                                 try (ZLinkApplicationJobContext.Scope ignored =
                                         ZLinkApplicationJobContext.enterQueued(applicationJob)) {
-                                    if (failure != null || authorities.isEmpty()) {
+                                    Throwable refusal =
+                                            failure == null
+                                                            && checkDeadline
+                                                            && waitExpired(waitDeadline)
+                                                    ? waitDeadlineExceeded()
+                                                    : failure;
+                                    if (refusal != null || authorities.isEmpty()) {
                                         int[] pair =
-                                                failure == null
+                                                refusal == null
                                                         ? SOURCE_OWNER_UNAVAILABLE
                                                         : ZLinkRequestFailureMapping.outgoing(
-                                                                failure);
+                                                                refusal);
                                         messages.close();
+                                        if (refusal != null)
+                                            reportReadFailure(
+                                                    ZLinkDispatchErrorSurface.SPOT_ROUTE,
+                                                    header.request(),
+                                                    payload.packetName(),
+                                                    header.target().spotId(),
+                                                    null,
+                                                    inbound.source(),
+                                                    header.correlation(),
+                                                    pair[1],
+                                                    unwrap(refusal));
                                         replySpotFailure(inbound, header, pair[0], pair[1]);
                                         inbound.close();
                                         return;
@@ -7592,6 +7663,34 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             throw rejected;
         }
         return true;
+    }
+
+    /** Records a message that ended because the Store read before its queue failed. */
+    private void reportReadFailure(
+            ZLinkDispatchErrorSurface surface,
+            boolean request,
+            String packetName,
+            String spotId,
+            String actorId,
+            RoutingId source,
+            Object correlation,
+            int failureCode,
+            Throwable cause) {
+        ZLinkDispatchErrorReporter reporter = dispatchErrorReporter;
+        if (reporter == null || !reporter.errorsEnabled()) return;
+        reporter.report(
+                surface,
+                request ? ZLinkDispatchMessageKind.REQUEST : ZLinkDispatchMessageKind.SEND,
+                ZLinkDispatchErrorReporter.reasonFrom(cause, failureCode),
+                request ? ZLinkDispatchErrorAction.REPLY_ERROR : ZLinkDispatchErrorAction.DROP,
+                packetName,
+                null,
+                null,
+                spotId,
+                actorId,
+                source,
+                correlation,
+                cause);
     }
 
     private void replySpotFailure(
@@ -8695,6 +8794,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                         header.target().actor().actorId(),
                         header.boundSession() != null,
                         authority);
+        // Actor headers carry no deadline, so the Store read gets the default request timeout.
+        limitWait(place, authority, false, receivedMessages);
         try {
             var acceptance = place == null ? authority : place.accepted();
             acceptance
@@ -8722,30 +8823,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
                                                         ? SOURCE_OWNER_UNAVAILABLE
                                                         : ZLinkRequestFailureMapping.outgoing(
                                                                 failure);
-                                        ZLinkDispatchErrorReporter reporter = dispatchErrorReporter;
-                                        if (failure != null
-                                                && reporter != null
-                                                && reporter.errorsEnabled()) {
-                                            Throwable cause = unwrap(failure);
-                                            reporter.report(
+                                        if (failure != null)
+                                            reportReadFailure(
                                                     ZLinkDispatchErrorSurface.SPOT_ACTOR,
-                                                    header.request()
-                                                            ? ZLinkDispatchMessageKind.REQUEST
-                                                            : ZLinkDispatchMessageKind.SEND,
-                                                    ZLinkDispatchErrorReporter.reasonFrom(
-                                                            cause, pair[1]),
-                                                    header.request()
-                                                            ? ZLinkDispatchErrorAction.REPLY_ERROR
-                                                            : ZLinkDispatchErrorAction.DROP,
+                                                    header.request(),
                                                     payload.packetName(),
-                                                    null,
-                                                    null,
                                                     null,
                                                     header.target().actor().actorId(),
                                                     inbound.source(),
                                                     header.correlation(),
-                                                    cause);
-                                        }
+                                                    pair[1],
+                                                    unwrap(failure));
                                         replyActorFailure(inbound, header, pair[0], pair[1]);
                                         inbound.close();
                                         return;

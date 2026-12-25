@@ -1310,7 +1310,7 @@ internal sealed class ZLinkSpotNodeCatalog(
                             AddActivationLocked(activation);
                         else
                         {
-                            _spots.Add(activation.SpotId, activation);
+                            RegisterSpotLocked(activation.RuntimeSpotId, activation);
                             _instanceSpotTypes.Add(activation.SpotId, instanceType);
                         }
                         return true;
@@ -1863,9 +1863,21 @@ internal sealed class ZLinkSpotNodeCatalog(
     {
         // Ready includes the Location Store commit. Until publication the existing
         // Spot ingress queue owns multicast payloads without running handlers.
-        activation.IsolationCreationRenewal = long.MaxValue;
         activation.AttachNativeDispatch();
-        _spots.Add(activation.SpotId, activation);
+        RegisterSpotLocked(activation.RuntimeSpotId, activation);
+    }
+
+    private void RegisterSpotLocked(
+        ZLinkSpotId spotId,
+        ZLinkSpotActivation activation,
+        bool replace = false
+    )
+    {
+        activation.IsolationCreationRenewal = long.MaxValue;
+        if (replace)
+            _spots[spotId] = activation;
+        else
+            _spots.Add(spotId, activation);
         Interlocked.MemoryBarrier();
         activation.IsolationCreationRenewal = lifecycle?.CurrentIsolationRenewalSequence() ?? 0;
     }
@@ -2201,11 +2213,11 @@ internal sealed class ZLinkSpotNodeCatalog(
                                 if (outcome.Successor is { } successor)
                                 {
                                     lifecycle?.EnsureSpotAvailable(successor.SpotId);
-                                    successor.IsolationCreationRenewal = long.MaxValue;
-                                    _spots[activation.RuntimeSpotId] = successor;
-                                    Interlocked.MemoryBarrier();
-                                    successor.IsolationCreationRenewal =
-                                        lifecycle?.CurrentIsolationRenewalSequence() ?? 0;
+                                    RegisterSpotLocked(
+                                        activation.RuntimeSpotId,
+                                        successor,
+                                        replace: true
+                                    );
                                 }
                                 await ZLinkRuntimeTaskRunner
                                     .WithoutExecutionContextFlow(completeSuccessor)

@@ -71,7 +71,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         current = observation;
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ObservedStore(spotId, observation));
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from(spotId))
@@ -120,7 +119,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         store.changeCapacityBeforeReady.set(true);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
@@ -232,7 +230,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.setDefaultRequestTimeout(Duration.ofSeconds(7));
         options.addLocationStore(store);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from(spotId))
@@ -301,8 +298,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
             var repository = new ZLinkProviderLocationRepository(store);
             var options = new DefaultZLinkFrameworkOptions();
             options.addLocationStore(store);
-            options.addRelocationStore(
-                    new systems.zlink.framework.runtime.InMemoryRelocationStore());
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
             options.addRouteMesh(MESH)
                     .listen("tcp://127.0.0.1:0")
@@ -561,7 +556,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         current = observation;
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ObservedStore(spotId, observation));
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addRouteMesh(MESH)
                 .listen("inproc://" + spotId)
@@ -661,7 +655,6 @@ final class ZLinkInstanceSpotCloseConformanceTest {
         var repository = new ZLinkProviderLocationRepository(store);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")
                 .setRoutingId(RoutingId.from(spotId))
@@ -732,7 +725,8 @@ final class ZLinkInstanceSpotCloseConformanceTest {
                                                 payload,
                                                 null,
                                                 Map.of(),
-                                                null),
+                                                null,
+                                                WAIT),
                                 terminalCount);
                 long deadline = System.nanoTime() + WAIT.toNanos();
                 while (!terminal.isDone()

@@ -16,8 +16,6 @@ import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkMeshObjectServerBuilder;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -60,16 +58,6 @@ public class ServerApplication {
                             .setKeyPrefix("zlink-tutorial-java:location:");
             options.addLocationStore(new ZLinkRedisLocationStore(locationOptions));
             // --8<-- [end:location-store]
-
-            // --8<-- [start:relocation-store]
-            // Registering any Spot factory requires this store, even with
-            // relocation turned off: the registration itself is the condition.
-            options.addRelocationStore(
-                    new ZLinkRedisRelocationStore(
-                            new ZLinkRedisRelocationOptions()
-                                    .setConnectionString("127.0.0.1:6379")
-                                    .setKeyPrefix("zlink-tutorial-java:relocation:")));
-            // --8<-- [end:relocation-store]
 
             // --8<-- [start:filter-register]
             // Registration order is execution order. Filters wrap handlers this node

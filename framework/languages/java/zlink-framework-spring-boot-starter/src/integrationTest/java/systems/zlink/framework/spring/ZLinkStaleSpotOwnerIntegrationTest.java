@@ -162,17 +162,8 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
     @EnableZLinkFramework
     @Import(ZLinkFrameworkAutoConfiguration.class)
     public static class Config {
-        @Bean(destroyMethod = "close")
-        public ZLinkRedisRelocationStore relocationStore() {
-            return new ZLinkRedisRelocationStore(
-                    new ZLinkRedisRelocationOptions()
-                            .setConnectionString(ZLinkTestRedis.endpoint())
-                            .setKeyPrefix("stale-spot-blobs-1618-" + UUID.randomUUID() + ":"));
-        }
-
         @Bean
-        public ZLinkFrameworkConfigurer framework(
-                ZLinkLocationStore store, ZLinkRedisRelocationStore relocationStore) {
+        public ZLinkFrameworkConfigurer framework(ZLinkLocationStore store) {
             return options -> {
                 options.addLocationStore(store);
                 // The test waits for the lease and the release in real time. A short lease keeps
@@ -184,7 +175,6 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                 locations.setOwnerLeaseTtl(Duration.ofSeconds(10));
                 locations.setOwnerIsolationTimeout(Duration.ofSeconds(27));
                 renewInterval = locations.ownerLeaseRenewInterval();
-                options.addRelocationStore(relocationStore);
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 var server =
                         options.addRouteMesh(MESH)

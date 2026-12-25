@@ -3,7 +3,7 @@ plugins {
     `maven-publish`
 }
 
-description = "ZLink Java PostgreSQL location and relocation store extension"
+description = "ZLink Java PostgreSQL location store extension"
 
 dependencies {
     api(project(":zlink-framework-provider-abstractions"))

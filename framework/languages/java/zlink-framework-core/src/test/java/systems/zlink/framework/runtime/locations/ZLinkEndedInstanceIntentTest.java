@@ -9,7 +9,6 @@ import systems.zlink.framework.locations.*;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -230,7 +229,6 @@ final class ZLinkEndedInstanceIntentTest {
                 ZLinkRegisteredLocationStores.fromUnified(
                         new ZLinkProviderLocationRepository(
                                 runtimeStore, monotonicNanos::get, releaseWait));
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         var server =
@@ -273,7 +271,6 @@ final class ZLinkEndedInstanceIntentTest {
                     .messageFlow(
                             systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
             sourceOptions.addLocationStore(runtimeStore);
-            sourceOptions.addRelocationStore(new InMemoryRelocationStore());
             var sourceStores =
                     ZLinkRegisteredLocationStores.fromUnified(
                             new ZLinkProviderLocationRepository(

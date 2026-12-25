@@ -576,32 +576,6 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
             assertEquals(
                     "18282048283864059584", Long.toUnsignedString(listed.lifecycleGeneration()));
         }
-
-        // Relocation Store round trip of a payload embedding the same
-        // full-range u64 decimal token (exercises the store's decimal
-        // parse helpers against live Redis).
-        String endpoint = ZLinkTestRedis.endpoint();
-        try (var blobs =
-                new ZLinkRedisRelocationStore(
-                        new ZLinkRedisRelocationOptions()
-                                .setConnectionString(endpoint)
-                                .setKeyPrefix("zlink:u64-interop-live:" + UUID.randomUUID()))) {
-            var reference =
-                    new systems.zlink.framework.locationprovider.ZLinkBlobReference(
-                            "u64-blob-" + UUID.randomUUID());
-            byte[] payload =
-                    "18282048283864059584".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            assertInstanceOf(
-                    systems.zlink.framework.locationprovider.ZLinkBlobStored.class,
-                    blobs.put(reference, payload, Duration.ofSeconds(30), () -> false)
-                            .toCompletableFuture()
-                            .get());
-            var found =
-                    assertInstanceOf(
-                            systems.zlink.framework.locationprovider.ZLinkBlobFound.class,
-                            blobs.read(reference, () -> false).toCompletableFuture().get());
-            org.junit.jupiter.api.Assertions.assertArrayEquals(payload, found.bytes());
-        }
     }
 
     @org.junit.jupiter.params.ParameterizedTest

@@ -10,28 +10,28 @@ import java.util.concurrent.*;
 
 final class ZLinkLocationOperationMetricTest {
     @org.junit.jupiter.api.Test
-    void callerCancellationDoesNotCountAsARelocationStoreFailure() throws Exception {
-        var storeType = systems.zlink.framework.locationprovider.ZLinkRelocationStore.class;
+    void callerCancellationDoesNotCountAsALocationStoreFailure() throws Exception {
         var store =
-                storeType.cast(
+                (ZLinkLocationStore)
                         java.lang.reflect.Proxy.newProxyInstance(
-                                storeType.getClassLoader(),
-                                new Class<?>[] {storeType},
+                                ZLinkLocationStore.class.getClassLoader(),
+                                new Class<?>[] {ZLinkLocationStore.class},
                                 (proxy, method, args) ->
                                         CompletableFuture.failedFuture(
-                                                new CancellationException("timeout"))));
-        var repository = new ZLinkProviderRelocationRepository(store);
+                                                new CancellationException("timeout")));
+        var repository = new ZLinkProviderLocationRepository(store);
+        String key =
+                systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.actor("actor");
         try (var metrics = ZLinkRuntimeMetricProbe.install()) {
             assertThrows(
                     CompletionException.class,
-                    () -> repository.get("cancelled", () -> true).toCompletableFuture().join());
+                    () -> repository.read(key, () -> true).toCompletableFuture().join());
             assertEquals(0, metrics.count("zlink.location.store.errors"));
             assertThrows(
                     CompletionException.class,
-                    () -> repository.get("timeout", () -> false).toCompletableFuture().join());
+                    () -> repository.read(key, () -> false).toCompletableFuture().join());
             assertEquals(
-                    "relocation_get",
-                    metrics.only("zlink.location.store.errors").tags().get("operation"));
+                    "read", metrics.only("zlink.location.store.errors").tags().get("operation"));
         }
     }
 

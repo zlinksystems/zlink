@@ -18,6 +18,6 @@ public final class ZLinkLocationStoreResolver {
                         registration.storeInstance(),
                         System::nanoTime,
                         ZLinkLocationTimeRules.releaseWait(registration.options()),
-                        registration.lifetime(registration.storeInstance())));
+                        registration.storeLifetime()));
     }
 }

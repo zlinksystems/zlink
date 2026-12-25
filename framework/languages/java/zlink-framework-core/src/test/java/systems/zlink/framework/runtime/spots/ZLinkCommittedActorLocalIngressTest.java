@@ -15,7 +15,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorClientRuntime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
@@ -72,13 +71,7 @@ final class ZLinkCommittedActorLocalIngressTest {
     void cachedIdRequestReachesRecreatedActorOnTheSameOwner() throws Exception {
         sentIncarnation = new CompletableFuture<>();
         var locations = new ZLinkInMemoryLocationStore();
-        try (var runtime =
-                start(
-                        options(
-                                "recreated-source",
-                                locations,
-                                new InMemoryRelocationStore(),
-                                null))) {
+        try (var runtime = start(options("recreated-source", locations, null))) {
             var manager = runtime.actorManager();
             var raw = node(runtime);
             try (var routes =
@@ -150,16 +143,14 @@ final class ZLinkCommittedActorLocalIngressTest {
         secondHandled = new CompletableFuture<>();
         RECEIVED.clear();
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var publicationRelease = new CompletableFuture<Void>();
         var committed = new CompletableFuture<Void>();
-        try (var source = start(options("committed-source", locations, relocations, null));
+        try (var source = start(options("committed-source", locations, null));
                 var target =
                         start(
                                 options(
                                         "committed-target",
                                         locations,
-                                        relocations,
                                         source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH)
                                                 .endpoint()))) {
             target.spotManager()
@@ -276,7 +267,6 @@ final class ZLinkCommittedActorLocalIngressTest {
         for (String id : List.of(ACTOR, SECOND))
             PAIR_COMPLETIONS.put(id, new CompletableFuture<>());
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var commits = List.of(new CompletableFuture<Void>(), new CompletableFuture<Void>());
         var releases = List.of(new CompletableFuture<Void>(), new CompletableFuture<Void>());
         var order = new java.util.concurrent.ConcurrentHashMap<Object, Integer>();
@@ -287,13 +277,12 @@ final class ZLinkCommittedActorLocalIngressTest {
                     commits.get(index).complete(null);
                     return releases.get(index);
                 };
-        try (var source = start(options("committed-source", locations, relocations, null));
+        try (var source = start(options("committed-source", locations, null));
                 var target =
                         start(
                                 options(
                                         "committed-target",
                                         locations,
-                                        relocations,
                                         source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH)
                                                 .endpoint()))) {
             pairClient = target.actorClient();
@@ -373,14 +362,12 @@ final class ZLinkCommittedActorLocalIngressTest {
         joined = new CompletableFuture<>();
         var observedRaw = new CompletableFuture<ZLinkBackendActorRef>();
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
-        try (var source = start(options("committed-source", locations, relocations, null));
+        try (var source = start(options("committed-source", locations, null));
                 var target =
                         start(
                                 options(
                                         "committed-target",
                                         locations,
-                                        relocations,
                                         source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH)
                                                 .endpoint()))) {
             target.spotManager()
@@ -625,15 +612,11 @@ final class ZLinkCommittedActorLocalIngressTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            String rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
-            String peerEndpoint) {
+            String rid, ZLinkInMemoryLocationStore locations, String peerEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         var node = options.addRouteMesh(MESH);
         node.listen("tcp://127.0.0.1:0").setRoutingId(RoutingId.from(rid));
         if (peerEndpoint != null) node.peerConnections().connect(peerEndpoint);
