@@ -4197,7 +4197,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_reserve_conflict.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_route_admission.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_store_errors.cpp
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_target_policy.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_activation_target_policy.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_first_message_app.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_first_message_memory.cpp)
   target_include_directories(test_cpp_framework_instance_spot_activation PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_instance_spot_activation)

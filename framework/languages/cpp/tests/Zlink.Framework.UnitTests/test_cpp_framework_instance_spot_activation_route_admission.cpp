@@ -16,7 +16,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -460,68 +459,49 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
           if (event.surface == fw::dispatch_error_surface_t::instance_spot)
               errors->record (event);
       });
-    class lookup_gate_store_t final : public fw::location_store_t
+    class gated_repository_t final : public fw::runtime::in_memory_location_repository_t
     {
       public:
-        fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+        fw::task_t<fw::authority_read_result_t>
+        read_authority_core (fw::authority_key_t key,
+                             fw::location_store_cancellation_t cancellation = {}) override
         {
-            if (key.value.find ("budget-player-1") != std::string::npos && !held.exchange (true)) {
+            if (key.value == fw::runtime::spot_authority_key ("budget-player-1").value
+                && !held.exchange (true)) {
                 entered.set_value ();
                 co_await release.task ();
             }
-            co_return co_await inner.read (std::move (key));
+            co_return co_await fw::runtime::in_memory_location_repository_t::read_authority_core (
+              std::move (key), cancellation);
         }
-        fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+        fw::task_t<fw::object_reserve_result_t> reserve_core (fw::object_reserve_request_t request,
+                                                              std::stop_token stop = {}) override
         {
-            return inner.scan (std::move (request));
+            const auto until = std::chrono::duration_cast<std::chrono::milliseconds> (
+              request.operation_deadline.time_since_epoch ());
+            reserving.set_value (static_cast<std::uint64_t> (until.count ()));
+            co_await reservation_release.task ();
+            co_return co_await fw::runtime::in_memory_location_repository_t::reserve_core (
+              std::move (request), stop);
         }
-        fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
-        {
-            return inner.write (std::move (request));
-        }
-        fw::runtime::in_memory_location_store_t inner;
         std::atomic_bool held{false};
         std::promise<void> entered;
         fw::task_completion_source_t<void> release;
+        // The deadline that the activation reserves under.
+        std::promise<std::uint64_t> reserving;
+        fw::task_completion_source_t<void> reservation_release;
     };
-    class recovery_gate_t final : public fw::runtime::stateful::relocation_store_port_t
-    {
-      public:
-        fw::runtime::stateful::relocation_stored_t
-        put (const std::vector<std::uint8_t> &payload,
-             std::chrono::hours,
-             std::chrono::steady_clock::time_point) override
-        {
-            entered.set_value (fw::runtime::protocol::decode_instance_activation_recovery (payload)
-                                 .activation.target.deadline_unix_ms);
-            return fw::runtime::infrastructure_result ([&] { return release.task (); }).value ();
-        }
-        std::optional<std::vector<std::uint8_t>> get (const std::string &) override
-        {
-            ADD_FAILURE () << "Unexpected recovery read";
-            return std::nullopt;
-        }
-        void remove (const std::string &) override
-        {
-            ADD_FAILURE () << "Unexpected recovery removal";
-        }
-        std::promise<std::uint64_t> entered;
-        fw::task_completion_source_t<fw::runtime::stateful::relocation_stored_t> release;
-    };
-    auto recovery = std::make_shared<recovery_gate_t> ();
-    auto recovery_entered = recovery->entered.get_future ();
-    app.advanced ().services ().add_factory<fw::runtime::stateful::relocation_store_port_t> (
-      [recovery] (auto &) {
-          return std::static_pointer_cast<fw::runtime::stateful::relocation_store_port_t> (
-            recovery);
+    auto store = std::make_shared<gated_repository_t> ();
+    auto lookup_entered = store->entered.get_future ();
+    auto reserving = store->reserving.get_future ();
+    app.advanced ().services ().add_factory<fw::location_repository_t> (
+      [store] (fw::service_provider_t &) {
+          return std::static_pointer_cast<fw::location_repository_t> (store);
       },
       fw::service_lifetime_t::singleton);
-    auto store = std::make_shared<lookup_gate_store_t> ();
-    auto lookup_entered = store->entered.get_future ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
     options.configure_locations ().owner_lease_fencing_margin = std::chrono::milliseconds (1);
-    options.add_location_store (store);
-    options.add_relocation_store (std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
     options.configure_locations ().polling_interval = 10ms;
     std::shared_ptr<traced_instance_spot_t> instance;
     options.add_route_mesh ("activation-budget")
@@ -542,9 +522,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     std::thread host ([&] { exit_code = app.run (1, argv); });
     auto cleanup =
       std::unique_ptr<fw::app_t, std::function<void (fw::app_t *)>> (&app, [&] (auto *) {
-          recovery->release.complete (
-            fw::result_t<fw::runtime::stateful::relocation_stored_t>::failure (
-              fw::framework_error_kind_t::unavailable, "Controlled recovery Store failure"));
+          store->reservation_release.complete (fw::result_t<void>::success ());
           store->release.complete (fw::result_t<void>::success ());
           app.stop ();
           host.join ();
@@ -572,15 +550,15 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
     EXPECT_TRUE (source_expired.get ());
     EXPECT_FALSE (send.await_ready ());
     store->release.complete (fw::result_t<void>::success ());
-    // Outbound admission succeeds while target recovery is still pending.
+    // Outbound admission succeeds while the target still reserves the Spot.
     const auto admitted = send.result_for (1s);
     ASSERT_TRUE (admitted.has_value ());
     ASSERT_TRUE (*admitted);
-    ASSERT_EQ (std::future_status::ready, recovery_entered.wait_for (3s));
-    const auto activation_deadline = recovery_entered.get ();
+    ASSERT_EQ (std::future_status::ready, reserving.wait_for (3s));
+    const auto activation_deadline = reserving.get ();
     EXPECT_GE (activation_deadline, unix_ms (before_send + source_budget));
     EXPECT_LE (activation_deadline, unix_ms (lookup_started + source_budget));
-    // Spot address messaging §5: expire the captured source budget while recovery
+    // Spot address messaging §5: expire the captured source budget while the reservation
     // is pending. Advancing the scheduler does not assume the two clocks advance equally.
     auto expired = advance_activation_deadline (activation_deadline);
     ASSERT_EQ (std::future_status::ready, expired.wait_for (1s));

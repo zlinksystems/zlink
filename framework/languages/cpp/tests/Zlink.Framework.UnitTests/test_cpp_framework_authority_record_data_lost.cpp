@@ -93,10 +93,13 @@ int main (int, char **)
             spot_row["allocation"]["capacity"]["spotType"]["objectKind"] = kind;
             if (reserved) {
                 spot_row["allocation"]["state"] = "reserved";
-                spot_row["pendingCreation"] = {{"reservationId", "r"},
-                                               {"requestContentReference", "inline-v1:AQ"},
-                                               {"requestSha256", std::string (64, '0')},
-                                               {"requestEncodedSize", 1}};
+                // Only an Actor or a User Spot stores its creation request (§3.4).
+                spot_row["pendingCreation"] = {{"reservationId", "r"}};
+                if (!instance)
+                    spot_row["pendingCreation"].update (
+                      {{"requestContentReference", "inline-v1:AQ"},
+                       {"requestSha256", std::string (64, '0')},
+                       {"requestEncodedSize", 1}});
             }
             auto spot_payload =
               instance

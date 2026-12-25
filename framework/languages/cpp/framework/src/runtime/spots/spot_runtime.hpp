@@ -99,7 +99,7 @@ using user_spot_close_begin_callback_t = std::function<task_t<service::spot_clos
   const spot_id_t &, std::uint64_t, std::uint64_t)>;
 struct instance_spot_retained_message_t
 {
-    std::shared_ptr<const runtime::protocol::instance_activation_recovery_t> original_activation;
+    std::shared_ptr<const runtime::protocol::instance_activation_message_t> original_activation;
     std::function<task_t<zlink::message_t> ()> resume_missing;
     mutable std::shared_ptr<task_completion_source_t<zlink::message_t>> completion;
 };

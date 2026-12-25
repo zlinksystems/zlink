@@ -183,7 +183,6 @@ class mesh_node_runtime_t
     void configure_actor_create_operations (host::actor_create_operation_target_t target);
     void configure_instance_spot_operations (
       std::shared_ptr<location_repository_t> store,
-      std::shared_ptr<runtime::stateful::relocation_store_port_t> relocations,
       std::function<std::optional<location_owner_token_t> ()> owner,
       host::instance_spot_activation_materializer_t materializer);
     void configure_relocation_runtime (
@@ -719,7 +718,6 @@ class mesh_node_runtime_t
     mutable runtime::state_lane_t _negotiated_receive_chunk_limit_lane;
     std::map<std::string, std::uint32_t> _negotiated_receive_chunk_limits;
     host::instance_spot_activation_materializer_t _instance_spot_materializer;
-    std::shared_ptr<runtime::stateful::relocation_store_port_t> _instance_spot_relocations;
     std::shared_ptr<runtime::stateful::authority_relocation_port_t> _relocation_authority;
     std::shared_ptr<runtime::stateful::relocation_store_port_t> _relocation_store;
     std::shared_ptr<runtime::stateful::aggregate_authority_port_t> _aggregate_relocation_authority;
