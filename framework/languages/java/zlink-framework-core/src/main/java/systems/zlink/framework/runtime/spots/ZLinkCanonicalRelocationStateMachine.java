@@ -2058,7 +2058,10 @@ final class ZLinkCanonicalRelocationStateMachine
         if (current == null) {
             retentionScheduler.schedule(
                     Instant.now().plus(transferOptions.messageFollowDuration()),
-                    () -> inStateLane(() -> terminalTargets.remove(fence, terminal)));
+                    () -> {
+                        inStateLane(() -> terminalTargets.remove(fence, terminal));
+                        target.messageFollowEnded(fence.id());
+                    });
         }
         completeTargetTerminal(fence, attempt, null);
     }

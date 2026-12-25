@@ -76,7 +76,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
             );
         EnsureRouteAvailable(nodeRuntime, actor);
         var parts = CreatePacketParts(
-            actor.ActorId,
+            route,
             ZlinkStreamMessageKind.Send,
             null,
             packetName,
@@ -207,12 +207,13 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
             pending.Token.ThrowIfCancellationRequested();
             var remainingTimeout = owner.RemainingTimeout(pending);
             var parts = CreatePacketParts(
-                actor.ActorId,
+                route,
                 ZlinkStreamMessageKind.Request,
                 new ZlinkStreamRequestSeq(1),
                 packetName,
                 request,
-                metadata
+                metadata,
+                terminal
             );
             var header = ZLinkStreamProtocolDefaults.DecodeHeader(parts[0].AsReadOnlyMemory());
             terminal?.SetRoute(meshName, actor.NodeRid.ToString(), header.CorrelationId);
@@ -425,12 +426,13 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
     }
 
     private IReadOnlyList<Message> CreatePacketParts<TMessage>(
-        string actorId,
+        in ResolvedActorRoute route,
         ZlinkStreamMessageKind kind,
         ZlinkStreamRequestSeq? requestSeq,
         string packetName,
         TMessage message,
-        ZLinkCallMetadata? callMetadata = null
+        ZLinkCallMetadata? callMetadata = null,
+        IZLinkRequestTerminalTrace? terminal = null
     )
     {
         var metadata = ZLinkCallMetadata.ToStreamMetadata(callMetadata);
@@ -440,33 +442,24 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
         if (metadata.Count != 0)
             flags |= ZlinkStreamHeaderFlags.HasMetadata;
         var correlationId = ZlinkStreamCorrelation.Next();
-        ZlinkStreamEncodedPayload encoded;
-        try
-        {
-            encoded = ZLinkStreamPacketPayloadCodec.Encode(
-                message,
-                typeof(TMessage),
-                runtime.Registration.Codecs
-            );
-        }
-        catch (Exception failure) when (runtime.Flow.DispatchErrorsEnabled)
-        {
-            runtime.Flow.TraceDispatchError(
-                new ZLinkDispatchFailure(
-                    ZLinkDispatchErrorSurface.SpotActor,
-                    kind == ZlinkStreamMessageKind.Send
-                        ? ZLinkDispatchMessageKind.ActorSend
-                        : ZLinkDispatchMessageKind.ActorRequest,
-                    ZLinkDispatchErrorReason.PayloadEncodeFailed,
-                    ZLinkDispatchErrorAction.FailCaller,
-                    packetName,
-                    ActorId: actorId,
-                    CorrelationId: correlationId,
-                    Exception: failure.GetBaseException()
-                )
-            );
-            throw;
-        }
+        var encoded = ZLinkOutboundEncoding.Encode(
+            runtime.Flow,
+            new ZLinkOutboundMessage(
+                ZLinkDispatchErrorSurface.SpotActor,
+                kind == ZlinkStreamMessageKind.Send
+                    ? ZLinkDispatchMessageKind.ActorSend
+                    : ZLinkDispatchMessageKind.ActorRequest,
+                packetName,
+                MeshName: route.MeshName,
+                ActorId: route.ActorRef.ActorId,
+                TargetRid: route.ActorRef.NodeRid,
+                CorrelationId: correlationId,
+                Terminal: terminal
+            ),
+            (message, runtime.Registration.Codecs),
+            static state =>
+                ZLinkStreamPacketPayloadCodec.Encode(state.message, typeof(TMessage), state.Codecs)
+        );
         var header = new ZlinkStreamHeader(
             kind,
             encoded.Codec,
@@ -523,7 +516,7 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
         ZLinkMessageFlowTracer tracer,
         string actorId,
         string packetName
-    ) : IDisposable
+    ) : IZLinkRequestTerminalTrace, IDisposable
     {
         private readonly long _started = Stopwatch.GetTimestamp();
         private string? _meshName;
@@ -540,6 +533,8 @@ internal sealed class ZLinkActorClient(ZLinkFrameworkRuntime runtime) : IZLinkAc
         }
 
         public void Succeeded() => _result = ZLinkMessageFlowResult.Succeeded;
+
+        public void EncodeFailed() => _emitted = 1;
 
         public void Failed(Exception failure)
         {

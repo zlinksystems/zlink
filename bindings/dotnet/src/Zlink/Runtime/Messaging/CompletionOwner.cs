@@ -1093,12 +1093,15 @@ internal sealed class CompletionOwner
             while (true)
             {
                 var state = Volatile.Read(ref _state);
-                var cancelled = (state & Cancelled) != 0 && failure is null;
+                // An accepted submit wins over cancellation claimed during the
+                // call. Only a wait that is still open, for room or for a reply,
+                // ends as cancelled.
+                var cancelled = (state & Cancelled) != 0 && failure is null && next != Terminal;
                 var ending = (state & Ending) != 0;
-                if (next == Reply && (state & Phase) == Calling && !cancelled)
+                if (next == Reply && (state & Phase) == Calling)
                 {
                     // Admission is irrevocable before a reply can be taken.
-                    if (!Change(state, Admitting | (state & Ending)))
+                    if (!Change(state, Admitting | (state & (Cancelled | Ending))))
                         continue;
                     ReleaseStaging();
                     Admit();
@@ -1330,10 +1333,7 @@ internal sealed class CompletionOwner
             uint timeoutMs, CancellationToken cancellation) : base(owner, target, cancellation)
         {
             _timeoutMs = timeoutMs;
-            // Cancellation in Calling can cancel Admitted before admission is published.
-            _admitted = cancellation.CanBeCanceled
-                ? new(TaskCreationOptions.RunContinuationsAsynchronously)
-                : CompletedAdmission;
+            _admitted = CompletedAdmission;
         }
 
         private static TaskCompletionSource CreateCompletedAdmission()
