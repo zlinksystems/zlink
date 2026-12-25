@@ -1988,13 +1988,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         Assert.False(gate.IsSealedForShutdown);
 
         // A relocation fence seals application admission but is not a shutdown.
-        Assert.True(
-            gate.TryBeginRelocationFence(_ =>
-            {
-                gate.Seal();
-                return true;
-            })
-        );
+        Assert.True(gate.TryBeginRelocationAdmission(out _));
+        Assert.True(gate.TrySealRelocationFence());
         Assert.True(gate.IsSealed);
         Assert.False(gate.IsSealedForShutdown);
 

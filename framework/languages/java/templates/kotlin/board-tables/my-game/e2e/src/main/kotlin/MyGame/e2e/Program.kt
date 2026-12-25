@@ -56,10 +56,29 @@ fun main(args: Array<String>) = runBlocking {
                 val deployments = selected.partition { it != "persist" }
                 for (scenarios in listOf(deployments.first, deployments.second)) {
                     if (scenarios.isEmpty()) continue
-                    Nodes(root, scenarios.size).use { nodes ->
-                        println("Logs: ${nodes.logs}")
-                        nodes.start()
-                        runScenarios(scenarios, nodes.endpoint, nodes)
+                    val nodes = Nodes(root, scenarios.size)
+                    val shutdown =
+                        Thread(
+                            {
+                                try {
+                                    nodes.close()
+                                } catch (failure: Exception) {
+                                    failure.printStackTrace(System.err)
+                                }
+                            },
+                            "e2e-shutdown",
+                        )
+                    Runtime.getRuntime().addShutdownHook(shutdown)
+                    try {
+                        nodes.use {
+                            println("Logs: ${nodes.logs}")
+                            nodes.start()
+                            runScenarios(scenarios, nodes.endpoint, nodes)
+                        }
+                    } finally {
+                        try {
+                            Runtime.getRuntime().removeShutdownHook(shutdown)
+                        } catch (_: IllegalStateException) {}
                     }
                 }
             }

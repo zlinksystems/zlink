@@ -96,6 +96,7 @@ JOBS = {
         r"framework/languages/node/package(-lock)?\.json$",
         r"framework/wire\.lock$",
         r"scripts/ci/apt-drop-microsoft-source\.sh$",
+        r"scripts/ci/select_linux_runner\.py$",
         # The scripts job checks the licenses of every change.
         r"scripts/dev/check-spdx-licenses\.sh$",
         r"scripts/wire/fetch-wire\.sh$",

@@ -459,6 +459,11 @@ final class ZLinkUserSpotRetireRuntimePreflightTest {
                     public CompletionStage<Void> awaitAccepted() {
                         return CompletableFuture.completedFuture(null);
                     }
+
+                    @Override
+                    public boolean hasInFlightPlacement() {
+                        return false;
+                    }
                 };
         // The caller's thread runs the whole plan, so the tests read its order without waiting.
         return new ZLinkRelocationPreflight<>(

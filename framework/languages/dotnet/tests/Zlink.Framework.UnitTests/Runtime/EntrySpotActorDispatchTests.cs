@@ -6655,8 +6655,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var operation = runtime.EnterOperation();
             try
             {
-                var fence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                    runtime.SnapshotOperationAdmissions(),
+                Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
+                var fence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                     runtime.DrainAdmission.SnapshotActorAdmissions(),
                     new ZLinkActorHandoffDrainSnapshot(0, true),
                     CancellationToken.None
@@ -6739,19 +6739,18 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Relocation_fence_rejects_stale_operation_baseline_and_reopens_by_owner()
+    public async Task Relocation_fence_rejects_stale_actor_baseline_and_reopens_by_owner()
     {
         var (runtime, _) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
         try
         {
-            var operationBaseline = runtime.SnapshotOperationAdmissions();
             var actorBaseline = runtime.DrainAdmission.SnapshotActorAdmissions();
             var handoffBaseline = new ZLinkActorHandoffDrainSnapshot(0, true);
-            using var operation = runtime.EnterOperation();
+            Assert.True(runtime.DrainAdmission.TryEnterActorAdmission(out var activeAdmission));
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
 
             var stale = await runtime
-                .TryBeginRelocationAdmissionFenceAsync(
-                    operationBaseline,
+                .TryCommitRelocationAdmissionFenceAsync(
                     actorBaseline,
                     handoffBaseline,
                     CancellationToken.None
@@ -6759,10 +6758,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 .AsTask();
 
             Assert.Null(stale);
-            operation.Dispose();
+            activeAdmission.Dispose();
 
-            var fence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                runtime.SnapshotOperationAdmissions(),
+            var fence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                 runtime.DrainAdmission.SnapshotActorAdmissions(),
                 handoffBaseline,
                 CancellationToken.None
@@ -6774,8 +6772,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var firstFence = fence.Value;
             Assert.True(runtime.TryReopenRetireAdmissionsAfterRollback(firstFence));
 
-            var nextFence = await runtime.TryBeginRelocationAdmissionFenceAsync(
-                runtime.SnapshotOperationAdmissions(),
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
+            var nextFence = await runtime.TryCommitRelocationAdmissionFenceAsync(
                 runtime.DrainAdmission.SnapshotActorAdmissions(),
                 handoffBaseline,
                 CancellationToken.None
@@ -6801,9 +6799,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             var operation = runtime.EnterOperation();
             try
             {
+                Assert.True(runtime.DrainAdmission.TryBeginRelocationAdmission(out _));
                 var fence = await runtime
-                    .TryBeginRelocationAdmissionFenceAsync(
-                        runtime.SnapshotOperationAdmissions(),
+                    .TryCommitRelocationAdmissionFenceAsync(
                         runtime.DrainAdmission.SnapshotActorAdmissions(),
                         new ZLinkActorHandoffDrainSnapshot(0, true),
                         CancellationToken.None
@@ -6875,14 +6873,10 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             userSpotType: typeof(EmptyUserSpot),
             defaultRequestTimeout: TimeSpan.FromMilliseconds(250),
             joinTimeProvider: new ControllableTimeProvider(),
-            locationStoreWrapper: store =>
-            {
-                authorityStore = new ZLinkProviderLocationRepository(store);
-                return store;
-            },
             retireTarget: target,
             relocationStore: relocationStore
         );
+        authorityStore = RequireLocationStore(runtime);
         try
         {
             await runtime.GetOrCreateAsync<EmptyUserSpot>("scheduler-probe");
@@ -14043,13 +14037,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var locationStore = new ZLinkProviderLocationRepository(
             locationProvider,
             locationTime,
-            locationOptions.OwnerLeaseFencingMargin
+            locationOptions.OwnerLeaseFencingMargin * 3
         );
         locationStoreCapture?.Invoke(locationStore);
+        // One host shares one repository, which holds the owner lease of the host.
         var runtimeLocationStore = new ZLinkProviderLocationRepository(
             runtimeLocationProvider,
-            locationTime,
-            locationOptions.OwnerLeaseFencingMargin
+            locationTime
         );
         await locationStore.ClaimLiveOwnerAsync(locationOwnerId, TimeSpan.FromMinutes(5));
         var leaseTracker = new ZLinkOwnerLeaseTracker(
@@ -14142,6 +14136,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ImplicitHandlerAutoRegistrationEnabled = false,
         };
         registration.Locations.StoreInstance = runtimeLocationProvider;
+        registration.Locations._repository = runtimeLocationStore;
         if (relocationStore is not null || actorRelocationEnabled)
             registration.Locations.RelocationStoreInstance =
                 relocationStore ?? new InMemoryRelocationStore();
@@ -14191,7 +14186,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         }
         if (objectClient)
         {
-            registration.Locations._repository = runtimeLocationStore;
             new ZLinkMeshNodeBuilder(registration.SpotNodes["entry"]).Objects().Client();
         }
         if (includeActorFactory)
@@ -14286,15 +14280,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         var preparingDescriptor = (
             await locationStore.ListMeshNodesAsync("entry", default)
         ).Items.SingleOrDefault(item => item.Rid == RoutingId.From("entry-node"));
-        if (preparingDescriptor is null)
-        {
-            locationTime.Advance(locationOptions.OwnerLeaseFencingMargin * 3);
-            Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
-            Assert.True(await runtime.GetMeshNodeRuntime("entry").StartOwnerBoundAsync());
-            preparingDescriptor = (
-                await locationStore.ListMeshNodesAsync("entry", default)
-            ).Items.SingleOrDefault(item => item.Rid == RoutingId.From("entry-node"));
-        }
         Assert.NotNull(preparingDescriptor);
         if (preparingDescriptor is not null)
         {

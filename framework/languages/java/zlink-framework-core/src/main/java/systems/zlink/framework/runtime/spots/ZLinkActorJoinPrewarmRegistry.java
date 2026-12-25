@@ -6,6 +6,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -61,10 +62,30 @@ final class ZLinkActorJoinPrewarmRegistry {
         private boolean migrationInProgress;
         // The accepted canonical target attempt owns this completion.
         private CompletionStage<Void> terminal;
+        private final ZLinkActivationAdmission.Permit admissionPermit;
+        private final Object owner;
 
-        private Attempt(UUID relocationId, ObjectKey objectKey) {
+        private Attempt(
+                UUID relocationId,
+                ObjectKey objectKey,
+                ZLinkActivationAdmission.Permit admissionPermit,
+                Object owner) {
             this.relocationId = relocationId;
             this.objectKey = objectKey;
+            this.admissionPermit = admissionPermit;
+            this.owner = owner;
+        }
+
+        Object owner() {
+            return owner;
+        }
+
+        private void closeAdmission() {
+            if (admissionPermit != null) admissionPermit.close();
+        }
+
+        boolean hasAdmissionPermit() {
+            return admissionPermit != null && admissionPermit.isHeld();
         }
 
         private boolean hasTargetOwner() {
@@ -80,13 +101,13 @@ final class ZLinkActorJoinPrewarmRegistry {
         }
     }
 
-    private final Consumer<UUID> released;
+    private final Consumer<Attempt> released;
 
     ZLinkActorJoinPrewarmRegistry() {
         this(ignored -> {});
     }
 
-    ZLinkActorJoinPrewarmRegistry(Consumer<UUID> released) {
+    ZLinkActorJoinPrewarmRegistry(Consumer<Attempt> released) {
         this.released = Objects.requireNonNull(released, "released");
     }
 
@@ -109,36 +130,126 @@ final class ZLinkActorJoinPrewarmRegistry {
             long objectGeneration,
             Runnable requireAdmission,
             Consumer<Attempt> evicted) {
+        return registerAttempt(
+                        relocationId,
+                        actorId,
+                        objectGeneration,
+                        requireAdmission,
+                        null,
+                        null,
+                        evicted)
+                .created();
+    }
+
+    Attempt register(
+            UUID relocationId,
+            String actorId,
+            long objectGeneration,
+            Runnable requireAdmission,
+            Object owner,
+            Consumer<Attempt> evicted) {
+        return registerAttempt(
+                        relocationId,
+                        actorId,
+                        objectGeneration,
+                        requireAdmission,
+                        null,
+                        owner,
+                        evicted)
+                .created();
+    }
+
+    /**
+     * Registers a new attempt and transfers {@code admissionPermit} to it when this call creates
+     * the entry. Returns {@code null} if {@code relocationId} was already registered, leaving
+     * {@code admissionPermit} with the caller.
+     */
+    Attempt register(
+            UUID relocationId,
+            String actorId,
+            long objectGeneration,
+            Runnable requireAdmission,
+            ZLinkActivationAdmission.Permit admissionPermit,
+            Object owner,
+            Consumer<Attempt> evicted) {
+        return registerAttempt(
+                        relocationId,
+                        actorId,
+                        objectGeneration,
+                        requireAdmission,
+                        Objects.requireNonNull(admissionPermit, "admissionPermit"),
+                        owner,
+                        evicted)
+                .created();
+    }
+
+    private RegistrationState registerAttempt(
+            UUID relocationId,
+            String actorId,
+            long objectGeneration,
+            Runnable requireAdmission,
+            ZLinkActivationAdmission.Permit admissionPermit,
+            Object owner,
+            Consumer<Attempt> evicted) {
         RegistrationState registration =
                 inStateLane(
                         () -> {
                             requireAdmission.run();
-                            return registerOnLane(relocationId, actorId, objectGeneration);
+                            return registerOnLane(
+                                    relocationId,
+                                    actorId,
+                                    objectGeneration,
+                                    admissionPermit,
+                                    owner);
                         });
-        if (registration.displaced() != null
-                && !registration.displaced().attempt().hasTargetOwner()) {
-            released.accept(registration.displaced().attempt().relocationId());
+        if (registration.displaced() != null) {
+            Attempt displaced = registration.displaced().attempt();
+            if (!displaced.hasTargetOwner()) {
+                released.accept(displaced);
+                displaced.closeAdmission();
+            } else {
+                displaced.terminal.whenComplete(
+                        (ignored, failure) -> {
+                            released.accept(displaced);
+                            displaced.closeAdmission();
+                        });
+            }
         }
         evictOutsideLane(registration.displaced(), evicted);
-        return registration.attempt();
+        return registration;
     }
 
     private RegistrationState registerOnLane(
-            UUID relocationId, String actorId, long objectGeneration) {
+            UUID relocationId,
+            String actorId,
+            long objectGeneration,
+            ZLinkActivationAdmission.Permit admissionPermit,
+            Object owner) {
         Objects.requireNonNull(relocationId, "relocationId");
         ObjectKey key = new ObjectKey(actorId, objectGeneration);
         Attempt existing = byRelocation.get(relocationId);
-        if (existing != null) return new RegistrationState(existing, null);
+        if (existing != null) return new RegistrationState(null, null);
+        Attempt attempt = new Attempt(relocationId, key, admissionPermit, owner);
+        if (admissionPermit != null) {
+            admissionPermit.transfer();
+        }
         Attempt displaced = null;
         UUID displacedId = byObject.get(key);
         if (displacedId != null && !displacedId.equals(relocationId)) {
             displaced = byRelocation.remove(displacedId);
             byObject.remove(key, displacedId);
         }
-        Attempt attempt = new Attempt(relocationId, key);
         byRelocation.put(relocationId, attempt);
         byObject.put(key, relocationId);
         return new RegistrationState(attempt, detachEvictionOnLane(displaced));
+    }
+
+    boolean hasAdmissionPermit(UUID relocationId) {
+        return inStateLane(
+                () -> {
+                    Attempt attempt = byRelocation.get(relocationId);
+                    return attempt != null && attempt.hasAdmissionPermit();
+                });
     }
 
     Optional<Attempt> find(UUID relocationId) {
@@ -215,9 +326,21 @@ final class ZLinkActorJoinPrewarmRegistry {
             CompletionStage<Void> terminal,
             Runnable superseded) {
         Supplier<Boolean> takeover =
-                () ->
-                        beginOnLane(
-                                relocationId, arrivedAt, preparationDeadline, terminal, superseded);
+                () -> {
+                    boolean claimed =
+                            beginOnLane(
+                                    relocationId,
+                                    arrivedAt,
+                                    preparationDeadline,
+                                    terminal,
+                                    superseded);
+                    if (claimed) {
+                        // Release even if endPrepare ran before beginOnLane on this lane.
+                        terminal.whenComplete(
+                                (ignored, failure) -> releaseAsync(relocationId, terminal));
+                    }
+                    return claimed;
+                };
         return stateLane.isOnLane()
                 ? CompletableFuture.completedFuture(takeover.get())
                 : stateLane.runAsync(takeover);
@@ -246,15 +369,22 @@ final class ZLinkActorJoinPrewarmRegistry {
         return true;
     }
 
-    CompletionStage<Void> expire(UUID relocationId) {
-        CompletionStage<List<ParkedMessage>> expiry;
+    CompletionStage<Void> expire(Attempt expected) {
+        Objects.requireNonNull(expected, "expected");
+        CompletionStage<Release> expiry;
         synchronized (stateLane) {
-            expiry = stateLane.runAsync(() -> releaseUnclaimedOnLane(relocationId));
+            expiry = stateLane.runAsync(() -> releaseUnclaimedOnLane(expected));
         }
         return expiry.thenAccept(
-                parked -> {
-                    if (parked != null) finishRelease(relocationId, parked);
+                release -> {
+                    if (release != null) finishRelease(release);
                 });
+    }
+
+    void expireNow(Attempt expected) {
+        Objects.requireNonNull(expected, "expected");
+        Release release = inStateLane(() -> releaseUnclaimedOnLane(expected));
+        if (release != null) finishRelease(release);
     }
 
     CompletionStage<Void> discardUnclaimedForShutdown() {
@@ -262,9 +392,9 @@ final class ZLinkActorJoinPrewarmRegistry {
                 .runAsync(
                         () -> {
                             var releases = new ArrayList<Release>();
-                            for (UUID relocationId : List.copyOf(byRelocation.keySet())) {
-                                var parked = releaseUnclaimedOnLane(relocationId);
-                                if (parked != null) releases.add(new Release(relocationId, parked));
+                            for (Attempt attempt : List.copyOf(byRelocation.values())) {
+                                var release = releaseUnclaimedOnLane(attempt);
+                                if (release != null) releases.add(release);
                             }
                             return releases;
                         })
@@ -276,9 +406,11 @@ final class ZLinkActorJoinPrewarmRegistry {
                                                 () -> releases.forEach(this::finishRelease)));
     }
 
-    private List<ParkedMessage> releaseUnclaimedOnLane(UUID relocationId) {
-        Attempt attempt = byRelocation.get(relocationId);
-        return attempt == null || attempt.hasTargetOwner() ? null : releaseOnLane(relocationId);
+    private Release releaseUnclaimedOnLane(Attempt expected) {
+        Attempt attempt = byRelocation.get(expected.relocationId());
+        return attempt == expected && !attempt.hasTargetOwner()
+                ? releaseOnLane(expected.relocationId())
+                : null;
     }
 
     CompletionStage<Void> discard(UUID relocationId) {
@@ -309,9 +441,9 @@ final class ZLinkActorJoinPrewarmRegistry {
         Attempt attempt = byRelocation.get(relocationId);
         if (attempt == null) return () -> CompletableFuture.completedFuture(null);
         if (!attempt.hasTargetOwner()) {
-            var parked = releaseOnLane(relocationId);
+            var release = releaseOnLane(relocationId);
             return () -> {
-                finishRelease(relocationId, parked);
+                if (release != null) finishRelease(release);
                 return CompletableFuture.completedFuture(null);
             };
         }
@@ -342,34 +474,30 @@ final class ZLinkActorJoinPrewarmRegistry {
                 .runAsync(
                         () -> {
                             Attempt current = byRelocation.get(relocationId);
-                            if (current == null) {
-                                // Supersession can remove the queue before its owner ends.
-                                return List.<ParkedMessage>of();
+                            if (current == null || current.terminal != terminal) {
+                                // Supersession removes the displaced attempt and binds its cleanup
+                                // to its own terminal, so never remove a later attempt by ID.
+                                return null;
                             }
-                            return current.terminal == terminal
-                                    ? releaseOnLane(relocationId)
-                                    : null;
+                            return releaseOnLane(relocationId);
                         })
                 .thenAccept(
-                        parked -> {
-                            if (parked != null) finishRelease(relocationId, parked);
+                        release -> {
+                            if (release != null) finishRelease(release);
                         });
     }
 
     private void finishRelease(Release release) {
-        finishRelease(release.relocationId(), release.parked());
+        released.accept(release.attempt());
+        release.attempt().closeAdmission();
+        if (release.parked() != null) failParkedOutsideLane(release.parked());
     }
 
-    private void finishRelease(UUID relocationId, List<ParkedMessage> parked) {
-        released.accept(relocationId);
-        if (parked != null) failParkedOutsideLane(parked);
-    }
-
-    private List<ParkedMessage> releaseOnLane(UUID relocationId) {
+    private Release releaseOnLane(UUID relocationId) {
         Attempt attempt = byRelocation.remove(relocationId);
         if (attempt == null) return null;
         byObject.remove(attempt.objectKey(), relocationId);
-        return drainParkedOnLane(attempt);
+        return new Release(attempt, drainParkedOnLane(attempt));
     }
 
     boolean isEmpty() {
@@ -404,9 +532,9 @@ final class ZLinkActorJoinPrewarmRegistry {
         }
     }
 
-    private record Release(UUID relocationId, List<ParkedMessage> parked) {}
+    private record Release(Attempt attempt, List<ParkedMessage> parked) {}
 
-    private record RegistrationState(Attempt attempt, EvictionState displaced) {}
+    private record RegistrationState(Attempt created, EvictionState displaced) {}
 
     private record EvictionState(Attempt attempt, Runnable abort, List<ParkedMessage> parked) {}
 

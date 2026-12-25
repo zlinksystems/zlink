@@ -31,7 +31,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
     @Test
     void commitsFenceWithoutStagingPayloadAndNormalizesAfterCutover() {
         FakeAuthorityStore authority = new FakeAuthorityStore();
-        var coordinator = new ZLinkAggregateRelocationCoordinator(authority);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authority, ignored -> true);
         var request = request();
 
         var prepared = coordinator.prepare(request, NEVER).toCompletableFuture().join();
@@ -72,7 +72,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
     @Test
     void abortsOnlyThePreparedAuthorityFence() {
         FakeAuthorityStore authority = new FakeAuthorityStore();
-        var coordinator = new ZLinkAggregateRelocationCoordinator(authority);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authority, ignored -> true);
         var prepared = coordinator.prepare(request(), NEVER).toCompletableFuture().join();
 
         assertNull(coordinator.abort(prepared).toCompletableFuture().join());
@@ -87,7 +87,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
     @Test
     void rejectsPreparedSpotWithoutAnAggregateMarkerAsCapturedAuthority() {
         var authority = new FakeAuthorityStore();
-        var coordinator = new ZLinkAggregateRelocationCoordinator(authority);
+        var coordinator = new ZLinkAggregateRelocationCoordinator(authority, ignored -> true);
         var request = request();
         var key = request.participants().getFirst().authorityKey();
         var source = authority.rows.get(key);

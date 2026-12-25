@@ -877,9 +877,9 @@ internal sealed partial class ZLinkInMemoryLocationStore
         var endedUserSpotId = active
             ? ZLinkAuthorityCleanup.RequireReclaimableAuthority(current)
             : null;
-        var requiresReleaseWait = active && !actorClosing;
+        var requiresReleaseWait = active && !actorClosing && !discarded;
         if (requiresReleaseWait && !ownerLive)
-            _ownerLeaseReleaseWait.Observe(owner);
+            _ownerLeaseReleaseWait.Observe(owner, now);
         if (endedUserSpotId is not null && !discarded && creationTarget is { } spotTarget)
             members = EndedUserSpotMembers(
                 key,
@@ -890,11 +890,11 @@ internal sealed partial class ZLinkInMemoryLocationStore
             );
         if (requiresReleaseWait)
         {
-            releaseWaitElapsed = _ownerLeaseReleaseWait.HasElapsed(owner, _ownerLeaseFencingMargin);
+            releaseWaitElapsed = _ownerLeaseReleaseWait.HasElapsed(owner, now);
             foreach (var (_, member) in members)
                 releaseWaitElapsed &= _ownerLeaseReleaseWait.HasElapsed(
                     new ZLinkLocationOwnerToken(member.OwnerId, member.OwnerLeaseGeneration),
-                    _ownerLeaseFencingMargin
+                    now
                 );
         }
         if (!releaseWaitElapsed)
@@ -984,7 +984,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
                     ZLinkRetryAdvice.RetryAfterStateChange
                 );
             }
-            _ownerLeaseReleaseWait.Observe(owner);
+            _ownerLeaseReleaseWait.Observe(owner, now);
             members.Add(entry);
             batchKeys.Add("authority:" + entry.Key);
             batchKeys.Add("owner:" + authority.OwnerId);

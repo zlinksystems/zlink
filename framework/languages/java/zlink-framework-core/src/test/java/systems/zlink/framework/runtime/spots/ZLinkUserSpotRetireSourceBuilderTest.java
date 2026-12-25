@@ -504,7 +504,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                     .get();
 
             ZLinkAggregateRelocationCoordinator coordinator =
-                    new ZLinkAggregateRelocationCoordinator(repository);
+                    new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
             ZLinkUserSpotRetireSourceBuilder builder =
                     new ZLinkUserSpotRetireSourceBuilder(
                             MESH,
@@ -867,7 +867,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
 
             List<String> events = new CopyOnWriteArrayList<>();
             ZLinkAggregateRelocationCoordinator coordinator =
-                    new ZLinkAggregateRelocationCoordinator(repository);
+                    new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
             ZLinkUserSpotRetireSourceBuilder builder =
                     new ZLinkUserSpotRetireSourceBuilder(
                             MESH,
@@ -1023,7 +1023,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                     .get();
 
             ZLinkAggregateRelocationCoordinator coordinator =
-                    new ZLinkAggregateRelocationCoordinator(repository);
+                    new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
             ZLinkUserSpotRetireSourceBuilder builder =
                     new ZLinkUserSpotRetireSourceBuilder(
                             MESH,
@@ -1144,7 +1144,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             repository,
                             systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
                                     .resolver(repository),
-                            new ZLinkAggregateRelocationCoordinator(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository, ignored -> true),
                             runtime.spotLifecycle(),
                             runtime.actorSessions(),
                             new ZLinkRelocationAdapterRegistry(
@@ -1352,7 +1352,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
                             repository,
                             systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
                                     .resolver(repository),
-                            new ZLinkAggregateRelocationCoordinator(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository, ignored -> true),
                             runtime.spotLifecycle(),
                             runtime.actorSessions(),
                             new ZLinkRelocationAdapterRegistry(
@@ -1524,7 +1524,7 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
             //  step after coordinator.stageRoot succeeded.
             AtomicBoolean lateCancel = new AtomicBoolean();
             ZLinkAggregateRelocationCoordinator coordinator =
-                    new ZLinkAggregateRelocationCoordinator(repository);
+                    new ZLinkAggregateRelocationCoordinator(repository, ignored -> true);
             ZLinkUserSpotRetireSourceBuilder builder =
                     new ZLinkUserSpotRetireSourceBuilder(
                             MESH,
@@ -1559,6 +1559,126 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
             prepared.abortPrecommit().toCompletableFuture().get();
             assertEquals(0, builder.unresolvedPreparationCount());
             assertSame(LiveSpot.last.get(), runtime.spotFor(SPOT_ID));
+        }
+    }
+
+    @Test
+    void restoreSourceAndLeaseExpiryClearStagedSpotForward() throws Exception {
+        for (boolean leaseExpiry : new boolean[] {false, true}) {
+            ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+            ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
+            DefaultZLinkFrameworkOptions options = options(locations);
+            var registration = options.registration();
+            var nodeRegistration = registration.meshNodes().getFirst();
+            try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+                ZLinkSpotRuntime runtime =
+                        systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
+                                host);
+                ZLinkMeshNodeDescriptor source =
+                        repository
+                                .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
+                                .toCompletableFuture()
+                                .get()
+                                .items()
+                                .getFirst();
+                ZLinkLocationOwnerToken targetOwner =
+                        assertInstanceOf(
+                                        ZLinkOwnerLeaseClaimed.class,
+                                        repository
+                                                .claimOwnerLease(
+                                                        "target-owner", Duration.ofSeconds(30))
+                                                .toCompletableFuture()
+                                                .get())
+                                .token();
+                host.spotManager()
+                        .getOrCreate(SPOT_ID, STABLE_TYPE)
+                        .submit()
+                        .toCompletableFuture()
+                        .get();
+                repository
+                        .updateMeshNode(
+                                descriptor(TARGET_RID, 9, targetOwner, "inproc://retire-target"),
+                                ZLinkLocationWriteIntent.NEW_CLAIM)
+                        .toCompletableFuture()
+                        .get();
+                var builder =
+                        new ZLinkUserSpotRetireSourceBuilder(
+                                MESH,
+                                nodeRegistration.routingId(),
+                                source.lifecycleGeneration(),
+                                repository,
+                                systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
+                                        .resolver(repository),
+                                new ZLinkAggregateRelocationCoordinator(
+                                        repository, ignored -> true),
+                                runtime.spotLifecycle(),
+                                runtime.actorSessions(),
+                                new ZLinkRelocationAdapterRegistry(
+                                        registration, ZLinkHandlerActivator.reflection()),
+                                nodeRegistration.relocatableSpotFactories(),
+                                nodeRegistration.relocatableActorFactories(),
+                                runtime);
+                var prepared =
+                        builder.prepare(
+                                        SPOT_ID,
+                                        rollingToVersionOne(),
+                                        NEVER,
+                                        new CompletableFuture<>())
+                                .toCompletableFuture()
+                                .get();
+                var client =
+                        (ZLinkRelocationTransitionClient)
+                                Proxy.newProxyInstance(
+                                        ZLinkRelocationTransitionClient.class.getClassLoader(),
+                                        new Class<?>[] {ZLinkRelocationTransitionClient.class},
+                                        (proxy, method, args) ->
+                                                CompletableFuture.completedFuture(null));
+                prepared.relayCapturedIngress(client, Duration.ofSeconds(1))
+                        .toCompletableFuture()
+                        .get();
+                var sourceNode = runtime.nodeByRid(prepared.stageRequest().sourceNodeRid());
+                var spotFence =
+                        new systems.zlink.framework.runtime.internal.service
+                                .ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                SPOT_ID,
+                                prepared.stageRequest()
+                                        .participants()
+                                        .getFirst()
+                                        .objectGeneration(),
+                                prepared.stageRequest().sourceNodeRid(),
+                                prepared.stageRequest().sourceNodeGeneration(),
+                                prepared.stageRequest()
+                                        .participants()
+                                        .getFirst()
+                                        .sourceAuthorityOwnerGeneration(),
+                                prepared.stageRequest().sourceOwnerLeaseGeneration());
+                var otherTarget =
+                        new systems.zlink.framework.runtime.internal.service
+                                .ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                SPOT_ID,
+                                spotFence.spotGeneration(),
+                                RoutingId.from("other-target"),
+                                99L,
+                                spotFence.authorityOwnerGeneration(),
+                                99L);
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> sourceNode.stageRelocationSpotForward(spotFence, otherTarget));
+
+                if (leaseExpiry) {
+                    prepared.discardAfterSourceLeaseExpiry(
+                                    () -> CompletableFuture.completedFuture(null))
+                            .toCompletableFuture()
+                            .get();
+                } else {
+                    prepared.abortPrecommit().toCompletableFuture().get();
+                }
+
+                // After restore or lease expiry, the staged forward must be gone so another target
+                // can be staged without IllegalStateException.
+                sourceNode.stageRelocationSpotForward(spotFence, otherTarget);
+                sourceNode.clearStagedRelocationSpotForward(spotFence);
+            }
         }
     }
 

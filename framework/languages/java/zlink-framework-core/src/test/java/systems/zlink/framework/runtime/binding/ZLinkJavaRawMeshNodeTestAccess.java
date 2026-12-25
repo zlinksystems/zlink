@@ -129,6 +129,11 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
         return ((ZLinkJavaRawMeshNode) node).peerAdmissionSealed;
     }
 
+    public static void observeInstanceSpotFollowHop(
+            ZLinkInternalMeshNode node, java.util.function.IntConsumer observer) {
+        ((ZLinkJavaRawMeshNode) node).instanceSpotFollowHopObserver = observer;
+    }
+
     public static boolean enqueueRemoteInstanceSpot(
             ZLinkInternalMeshNode node,
             systems.zlink.contracts.core.RoutingId sourceNodeRid,

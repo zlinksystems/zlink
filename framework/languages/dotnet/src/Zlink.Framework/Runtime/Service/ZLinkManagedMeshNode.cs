@@ -13,6 +13,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Streams;
@@ -28,6 +29,18 @@ namespace Zlink.Framework.Runtime.Service;
 
 internal sealed class ZLinkManagedMeshNode : IMeshNode
 {
+    internal Action<ZLinkExecutionRight.PeerConnection>? PeerReadyCallback { get; set; }
+    internal Action<ZLinkExecutionRight.PeerConnection>? PeerClosedCallback { get; set; }
+    internal Func<ZLinkExecutionRight.StoreNews?>? ReadDirectStoreNews { get; set; }
+    internal Func<ZLinkExecutionRight.Confirmation?>? ReadPendingProbeConfirmation { get; set; }
+    internal Action<
+        ZLinkExecutionRight.PeerConnection,
+        long,
+        ZLinkExecutionRight.StoreNews?
+    >? ProbeAcknowledgedCallback { get; set; }
+
+    internal void SignalProbeConfirmation() => SignalReceiveOwner();
+
     internal ZLinkMeshCompletionTable Completions { get; } = new();
     private Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask>? _boundSessionSendHandler;
     private const int ReceiveBatchSize = 64;
@@ -7541,7 +7554,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         if (ZLinkServiceWireCodec.TryProjectLiveness(wire, out var liveness))
         {
-            ProcessLiveness(sourceRid, liveness);
+            ProcessLiveness(sourceRid, routeGeneration, liveness);
             return true;
         }
         if (wire.Reject is not null)
@@ -7559,6 +7572,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 peer.Liveness = null;
                 peer.State = MeshPeerState.Connecting;
                 peer.LastChangedMs = checked((ulong)Environment.TickCount64);
+                PeerClosedCallback?.Invoke(new(sourceRid, routeGeneration));
                 RebuildChannelSelectionPlansUnderLock();
                 SetPeerLossStateUnderLock();
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
@@ -10960,6 +10974,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 peer.Liveness = null;
                 peer.State = MeshPeerState.NotRequired;
                 peer.LastChangedMs = checked((ulong)Environment.TickCount64);
+                PeerClosedCallback?.Invoke(new(sourceRid, routeGeneration));
                 _peersByRid[sourceRid] = peer;
                 if (command == WireCommand.Hello)
                     SubmitAdmissionResponseUnderLock(peer, admissionResponse);
@@ -11084,11 +11099,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private void RejectPeerAdmissionUnderLock(Peer peer)
     {
+        var routeGeneration = peer.RouteGeneration;
         peer.State = MeshPeerState.Error;
         peer.Admitted = false;
         // Retain the descriptor revision fence on a protocol rejection. Only
         // termination of the physical epoch permits a fresh descriptor.
         peer.Liveness = null;
+        if (routeGeneration != 0)
+            PeerClosedCallback?.Invoke(new(peer.RoutingId, routeGeneration));
         if (
             _peersByRid.TryGetValue(peer.RoutingId, out var current)
             && ReferenceEquals(current, peer)
@@ -11118,6 +11136,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             SignalReceiveOwner();
         }
         peer.LastChangedMs = checked((ulong)Environment.TickCount64);
+        if (peer.RouteGeneration != 0)
+            PeerReadyCallback?.Invoke(new(peer.RoutingId, peer.RouteGeneration));
         TryTransitionStateUnderLock(MeshNodeState.Ready);
         RebuildChannelSelectionPlansUnderLock();
         Publish(MeshMonitorEventKind.PeerAdmitted, peerRid: peer.RoutingId);
@@ -11146,11 +11166,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 : MeshNodeState.Started
         );
 
-    private void ProcessLiveness(RoutingId sourceRid, ZLinkServiceWireCodec.LivenessRecord record)
+    private void ProcessLiveness(
+        RoutingId sourceRid,
+        ulong routeGeneration,
+        ZLinkServiceWireCodec.LivenessRecord record
+    )
     {
         if (record.Command == WireCommand.LivenessProbe)
         {
-            var (peer, routeGeneration) = RunState(() =>
+            var (peer, activeRouteGeneration) = RunState(() =>
                 _peersByRid.TryGetValue(sourceRid, out var current)
                     ? (current, current.RouteGeneration)
                     : ((Peer?)null, 0UL)
@@ -11162,24 +11186,37 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             }
             var acknowledgement = ZLinkServiceWireCodec.EncodeLiveness(
                 WireCommand.LivenessAck,
-                record.ProbeId
+                record.ProbeId,
+                ReadDirectStoreNews?.Invoke()
             );
             SendControl(
                 peer.PhysicalRoutingId,
-                routeGeneration,
+                activeRouteGeneration,
                 WireCommand.LivenessAck,
                 acknowledgement
             );
             return;
         }
 
-        RunState(() =>
+        // Report Store news together with the confirmation even after the peer closed.
+        var (ackGeneration, confirmation) = RunState(() =>
         {
-            if (_peersByRid.TryGetValue(sourceRid, out var peer) && peer.Admitted)
-                _ =
-                    peer.Liveness?.Acknowledge(record.ProbeId, _deadlineTimeProvider.GetTimestamp())
-                    == true;
+            if (!_peersByRid.TryGetValue(sourceRid, out var peer) || !peer.Admitted)
+                return (routeGeneration, ZLinkExecutionRight.NoConfirmation);
+            var matched = ZLinkExecutionRight.NoConfirmation;
+            _ =
+                peer.Liveness?.Acknowledge(
+                    record.ProbeId,
+                    _deadlineTimeProvider.GetTimestamp(),
+                    out matched
+                ) == true;
+            return (peer.RouteGeneration, matched);
         });
+        if (
+            ProbeAcknowledgedCallback is { } onAck
+            && (confirmation != ZLinkExecutionRight.NoConfirmation || record.StoreTime is not null)
+        )
+            onAck(new(sourceRid, ackGeneration), confirmation, record.StoreTime);
     }
 
     internal TimeSpan ProcessInfrastructure(long now) =>
@@ -11289,6 +11326,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             null;
         List<Peer>? expired = null;
         ZLinkFailureCollector? failures = null;
+        var pendingConfirmation =
+            ReadPendingProbeConfirmation?.Invoke()?.Number ?? ZLinkExecutionRight.NoConfirmation;
         var nextLiveness = Timeout.InfiniteTimeSpan;
         foreach (var peer in _peersByRid.Values)
         {
@@ -11298,7 +11337,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 (expired ??= []).Add(peer);
             else
             {
-                if (peer.Admitted && liveness.TryGetProbe(now, out var probeId))
+                if (
+                    peer.Admitted && liveness.TryGetProbe(now, pendingConfirmation, out var probeId)
+                )
                     (activities ??= []).Add(
                         (null, peer.PhysicalRoutingId, peer.RouteGeneration, probeId)
                     );
@@ -11475,6 +11516,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         _peersByRid.TryGetValue(routingId, out var peer);
         if (peer is null || peer.RouteGeneration != ended.RouteGeneration)
             return null;
+        if (ended.RouteGeneration != 0)
+            PeerClosedCallback?.Invoke(new(routingId, ended.RouteGeneration));
         if (!retainAdmission)
             _endedAdmissions.Remove(routingId);
         else if (peer.Admitted && peer.Admission is { } admission)

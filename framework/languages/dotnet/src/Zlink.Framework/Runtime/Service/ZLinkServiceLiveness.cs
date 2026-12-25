@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Locations;
+
 namespace Zlink.Framework.Runtime.Service;
 
 internal sealed class ZLinkServiceLiveness
@@ -7,6 +9,8 @@ internal sealed class ZLinkServiceLiveness
 
     private ulong _nextProbeId;
     private ulong _outstandingProbeId;
+    private long _outstandingConfirmation;
+    private long _sentConfirmation;
     private long _nextProbeTimestamp;
     private long _deadlineTimestamp;
     private readonly TimeProvider _time;
@@ -43,8 +47,26 @@ internal sealed class ZLinkServiceLiveness
             ? TimeSpan.MaxValue
             : Until(Volatile.Read(ref _deadlineTimestamp), ReceiveTime(timestamp));
 
-    internal bool TryGetProbe(long timestamp, out ulong probeId)
+    internal bool TryGetProbe(long timestamp, out ulong probeId) =>
+        TryGetProbe(timestamp, ZLinkExecutionRight.NoConfirmation, out probeId);
+
+    // Transport liveness §3: a new stall confirmation discards the waiting probe ID
+    // and immediately issues a new one tagged with the confirmation number.
+    internal bool TryGetProbe(long timestamp, long confirmation, out ulong probeId)
     {
+        if (confirmation != ZLinkExecutionRight.NoConfirmation && confirmation != _sentConfirmation)
+        {
+            _nextProbeTimestamp = Add(timestamp, ProbeInterval);
+            _nextProbeId++;
+            if (_nextProbeId == 0)
+                throw new InvalidOperationException("The liveness probe id space was exhausted.");
+            _outstandingProbeId = _nextProbeId;
+            _outstandingConfirmation = confirmation;
+            _sentConfirmation = confirmation;
+            probeId = _outstandingProbeId;
+            return true;
+        }
+
         if (timestamp < _nextProbeTimestamp)
         {
             probeId = 0;
@@ -58,19 +80,28 @@ internal sealed class ZLinkServiceLiveness
             if (_nextProbeId == 0)
                 throw new InvalidOperationException("The liveness probe id space was exhausted.");
             _outstandingProbeId = _nextProbeId;
+            _outstandingConfirmation = ZLinkExecutionRight.NoConfirmation;
         }
 
         probeId = _outstandingProbeId;
         return true;
     }
 
-    internal bool Acknowledge(ulong probeId, long timestamp)
+    internal bool Acknowledge(ulong probeId, long timestamp) =>
+        Acknowledge(probeId, timestamp, out _);
+
+    internal bool Acknowledge(ulong probeId, long timestamp, out long confirmation)
     {
         RecordReceived(timestamp);
         if (probeId == 0 || probeId != _outstandingProbeId)
+        {
+            confirmation = ZLinkExecutionRight.NoConfirmation;
             return false;
+        }
 
+        confirmation = _outstandingConfirmation;
         _outstandingProbeId = 0;
+        _outstandingConfirmation = ZLinkExecutionRight.NoConfirmation;
         return true;
     }
 

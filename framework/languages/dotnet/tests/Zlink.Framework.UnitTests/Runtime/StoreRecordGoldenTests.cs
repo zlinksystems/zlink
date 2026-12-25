@@ -313,8 +313,7 @@ public sealed class StoreRecordGoldenTests
         );
 
         repository.ScheduleIsolatedAuthorityRelease(
-            new(new HashSet<ZLinkAuthorityKey> { authority }, q),
-            TimeSpan.FromDays(1),
+            new(new HashSet<ZLinkAuthorityKey> { authority }),
             CancellationToken.None
         );
         for (var attempt = 0; attempt < 100; attempt++)

@@ -187,6 +187,7 @@ export class ZLinkActorRuntimeOptionsFactory {
         return spotManager.leaveActorInMesh(meshName, spotId, actor, signal);
       },
       joinCoordinator: new ZLinkActorNativeJoinCoordinator({
+        admission: this.options.admission,
         messageFlow: () => this.options.messageFlow?.(),
         dispatchErrors: this.options.dispatchErrors,
         node: this.options.primaryMeshNode,

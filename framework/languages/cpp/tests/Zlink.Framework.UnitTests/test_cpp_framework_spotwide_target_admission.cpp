@@ -15,6 +15,7 @@
 
 #include <future>
 #include <gtest/gtest.h>
+#include <ostream>
 
 namespace
 {
@@ -206,6 +207,38 @@ struct delivery_case_t
     bool request;
     delivery_transition_t transition;
 };
+
+void PrintTo (const delivery_case_t &value, std::ostream *os)
+{
+    if (!os)
+        return;
+    const char *kind = "unknown";
+    switch (value.kind) {
+        case sf::object_kind_t::actor:
+            kind = "actor";
+            break;
+        case sf::object_kind_t::user_spot:
+            kind = "user_spot";
+            break;
+        case sf::object_kind_t::instance_spot:
+            kind = "instance_spot";
+            break;
+    }
+    const char *transition = "unknown";
+    switch (value.transition) {
+        case delivery_transition_t::reconciled_before_commit:
+            transition = "reconciled_before_commit";
+            break;
+        case delivery_transition_t::committed_before_authority_check:
+            transition = "committed_before_authority_check";
+            break;
+        case delivery_transition_t::authority_before_commit:
+            transition = "authority_before_commit";
+            break;
+    }
+    *os << "{kind=" << kind << ", request=" << (value.request ? "true" : "false")
+        << ", transition=" << transition << '}';
+}
 
 class RelocationTargetDelivery : public testing::TestWithParam<delivery_case_t>
 {
@@ -822,4 +855,157 @@ TEST (RelocationTargetDelivery, AdoptsCommittedAuthorityForNativeSpotDispatch)
     ASSERT_TRUE (dispatched_route_ag.has_value ());
     EXPECT_EQ (*dispatched_route_ag, committed.authority_owner_generation);
 }
+
+struct pending_fence_case_t
+{
+    sf::object_kind_t kind;
+    bool request;
+    bool direct_authority;
+};
+
+void PrintTo (const pending_fence_case_t &value, std::ostream *os)
+{
+    if (!os)
+        return;
+    const char *kind =
+      value.kind == sf::object_kind_t::instance_spot ? "instance_spot" : "user_spot";
+    *os << "{kind=" << kind << ", request=" << (value.request ? "true" : "false")
+        << ", direct_authority=" << (value.direct_authority ? "true" : "false") << '}';
+}
+
+class PendingTargetFenceDelivery : public testing::TestWithParam<pending_fence_case_t>
+{
+};
+
+TEST_P (PendingTargetFenceDelivery, DefersNativeDispatchUntilTargetFenceMatches)
+{
+    const auto [kind, request, direct_authority] = GetParam ();
+    auto descriptor = framework_relocation_seal_fixture::test_descriptor ("target");
+    const auto source_rid = zlink::routing_id_t::from ("source").to_bytes ();
+    constexpr std::uint64_t source_gen = 1;
+    auto lease = std::make_shared<const fw::location_owner_token_t> (
+      fw::location_owner_token_t{"target-owner", 5});
+
+    auto target = std::make_shared<host::public_host_runtime_t> (
+      host::host_options_t{mesh::raw_mesh_node_options_t{
+        .descriptor = descriptor,
+        .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+    target->configure_stateful_dispatch (
+      [direct_authority, source_rid, lease] (const sf::accepted_record_authority_query_t &)
+        -> fw::task_t<std::optional<sf::accepted_record_authority_t>> {
+          if (direct_authority)
+              co_return sf::accepted_record_authority_t{
+                {"source-owner", 1, source_rid, source_gen},
+                static_cast<std::uint64_t> (lease->lease_generation)};
+          co_return std::nullopt;
+      });
+
+    bool prepare_called = false;
+    target->configure_relocation_gate (
+      {},
+      [&] (const std::string &, std::optional<wire::spot_route_fence_t> route)
+        -> fw::task_t<std::shared_ptr<rt::serial_application_target_t>> {
+          prepare_called = true;
+          EXPECT_TRUE (route.has_value ());
+          throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                           "Spot route fence is stale");
+      },
+      {});
+
+    const sf::object_ref_t source{kind, "room", 3, 4, descriptor.mesh_name, "source"};
+    auto staged = source;
+    staged.node_id = "target";
+    auto committed = staged;
+    committed.authority_owner_generation = 19;
+    const sf::relocation_restore_identity_t identity{"relocation/pending-fence", 910};
+    auto &objects = target->objects ();
+    auto &dispatch = host::public_host_runtime_test_access_t::stateful_dispatch (*target);
+    ASSERT_EQ (
+      objects.restore_relocation ({.owner = source, .stable_type = "room"}, staged, identity)
+        .result ()
+        .value (),
+      sf::stateful_error_t::none);
+    ASSERT_EQ (objects.reconcile_relocation_restore_authority (staged, committed, identity),
+               sf::stateful_error_t::none);
+
+    if (!direct_authority) {
+        const auto prepare = make_prepare (descriptor, *lease, source_rid, source_gen);
+        host::public_host_runtime_test_access_t::stage_relay (*target, prepare, source, committed,
+                                                              identity);
+    }
+
+    const auto &wire_ref = direct_authority ? committed : staged;
+    const auto slot = publish_forwarded_record (
+      *target, kind, wire_ref, descriptor.node_routing_id, descriptor.lifecycle_generation,
+      source_rid, source_gen, static_cast<std::uint64_t> (lease->lease_generation), 2, request);
+
+    bool native_dispatched = false;
+    if (kind == sf::object_kind_t::user_spot) {
+        const auto dispatched = host::public_host_runtime_test_access_t::dispatch_claim (
+                                  *target, slot.claim,
+                                  [&] (const host::ready_record_t &,
+                                       const host::receive_record_t &record, auto, auto permit) {
+                                      native_dispatched = true;
+                                      rt::handler_entry_t terminal (
+                                        record.before_application_handler, std::move (permit));
+                                  })
+                                  .result ()
+                                  .value ();
+        EXPECT_EQ (dispatched, 1u);
+    } else {
+        wire::instance_activation_message_t command;
+        command.activation.target = {
+          .target_node_routing_id = descriptor.node_routing_id,
+          .target_node_generation = descriptor.lifecycle_generation,
+          .spot_id = wire_ref.key,
+          .mesh_name = descriptor.mesh_name,
+          .stable_type = "room",
+          .object_generation = wire_ref.object_generation,
+          .authority_owner_generation = wire_ref.authority_owner_generation,
+          .owner_id = lease->owner_id,
+          .owner_lease_generation = static_cast<std::uint64_t> (lease->lease_generation)};
+        command.activation.source_node_generation = source_gen;
+        command.activation.source_node_routing_id = source_rid;
+        command.activation.source_spot_id = "source-spot";
+        command.activation.request = request;
+        command.activation.operation = {1, 2};
+        command.activation.reply_route_id = request ? 2u : 0u;
+        command.application_payload =
+          probe_application_payload (request ? rt::messaging::message_kind_t::request
+                                             : rt::messaging::message_kind_t::command);
+        const auto accepted =
+          host::public_host_runtime_test_access_t::dispatch_ready_instance_spot (*target, command,
+                                                                                 slot, {})
+            .result ()
+            .value ();
+        EXPECT_EQ (accepted, sf::stateful_error_t::none);
+    }
+
+    EXPECT_TRUE (prepare_called);
+    EXPECT_FALSE (native_dispatched);
+    EXPECT_EQ (objects.pending (committed, sf::turn_domain_t::application), 1u);
+    EXPECT_EQ (sf::raw_stateful_dispatch_test_access_t::pending_owner (dispatch, committed, 1u),
+               committed);
+
+    ASSERT_EQ (objects.commit_relocation_restore (committed, identity), sf::stateful_error_t::none);
+    auto [error, delivery] = dispatch.try_claim (committed);
+    ASSERT_EQ (error, sf::stateful_error_t::none);
+    ASSERT_TRUE (delivery);
+    EXPECT_EQ (delivery->frozen.operation.low, 2u);
+    EXPECT_EQ (delivery->request, request);
+    ASSERT_EQ (dispatch.release_application_claim (committed), sf::stateful_error_t::none);
+    EXPECT_FALSE (dispatch.try_claim (committed).second);
+}
+
+INSTANTIATE_TEST_SUITE_P (
+  SpotKindsAndModes,
+  PendingTargetFenceDelivery,
+  testing::Values (pending_fence_case_t{sf::object_kind_t::user_spot, false, false},
+                   pending_fence_case_t{sf::object_kind_t::user_spot, true, false},
+                   pending_fence_case_t{sf::object_kind_t::user_spot, false, true},
+                   pending_fence_case_t{sf::object_kind_t::user_spot, true, true},
+                   pending_fence_case_t{sf::object_kind_t::instance_spot, false, false},
+                   pending_fence_case_t{sf::object_kind_t::instance_spot, true, false},
+                   pending_fence_case_t{sf::object_kind_t::instance_spot, false, true},
+                   pending_fence_case_t{sf::object_kind_t::instance_spot, true, true}));
 } // namespace

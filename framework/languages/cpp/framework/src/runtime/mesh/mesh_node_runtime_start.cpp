@@ -387,8 +387,7 @@ task_t<void> mesh_node_runtime_t::start (
           return spot_node_runtime_t (spot_state).discard_unclaimed_actor_admissions_async ();
       });
     if (_instance_spot_materializer) {
-        node->configure_instance_spot_operations (_user_spot_store, _instance_spot_relocations,
-                                                  _instance_spot_owner,
+        node->configure_instance_spot_operations (_user_spot_store, _instance_spot_owner,
                                                   _instance_spot_materializer);
     }
     if (_session_route_owner_resolver)
@@ -421,7 +420,7 @@ task_t<void> mesh_node_runtime_t::start (
     co_await runtime::external_lifecycle_turn_t{};
     node->start ();
     if (_instance_spot_materializer)
-        (void) co_await node->recover_instance_spot_activations ();
+        (void) co_await node->release_ended_instance_spots ();
     const auto resolved_endpoint = node->status ().local_endpoint ();
     std::vector<mesh_peer_connection_t> peer_connections;
     co_await _state->lane.run_task ([&] {

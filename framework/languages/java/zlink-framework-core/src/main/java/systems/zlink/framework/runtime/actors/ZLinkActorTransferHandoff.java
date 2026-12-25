@@ -472,7 +472,14 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
     }
 
     void abortRelocationRoute(ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute) {
-        MessageFollowSource removed = inStateLane(() -> abortRelocationRouteOnLane(sourceRoute));
+        abortRelocationRoute(sourceRoute, null);
+    }
+
+    void abortRelocationRoute(
+            ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute,
+            ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute) {
+        MessageFollowSource removed =
+                inStateLane(() -> abortRelocationRouteOnLane(sourceRoute, targetRoute));
         if (removed != null) {
             removed.expireMessageFollowNotices();
         }
@@ -481,7 +488,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
     CompletionStage<Void> abortRelocationRouteAsync(
             ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute) {
         return stateLane
-                .runNowOrQueue(() -> abortRelocationRouteOnLane(sourceRoute))
+                .runNowOrQueue(() -> abortRelocationRouteOnLane(sourceRoute, null))
                 .thenAccept(
                         removed -> {
                             if (removed != null) {
@@ -491,9 +498,12 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
     }
 
     private MessageFollowSource abortRelocationRouteOnLane(
-            ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute) {
+            ZLinkServiceMessageFollowWireCodec.ActorRoute sourceRoute,
+            ZLinkServiceMessageFollowWireCodec.ActorRoute targetRoute) {
         MessageFollowSource source = exactSource(sourceRoute);
-        if (source == null || source.committed()) {
+        if (source == null
+                || source.committed()
+                || (targetRoute != null && !targetRoute.equals(source.targetRoute()))) {
             return null;
         }
         removeSource(source);

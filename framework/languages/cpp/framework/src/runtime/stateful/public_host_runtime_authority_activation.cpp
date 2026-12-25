@@ -13,13 +13,13 @@
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include "runtime/utils/uuid.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -44,27 +44,43 @@ using ::zlink::framework::detail::mesh_trace_enabled;
 
 namespace
 {
-constexpr std::chrono::hours instance_activation_recovery_retention{24};
+// Ends an activation that has no Ready record: the local Spot is discarded before its
+// reservation, and a failed cleanup does not keep the reservation.
+task_t<void>
+discard_reservation (std::shared_ptr<activation_terminal_t> activation_terminal,
+                     std::shared_ptr<location_repository_t> store,
+                     std::shared_ptr<const instance_spot_activation_materializer_t> materializer,
+                     discarded_reservation_t reservation,
+                     object_reservation_fence_t fence)
+{
+    const auto discarded = co_await await_result (activation_terminal->finish (false));
+    const auto aborted = co_await await_result (store->abort ({reservation.key, fence}));
+    const bool unconfirmed =
+      !aborted || std::holds_alternative<object_abort_conflict_t> (aborted.value ());
+    if (unconfirmed && materializer->cleanup_reservation)
+        co_await materializer->cleanup_reservation (std::move (reservation));
+    (void) aborted.value ();
+    discarded.value ();
 }
+} // namespace
 
 task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
-  std::shared_ptr<protocol::instance_activation_recovery_t> owned_command,
+  std::shared_ptr<protocol::instance_activation_message_t> owned_command,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> mailbox_record,
   std::function<void (instance_spot_activation_result_t)> reply_terminal,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> admission,
   std::shared_ptr<task_completion_source_t<instance_activation_admission_t>> previous_admission,
   std::optional<mesh::service_mailbox_t::claim_handle_t> slot,
-  std::function<void ()> arm_activation_deadline)
+  std::function<void ()> arm_activation_deadline,
+  std::shared_ptr<std::atomic_bool> deadline_settled)
 {
     auto lifetime = shared_from_this ();
     auto &request = owned_command->activation;
     std::shared_ptr<location_repository_t> store;
-    std::shared_ptr<stateful::relocation_store_port_t> instance_relocations;
     std::shared_ptr<const instance_spot_activation_materializer_t> instance_materializer;
     std::function<std::optional<location_owner_token_t> ()> instance_owner_resolver;
     co_await _lifecycle_configuration_lane.run_task ([&] {
         store = _user_spot_store;
-        instance_relocations = _instance_spot_relocations;
         instance_materializer = _instance_spot_materializer;
         instance_owner_resolver = _instance_spot_owner;
     });
@@ -80,12 +96,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                  detail::task_result_access_t::read (completed).value ());
     };
     const auto accept_activation =
-      [admission, owned_command] (const authority_snapshot_t &ready) -> std::function<void ()> {
+      [admission] (const authority_snapshot_t &ready) -> std::function<void ()> {
         if (!admission)
             return [] {};
-        return [admission, owned_command, ready] {
+        return [admission, ready] {
             if (admission->complete (result_t<instance_activation_admission_t>::success (
-                  instance_activation_ready_t{ready, owned_command})))
+                  instance_activation_ready_t{ready})))
                 return;
             const auto terminal = detail::task_result_access_t::read (admission->task ());
             terminal.value ();
@@ -99,7 +115,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         };
     };
     const auto instance_owner = instance_owner_resolver ? instance_owner_resolver () : std::nullopt;
-    if (!store || !instance_relocations || !instance_materializer || !instance_owner) {
+    if (!store || !instance_materializer || !instance_owner) {
         reply_terminal (
           {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
            static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
@@ -168,7 +184,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 runtime::messaging::request_failure_mapper_t{}.reply_header_exception (
                   reply.terminal_result, reply.failure_code, "Instance Spot Missing placement");
               completion->complete (detail::result_access_t::failure<zlink::message_t> (error));
-          }));
+          },
+          std::nullopt, true));
         detail::observe_task_terminal (
           *running, [host, running, completion] (const result_t<void> &result) {
               if (!result)
@@ -195,22 +212,6 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                                            + authority_key.value);
         return decoded;
     };
-    const auto validate_retransmission =
-      [&] (const protocol::instance_activation_recovery_t &stored) {
-          const auto &prior = stored.activation;
-          if (request.operation != protocol::wire_operation_id_t{}
-              && prior.operation == request.operation
-              && (prior.target.mesh_name != request.target.mesh_name
-                  || prior.target.stable_type != request.target.stable_type
-                  || prior.target.descriptor_version != request.target.descriptor_version
-                  || prior.target.deadline_unix_ms != request.target.deadline_unix_ms
-                  || prior.has_metadata != request.has_metadata
-                  || stored.metadata != owned_command->metadata
-                  || !protocol::same_application_body (stored.application_payload,
-                                                       owned_command->application_payload)))
-              throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                           "Instance route does not match the stored activation");
-      };
     struct join_existing_instance_t
     {
         static task_t<void>
@@ -443,7 +444,6 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             co_return;
         }
         const auto &ready = std::get<instance_activation_ready_t> (admitted);
-        validate_retransmission (*ready.command);
         current = ready.snapshot;
         if (!(co_await join_existing (current, decode_current_authority (current))))
             reject_activation ();
@@ -451,58 +451,26 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     }
     current = co_await run_blocking_step<authority_read_result_t> (
       [store, authority_key] { return store->read_authority (authority_key); });
-    const auto activation_creation_target = [&] {
-        return object_creation_target_t{
-          request.target.mesh_name,
-          node_rid_t::from_string (
-            zlink::routing_id_t::from (request.target.target_node_routing_id).to_string ()),
-          request.target.target_node_generation, *instance_owner};
-    };
     auto current_ready = decode_current_authority (current);
     if (request.target.authority_owner_generation == 0) {
         if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current)) {
             const auto &ready = current_ready;
             const auto local = status ();
-            if (snapshot->allocation.target.node_rid.value () == local.routing_id ().to_string ()
+            const bool steady = snapshot->allocation.state == placement_allocation_state_t::active
+                                && ready && ready->state == instance_spot_authority_state_t::ready;
+            if (steady
+                && snapshot->allocation.target.node_rid.value () == local.routing_id ().to_string ()
                 && snapshot->allocation.target.node_lifecycle_generation
-                     == local.lifecycle_generation ()) {
-                if (snapshot->allocation.state == placement_allocation_state_t::active
-                    && snapshot->allocation.object_kind == placement_object_kind_t::instance_spot
-                    && ready && ready->state == instance_spot_authority_state_t::ready
-                    && instance_materializer->matches_local
-                    && instance_materializer->matches_local (request, *snapshot)) {
-                    (void) co_await join_existing (current, std::move (current_ready));
-                    co_return;
-                }
-                const auto reference =
-                  snapshot->pending_creation ? snapshot->pending_creation->request_content_reference
-                  : ready && ready->activation_recovery ? ready->activation_recovery->reference
-                                                        : std::string{};
-                if (!reference.empty ()) {
-                    const auto bytes =
-                      co_await run_blocking_step<std::optional<std::vector<std::uint8_t>>> (
-                        [instance_relocations, reference] {
-                            return task_t<std::optional<std::vector<std::uint8_t>>> (
-                              result_t<std::optional<std::vector<std::uint8_t>>>::success (
-                                instance_relocations->get (reference)));
-                        });
-                    const auto size = snapshot->pending_creation
-                                        ? snapshot->pending_creation->request_encoded_size
-                                        : ready->activation_recovery->encoded_size;
-                    const auto &hash = snapshot->pending_creation
-                                         ? snapshot->pending_creation->request_sha256
-                                         : ready->activation_recovery->sha256;
-                    const auto stored = read_stored_instance_activation (
-                      bytes, size, hash, request.target.spot_id, authority_key);
-                    validate_retransmission (stored);
-                }
+                     == local.lifecycle_generation ()
+                && instance_materializer->matches_local
+                && instance_materializer->matches_local (request, *snapshot)) {
+                (void) co_await join_existing (current, std::move (current_ready));
+                co_return;
             }
-            if (snapshot->allocation.state == placement_allocation_state_t::active && ready
-                && ready->state == instance_spot_authority_state_t::ready) {
+            if (steady) {
                 object_reserve_request_t release;
                 release.key = {placement_object_kind_t::instance_spot, request.target.spot_id};
                 release.intent.stable_type = request.target.stable_type;
-                release.target = activation_creation_target ();
                 const auto released = co_await store->release_ended_reservation (
                   authority_key, snapshot->store_version, {}, std::move (release));
                 if (released)
@@ -540,42 +508,16 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             co_return;
         }
     }
-    const auto recovery_bytes = protocol::encode_instance_activation_recovery (*owned_command);
-    std::vector<std::byte> recovery_public;
-    recovery_public.reserve (recovery_bytes.size ());
-    for (const auto value : recovery_bytes)
-        recovery_public.push_back (static_cast<std::byte> (value));
-    if (recovery_public.size () > actor_authority_detail::actor_authority_maximum_bytes) {
-        reply_terminal (
-          {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
-           std::nullopt});
-        co_return;
-    }
-    const auto request_sha256 = runtime::sha256 (recovery_public);
-    const auto recovery_checksum = stateful::maintenance_runtime_t::crc32c (recovery_bytes);
-    const auto recovery_root =
-      instance_relocations->put (recovery_bytes, instance_activation_recovery_retention,
-                                 std::chrono::steady_clock::now ()
-                                   + (std::chrono::system_clock::time_point (
-                                        std::chrono::milliseconds (request.target.deadline_unix_ms))
-                                      - std::chrono::system_clock::now ()));
-    if (recovery_root.reference.empty () || recovery_root.checksum_crc32c != recovery_checksum) {
-        reply_terminal (
-          {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
-           std::nullopt});
-        co_return;
-    }
     object_reserve_request_t reserve;
     reserve.operation_deadline = std::chrono::system_clock::time_point (
       std::chrono::milliseconds (request.target.deadline_unix_ms));
     reserve.key = {placement_object_kind_t::instance_spot, request.target.spot_id};
     reserve.intent.stable_type = request.target.stable_type;
-    reserve.intent.request_content_reference = recovery_root.reference;
-    reserve.intent.request_sha256 = request_sha256;
-    reserve.intent.request_encoded_size = recovery_public.size ();
-    reserve.target = activation_creation_target ();
+    reserve.target = {
+      request.target.mesh_name,
+      node_rid_t::from_string (
+        zlink::routing_id_t::from (request.target.target_node_routing_id).to_string ()),
+      request.target.target_node_generation, *instance_owner};
     reserve.creating_payload = encode_instance_spot_authority_payload (
       {.state = instance_spot_authority_state_t::cold_activating,
        .stable_type = request.target.stable_type,
@@ -584,22 +526,46 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
        .owner_lease_generation = static_cast<std::uint64_t> (reserve.target.owner.lease_generation),
        .mesh_name = reserve.target.mesh_name,
        .node_rid = reserve.target.node_rid,
-       .node_generation = reserve.target.node_lifecycle_generation,
-       .activation_recovery = std::nullopt});
+       .node_generation = reserve.target.node_lifecycle_generation});
     reserve.capacity_bundle = {0, 1,
                                spot_type_capacity_delta_t{placement_object_kind_t::instance_spot,
                                                           request.target.stable_type, 1}};
-    object_reserve_result_t reserved;
-    try {
-        reserved = co_await store->reserve (reserve);
+    reserve.attempt = std::make_shared<object_reservation_attempt_t> ();
+    reserve.attempt->reservation_id = detail::new_uuid_v4 ();
+    discarded_reservation_t own_reservation;
+    own_reservation.key = reserve.key;
+    own_reservation.authority_key = authority_key;
+    own_reservation.reservation_id = reserve.attempt->reservation_id;
+    own_reservation.owner = reserve.target.owner;
+    const auto settled = [&] { return admission && admission->task ().await_ready (); };
+    // Location runtime §7.1: a Reserve without an answer is submitted again with the same
+    // reservation. Reserve reads the authority first, so it continues the one that landed.
+    std::optional<result_t<object_reserve_result_t>> reserve_result;
+    bool can_land = false;
+    for (bool again = true; again;) {
+        reserve.attempt->unanswered = false;
+        auto answer = co_await await_result (store->reserve (reserve));
+        reserve_result.emplace (std::move (answer));
+        can_land = can_land || reserve.attempt->unanswered;
+        if (*reserve_result) {
+            const auto *conflict =
+              std::get_if<object_reserve_conflict_t> (&reserve_result->value ());
+            again = can_land && conflict
+                    && std::holds_alternative<authority_missing_t> (conflict->current);
+        } else {
+            again = reserve.attempt->unanswered
+                    && detail::is_transient_error (reserve_result->error_kind ());
+        }
+        again =
+          again && !settled () && std::chrono::system_clock::now () < reserve.operation_deadline;
     }
-    catch (...) {
-        instance_relocations->remove (recovery_root.reference);
-        throw;
-    }
+    const bool holds_reservation =
+      *reserve_result && std::holds_alternative<object_reserved_t> (reserve_result->value ());
+    if (can_land && !holds_reservation && instance_materializer->cleanup_reservation)
+        co_await instance_materializer->cleanup_reservation (own_reservation);
+    const auto &reserved = reserve_result->value ();
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     if (!reservation) {
-        instance_relocations->remove (recovery_root.reference);
         if (std::holds_alternative<object_type_mismatch_t> (reserved)) {
             reject_activation (instance_spot_activation_result_t{
               static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
@@ -617,6 +583,15 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         co_return;
     }
     auto activation_terminal = std::make_shared<activation_terminal_t> ();
+    own_reservation.stored = true;
+    const auto discard = [&] {
+        return discard_reservation (activation_terminal, store, instance_materializer,
+                                    own_reservation, reservation->fence);
+    };
+    if (settled ()) {
+        co_await discard ();
+        co_return;
+    }
     bool prepared = false;
     std::exception_ptr preparation_error;
     try {
@@ -627,64 +602,92 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         preparation_error = std::current_exception ();
     }
     if (!prepared) {
-        co_await activation_terminal->finish (false);
-        (void) co_await store->abort ({reserve.key, reservation->fence});
-        instance_relocations->remove (recovery_root.reference);
+        const auto discarded = co_await await_result (discard ());
         if (preparation_error)
             std::rethrow_exception (preparation_error);
+        discarded.value ();
         reply_terminal (
           {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
            static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
            std::nullopt});
         co_return;
     }
-    instance_spot_authority_payload_t ready_state{
-      .state = instance_spot_authority_state_t::ready,
-      .stable_type = request.target.stable_type,
-      .spot_id = request.target.spot_id,
-      .owner_id = instance_owner->owner_id,
-      .owner_lease_generation = static_cast<std::uint64_t> (instance_owner->lease_generation),
-      .mesh_name = request.target.mesh_name,
-      .node_rid = node_rid_t::from_string (
-        zlink::routing_id_t::from (request.target.target_node_routing_id).to_string ()),
-      .node_generation = request.target.target_node_generation,
-      .activation_recovery = activation_recovery_pointer_t{
-        .reference = recovery_root.reference,
-        .sha256 = request_sha256,
-        .encoded_size = static_cast<std::uint32_t> (recovery_public.size ()),
-        .inbox_sequence = 1,
-        .replay_cursor = 0}};
-    const auto commit_result = co_await await_result (store->commit (
-      {reserve.key, reservation->fence, encode_instance_spot_authority_payload (ready_state)}, {},
-      reserve.operation_deadline));
-    if (!commit_result) {
-        co_await activation_terminal->finish (false);
-        (void) co_await store->abort ({reserve.key, reservation->fence});
-        instance_relocations->remove (recovery_root.reference);
-        commit_result.value ();
+    const auto &creating = reservation->creating;
+    std::function<task_t<void> (std::optional<authority_snapshot_t>)> confirm;
+    std::vector<std::byte> ready_payload;
+    std::exception_ptr ready_preparation_error;
+    try {
+        confirm = co_await prepare_store_ready (
+          {stateful::object_kind_t::instance_spot, request.target.spot_id,
+           creating.object_generation, creating.authority_owner_generation,
+           creating.allocation.target.mesh_name,
+           std::string (creating.allocation.target.node_rid.value ())});
+        const auto &owned = creating.allocation.target;
+        ready_payload = encode_instance_spot_authority_payload (
+          {.state = instance_spot_authority_state_t::ready,
+           .stable_type = request.target.stable_type,
+           .spot_id = request.target.spot_id,
+           .owner_id = owned.owner.owner_id,
+           .owner_lease_generation = static_cast<std::uint64_t> (owned.owner.lease_generation),
+           .mesh_name = owned.mesh_name,
+           .node_rid = owned.node_rid,
+           .node_generation = owned.node_lifecycle_generation});
     }
-    const auto &committed = commit_result.value ();
-    const auto *created = std::get_if<object_committed_t> (&committed);
-    const auto *already = std::get_if<object_already_committed_t> (&committed);
-    if (already) {
-        co_await activation_terminal->finish (false);
-        const authority_read_result_t ready = already->ready;
-        if (!(co_await join_existing (ready, decode_current_authority (ready))))
-            reply_terminal (
-              {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-               static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
-               std::nullopt});
+    catch (...) {
+        ready_preparation_error = std::current_exception ();
+    }
+    if (ready_preparation_error) {
+        const auto discarded = co_await await_result (discard ());
+        if (!discarded)
+            _options.mesh.runtime_failures->capture ([&] { discarded.value (); });
+        std::rethrow_exception (ready_preparation_error);
+    }
+    // The deadline and the Ready submission settle this activation once. After the
+    // submission the deadline can no longer end it, because Ready may already be stored.
+    if ((deadline_settled && deadline_settled->exchange (true, std::memory_order_acq_rel))
+        || settled ()) {
+        const auto discarded = co_await await_result (discard ());
+        if (!discarded)
+            _options.mesh.runtime_failures->capture ([&] { discarded.value (); });
         co_return;
     }
-    if (!created) {
-        co_await activation_terminal->finish (false);
+    const auto commit_result = co_await await_result (store->commit (
+      {reserve.key, reservation->fence, ready_payload}, {}, reserve.operation_deadline));
+    std::optional<authority_snapshot_t> ready;
+    const auto observe_ready = [&creating, &ready] (const authority_read_result_t &read) {
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
+        if (snapshot && snapshot->allocation.state == placement_allocation_state_t::active
+            && creating.same_incarnation (*snapshot))
+            ready = *snapshot;
+    };
+    if (commit_result) {
+        const auto &committed = commit_result.value ();
+        if (const auto *created = std::get_if<object_committed_t> (&committed))
+            ready = created->ready;
+        else if (const auto *already = std::get_if<object_already_committed_t> (&committed))
+            observe_ready (already->ready);
+        else if (const auto *conflict = std::get_if<object_commit_conflict_t> (&committed))
+            observe_ready (conflict->current);
+    } else {
+        // Location runtime §10: a lost response is settled by reading the authority again.
+        const auto observed = co_await await_result (store->read_authority (authority_key));
+        if (observed)
+            observe_ready (observed.value ());
+    }
+    if (!ready) {
+        const auto discarded = co_await await_result (discard ());
+        if (!discarded)
+            _options.mesh.runtime_failures->capture ([&] { discarded.value (); });
+        commit_result.value ();
         reply_terminal (
           {protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
            static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
            std::nullopt});
         co_return;
     }
-    const auto &ready_snapshot = created->ready;
+    const auto &ready_snapshot = *ready;
+    if (confirm)
+        co_await confirm (ready_snapshot);
     auto dispatched = instance_materializer->dispatch (owned_command, resume_missing,
                                                        accept_activation (ready_snapshot));
     const auto dispatch_result = co_await await_result (std::move (dispatched));
@@ -697,20 +700,16 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
             run (std::decay_t<decltype (activation_terminal)> activation_terminal,
                  std::decay_t<decltype (store)> store,
                  std::decay_t<decltype (authority_key)> authority_key,
-                 std::decay_t<decltype (ready_snapshot)> ready_snapshot,
-                 std::decay_t<decltype (instance_relocations)> instance_relocations,
-                 std::decay_t<decltype (recovery_root)> recovery_root)
+                 std::decay_t<decltype (ready_snapshot)> ready_snapshot)
             {
                 co_await activation_terminal->finish (false);
                 (void) co_await release_authority_async (store, authority_key,
                                                          ready_snapshot.store_version, {});
-                instance_relocations->remove (recovery_root.reference);
             }
         };
         const auto release_failed_activation = [&] () -> task_t<void> {
             return release_failed_activation_t::run (activation_terminal, store, authority_key,
-                                                     ready_snapshot, instance_relocations,
-                                                     recovery_root);
+                                                     ready_snapshot);
         };
         const auto cleanup = co_await await_result (release_failed_activation ());
         if (!cleanup) {
@@ -731,83 +730,6 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     auto result = dispatch_result.value ();
     activation_terminal->accepted = std::move (result.accepted_turn_terminal);
     result.accepted_turn_terminal = [activation_terminal] { activation_terminal->finish (); };
-    std::optional<task_t<void>> preparation_cleanup;
-    const auto fail_preparation = [&] {
-        preparation_cleanup = activation_terminal->finish (false);
-    };
-    try {
-        ready_state.activation_recovery->replay_cursor =
-          ready_state.activation_recovery->inbox_sequence;
-        const auto stored_terminal =
-          co_await run_blocking_step<authority_compare_exchange_result_t> (
-            [store, authority_key, version = ready_snapshot.store_version,
-             payload = encode_instance_spot_authority_payload (ready_state)] {
-                return store->compare_exchange_authority (authority_key, version,
-                                                          authority_put_t{payload});
-            });
-        const auto *terminal_snapshot = std::get_if<authority_stored_t> (&stored_terminal);
-        if (!terminal_snapshot) {
-            fail_preparation ();
-            result.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
-            result.failure_code =
-              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
-            result.application_reply.reset ();
-        } else {
-            ready_state.activation_recovery.reset ();
-            auto confirm = co_await prepare_store_ready (
-              {stateful::object_kind_t::instance_spot, request.target.spot_id,
-               ready_snapshot.object_generation, ready_snapshot.authority_owner_generation,
-               ready_snapshot.allocation.target.mesh_name,
-               std::string (ready_snapshot.allocation.target.node_rid.value ())});
-            const auto cleared = co_await run_blocking_step<authority_compare_exchange_result_t> (
-              [store, authority_key, version = terminal_snapshot->snapshot.store_version,
-               payload = encode_instance_spot_authority_payload (ready_state)] {
-                  return store->compare_exchange_authority (authority_key, version,
-                                                            authority_put_t{payload});
-              });
-            if (std::holds_alternative<authority_stored_t> (cleared)) {
-                if (confirm)
-                    co_await confirm (std::get<authority_stored_t> (cleared).snapshot);
-                instance_relocations->remove (recovery_root.reference);
-            } else {
-                fail_preparation ();
-                result.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
-                result.failure_code =
-                  static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
-                result.application_reply.reset ();
-            }
-        }
-    }
-    catch (const framework_exception_t &error) {
-        fail_preparation ();
-        const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (error);
-        result.terminal_result =
-          failure ? failure->terminal_result : protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
-        result.failure_code =
-          failure ? failure->failure_code
-                  : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
-        result.application_reply.reset ();
-    }
-    catch (...) {
-        fail_preparation ();
-        result.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
-        result.failure_code =
-          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
-        result.application_reply.reset ();
-    }
-    if (preparation_cleanup) {
-        const auto cleanup = co_await await_result (std::move (*preparation_cleanup));
-        if (!cleanup) {
-            const auto failure =
-              messaging::request_failure_mapper_t{}.target_failure_reply (*cleanup.error ());
-            result.terminal_result = failure ? failure->terminal_result
-                                             : protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
-            result.failure_code =
-              failure
-                ? failure->failure_code
-                : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
-        }
-    }
     reply_terminal (std::move (result));
     co_return;
 }

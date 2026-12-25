@@ -899,10 +899,9 @@ task_t<void> app_t::run_shared_relocation (detail::app_state_t &state)
         terminal.outcome = relocation_outcome_t::relocated;
         terminal.reason = relocation_reason_t::none;
     }
-    catch (const framework_exception_t &error) {
-        terminal.reason = error.kind () == framework_error_kind_t::shutting_down
-                            ? relocation_reason_t::shutdown_requested
-                            : relocation_reason_t::store_unavailable;
+    catch (const framework_exception_t &) {
+        terminal.reason = shutdown_requested () ? relocation_reason_t::shutdown_requested
+                                                : relocation_reason_t::store_unavailable;
     }
     catch (...) {
         terminal.reason = relocation_reason_t::store_unavailable;

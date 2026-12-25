@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
@@ -20,6 +21,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.Envelope;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -77,6 +79,15 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
      * admission until the Actor is published (target commit) or discarded (MeshNode §5.1).
      */
     CompletionStage<Staged> stage(Request request, Envelope root) {
+        return stage(request, root, false);
+    }
+
+    /**
+     * Restores the Actor as this MeshNode's relocation target. When {@code admittedJoin} is true,
+     * the Actor already passed inbound Join admission before relocation closed placement and keeps
+     * holding that admission until this attempt ends.
+     */
+    CompletionStage<Staged> stage(Request request, Envelope root, boolean admittedJoin) {
         Objects.requireNonNull(request, "request");
         var decoded =
                 ZLinkCanonicalActorRelocationEnvelope.decode(
@@ -90,9 +101,11 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         }
         ZLinkActivationAdmission.Permit permit;
         try {
+            String operation = "Actor relocation target '" + request.actorId() + "'";
             permit =
-                    activationAdmission.acquire(
-                            "Actor relocation target '" + request.actorId() + "'");
+                    admittedJoin
+                            ? activationAdmission.acquireAdmitted(operation)
+                            : activationAdmission.acquire(operation);
         } catch (ZLinkFrameworkException full) {
             return CompletableFuture.failedFuture(full);
         }
@@ -779,8 +792,10 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         if (pending == null) {
             return CompletableFuture.completedFuture(null);
         }
-        IllegalStateException aborted =
-                new IllegalStateException("Actor relocation target staging was aborted");
+        ZLinkFrameworkException aborted =
+                ZLinkFrameworkErrorOrigin.framework(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "Actor relocation target staging was aborted");
         for (PendingIngress ingress : pending) {
             if (ingress.failure() != null) {
                 ingress.failure().accept(aborted);
@@ -877,7 +892,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         private ZLinkAuthoritySnapshot committed;
         private ZLinkMovingSessions sessions = ZLinkMovingSessions.NONE;
         private boolean replayed;
-        private boolean published;
+        private volatile boolean published;
         private boolean ingressClosed;
         private boolean replaySealed;
         private boolean directReplaySealed;
@@ -900,6 +915,10 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
         List<AsyncDrainProbe.Pending> pendingDrainWork() {
             return inStateLane(this, debugProbe::pending);
+        }
+
+        boolean isPublished() {
+            return published;
         }
 
         /** The target commit ends the Restore and returns its activation admission. */
@@ -1175,10 +1194,26 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             var prepared = (ZLinkActorRuntime.PreparedTransferredActor) actor;
             String actorId = prepared.actor().context().actorId();
             return actors.discardRelocatedActor(prepared)
-                    .thenRun(
-                            () ->
+                    .handle(
+                            (ignored, failure) -> {
+                                Throwable primary = failure;
+                                try {
                                     spots.discardEntryActorTimerRelocation(
-                                            request.targetSpotId(), actorId));
+                                            request.targetSpotId(), actorId);
+                                } catch (Throwable timerFailure) {
+                                    if (primary == null) {
+                                        primary = timerFailure;
+                                    } else if (primary != timerFailure) {
+                                        primary.addSuppressed(timerFailure);
+                                    }
+                                }
+                                if (primary != null) {
+                                    throw primary instanceof CompletionException ce
+                                            ? ce
+                                            : new CompletionException(primary);
+                                }
+                                return null;
+                            });
         }
     }
 

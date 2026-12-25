@@ -68,14 +68,15 @@ public final class ZLinkStoreLocationResolvers
 
     private final Map<String, CachedRoute<ActorRoute>> actorRoutes = new ConcurrentHashMap<>();
     private final Map<String, PlacementObservation> placement = new HashMap<>();
+    private long placementRevision;
     private boolean closed;
 
     // A null node list means discovery has not observed this mesh yet. An empty list is a
     // published observation and must produce Unavailable rather than waiting for another poll.
     private record PlacementObservation(
-            List<ZLinkMeshNodeDescriptor> nodes, CompletableFuture<Void> changed) {
+            List<ZLinkMeshNodeDescriptor> nodes, CompletableFuture<Void> changed, long revision) {
         private PlacementObservation() {
-            this(null, new CompletableFuture<>());
+            this(null, new CompletableFuture<>(), 0);
         }
     }
 
@@ -300,10 +301,11 @@ public final class ZLinkStoreLocationResolvers
             String meshName,
             ZLinkLocationRole role,
             ZLinkStoreCancellation.Admission cancellation) {
-        PlacementObservation readFrom;
+        long startedRevision;
         synchronized (placement) {
             if (closed) return stoppedPlacement();
-            readFrom = placement.computeIfAbsent(meshName, ignored -> new PlacementObservation());
+            placement.computeIfAbsent(meshName, ignored -> new PlacementObservation());
+            startedRevision = ++placementRevision;
         }
         ZLinkStoreCancellation.Admission admission =
                 () -> {
@@ -353,7 +355,7 @@ public final class ZLinkStoreLocationResolvers
                                 admission.isCancellationRequested()
                                         ? stoppedPlacement()
                                         : CompletableFuture.completedFuture(nodes))
-                .thenApply(nodes -> publishPlacementScan(meshName, readFrom, nodes))
+                .thenApply(nodes -> publishPlacementScan(meshName, startedRevision, nodes))
                 .thenApply(
                         nodes ->
                                 nodes.stream()
@@ -396,15 +398,22 @@ public final class ZLinkStoreLocationResolvers
     }
 
     private List<ZLinkMeshNodeDescriptor> publishPlacementScan(
-            String meshName, PlacementObservation readFrom, List<ZLinkMeshNodeDescriptor> nodes) {
+            String meshName, long startedRevision, List<ZLinkMeshNodeDescriptor> nodes) {
+        var winning = new AtomicReference<List<ZLinkMeshNodeDescriptor>>();
         updatePlacement(
                 meshName,
-                current ->
-                        current == readFrom
-                                ? new PlacementObservation(
-                                        List.copyOf(nodes), new CompletableFuture<>())
-                                : current);
-        return nodes;
+                current -> {
+                    if (current != null && current.revision() > startedRevision) {
+                        winning.set(current.nodes());
+                        return current;
+                    }
+                    var copy = List.copyOf(nodes);
+                    winning.set(copy);
+                    return new PlacementObservation(
+                            copy, new CompletableFuture<>(), startedRevision);
+                });
+        List<ZLinkMeshNodeDescriptor> observed = winning.get();
+        return observed != null ? observed : nodes;
     }
 
     private void updatePlacement(String meshName, UnaryOperator<PlacementObservation> update) {
@@ -469,7 +478,8 @@ public final class ZLinkStoreLocationResolvers
                         }
                     }
                     nodes.addAll(live);
-                    return new PlacementObservation(List.copyOf(nodes), new CompletableFuture<>());
+                    return new PlacementObservation(
+                            List.copyOf(nodes), new CompletableFuture<>(), ++placementRevision);
                 });
     }
 
@@ -552,9 +562,7 @@ public final class ZLinkStoreLocationResolvers
 
         if (placementEnded(terminal)) return stoppedPlacement();
         CompletionStage<?> discovery =
-                waitForDiscovery
-                        ? observation.changed()
-                        : refreshPlacement(meshName, observation, terminal);
+                waitForDiscovery ? observation.changed() : refreshPlacement(meshName, terminal);
         var nextRefresh = waitForDiscovery ? refresh : PlacementRefresh.USED;
         return untilPlacementEnds(discovery, terminal)
                 .thenCompose(
@@ -570,7 +578,12 @@ public final class ZLinkStoreLocationResolvers
     }
 
     private CompletionStage<List<ZLinkMeshNodeDescriptor>> refreshPlacement(
-            String meshName, PlacementObservation observation, CompletableFuture<?> terminal) {
+            String meshName, CompletableFuture<?> terminal) {
+        long startedRevision;
+        synchronized (placement) {
+            if (closed) return stoppedPlacement();
+            startedRevision = ++placementRevision;
+        }
         return listLiveMeshNodes(meshName, terminal)
                 .thenCompose(
                         nodes ->
@@ -578,7 +591,7 @@ public final class ZLinkStoreLocationResolvers
                                         ? stoppedPlacement()
                                         : CompletableFuture.completedFuture(
                                                 publishPlacementScan(
-                                                        meshName, observation, nodes)));
+                                                        meshName, startedRevision, nodes)));
     }
 
     private static boolean placementEnded(CompletableFuture<?> terminal) {
@@ -675,7 +688,7 @@ public final class ZLinkStoreLocationResolvers
                                     preferConnectedInstanceTargets(candidates, connected))));
         }
         if (refreshAvailable) {
-            return untilPlacementEnds(refreshPlacement(meshName, observation, terminal), terminal)
+            return untilPlacementEnds(refreshPlacement(meshName, terminal), terminal)
                     .thenCompose(
                             ignored ->
                                     selectInstancePlacement(

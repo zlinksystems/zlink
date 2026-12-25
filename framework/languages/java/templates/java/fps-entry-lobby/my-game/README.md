@@ -12,7 +12,7 @@ flowchart LR
   end
   players[Players] -->|STREAM| session["Session node"]
   session -->|relay| matchA
-  matchA -->|Location / lease| location[(Redis)]
+  matchA -->|Location / lease| location[(Location server)]
   matchA -. host relocation .-> matchB
 ```
 
@@ -32,7 +32,7 @@ Docker Compose v2 with a running Docker daemon, and PowerShell 7 on Windows. The
 
 ## Local server
 
-Install JDK 25 and keep Docker with Compose v2 running for Redis. Run the command from this project directory.
+Install JDK 25 and keep Docker with Compose v2 running for the Location server. Run the command from this project directory.
 
 ```sh
 ./run-server.sh
@@ -44,7 +44,7 @@ On Windows, install PowerShell 7 and run the CMD wrapper.
 .\run-server.cmd
 ```
 
-The server builds the Java distributions, starts the nodes and Redis, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and Redis. A second server invocation is refused.
+The server builds the Java distributions, starts the nodes and the Location server, and prints the WebSocket endpoint after `Server ready:`. Keep the terminal open. Press Ctrl+C to stop the nodes and the Location server. A second server invocation is refused.
 
 Run `./run-e2e.sh` or `.\run-e2e.cmd` in another terminal to use the running server. The runner detects `.logs/server.json` and prints `Using the running server`. With the server stopped, the default runner starts an isolated Docker stack. Attached runs skip `update` because it drains and replaces a play node.
 
@@ -54,7 +54,7 @@ Each run keeps effective node settings, node stdout and stderr, Framework messag
 
 ### Endpoint and first packet
 
-Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Redis endpoints are not client endpoints.
+Connect to the Session node's `players` STREAM listener. `server/config/session.json` configures `ws://127.0.0.1:0`: loopback with port `0` requesting an OS-selected port. `server/shared/src/main/java/MyGame/Hosting.java` prints `READY {"id":"...","meshEndpoint":"...","streamEndpoint":"..."}`; use its actual `streamEndpoint`, not port `0`. Mesh and Location server endpoints are not client endpoints.
 
 The default WebSocket endpoint uses the root path (`/`) and supports browsers, Unity WebGL and Cocos Creator web. An HTTPS page needs a reachable `wss://` endpoint. Loopback is reachable only from the same host/network namespace. The Docker e2e runner owns and removes its temporary deployment. For an external client, keep a deployment running, bind a reachable interface and port, expose the container port, and use the server's reachable host.
 
@@ -147,7 +147,7 @@ For local process debugging, install JDK 25 and use `./run-e2e.sh --local` or `.
 .\run-e2e.cmd -CheckStructure
 ```
 
-The runner validates `zlink.structure.json`, creates Redis with a unique Compose project and OS-assigned port, then starts matchA, matchB and Session as separate processes. Each scenario owns independent nodes, Redis keys and logs in `.logs/run-<id>/`. It cleans up its own resources and fails on cleanup errors. `-CheckStructure` / `--check-structure` validates files without starting nodes. `./gradlew --no-daemon --max-workers=4 :server:match:test` checks 46 RoomState domain boundaries and application-state serialization.
+The runner validates `zlink.structure.json`, starts a Location server for each scenario, then starts matchA, matchB and Session as separate processes. Each scenario owns independent nodes, Location data and logs in `.logs/run-<id>/`. It cleans up its own resources and fails on cleanup errors. `-CheckStructure` / `--check-structure` validates files without starting nodes. `./gradlew --no-daemon --max-workers=4 :server:match:test` checks 46 RoomState domain boundaries and application-state serialization.
 
 | Scenario | Checks |
 | --- | --- |
@@ -188,7 +188,7 @@ Message Follow is configured explicitly to 30 seconds. After `RELOCATED`, the sa
 
 Wait for the bootstrap owner to report `READY` before starting another play node (match). Its public GetOrCreate completes while it is the only placement candidate, so the fixed Matchmaking Spot starts on its declared owner.
 
-1. Provision Redis; assign a shared `keyPrefix` and reachable `redisEndpoint` to all node configurations.
+1. Start a Location server; assign its reachable `locationEndpoint` and its `locationNamespace` to all node configurations. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it.
 2. Start matchA with `server/config/match-a.json`. Its `bootstrap` setting creates the fixed `matchmaking` User Spot before READY. Start matchB with `server/config/match-b.json`.
 3. Start Session with `server/config/session.json`; connect clients to its READY `streamEndpoint`. The installed launchers are `server/match/build/install/match/bin/match` and `server/session/build/install/session/bin/session` (append `.bat` on Windows). Pass the configuration path as their sole argument.
 4. Send `drain` to the play node (match) hosting the room. Wait for RELOCATION_REQUESTED, RELOCATED and SAFE_TO_SHUTDOWN. Send `shutdown`, verify STOPPED and process exit, then start a replacement with the same configuration and wait for READY.
