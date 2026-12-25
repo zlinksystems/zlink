@@ -34,9 +34,11 @@ const { ZLinkFrameworkErrorKind } = framework;
 const unavailable = { kind: ZLinkFrameworkErrorKind.Unavailable };
 const SPOT = 'unfinished-room';
 const KEY = encodeAuthorityKey('instance_spot', SPOT);
-const LEASE_TTL_MS = 30_000;
-// The fixture uses a fencing margin of 1 ms, so the release wait is 3 ms on the injected clock.
-const RELEASE_WAIT_MS = 3;
+/** Longer than the release wait, so a lease claimed after `endLeases` outlives one wait. */
+const LEASE_TTL_MS = 60_000;
+const FENCING_MARGIN_MS = 1_100;
+/** Isolation timeout (TTL + 30 s) + fencing margin - TTL. */
+const RELEASE_WAIT_MS = 30_000 + FENCING_MARGIN_MS;
 
 async function fixture(t, provider, { spotLimit = 10 } = {}) {
   let now = 1000;
@@ -59,8 +61,14 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
   const date = () => new Date(now);
   const clock = () => monotonicMs;
   const store = provider
-    ? new ZLinkLocationStoreRepository(new Provider(date), date, undefined, clock, 1)
-    : new internal.ZLinkInMemoryLocationStore(date, clock, 1);
+    ? new ZLinkLocationStoreRepository(
+        new Provider(date),
+        date,
+        undefined,
+        clock,
+        FENCING_MARGIN_MS
+      )
+    : new internal.ZLinkInMemoryLocationStore(date, clock, FENCING_MARGIN_MS);
   const messages = new Map();
   let deleteMessage;
   const relocationStore = {
@@ -218,6 +226,7 @@ async function fixture(t, provider, { spotLimit = 10 } = {}) {
       now += LEASE_TTL_MS + 1;
     },
     passReleaseWait() {
+      now += RELEASE_WAIT_MS;
       monotonicMs += RELEASE_WAIT_MS;
     },
     onDelete(callback) {

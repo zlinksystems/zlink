@@ -155,7 +155,7 @@ function createAllListenerRuntime(round) {
   }
   class StatusSession {}
   const options = framework.createFrameworkOptions((builder) => {
-    builder.configureLocations().ownerLeaseFencingMarginMs(1);
+    builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
     builder
       .addRouteMesh('status-mesh')
       .listen('tcp://127.0.0.1:0')
@@ -193,7 +193,7 @@ function createTargetRuntime(bind, options = {}) {
     };
   }
   const registration = framework.createFrameworkRegistration({
-    locations: { options: { ownerLeaseFencingMarginMs: 1 } },
+    locations: { options: { ownerLeaseFencingMarginMs: 1_100 } },
     spotNodes: { mesh: node }
   });
   return {
@@ -206,7 +206,7 @@ function createTargetRuntime(bind, options = {}) {
 
 function createCallerRuntime(bind, configure) {
   const options = framework.createFrameworkOptions((builder) => {
-    builder.configureLocations().ownerLeaseFencingMarginMs(1);
+    builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
     const mesh = builder.addRouteMesh('mesh').listen(bind).routingId('node-a');
     configure(mesh);
   });

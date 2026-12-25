@@ -324,13 +324,17 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
   );
 });
 
+/** The deletion waits this long after the first scan in which no unconfirmed lease was left. */
+const ISOLATION_RELEASE_WAIT_MS = 750;
+
 async function isolationFixture(t, kind = 'actor') {
   const margin = 100;
   let now = 0;
-  const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(now));
+  const storeNow = () => new Date(now);
+  const provider = new internal.ZLinkInMemoryProviderLocationStore(storeNow);
   const repository = new internal.ZLinkLocationStoreRepository(
     provider,
-    () => new Date(now),
+    storeNow,
     undefined,
     () => now,
     margin
@@ -341,7 +345,8 @@ async function isolationFixture(t, kind = 'actor') {
     locationOptions: {
       ownerLeaseTtlMs: 1000,
       ownerLeaseRenewIntervalMs: 250,
-      ownerLeaseFencingMarginMs: margin
+      ownerLeaseFencingMarginMs: margin,
+      ownerIsolationTimeoutMs: 1000 + ISOLATION_RELEASE_WAIT_MS - margin
     }
   });
   await runtime.start(rid('isolating'));
@@ -374,6 +379,7 @@ async function isolationFixture(t, kind = 'actor') {
   }
   return {
     provider,
+    storeNow,
     repository,
     runtime,
     key,
@@ -407,9 +413,9 @@ for (const lostReply of [false, true]) {
     const timed = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
     assert.equal(timed.isolatedAtStoreMs, q);
     await renew(500);
-    await renew(q + 1249);
+    await renew(1249);
     assert.equal((await provider.read(marker)).kind, 'found');
-    await renew(q + 1250);
+    await renew(1250);
     assert.equal((await provider.read(marker)).kind, 'missing');
   });
 }
@@ -446,9 +452,21 @@ test('isolation acknowledges a null timestamp and defers deletion until exact re
   assert.equal(timed.isolatedAtStoreMs, 1500);
   assert.equal(timed.isolationGeneration, untimed.isolationGeneration);
   await renew(2200);
-  await renew(2749);
+  await renew(2949);
   assert.equal((await provider.read(marker)).kind, 'found');
-  await renew(2750);
+  await renew(2950);
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
+test('isolation does not count a scan from before the marker', async (t) => {
+  const { provider, marker, damage, renew, advance } = await isolationFixture(t);
+  advance(600);
+  await damage(Buffer.from('{'));
+  // The Store went back to an earlier time.
+  await renew(500);
+  await renew(1250);
+  assert.equal((await provider.read(marker)).kind, 'found');
+  await renew(2000);
   assert.equal((await provider.read(marker)).kind, 'missing');
 });
 
@@ -458,6 +476,29 @@ test('isolation accepts a complete scan after the earlier unobserved lease has e
   await damage(Buffer.from('{'));
   await renew(500);
   await renew(1250);
+  assert.equal((await provider.read(marker)).kind, 'missing');
+});
+
+test('isolation waits again after a scan that still shows a lease without an acknowledgment', async (t) => {
+  const { provider, repository, marker, damage, renew, advance } = await isolationFixture(t);
+  assert.equal((await repository.claimOwnerLease('unconfirmed', 1000)).kind, 'claimed');
+  await damage(Buffer.from('{'));
+  await renew(500);
+  // Its host still runs a handler of the object, so it renews and puts the acknowledgment off.
+  advance(900);
+  const lease = { value: 'owner-lease\0unconfirmed' };
+  const held = await provider.read(lease);
+  await provider.write({
+    conditions: [{ kind: 'version', key: lease, expected: held.value.version }],
+    mutations: [{ kind: 'put', key: lease, bytes: held.value.bytes, retentionMs: 1100 }]
+  });
+  await renew(1250);
+  await renew(1750);
+  assert.equal((await provider.read(marker)).kind, 'found');
+  await renew(2250);
+  await renew(2749);
+  assert.equal((await provider.read(marker)).kind, 'found');
+  await renew(2750);
   assert.equal((await provider.read(marker)).kind, 'missing');
 });
 
@@ -661,10 +702,13 @@ for (const committed of [false, true]) {
 }
 
 test('isolation retains all rows when a new lease races the final batch', async (t) => {
-  const { provider, repository, row, marker, damage, renew } = await isolationFixture(t);
+  const { provider, storeNow, row, marker, damage, renew } = await isolationFixture(t);
   await damage(Buffer.from('{'));
   await renew(500);
-  const contender = runtimeFor(repository, { ownerId: 'competitor' });
+  const contender = runtimeFor(
+    new internal.ZLinkLocationStoreRepository(provider, storeNow),
+    { ownerId: 'competitor' }
+  );
   const write = provider.write.bind(provider);
   let attempted = false;
   t.mock.method(provider, 'write', async (batch, signal) => {
@@ -750,7 +794,7 @@ test('isolation requires every live owner to acknowledge the same generation', a
   await renew(1250);
   assert.equal((await provider.read(row)).kind, 'found');
   assert.equal((await provider.read(marker)).kind, 'found');
-  const host = { async close() {}, releaseAfterMs: 3250 };
+  const host = { async close() {}, releaseWaitMs: ISOLATION_RELEASE_WAIT_MS };
   assert.equal(
     (await repository.renewOwnerLease(previouslyLive.token, 3000, undefined, host)).kind,
     'renewed'
@@ -772,11 +816,20 @@ test('isolation requires every live owner to acknowledge the same generation', a
   const replace = (bytes) =>
     provider.write({ conditions: [], mutations: [{ kind: 'put', key: ack, bytes }] });
   await replace(Buffer.from(JSON.stringify({ ...record, brokenRawVersion: 'another-version' })));
-  await renew(1400);
+  // The first scan at 500 saw the other lease end at 3000 without an acknowledgment.
+  for (const at of [2000, 2900, 3000 + ISOLATION_RELEASE_WAIT_MS]) await renew(at);
   assert.equal((await provider.read(row)).kind, 'found');
   // A provider may preserve JSON escaped characters from another runtime.
   await replace(Buffer.from(JSON.stringify(record).replace('another', '\\u0061nother')));
-  await renew(1500);
+  // The scan at 3750 still saw the other lease, which then ended at 4250, without one.
+  await renew(4250 - 1);
+  assert.equal(
+    (await repository.renewOwnerLease(previouslyLive.token, 3000, undefined, host)).kind,
+    'renewed'
+  );
+  await renew(4250 + ISOLATION_RELEASE_WAIT_MS - 1);
+  assert.equal((await provider.read(row)).kind, 'found');
+  await renew(4250 + ISOLATION_RELEASE_WAIT_MS);
   assert.equal((await provider.read(row)).kind, 'missing');
 });
 
@@ -789,7 +842,7 @@ for (const observed of [false, true]) {
         repository,
         'earlier',
         'earlier',
-        observed ? 1450 : 750
+        observed ? 1450 : 400
       );
       await repository.updateMeshNode(descriptor, internal.ZLinkLocationWriteIntent.NewClaim);
       const owner = { ownerId: descriptor.ownerId, leaseGeneration: descriptor.leaseGeneration };
@@ -805,20 +858,28 @@ for (const observed of [false, true]) {
         return;
       }
       assert.equal((await provider.read(marker)).kind, 'found');
-      await renew(1500);
-      await renew(1799);
-      assert.equal((await provider.read(marker)).kind, 'found');
-      const writes = t.mock.method(provider, 'write');
+      // The wait starts when the last unconfirmed lease of the first scan ends.
+      const endedMs = 1450 + ISOLATION_RELEASE_WAIT_MS;
       await renew(1800);
+      await renew(endedMs - 1);
+      assert.equal((await provider.read(marker)).kind, 'found');
+      const ownerCounter = { value: 'zlink:v11:owner-counter' };
+      const claims = await provider.read(ownerCounter);
+      const writes = t.mock.method(provider, 'write');
+      await renew(endedMs);
       assert.equal((await provider.read(row)).kind, 'missing');
       const deletion = writes.mock.calls
         .map((call) => call.arguments[0])
         .find((request) =>
           request.mutations.some((m) => m.kind === 'delete' && m.key.value === row.value)
         );
+      // A lease claimed after the scan would not have confirmed.
       assert.ok(
         deletion.conditions.some(
-          (c) => c.kind === 'missing' && c.key.value === 'owner-lease\0earlier'
+          (c) =>
+            c.kind === 'version' &&
+            c.key.value === ownerCounter.value &&
+            c.expected.value === claims.value.version.value
         )
       );
     }
@@ -1058,7 +1119,7 @@ test('isolation writes the shared Store key and canonical value vectors', async 
   await assert.rejects(repository.readAuthority(key), { kind: framework.ZLinkFrameworkErrorKind.DataLost });
   random.mock.restore();
   const claim = await repository.claimOwnerLease(owner.ownerId, 1000, undefined, {
-    async close() {}, releaseAfterMs: 1250
+    async close() {}, releaseWaitMs: 1250
   });
   assert.equal(claim.kind, 'claimed');
   function check(batch, record, name) {
@@ -1072,7 +1133,8 @@ test('isolation writes the shared Store key and canonical value vectors', async 
   check(0, 'authority-isolation-revision', 'Revision');
   check(0, 'authority-isolation', 'Marker-pending');
   check(1, 'authority-isolation', 'Marker-confirmed');
-  check(2, 'authority-isolation-ack', 'Ack');
+  // The claim writes the Store ID first.
+  check(3, 'authority-isolation-ack', 'Ack');
 });
 
 const { ZLINK_PROVIDER_MAX_WRITE_KEYS: writeLimit } =
@@ -4416,6 +4478,8 @@ test('production repository persists owner lease and MeshNode records through on
   assert.equal((await writer.listMeshNodes('play')).items.length, 0);
 });
 
+const FENCING_MARGIN_MS = 1_100;
+
 test('production repository lets NewClaim replace only descriptors whose owner lease is Missing', async (t) => {
   let monotonicMs = 0;
   t.mock.method(performance, 'now', () => monotonicMs);
@@ -4426,7 +4490,7 @@ test('production repository lets NewClaim replace only descriptors whose owner l
     () => new Date(nowMs),
     undefined,
     () => monotonicMs,
-    1
+    FENCING_MARGIN_MS
   );
   const expiredClaim = await repository.claimOwnerLease('expired-descriptor-owner', 30_000);
   assert.equal(expiredClaim.kind, 'claimed');
@@ -4436,14 +4500,6 @@ test('production repository lets NewClaim replace only descriptors whose owner l
     ownerId: expiredClaim.token.ownerId,
     leaseGeneration: expiredClaim.token.leaseGeneration
   };
-  await assert.rejects(
-    repository.updateMeshNode(
-      expiredDescriptor,
-      internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-  );
-  monotonicMs = 3;
   assert.equal(
     (
       await repository.updateMeshNode(
@@ -4458,7 +4514,7 @@ test('production repository lets NewClaim replace only descriptors whose owner l
   assert.deepEqual(await repository.readOwnerLease(expiredClaim.token.ownerId), {
     kind: 'missing'
   });
-  const successorClaim = await repository.claimOwnerLease('successor-descriptor-owner', 30_000);
+  const successorClaim = await repository.claimOwnerLease('successor-descriptor-owner', 60_000);
   assert.equal(successorClaim.kind, 'claimed');
   if (successorClaim.kind !== 'claimed') throw new Error('owner lease claim failed');
   assert.ok(successorClaim.token.leaseGeneration > expiredClaim.token.leaseGeneration);
@@ -4474,7 +4530,9 @@ test('production repository lets NewClaim replace only descriptors whose owner l
     ),
     (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
   );
-  monotonicMs = 6;
+  // Isolation timeout (TTL + 30 s) + fencing margin - TTL.
+  monotonicMs += 30_000 + FENCING_MARGIN_MS;
+  nowMs += 30_000 + FENCING_MARGIN_MS;
   assert.equal(
     (
       await repository.updateMeshNode(
@@ -4493,14 +4551,6 @@ test('production repository lets NewClaim replace only descriptors whose owner l
     ownerId: liveClaim.token.ownerId,
     leaseGeneration: liveClaim.token.leaseGeneration
   };
-  await assert.rejects(
-    repository.updateMeshNode(
-      liveDescriptor,
-      internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
-  );
-  monotonicMs = 9;
   assert.equal(
     (
       await repository.updateMeshNode(
@@ -4535,7 +4585,7 @@ test('production repository reclaims a Reserved authority after the Store report
   const expired = new OwnerLeaseReadOverride(inner, 'owner-expired', (storeNow) => storeNow);
   const recovery = testLocationStoreRepository(expired, () => now);
   const sourceOwner = await source.claimOwnerLease('owner-expired', 30_000);
-  const targetOwner = await source.claimOwnerLease('owner-recovery', 30_000);
+  const targetOwner = await recovery.claimOwnerLease('owner-recovery', 30_000);
   assert.equal(sourceOwner.kind, 'claimed');
   assert.equal(targetOwner.kind, 'claimed');
   if (sourceOwner.kind !== 'claimed' || targetOwner.kind !== 'claimed') {

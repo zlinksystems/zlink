@@ -24,7 +24,7 @@ test('Close does not wait for the first terminal of an activated message that ha
   class Ping {}
   class Room {}
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder.addRelocationStore(new MemoryRelocationStore());
   builder
@@ -171,7 +171,7 @@ test('Close waits for the first terminal record of a started activated message',
     }
   }
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder.addRelocationStore(new MemoryRelocationStore());
   builder

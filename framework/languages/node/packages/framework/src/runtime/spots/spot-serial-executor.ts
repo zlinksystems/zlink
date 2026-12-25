@@ -310,6 +310,11 @@ export class ZLinkSpotSerialExecutor {
     );
   }
 
+  /** While a destroy of the Actor waits for its `Closing` write: whether that write succeeds. */
+  actorCloseAcceptance(actorId: string): Promise<boolean> | undefined {
+    return this.actorExecutors.get(actorId)?.scheduler.closeAcceptance;
+  }
+
   /**
    * Makes all child queues unreachable and completes them in one synchronous
    * ownership turn. Already accepted work remains drainable.

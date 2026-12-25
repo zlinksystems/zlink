@@ -411,7 +411,7 @@ for (const variant of [
           .configureLocations()
           .pollingIntervalMs(OBSERVATION_INTERVAL_MS)
           .routeCacheMaxAgeMs(cachedSourceRoute ? 15_000 : 0)
-          .ownerLeaseFencingMarginMs(1);
+          .ownerLeaseFencingMarginMs(1_100);
         if (variant === 'safe status') locations.messageFollowDurationMs(SOURCE_FOLLOW_DURATION_MS);
         const mesh = builder.addRouteMesh('play').listen('tcp://127.0.0.1:0').routingId(node);
         if (node === 'session') mesh.objects().client();

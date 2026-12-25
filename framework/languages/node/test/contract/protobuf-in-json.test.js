@@ -324,7 +324,7 @@ test(
     Injectable({ scope: Scope.TRANSIENT })(Subscription);
     Injectable({ scope: Scope.TRANSIENT })(Room);
     const builder = nestjs.zlinkFramework().options({
-      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+      locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
     });
     const mesh = builder
       .addRouteMesh('protobuf-multicast')
@@ -898,7 +898,7 @@ test(
       }
     }
     const requestHandlers = [{ packetName: 'Carrier', handlerType: CarrierHandler }];
-    const locations = { options: { ownerLeaseFencingMarginMs: 1 } };
+    const locations = { options: { ownerLeaseFencingMarginMs: 1_100 } };
     const hosts = [];
     const start = async (mesh) => {
       const registration = framework.createFrameworkRegistration({
