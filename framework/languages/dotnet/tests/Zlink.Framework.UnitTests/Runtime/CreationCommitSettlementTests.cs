@@ -249,8 +249,9 @@ public sealed class CreationCommitSettlementTests
         Assert.False(host.HasLocalObject);
         await host.WaitForReleasedAdmissionAsync();
         host.AssertFirstMessageNotHandled();
-        await host.BeginReleaseWaitAsync();
-        host.PassReleaseWait();
+        // Location runtime §5.1: the host that discarded its own object cleans it up without
+        // waiting for the release wait.
+        await host.RenewAsync(host.RenewInterval);
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.AssertServesAsync();
     }
@@ -280,11 +281,8 @@ public sealed class CreationCommitSettlementTests
         else
             Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.DrainDiscardedAsync();
-        Assert.True(await host.HasAuthorityAsync());
-
-        // The first cleanup starts the release wait of the lost lease, a later one may end it.
-        await host.RenewAsync(host.RenewInterval);
-        host.PassReleaseWait();
+        // Location runtime §5.1: the host that discarded its own object cleans it up without
+        // waiting for the release wait.
         await host.RenewAsync(host.RenewInterval);
 
         Assert.False(await host.HasAuthorityAsync());
@@ -805,13 +803,13 @@ internal sealed class SettlementHost : IAsyncDisposable
         }
     }
 
-    /// <summary>One renewal fails, which opens the outage. The Store answers again after it.</summary>
+    /// <summary>One renewal fails. The Store answers again after it.</summary>
     internal async Task StartStoreOutageAsync()
     {
         Store.FailOwnerLease = true;
         Assert.False(await _locations.RenewOwnerLeaseOnceAsync());
         Store.FailOwnerLease = false;
-        Assert.NotNull(_locations.GetHealthSnapshot().StoreOutage);
+        Assert.False(_locations.IsStoreReachable);
     }
 
     /// <summary>
@@ -831,12 +829,27 @@ internal sealed class SettlementHost : IAsyncDisposable
     internal async Task LoseLeaseAndReclaimAsync()
     {
         var lost = _locations.OwnerToken;
-        await RenewAsync(
-            _options.OwnerLeaseTtl
-                + _options.OwnerLeaseFencingMargin
-                + _options.OwnerLeaseRenewInterval
-        );
+        // Release the lease in the Store so rule 1 discards and the next attempt claims a new token.
+        await _locations.Store.ReleaseOwnerLeaseAsync(lost);
+        await RenewAsync(host_renew: true);
         Assert.NotEqual(lost, _locations.OwnerToken);
+
+        async Task RenewAsync(bool host_renew)
+        {
+            _ = host_renew;
+            var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnRenewed(ZLinkOwnerLeaseRenewal _) => renewed.TrySetResult();
+            _locations.OwnerLeaseRenewed += OnRenewed;
+            try
+            {
+                _time!.Advance(_options.OwnerLeaseRenewInterval);
+                await renewed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                _locations.OwnerLeaseRenewed -= OnRenewed;
+            }
+        }
     }
 
     internal Task DrainDiscardedAsync() =>

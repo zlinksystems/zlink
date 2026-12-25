@@ -84,6 +84,7 @@ internal sealed class ZLinkLocationAutoConnectHost
         _time = timeProvider ?? TimeProvider.System;
         _discoveryAdmission = discoveryAdmission;
         _discoveryDeadline = discoveryDeadline;
+        _runtime.DeferInitialPublication = true;
         _runtime.OwnerLeaseRenewed += OnOwnerLeaseRenewed;
     }
 
@@ -112,13 +113,15 @@ internal sealed class ZLinkLocationAutoConnectHost
                 || _fanoutDiscovery is not null
             )
                 return;
-            if (!_runtime.IsOwnerAdmissionOpen)
+            // Decision ②: a live owner lease is required before publishing descriptors;
+            // decision ① stays false until publication is confirmed.
+            if (!_runtime.HasOwnerLease)
             {
                 Interlocked.Exchange(
                     ref _deferredStart,
                     new DeferredStart(state, published, startupFailure)
                 );
-                if (_runtime.IsOwnerAdmissionOpen)
+                if (_runtime.HasOwnerLease)
                     ResumeDeferredDescriptorPublication();
                 return;
             }
@@ -250,6 +253,7 @@ internal sealed class ZLinkLocationAutoConnectHost
             }
             _runtime.SubmitRecoveryDescriptorsAsync = token =>
                 SubmitRecoveryDescriptorsAsync(state, token);
+            _runtime.NotifyDescriptorPublished(await _runtime.GetOwnerTokenAsync().ConfigureAwait(false));
             published?.Invoke();
         }
         finally

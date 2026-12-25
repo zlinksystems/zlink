@@ -173,6 +173,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             _locationRuntime.DiscardExecutionFailed = error =>
                 ErrorSink.ReportRuntimeTaskException("location-discard", error);
             _locationRuntime.ExecutionResumed += ResumeLocationExecution;
+            _locationRuntime.SignalProbeConfirmation = SignalLocationProbeConfirmation;
         }
         _actors = components.Actors;
         _actorBoundSessionCoordinator = new ZLinkActorBoundSessionCoordinator(
@@ -815,6 +816,39 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// </summary>
     internal bool IsOwnerAdmissionOpen =>
         _locationRuntime is null || _locationRuntime.IsOwnerAdmissionOpen;
+
+    internal long CurrentLocationExecutionTerm => _locationRuntime?.CurrentTerm ?? 0;
+
+    internal long CurrentLocationAttemptNumber => _locationRuntime?.CurrentAttemptNumber ?? 0;
+
+    internal ZLinkObjectExecutionStatus CheckLocationExecutionTerm(long term) =>
+        _locationRuntime?.CheckExecutionTerm(term) ?? ZLinkObjectExecutionStatus.Allowed;
+
+    private void WireExecutionRightToMeshNodes(ZLinkFrameworkComponentState state)
+    {
+        if (_locationRuntime is not { } locations)
+            return;
+        var executionRight = locations.ExecutionRight;
+        foreach (var spotNode in state.SpotNodes.Values)
+            if (spotNode.Node is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper)
+            {
+                var meshNode = wrapper.NativeNode;
+                meshNode.PeerReadyCallback = executionRight.PeerReady;
+                meshNode.PeerClosedCallback = executionRight.PeerClosed;
+                meshNode.ReadDirectStoreNews = () => executionRight.DirectNews;
+                meshNode.ReadPendingProbeConfirmation = () => executionRight.PendingConfirmation;
+                meshNode.ProbeAcknowledgedCallback = executionRight.ProbeAcknowledged;
+            }
+    }
+
+    private void SignalLocationProbeConfirmation()
+    {
+        if (_state is not { } state)
+            return;
+        foreach (var spotNode in state.SpotNodes.Values)
+            if (spotNode.Node is Zlink.Framework.Runtime.Backend.DotNet.Wrappers.ZLinkBackendSpotNodeWrapper wrapper)
+                wrapper.NativeNode.SignalProbeConfirmation();
+    }
 
     internal ZLinkObjectExecutionStatus GetLocationExecutionStatus(object execution) =>
         _locationRuntime?.GetExecutionStatus(execution) ?? ZLinkObjectExecutionStatus.Allowed;
@@ -1670,6 +1704,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 var listenerRecords = new ZLinkListenerRecords();
                 Volatile.Write(ref _listenerRecords, listenerRecords);
                 _state = await _stateFactory.CreateAsync(listenerRecords).ConfigureAwait(false);
+                WireExecutionRightToMeshNodes(_state);
                 // A published relocation is not replayed during process startup.
                 // Recovery remains an explicit same-process operation; a new
                 // process must rediscover the current owner through the normal

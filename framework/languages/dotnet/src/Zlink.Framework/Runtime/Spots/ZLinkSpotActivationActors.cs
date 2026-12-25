@@ -23,7 +23,13 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         EnsureContextOperationAllowed();
-        _runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
+        // Decision ① (answers.md #2): LeaveActorFromContextAsync checks spot term like any new work.
+        if (ExecutionStatus != ZLinkObjectExecutionStatus.Allowed)
+            throw _runtime.LocationLifecycle?.RuntimeOwnerAdmissionClosed()
+                ?? new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "The Spot execution right is closed."
+                );
         ArgumentNullException.ThrowIfNull(actor);
         if (
             ZLinkBoundSessionDispatchScope.TryDefer(
@@ -68,7 +74,12 @@ internal abstract partial class ZLinkSpotActivation
         CancellationToken cancellationToken
     )
     {
-        _runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
+        if (ExecutionStatus != ZLinkObjectExecutionStatus.Allowed)
+            throw _runtime.LocationLifecycle?.RuntimeOwnerAdmissionClosed()
+                ?? new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ShuttingDown,
+                    "The Spot execution right is closed."
+                );
         ArgumentNullException.ThrowIfNull(request);
 
         if (!_actorJoins.TryResolve(out var descriptor) || descriptor is null)

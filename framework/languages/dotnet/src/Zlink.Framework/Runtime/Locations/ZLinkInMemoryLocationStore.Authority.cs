@@ -877,7 +877,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         var endedUserSpotId = active
             ? ZLinkAuthorityCleanup.RequireReclaimableAuthority(current)
             : null;
-        var requiresReleaseWait = active && !actorClosing;
+        var requiresReleaseWait = active && !actorClosing && !discarded;
         if (requiresReleaseWait && !ownerLive)
             _ownerLeaseReleaseWait.Observe(owner, now);
         if (endedUserSpotId is not null && !discarded && creationTarget is { } spotTarget)

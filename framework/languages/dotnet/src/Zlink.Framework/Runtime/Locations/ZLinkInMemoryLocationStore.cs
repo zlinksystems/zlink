@@ -31,6 +31,7 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
 
     private readonly ZLinkStateLane _lane = new();
     private readonly ZLinkStoreId _storeId = ZLinkStoreId.Create();
+    internal ZLinkStoreId StoreId => _storeId;
     private readonly TimeProvider _time;
     private readonly ZLinkOwnerLeaseReleaseWait _ownerLeaseReleaseWait;
     internal ZLinkOwnerLeaseReleaseWait OwnerLeaseReleaseWaitTestAccess => _ownerLeaseReleaseWait;
@@ -196,6 +197,19 @@ internal partial class ZLinkInMemoryLocationStore : IZLinkLocationRepository
                 nextOffset < rows.Length ? nextOffset.ToString(CultureInfo.InvariantCulture) : null
             );
         });
+    }
+
+    public ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListAllMeshNodeDescriptorsAsync(
+        CancellationToken cancellationToken = default
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _lane.RunAsync<IReadOnlyList<ZLinkMeshNodeDescriptor>>(() =>
+            _meshNodes
+                .Rows.Values.OrderBy(static row => row.MeshName, StringComparer.Ordinal)
+                .ThenBy(static row => row.Rid.ToString(), StringComparer.Ordinal)
+                .ToArray()
+        );
     }
 
     public ValueTask<ZLinkLocationWriteResult> UpdateClientServerAsync(

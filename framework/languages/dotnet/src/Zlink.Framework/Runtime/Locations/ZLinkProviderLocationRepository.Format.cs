@@ -41,6 +41,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
         catch (StoreChangedException error)
         {
+            _provider.NotifyStoreChanged();
             throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, error.Message);
         }
     }

@@ -5,26 +5,30 @@ namespace Zlink.Framework.UnitTests;
 public sealed class OwnerLeaseTrackerTests
 {
     [Fact]
-    public async Task Lease_Expiry_Uses_Store_Time_Plus_Monotonic_Elapsed_Never_The_Wall_Clock()
+    public async Task Lease_Liveness_Uses_Confirmed_Store_Time_Never_Local_Clock()
     {
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
-        await store.ClaimLiveOwnerAsync("owner-a", TimeSpan.FromSeconds(15));
+        var owner = await store.ClaimLiveOwnerAsync("owner-a", TimeSpan.FromSeconds(15));
+        var confirmedStoreTime = time.GetUtcNow();
 
-        // A long polling interval keeps the snapshot cached, so expiry is
-        // judged from the snapshot's StoreNow plus local monotonic elapsed.
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.FromMinutes(10) };
         var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
-        Assert.True(await tracker.IsOwnerLiveAsync("owner-a"));
+        tracker.BindStoreTimeObserver(expiry => confirmedStoreTime >= expiry);
 
-        // An application wall-clock jump alone never expires an owner:
-        // wall clocks are not part of the expiry computation (draft 6.6).
+        Assert.True(await tracker.IsOwnerLiveAsync("owner-a"));
+        Assert.True(tracker.IsObservedTokenUnexpired(owner));
+
+        // Neither wall-clock nor monotonic jumps expire a remembered token (Location runtime §4.1).
         time.AdvanceWallClockOnly(TimeSpan.FromHours(1));
+        time.AdvanceMonotonicOnly(TimeSpan.FromSeconds(30));
         Assert.True(await tracker.IsOwnerLiveAsync("owner-a"));
+        Assert.True(tracker.IsObservedTokenUnexpired(owner));
 
-        // Monotonic elapsed time past the TTL does.
-        time.AdvanceMonotonicOnly(TimeSpan.FromSeconds(16));
-        Assert.False(await tracker.IsOwnerLiveAsync("owner-a"));
+        // Only confirmed Store time reaching ExpiresAt expires it.
+        confirmedStoreTime += TimeSpan.FromSeconds(15);
+        Assert.False(tracker.IsObservedTokenUnexpired(owner));
+        Assert.False(await tracker.IsOwnerTokenLiveAsync(owner));
     }
 
     [Fact]
@@ -37,8 +41,7 @@ public sealed class OwnerLeaseTrackerTests
         var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
         Assert.True(await tracker.IsOwnerLiveAsync("owner-a"));
 
-        // The owner disappears from the store; the cached snapshot may keep
-        // it alive for at most one polling interval.
+        // PollingInterval only controls when to re-read.
         Assert.Equal(
             ZLinkOwnerLeaseReleaseResult.Released,
             await store.ReleaseOwnerLeaseAsync(owner)
@@ -50,33 +53,17 @@ public sealed class OwnerLeaseTrackerTests
     }
 
     [Fact]
-    public async Task Route_Admission_Stops_At_The_Lease_Fencing_Deadline()
+    public async Task ForgetStore_Drops_Remembered_Token_Expiries()
     {
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
         var owner = await store.ClaimLiveOwnerAsync("owner-a", TimeSpan.FromSeconds(15));
-        var options = new ZLinkLocationOptions
-        {
-            PollingInterval = TimeSpan.FromMinutes(10),
-            OwnerLeaseFencingMargin = TimeSpan.FromSeconds(5),
-        };
-        var tracker = new ZLinkOwnerLeaseTracker(store, options, time);
+        var tracker = new ZLinkOwnerLeaseTracker(store, new ZLinkLocationOptions(), time);
 
-        Assert.Equal(
-            TimeSpan.FromSeconds(10),
-            await tracker.GetOwnerTokenRemainingAdmissionLifetimeAsync(owner)
-        );
-
-        time.AdvanceMonotonicOnly(TimeSpan.FromSeconds(9));
-        Assert.Equal(
-            TimeSpan.FromSeconds(1),
-            await tracker.GetOwnerTokenRemainingAdmissionLifetimeAsync(owner)
-        );
-
-        // The provider lease is still present for five more seconds, but new
-        // routes must not use that interval for admission.
-        time.AdvanceMonotonicOnly(TimeSpan.FromSeconds(1));
-        Assert.Null(await tracker.GetOwnerTokenRemainingAdmissionLifetimeAsync(owner));
         Assert.True(await tracker.IsOwnerTokenLiveAsync(owner));
+        Assert.True(tracker.IsObservedTokenUnexpired(owner));
+
+        tracker.ForgetStore();
+        Assert.False(tracker.IsObservedTokenUnexpired(owner));
     }
 }

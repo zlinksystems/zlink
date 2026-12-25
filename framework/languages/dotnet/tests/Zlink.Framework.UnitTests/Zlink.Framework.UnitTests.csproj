@@ -351,6 +351,7 @@
         <Compile Include="Runtime/FanoutNoDropTests.cs"/>
         <Compile Include="Runtime/BlockingSubmitTests.cs"/>
         <Compile Include="Runtime/ExecutionRightTests.cs"/>
+        <Compile Include="Runtime/ExecutionRightHostTests.cs"/>
         <Compile Include="Runtime/OwnerLeaseTrackerTests.cs"/>
         <Compile Include="Runtime/SpotNodeInitializerTests.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.cs"/>

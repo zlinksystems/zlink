@@ -121,6 +121,8 @@ internal sealed class ZLinkActorOperationTarget(
             );
             CreateActorResult prepared;
             ZLinkActorRuntimeState? reserved = null;
+            var creationTerm = runtime.CurrentLocationExecutionTerm;
+            var createdAttempt = runtime.CurrentLocationAttemptNumber;
             try
             {
                 ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -144,8 +146,16 @@ internal sealed class ZLinkActorOperationTarget(
                 if (prepared.Response is not { Accepted: false })
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
+                    if (
+                        runtime.CheckLocationExecutionTerm(creationTerm)
+                        != ZLinkObjectExecutionStatus.Allowed
+                    )
+                        throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            $"Actor '{operation.ActorId}' execution right changed before creation completed."
+                        );
                     reserved = runtime.RequireReservedActor(published);
+                    reserved.BeginExecutionIncarnation(creationTerm, createdAttempt);
                 }
             }
             catch (Exception exception)
@@ -274,6 +284,14 @@ internal sealed class ZLinkActorOperationTarget(
                 new ActorCreateCompletion(ActorCreateResult.Created, ready.Actor),
                 EncodeReply(reply)
             );
+            if (
+                runtime.CheckLocationExecutionTerm(ready.State.ExecutionTerm)
+                != ZLinkObjectExecutionStatus.Allowed
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Actor '{operation.ActorId}' execution right changed before Ready write."
+                );
             committed =
                 await authorityStore
                     .CompleteCreationAsync(

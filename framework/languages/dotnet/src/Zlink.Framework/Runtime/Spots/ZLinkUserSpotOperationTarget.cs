@@ -121,6 +121,8 @@ internal sealed class ZLinkUserSpotOperationTarget(
 
         PreparedReservedSpot? prepared = null;
         var abortedWhilePreparing = false;
+        var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
+        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -166,7 +168,15 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 prepared = await preparation.ConfigureAwait(false);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            locationLifecycle?.EnsureOwnerAdmissionOpen();
+            if (
+                catalog.Runtime.CheckLocationExecutionTerm(creationTerm)
+                != ZLinkObjectExecutionStatus.Allowed
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Spot '{operation.SpotId}' execution right changed before Ready write."
+                );
+            prepared.Activation.SetExecutionIncarnation(creationTerm, createdAttempt);
         }
         catch (Exception exception)
             when (ZLinkCreationApplicationException.IsPrimary(exception)

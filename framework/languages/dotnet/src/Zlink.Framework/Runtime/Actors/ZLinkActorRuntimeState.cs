@@ -348,6 +348,19 @@ internal sealed class ZLinkActorRuntimeState(
 
     private readonly ZLinkLocationRuntime? _locationRuntime =
         services?.GetService<ZLinkLocationRuntime>();
+    private long _executionTerm;
+    private long _createdAttempt;
+
+    internal long ExecutionTerm => Volatile.Read(ref _executionTerm);
+
+    internal long CreatedAttempt => Volatile.Read(ref _createdAttempt);
+
+    // Recorded when creation starts, not when this reusable state object is constructed.
+    internal void BeginExecutionIncarnation(long term, long createdAttempt)
+    {
+        Volatile.Write(ref _executionTerm, term);
+        Volatile.Write(ref _createdAttempt, createdAttempt);
+    }
 
     internal ZLinkObjectExecutionStatus ExecutionStatus
     {

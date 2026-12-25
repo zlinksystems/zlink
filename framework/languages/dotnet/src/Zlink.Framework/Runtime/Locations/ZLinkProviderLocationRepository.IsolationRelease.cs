@@ -237,7 +237,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         conditions.Add(new ZLinkStoreCondition.Version(OwnerCounterKey, issued.Value.Version));
         if (
             await ReadAcknowledgmentsAsync(marker, cancellationToken).ConfigureAwait(false)
-            is not { Count: > 0 } acknowledged
+            is not { } acknowledged
         )
             return false;
         foreach (var condition in acknowledged.Values)
@@ -245,6 +245,9 @@ internal sealed partial class ZLinkProviderLocationRepository
             conditions.Add(condition);
             mutations.Add(new ZLinkStoreMutation.Delete(condition.Key));
         }
+        ZLinkOwnerLeaseReleaseWait.Observation? started = null;
+        var lastExpiry = DateTimeOffset.MinValue;
+        var sawUnacknowledged = false;
         await foreach (
             var (key, value) in ScanIsolationRowsAsync(
                     OpaqueRecordPrefix("owner-lease"),
@@ -253,13 +256,37 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .ConfigureAwait(false)
         )
         {
-            if (ReadLiveLease(key, value) is not { } owner || !acknowledged.ContainsKey(owner))
+            started ??= _ownerLeaseReleaseWait.Start(value.StoreNow);
+            if (ReadLiveLease(key, value) is not { } owner)
                 return false;
+            if (!acknowledged.ContainsKey(owner))
+            {
+                sawUnacknowledged = true;
+                if (value.ExpiresAt > lastExpiry)
+                    lastExpiry = value.ExpiresAt.Value;
+                continue;
+            }
+            if (sawUnacknowledged)
+                continue;
             conditions.Add(new ZLinkStoreCondition.Version(key, value.Version));
             if (conditions.Count > ZLinkLocationStoreLimits.MaximumUniqueKeys)
                 return false;
         }
-        return true;
+        // Every scan that sees a live lease without its acknowledgment restarts the wait
+        // from that scan's Store time and the latest expiry among those leases.
+        if (sawUnacknowledged)
+        {
+            if (
+                started is { } first
+                && first.StoreNow.ToUnixTimeMilliseconds() >= IsolationTime(marker)
+            )
+                _leaseScans[marker.IsolationGeneration] = new LeaseScan(
+                    first,
+                    lastExpiry > first.StoreNow ? lastExpiry - first.StoreNow : TimeSpan.Zero
+                );
+            return false;
+        }
+        return acknowledged.Count > 0;
     }
 
     // Null when an acknowledgment is malformed or the set cannot fit one batch.

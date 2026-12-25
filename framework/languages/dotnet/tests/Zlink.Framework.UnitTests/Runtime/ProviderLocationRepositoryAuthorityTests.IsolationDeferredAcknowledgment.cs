@@ -215,19 +215,19 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var lease = ZLinkProviderLocationRepository.OwnerKey(holder.Owner.OwnerId);
         var leaseBytes = (await ReadFoundAsync(holder.Store, lease)).Bytes.ToArray();
 
-        // Seen live at the floor, then invalid for two intervals.
-        await holder.HeartbeatsAsync(holder.FloorHeartbeats + 2);
+        // First scan at 5s sees the other lease expiring at 40s, so the wait lasts until 55s.
+        await holder.HeartbeatsAsync(holder.FloorHeartbeats + 3);
         Assert.IsType<ZLinkStoreReadResult.Missing>(await holder.Store.ReadAsync(lease));
         Assert.True(await holder.IsIsolatedAsync());
 
-        // The same lease generation is live for two more intervals.
+        // The same lease generation is live again for two intervals (expires at 60s).
         await holder.Store.WriteAsync(
             new([], [new ZLinkStoreMutation.Put(lease, leaseBytes, 2 * holder.Interval)])
         );
+        // At 55s the final check sees the live lease and restarts the wait: 60s + 15s = 75s.
         await holder.HeartbeatsAsync(1);
         Assert.IsType<ZLinkStoreReadResult.Found>(await holder.Store.ReadAsync(lease));
 
-        // The wait is counted from the observation that follows the last live sighting.
         for (var waited = 0; waited < 3; waited++)
         {
             await holder.HeartbeatsAsync(1);
@@ -246,12 +246,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var pending = true;
         runtime.HasPendingIsolatedCreation = keys => pending && keys.Contains(holder.Key);
 
-        // This host postpones its own acknowledgment while the other lease expires.
+        // First scan at 5s sees the other lease expiring at 40s (wait until 55s) while this
+        // host postpones its own acknowledgment.
         await holder.HeartbeatsAsync(holder.FloorHeartbeats + 1);
         Assert.Empty(await ScanKeysAsync(holder.Store, IsolationAckPrefix));
 
         pending = false;
-        for (var waited = 0; waited < 3; waited++)
+        for (var waited = 0; waited < 2; waited++)
         {
             await holder.HeartbeatsAsync(1);
             Assert.Single(await ScanKeysAsync(holder.Store, IsolationAckPrefix));
@@ -312,7 +313,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             holder._repository = new ZLinkProviderLocationRepository(
                 holder.Store,
                 holder._time,
-                interval
+                3 * interval
             );
             holder.Runtime = new ZLinkLocationRuntime(options, holder._repository, holder._time);
             Assert.True(await holder.Runtime.RenewOwnerLeaseOnceAsync());

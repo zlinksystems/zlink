@@ -942,7 +942,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         var endedUserSpotId = active
             ? ZLinkAuthorityCleanup.RequireReclaimableAuthority(current.Snapshot)
             : null;
-        var requiresReleaseWait = active && !ownerLive && !actorClosing;
+        var requiresReleaseWait = active && !ownerLive && !actorClosing && !discarded;
         if (requiresReleaseWait)
             _ownerLeaseReleaseWait.Observe(currentOwner, StoreNowOf(owners[currentOwner.OwnerId]));
         if (endedUserSpotId is not null && !discarded)

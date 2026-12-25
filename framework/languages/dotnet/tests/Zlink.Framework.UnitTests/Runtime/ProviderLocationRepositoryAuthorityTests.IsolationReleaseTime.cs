@@ -43,7 +43,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await isolated.RenewAfterAsync(ShortReleaseWait);
         Assert.True(await isolated.ExistsAsync());
 
-        await isolated.RenewAfterAsync(TimeSpan.FromSeconds(10) - TimeSpan.FromTicks(1));
+        // The scan at 15 sees the unconfirmed lease expiring at 25, so it waits until 35.
+        await isolated.RenewAfterAsync(TimeSpan.FromSeconds(20) - TimeSpan.FromTicks(1));
         Assert.True(await isolated.ExistsAsync());
         await isolated.RenewAfterAsync(TimeSpan.FromTicks(1));
         Assert.False(await isolated.ExistsAsync());
@@ -57,10 +58,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await isolated.RenewAfterAsync(TimeSpan.FromSeconds(5));
         // The scan at 5 saw the expiry at 10, so the record waits until 20.
         await isolated.PutLeaseAsync("silent", TimeSpan.FromSeconds(30));
-
         await isolated.RenewAfterAsync(TimeSpan.FromSeconds(15));
         Assert.True(await isolated.ExistsAsync());
-        await isolated.RenewAfterAsync(TimeSpan.FromSeconds(15));
+
+        // The scan at 20 sees the renewed lease expiring at 35, so it waits until 45.
+        await isolated.RenewAfterAsync(TimeSpan.FromSeconds(25) - TimeSpan.FromTicks(1));
+        Assert.True(await isolated.ExistsAsync());
+        await isolated.RenewAfterAsync(TimeSpan.FromTicks(1));
         Assert.False(await isolated.ExistsAsync());
     }
 

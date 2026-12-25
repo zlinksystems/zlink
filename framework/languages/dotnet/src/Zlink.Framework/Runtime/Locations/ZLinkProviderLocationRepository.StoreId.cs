@@ -102,6 +102,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private sealed class JoinedStore(ZLinkStoreId id)
     {
         private ulong _generationFloor;
+        private long _maxOwnerCounter;
 
         internal ZLinkStoreId Id { get; } = id;
 
@@ -114,6 +115,20 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             get => Volatile.Read(ref _generationFloor);
             set => Volatile.Write(ref _generationFloor, value);
+        }
+
+        internal long MaxOwnerCounter => Volatile.Read(ref _maxOwnerCounter);
+
+        internal void RecordOwnerCounter(long value)
+        {
+            var observed = Volatile.Read(ref _maxOwnerCounter);
+            while (value > observed)
+            {
+                var previous = Interlocked.CompareExchange(ref _maxOwnerCounter, value, observed);
+                if (previous == observed)
+                    return;
+                observed = previous;
+            }
         }
     }
 

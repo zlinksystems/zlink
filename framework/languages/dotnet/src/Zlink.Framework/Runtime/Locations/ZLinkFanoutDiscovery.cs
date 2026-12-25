@@ -166,7 +166,9 @@ internal sealed class ZLinkFanoutDiscovery : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        var owner = _locationRuntime.AdmissionOwnerToken;
+        var owner = _locationRuntime.TryGetLiveOwnerToken(out var token)
+            ? token
+            : throw _locationRuntime.OwnerAdmissionClosed();
         var identity = publisher.Identity;
         var snapshot = identity.Read();
         var descriptor = new ZLinkFanoutPublisherDescriptor(

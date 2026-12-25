@@ -70,6 +70,7 @@ internal sealed class ZLinkExecutionRight
 
     // Everything below is guarded by the gate.
     private readonly Dictionary<PeerConnection, StoreNews?> _readyPeers = [];
+    private readonly Dictionary<ZLinkLocationOwnerToken, ZLinkElapsedPoint> _endedLeaseTimes = [];
     private long _term;
     private ZLinkStoreId? _storeId;
     private Lease? _lease;
@@ -160,6 +161,54 @@ internal sealed class ZLinkExecutionRight
     internal bool HasStoreTimeReached(DateTimeOffset storeTime) =>
         Volatile.Read(ref _confirmedStoreTicks) >= storeTime.UtcTicks;
 
+    internal bool HasLiveLease
+    {
+        get
+        {
+            _ = Current;
+            lock (_gate)
+                return LiveLease is not null;
+        }
+    }
+
+    internal bool HoldsOwnerLease(ZLinkLocationOwnerToken token)
+    {
+        _ = Current;
+        lock (_gate)
+            return LiveLease is { } lease && lease.Token == token;
+    }
+
+    internal bool TryGetLiveLeaseToken(out ZLinkLocationOwnerToken token)
+    {
+        _ = Current;
+        lock (_gate)
+        {
+            if (LiveLease is { } lease)
+            {
+                token = lease.Token;
+                return true;
+            }
+            token = default;
+            return false;
+        }
+    }
+
+    internal long CurrentAttemptNumber
+    {
+        get
+        {
+            lock (_gate)
+                return _attempts;
+        }
+    }
+
+    internal ZLinkElapsedPoint? GetLeaseEndedAt(ZLinkLocationOwnerToken token)
+    {
+        _ = Current;
+        lock (_gate)
+            return _endedLeaseTimes.TryGetValue(token, out var endedAt) ? endedAt : null;
+    }
+
     /// <summary>This host read or created the Store ID it now remembers.</summary>
     internal void StoreIdentified(ZLinkStoreId identified) =>
         Apply(_ =>
@@ -202,14 +251,14 @@ internal sealed class ZLinkExecutionRight
         DateTimeOffset expiresAt,
         DateTimeOffset storeNow
     ) =>
-        Apply(_ =>
+        Apply(now =>
         {
             EndAttempt(attempt);
             if (IsFromReplacedStore(attempt))
                 return;
             if (attempt.Number > _lastAppliedAttempt && !Holds(token, out var _))
             {
-                LoseLease();
+                LoseLease(now);
                 _lease = new Lease(token);
             }
             RenewLease(attempt, expiresAt, storeNow);
@@ -234,19 +283,19 @@ internal sealed class ZLinkExecutionRight
 
     /// <summary>The Store refused the renewal: this host no longer holds the lease.</summary>
     internal void RenewalRefused(Attempt attempt, ZLinkLocationOwnerToken token) =>
-        Apply(_ =>
+        Apply(now =>
         {
             EndAttempt(attempt);
             if (Holds(token, out var _))
-                LoseLease();
+                LoseLease(now);
         });
 
     /// <summary>An exact read showed that the lease is missing or has another token.</summary>
     internal void LeaseLost(ZLinkLocationOwnerToken token) =>
-        Apply(_ =>
+        Apply(now =>
         {
             if (Holds(token, out var _))
-                LoseLease();
+                LoseLease(now);
         });
 
     /// <summary>The Store holds the descriptor that records this lease.</summary>
@@ -333,16 +382,17 @@ internal sealed class ZLinkExecutionRight
     /// <summary>Rule 1 acts on its events. The rules here depend on the Store time and the clock.</summary>
     private void Judge(ZLinkElapsedPoint now)
     {
-        JudgeExpiry();
+        JudgeExpiry(now);
         JudgeAlone(now);
         JudgeStall(now);
     }
 
-    private void JudgeExpiry()
+    private void JudgeExpiry(ZLinkElapsedPoint now)
     {
         if (LiveLease is not { } lease || !HasStoreTimeReached(lease.KnownExpiry(_renewTimeout)))
             return;
         lease.Expired = true;
+        RecordLeaseEnded(lease.Token, now);
         _term++;
     }
 
@@ -454,15 +504,33 @@ internal sealed class ZLinkExecutionRight
     }
 
     /// <summary>An expired lease has already discarded its objects.</summary>
-    private void LoseLease()
+    private void LoseLease(ZLinkElapsedPoint now)
     {
         if (LiveLease is not null)
             _term++;
+        if (_lease is { } ended)
+            RecordLeaseEnded(ended.Token, now);
         _lease = null;
+    }
+
+    private void RecordLeaseEnded(ZLinkLocationOwnerToken token, ZLinkElapsedPoint now)
+    {
+        if (_endedLeaseTimes.Count >= 1024)
+            _endedLeaseTimes.Clear();
+        _endedLeaseTimes.TryAdd(token, now);
     }
 
     private void ForgetStore()
     {
+        if (
+            _storeId is null
+            && _lease is null
+            && _directNews is null
+            && Volatile.Read(ref _confirmedStoreTicks) == NoStoreTime
+        )
+            return;
+        if (_lease is { } ended)
+            RecordLeaseEnded(ended.Token, _clock.Now);
         _term++;
         _lease = null;
         _storeId = null;

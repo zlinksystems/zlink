@@ -502,7 +502,10 @@ internal static class ZLinkFrameworkServiceRegistrar
                     >("channel", name))
                 )
                 .Distinct()
-                .ToArray()
+                .ToArray(),
+            hostsObjects: registration.SpotNodes.Values.Any(static spot =>
+                spot.ObjectRole == ZLinkMeshNodeObjectRole.Server
+            )
         ));
         // Every mesh namespace this host can advertise or dial under; the
         // operational query enumerates these when no mesh filter is given.

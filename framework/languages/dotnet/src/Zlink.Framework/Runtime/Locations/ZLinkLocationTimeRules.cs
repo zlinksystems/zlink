@@ -16,6 +16,9 @@ internal static class ZLinkLocationTimeRules
 
     internal static readonly TimeSpan DefaultReleaseWait = ReleaseWait(new ZLinkLocationOptions());
 
+    internal static TimeSpan IsolationTimeout(ZLinkLocationOptions options) =>
+        options.OwnerIsolationTimeout ?? options.OwnerLeaseTtl + DefaultIsolationBeyondLeaseTtl;
+
     /// <summary>How long another host waits after it first sees an owner lease invalid.</summary>
     internal static TimeSpan ReleaseWait(ZLinkLocationOptions options) =>
         (

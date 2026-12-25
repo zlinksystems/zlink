@@ -65,7 +65,12 @@ public sealed partial class LocationRuntimeTests
         try
         {
             store.Stale = true;
-            Assert.False(await locations.RenewOwnerLeaseOnceAsync());
+            store.ConflictClaim = true;
+            await host.Locations.Store.ReleaseOwnerLeaseAsync(host.Locations.OwnerToken);
+            await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(() =>
+                locations.RenewOwnerLeaseOnceAsync().AsTask()
+            );
+            store.ConflictClaim = false;
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
             discarding = runtime.DiscardLocationExecutionAsync(actor).AsTask();
             stopping = (
@@ -400,7 +405,12 @@ public sealed partial class LocationRuntimeTests
         runtime.ErrorSink.UnhandledCallbackException += error => reported.TrySetResult(error);
 
         store.Stale = true;
-        Assert.False(await host.Locations.RenewOwnerLeaseOnceAsync());
+        store.ConflictClaim = true;
+        await host.Locations.Store.ReleaseOwnerLeaseAsync(host.Locations.OwnerToken);
+        await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(() =>
+            host.Locations.RenewOwnerLeaseOnceAsync().AsTask()
+        );
+        store.ConflictClaim = false;
         Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, spot.ExecutionStatus);
         Assert.True(runtime.IsStarted);
         Assert.False(runtime.ShutdownToken.IsCancellationRequested);
@@ -570,41 +580,47 @@ public sealed partial class LocationRuntimeTests
         {
             flaky.Fail = true;
             Assert.False(await locations.RenewOwnerLeaseOnceAsync());
-            var episode = locations.GetHealthSnapshot().StoreOutage!;
-            var remaining = episode.Lifetime - time.GetElapsedTime(episode.LeaseOperationStartedAt);
             var beforeDiscard = flaky.DiscardedCleanupCalls;
             renewal.Arm();
+            // Advance to isolation so the host records alone-closed, then past AloneDiscardDelay
+            // (or expire via confirmed Store time).
+            var defaultOptions = new ZLinkLocationOptions();
+            var isolation = ZLinkLocationTimeRules.IsolationTimeout(defaultOptions);
             if (expired)
-                time.Advance(remaining);
+            {
+                time.Advance(isolation);
+                Assert.Equal(ZLinkObjectExecutionStatus.Paused, spot.ExecutionStatus);
+                time.Advance(ZLinkExecutionRight.AloneDiscardDelay);
+            }
             else
-                time.AdvanceMonotonic(remaining);
+            {
+                time.AdvanceMonotonic(isolation);
+                Assert.Equal(ZLinkObjectExecutionStatus.Paused, spot.ExecutionStatus);
+                time.AdvanceMonotonic(ZLinkExecutionRight.AloneDiscardDelay);
+            }
             Assert.Equal(beforeDiscard, flaky.DiscardedCleanupCalls);
-            // The heartbeat operation this advance started ends before the test submits renewals.
             await renewal.SettledAsync();
         }
         else
         {
             time.AdvanceMonotonicWithoutTimers(TimeSpan.FromSeconds(40));
             flaky.Stale = true;
-            Assert.False(await locations.RenewOwnerLeaseOnceAsync());
-            flaky.Stale = false;
+            flaky.ConflictClaim = true;
             await store.ReleaseOwnerLeaseAsync(locations.OwnerToken);
+            await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(() =>
+                locations.RenewOwnerLeaseOnceAsync().AsTask()
+            );
+            flaky.Stale = false;
+            flaky.ConflictClaim = false;
         }
-        Assert.True(spot.IsDisposed);
-        Assert.True(actor.ContextInvalidated);
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, spot.ExecutionStatus);
+        Assert.Equal(ZLinkObjectExecutionStatus.OwnershipLost, actor.ExecutionStatus);
         await first.Runtime.DiscardLocationExecutionAsync(spot);
         await first.Runtime.DiscardLocationExecutionAsync(actor);
+        Assert.True(spot.IsDisposed);
+        Assert.True(actor.ContextInvalidated);
         flaky.Fail = false;
         Assert.True(await locations.RenewOwnerLeaseOnceAsync());
-        if (expired)
-        {
-            Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(actorKey));
-            Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(spotKey));
-            await PassAsync(TimeSpan.FromSeconds(35) - TimeSpan.FromTicks(1));
-            Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(actorKey));
-            Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(spotKey));
-            await PassAsync(TimeSpan.FromTicks(1));
-        }
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(actorKey));
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(spotKey));
         var capacity = Assert
@@ -1393,7 +1409,6 @@ public sealed partial class LocationRuntimeTests
                 if (trace)
                     builder.ConfigureDispatch().Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
                 options = builder.ConfigureLocations();
-                options.StoreOutageRetention = true;
                 var server = builder
                     .AddRouteMesh("discarded-authority")
                     .Listen("tcp://127.0.0.1:0")
