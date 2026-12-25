@@ -291,8 +291,11 @@ for (const scenario of [
         });
       } else if (scenario.protobuf && !scenario.typed) {
         assert.equal(reply.kind, ZLinkFrameworkErrorKind.TypeMismatch);
+      } else if (!scenario.protobuf) {
+        assert.equal(reply.kind, ZLinkFrameworkErrorKind.ProtocolError);
+        assert.match(reply.error, /cannot decode Protobuf message 'Reply'.*reply arrived as JSON/);
       } else {
-        assert.deepEqual(reply, { typed: scenario.protobuf, value: 'spot' });
+        assert.deepEqual(reply, { typed: true, value: 'spot' });
       }
     } finally {
       serial.closeAdmission();

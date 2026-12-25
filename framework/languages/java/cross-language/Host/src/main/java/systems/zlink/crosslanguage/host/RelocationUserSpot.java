@@ -23,9 +23,11 @@ public final class RelocationUserSpot implements ZLinkSpot<RelocationActor> {
     private final ZLinkSpotContext context;
     private final EventSink sink;
     private final UserSpotJoinObserver observer;
+    private final HostArgs args;
 
     public RelocationUserSpot(
-        ZLinkSpotContext context, EventSink sink, UserSpotJoinObserver observer) {
+        ZLinkSpotContext context, EventSink sink, UserSpotJoinObserver observer, HostArgs args) {
+        this.args = args;
         this.context = context;
         this.sink = sink;
         this.observer = observer;
@@ -41,6 +43,10 @@ public final class RelocationUserSpot implements ZLinkSpot<RelocationActor> {
         context.handlers().addHandler(UserSpotProbeHandler.class);
         context.handlers().addHandler(UserSpotLateSendHandler.class);
         context.handlers().addHandler(BeginEntrySpotJoinHandler.class);
+        if (args.option("publish-topic", null) != null) {
+            context.handlers().addHandler(SpotPublishHandler.class);
+            context.handlers().addHandler(SpotPublishMarkerHandler.class);
+        }
     }
 
     @Override

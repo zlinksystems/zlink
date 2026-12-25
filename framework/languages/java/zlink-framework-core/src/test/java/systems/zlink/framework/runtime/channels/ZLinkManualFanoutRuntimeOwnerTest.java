@@ -99,6 +99,60 @@ final class ZLinkManualFanoutRuntimeOwnerTest {
     }
 
     @Test
+    void closeBeforeTheSocketConnectsDoesNotDisconnectIt() throws Exception {
+        try (ExecutorService lifecycle = Executors.newSingleThreadExecutor();
+                Fixture fixture = new Fixture(false, false, false)) {
+            fixture.runtime.start();
+            AtomicReference<Thread> closeOwner = new AtomicReference<>();
+            lifecycle.submit(() -> closeOwner.set(Thread.currentThread())).get(1, TimeUnit.SECONDS);
+            AtomicReference<Future<?>> close = new AtomicReference<>();
+            // The runtime starts the monitor thread after it registers the connection and before
+            // it connects the socket. Creating that thread asks this value on the connecting
+            // thread, so the close begins exactly there.
+            var beforeConnect =
+                    new InheritableThreadLocal<String>() {
+                        @Override
+                        protected String childValue(String parent) {
+                            boolean startsMonitor =
+                                    StackWalker.getInstance()
+                                            .walk(
+                                                    frames ->
+                                                            frames.anyMatch(
+                                                                    frame ->
+                                                                            frame.getClassName()
+                                                                                    .endsWith(
+                                                                                            "ZLinkSocketMonitorDrainLoop")));
+                            if (startsMonitor && close.get() == null) {
+                                close.set(lifecycle.submit(fixture.runtime::close));
+                                try {
+                                    awaitStackFrame(
+                                            closeOwner,
+                                            ZLinkManualFanoutRuntime.class,
+                                            "awaitClose");
+                                } catch (Exception failure) {
+                                    throw new IllegalStateException(failure);
+                                }
+                            }
+                            return parent;
+                        }
+                    };
+            beforeConnect.set("connecting");
+            try {
+                fixture.runtime.connections("events").connect(ENDPOINT);
+            } finally {
+                beforeConnect.remove();
+            }
+
+            close.get().get(2, TimeUnit.SECONDS);
+            ControlledSubscriber subscriber = fixture.awaitSubscriber();
+            assertEquals(0, subscriber.connectCalls.get());
+            assertEquals(0, subscriber.disconnectCalls.get());
+            assertEquals(1, subscriber.monitor.closeCalls.get());
+            assertEquals(1, subscriber.closeCalls.get());
+        }
+    }
+
+    @Test
     void monitorAndRuntimeCloseJoinTheAdmittedSubscriberReceive() throws Exception {
         try (ExecutorService lifecycle = Executors.newFixedThreadPool(2);
                 Fixture fixture = new Fixture(false, true, false)) {

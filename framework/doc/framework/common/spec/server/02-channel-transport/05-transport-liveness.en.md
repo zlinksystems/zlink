@@ -139,8 +139,32 @@ is used. The framework doesn't make a new Store read to fill in the Store time.
 seconds.** A record is a probe or ACK, a request, reply, or error reply, or a regular
 application message, and a record received on either lane of the pair counts.
 The framework resets the deadline when it actually receives the record; a record left unread
-under receive-flow `PAUSED` doesn't reset it. So while application backpressure keeps one
-lane unread, other receipts that keep arriving prevent closing a healthy peer.
+doesn't reset it.
+
+<a id="receive-wait-deadline"></a>
+**The deadline stops while this host can't get a permit and doesn't read.** When
+[job memory or the combined number reaches its limit](../01-execution/04-application-job-queue-and-backpressure.en.md#job-memory),
+the host itself stops reading, and probes and ACKs pile up on the same connection too. That silence says
+nothing about the peer.
+
+- Each target stops separately. A RouteMesh peer stops only when the Application lane of its pair can't be read, and a
+  Classic fanout publisher only when its SUB socket can't be read. The Completion lane is always read without a permit,
+  so it doesn't decide the stop. When a permit is granted at once, nothing stopped.
+- If the deadline has already passed when the stop would begin, it doesn't stop and is handled as expired.
+- The stop ends **when the host first gets to read that target** after it resumes: the Application lane of that pair for
+  RouteMesh, and the SUB socket of that publisher for fanout. Reading another target, or reaching the cap of a
+  receive rotation, is not that target's turn. If the host receives a record on that turn, it resets the deadline to
+  15 seconds. If there is nothing, it continues with the time that was left. Repeated stops add no time, so a peer
+  that doesn't respond is closed in the end.
+- A record received on the Completion lane while stopped sets the time left back to 15 seconds. The stop goes on, and
+  those 15 seconds are measured from the end of the stop.
+- It keeps sending its own probes every 5 seconds while stopped. The peer measures its own deadline by applying
+  the same rule to its own receiving.
+- A disconnect event and a change of the selected route are handled at once even while stopped.
+
+The 15-second receive deadlines for RouteMesh peers and Classic fanout publishers in this document are all measured
+by this rule. It doesn't apply to the TCP values of Core ([§3.1](#31-clientserver-uses-cores-connection-management)).
+
 
 | Input received | Effect on the current connection |
 |---|---|
@@ -191,8 +215,14 @@ connecting, disconnecting, and reconnecting entirely to Core.**
 |---|---|---|
 | The Server process ended or the connection was reset | Core knows of the disconnect at once. | The Server leaves the selection candidates, and only requests waiting on that connection end with `Unavailable`. Core reconnects. |
 | The disconnect isn't delivered, as with a power loss or a network cut | TCP keepalive and the TCP retransmission limit | The operating system drops the connection in about 15 seconds, and the rest is as above. |
-| The Server paused receiving or its queue is full | Core's receive-flow state and HWM | The connection is kept, and another Server with room receives the message. |
-| The process is hung but its operating system still answers | Not checked separately. | A request already sent ends by its own timeout. Once the queue is full, Core skips the Server. In automatic discovery, the connection is closed when the owner lease expires and the descriptor disappears. |
+| The Server paused receiving or its queue is full | Core's receive-flow state and HWM | The connection is kept, and another Server with room receives the message. The exception below the table applies. |
+| The process is hung but its operating system still answers | Not checked separately. The exception below the table applies. | A request already sent ends by its own timeout. Once the queue is full, Core skips the Server. In automatic discovery, the connection is closed when the owner lease expires and the descriptor disappears. |
+
+**Linux can drop the connection of a peer that is alive but does not read.** When the peer cannot take in what was sent for 15
+seconds, Linux drops the connection even though the peer's operating system answers. This happens when the process is hung, does
+not read, or reads very slowly. Windows does not drop it in that case. It is the same whichever of the Client and the Server does
+not read, and what follows is as in the first row of the table. When replies still wait on a connection that
+was not dropped before, the [60-second rule](03-client-server-channel.en.md#reply-wait-stall) applies on both operating systems.
 
 The framework sets the following [Core options](../../../../../../../core/doc/spec/core/socket/README.en.md) on both the
 Client and the Server socket of ClientServer. The values match the 5 and 15 seconds of §2, and the application can't
@@ -204,7 +234,7 @@ change them.
 | `ZLINK_OPT_TCP_KEEPALIVE_IDLE` | `5` | Starts checking after 5 seconds with no traffic. |
 | `ZLINK_OPT_TCP_KEEPALIVE_INTVL` | `5` | Checks again every 5 seconds. |
 | `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | Drops the connection after two checks with no answer. |
-| `ZLINK_OPT_TCP_MAXRT` | `15000` | Drops the connection when sent data stays unacknowledged for 15 seconds. |
+| `ZLINK_OPT_TCP_MAXRT` | `15000` | Drops the connection when sent data stays unacknowledged for 15 seconds. On Linux, also when the peer has no room to receive for 15 seconds. |
 
 An option the operating system doesn't support follows that system's default behavior. Windows doesn't allow the number of
 checks to be changed (10), so it takes about a minute to notice the loss of a connection with no traffic. When data has been
@@ -256,14 +286,15 @@ of the following.
 Afterward, it updates the last-receive time whenever it receives either. If nothing is
 received for 15 seconds, only that publisher is switched to not-ready and its dedicated
 socket is closed. It reconnects with a new socket per the current connection configuration.
+These 15 seconds also stop while the host can't get a permit and doesn't read ([§3](#receive-wait-deadline)),
+because a new socket would lose the records that had already arrived at the old one.
 
 Since the beacon uses the same PUB socket as application records, it also follows that
 socket's Classic fanout loss rule
 ([Channel messaging](02-channel-messaging.en.md)). By default, a beacon published while a
-subscriber's receive queue is full is dropped and doesn't arrive again later. So if a host
-stays saturated for more than 15 seconds while fanout application traffic keeps filling the
-queue, that publisher becomes not-ready. This determination isn't a false positive — during
-that time the subscriber genuinely can't process application records.
+subscriber's receive queue is full is dropped and doesn't arrive again later. When the host
+receives a record that was left in the queue while it had stopped reading, 15 seconds are measured anew from
+that moment. When no record was left, the remaining time continues.
 
 On a socket where the publisher has enabled `NoDrop`, if even one pipe matching the beacon
 topic isn't ready during a beacon cycle, that beacon isn't delivered to any subscriber. A
@@ -329,7 +360,7 @@ confirmed.
   disconnect event is a trigger to query the snapshot again, and the decision uses the selected-route
   condition below.
 - The RouteMesh peer deadline was exceeded.
-- A fanout publisher sent no record for 15 seconds.
+- No record was received from a fanout publisher for 15 seconds.
 - Identity, [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation) (which
   distinguishes different process runs using the same RID), or security verification failed.
 - Core's selected route disappeared or changed to a new route generation. The new route goes
@@ -492,6 +523,11 @@ contract test.
 - In RouteMesh, even while one node's Application connection is `PAUSED`, both nodes keep
   the connection as long as that node receives replies on the pair's Completion connection,
   the peer receives that node's requests, and each receive interval stays under 15 seconds.
+- When handlers are held so that job memory stays at its limit for 20 seconds and are then released, the
+  RouteMesh connection isn't closed meanwhile and every waiting record is processed once. If the peer
+  process ends while the limit holds, the peer is removed at once by the disconnect event. A peer that stopped
+  responding is closed once the time during which it could be read adds up to 15 seconds, even if the limit is
+  reached and released every 10 seconds.
 
 **ClientServer**
 
@@ -505,6 +541,8 @@ contract test.
 
 **Fanout**
 
+- When the combined number is held at its limit for 20 seconds and then released, no new SUB socket is made
+  meanwhile and every record that had arrived is received.
 - Uses a dedicated SUB socket per publisher. Only becomes ready after the first normal
   application record or beacon.
 - The beacon uses the precise topic/payload/2-frame format, and doesn't build ACK, application

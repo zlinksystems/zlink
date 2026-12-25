@@ -25,6 +25,9 @@ npm install @zlink-systems/zlink
 
 - **Node.js 22** or later.
 - The native core is bundled as a per-platform prebuild.
+- Supported platforms: Linux x64 and arm64, macOS arm64, Windows x64.
+- Linux needs glibc 2.38 or later and OpenSSL 3 (`libssl.so.3`). The package
+  doesn't load on Debian 12 (glibc 2.36).
 
 ```javascript
 const zlink = require('@zlink-systems/zlink');

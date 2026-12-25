@@ -29,6 +29,9 @@ dotnet add package Zlink
 - **.NET 8.0** or later (`net8.0`).
 - No native install step needed — per-RID binaries load automatically.
   (see [Native Library / Deployment](#native-library--deployment))
+- Supported platforms: Linux x64 and arm64, macOS arm64, Windows x64.
+- Linux needs glibc 2.34 or later, the libstdc++ of GCC 12 or later, and
+  OpenSSL 3 (`libssl.so.3`).
 
 ```csharp
 using Systems.Zlink;   // every public API lives in this namespace

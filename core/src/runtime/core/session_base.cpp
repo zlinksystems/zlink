@@ -722,6 +722,12 @@ void zlink::session_base_t::engine_ready_finished ()
 #endif
 }
 
+void zlink::session_base_t::clear_transport_connection_id ()
+{
+    if (_pipe)
+        _pipe->set_transport_connection_id (0);
+}
+
 void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::error_reason_t reason_)
 {
     {
@@ -732,8 +738,6 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
             _transport_pair_owner_request_state = transport_pair_owner_idle;
     }
     release_transport_pair_owner_progress_if_held ();
-    if (_pipe)
-        _pipe->set_transport_connection_id (0);
     //  Engine is dead. Let's forget about it.
     _engine = NULL;
     if (!_pipe)

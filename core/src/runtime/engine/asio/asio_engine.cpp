@@ -1810,8 +1810,8 @@ void zlink::asio_engine_t::error (error_reason_t reason_,
     session->connection_attempt_failed (normalized_error, stage, kind,
                                         static_cast<uint32_t> (disconnect_reason),
                                         _endpoint_uri_pair.connection_id);
-    emit_disconnected (disconnect_reason);
     session->flush ();
+    emit_disconnected (disconnect_reason);
     unplug ();
     session->engine_error (!_connection_facade.handshaking, reason_);
 
@@ -1822,6 +1822,8 @@ void zlink::asio_engine_t::emit_disconnected (uint64_t reason_)
 {
     if (!_connection_facade.session || _endpoint_uri_pair.connection_id == 0)
         return;
+    // Whoever receives the event must already find this connection closed to sends.
+    _connection_facade.session->clear_transport_connection_id ();
     zlink::blob_t routing_id;
     _connection_facade.session->snapshot_peer_routing_id (&routing_id);
     if (_connection_facade.session->try_claim_transport_disconnected_event (
@@ -1832,6 +1834,10 @@ void zlink::asio_engine_t::emit_disconnected (uint64_t reason_)
           _connection_facade.session->transport_pair_id (),
           _connection_facade.session->transport_pair_generation ());
     }
+#ifdef ZLINK_BUILD_TESTS
+    invoke_accepted_progress_test_hook (accepted_progress_test_disconnect_reported,
+                                        _connection_facade.socket);
+#endif
 }
 
 void zlink::asio_engine_t::destroy_after_callbacks ()

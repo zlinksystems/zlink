@@ -305,9 +305,10 @@ condition.
   expiry. A caller's ActorRef or SpotRef has no lifetime bound ([Location runtime §7.1](01-location-runtime.en.md)),
   so if the row disappeared and the same ID received a lower value again, an old ref's control could
   reach the new incarnation. Storage grows with the number of IDs issued.
-- **Starting value:** when the row is absent, the next value is the value of `zlink:v12:generation-floor` (a bare decimal). Only
-  whoever initializes the Store can write this key, and once written it does not change. Writing it is optional; when it is absent, it
-  counts as `1`.
+- **Starting value:** when the row is absent, the next value is not `1` but the value of
+  `zlink:v12:generation-floor` (a bare decimal). The key is written once and never changed, so no value
+  issued before the transition is issued again for the same ID. A new Store writes `1`; [§8.2](#82-store-format)
+  owns initializing it from a v11 Store.
 - **Relocation:** an aggregate relocation issues one value per participant from that ID's
   `authority-owner-counter`. It does not hand out a global contiguous range.
 
@@ -324,7 +325,7 @@ Therefore, the maximum issued value is `2^63-2`.
 they are issued in the same batch as that ID's record. Counter logical keys remain outside the `authority\0` and descriptor
 scan-preimage prefixes.
 
-The Framework neither reads nor converts the Store format of an earlier version. A store used by an earlier version is emptied before use.
+The Framework neither reads nor converts a Store that Framework 0.36 or earlier used. Empty it before use ([§8.2](#82-store-format)).
 
 ### 8.1 Store ID
 
@@ -336,7 +337,7 @@ and writes it through the SPI, and the provider does not interpret it.
 |---|---|
 | `store-id` | 16 bytes from a cryptographic random source. No expiry is set. |
 
-- **Creation:** only a process that has no remembered Store ID does a `Put`, with the condition
+- **Creation:** the Store ID is created only after the format in [§8.2](#82-store-format) is decided. Only a process that has no remembered Store ID does a `Put`, with the condition
   `Missing(store-id)`. Even if several hosts start at the same time, only one succeeds. A host that fails
   reads again and uses that value.
 - **It does not change.** A value created once is not modified or deleted. A length other than 16 bytes is
@@ -346,6 +347,69 @@ and writes it through the SPI, and the provider does not interpret it.
   does not depend on that requirement.
 - A Store restored from an old copy has the same Store ID, so this value can't detect it. The rollback
   detection of §1 applies.
+
+### 8.2 Store format
+
+Per-ID counters (§8) and capacity counter keys ([§4.1](#41-capacity-counters)) can't coexist with the
+v11 Store format. Every node sharing one Location Store uses the same format — stop all v11 nodes
+before starting v12 nodes; nodes of the two formats never write the same Store at the same time.
+
+Before any initialization that uses the Location Store, a node reads the `zlink:v12:format` key and
+decides by its value. Every write to this Store comes after that decision.
+
+| Value | Action |
+|---|---|
+| `single-store` | Start. |
+| Absent | Run the conversion procedure below, then write `single-store`. An empty Store is this case. |
+| `converted` | Framework 0.36 or earlier used this Store. Write nothing and stop with a startup configuration error. |
+| Any other value | Write nothing and stop with a startup configuration error. |
+
+The error for `converted` says what to do: `The Location Store was used by Framework 0.36 or earlier. Stop every
+server, empty the store, and start again.` Some records that 0.36 wrote are not read by this version
+([Location runtime §3.4](01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-record)), so the Store is emptied instead of
+converted. A node of 0.36 or earlier also stops at `single-store`, which it does not know, so the two versions
+never use one Store together.
+
+The conversion is complete when the `zlink:v12:format` key (value `single-store`) exists. Without that
+key, a v12 node runs the following procedure in step 2 of
+[MeshNode §6](../03-spot-actor/03-mesh-node.en.md#6-registration-and-startup-order), before any
+initialization or recovery that uses the Location Store (Entry Spot issuance, startup release,
+reservation, commit, or release). Every write in the procedure is a [§4](#4-conditional-atomic-batch)
+conditional batch; if any condition is false, none of the batch applies. Running it from several
+nodes at once, or rerunning it after an interruption, gives the same result.
+
+0. If an unfinished v11 aggregate (an in-flight relocation record) remains, finish it with the v11 procedure
+   before converting. If a record that can't be finished remains, don't convert; stop with a startup
+   configuration error. Because every v11 node has stopped, the v11 staging retention (24 hours after
+   staging) doesn't apply. Abort Staging and Prepared aggregates (for Prepared, return the target v11 capacity
+   record's pending count in the same batch), and finish participant and inventory cleanup for Committed and
+   Aborted aggregates before deleting their root. If any aggregate's target owner lease is still live, a v11 node
+   may still be writing; change nothing and stop with a startup configuration error (starting again after that
+   lease expires proceeds).
+1. If `zlink:v12:generation-floor` is absent, Put the larger of `zlink:v11:object-counter` and
+   `zlink:v11:authority-owner-counter` (or `1` when both are absent) under a `Missing` condition. On
+   `Conflict` or a lost response, read the key again: use its value when it exists, otherwise retry.
+2. For each remaining v11 MeshNode capacity record, one batch Puts its active and pending values into
+   the §4.1 counter keys and Deletes the old record. Its conditions are `Value` on the old record (the
+   bytes read) and `Missing` on every target counter key. On `Conflict` or a lost response, read that
+   record and its counter keys again and decide as follows. If the old record is gone, this batch or another
+   node's batch moved it, so the record is done. If the old record's bytes changed, retry with the new bytes.
+   If the old record's bytes are unchanged and any target counter key exists, no writer can repair the state,
+   because a normal batch changes both together. The node doesn't retry and stops with a startup
+   configuration error. A counter whose value is `0` isn't Put (an absent key is `0`). Such a key isn't a "target counter key": the `Missing` conditions, the check for remaining counter keys and the §4 key limit count only the keys this batch Puts. The RID part of the old
+   record's key is decoded to bytes and compared with both the raw RID bytes and the rendered string of each
+   current descriptor: when exactly one descriptor matches, it maps to that RID's `routingIdHex`; when none
+   does, to the `routingIdHex` of those bytes parsed literally as a RoutingId. The old record value is read in
+   both the nested form and the flat form (fields named per dimension and state, such as `actorsActive`). If
+   two or more match, or
+   one batch would exceed the §4 key bound, the record isn't moved and startup stops with a configuration error.
+3. When a scan finds no old capacity record left, Put `zlink:v12:format` under a `Missing` condition. On `Conflict`
+   or a lost response, read the key again and decide by the table above. If a node of 0.36 or earlier wrote
+   `converted` meanwhile, stop.
+
+Until `zlink:v12:format` exists, no v12 node reserves, commits, or releases, so ordinary capacity changes
+never touch a record that is being converted. The conversion isn't rolled back; going back to v11 uses a
+new Store.
 
 ## 9. Verification Requirements
 

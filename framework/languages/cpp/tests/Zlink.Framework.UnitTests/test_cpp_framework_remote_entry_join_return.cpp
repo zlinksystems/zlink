@@ -10,6 +10,7 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
 #include <zlink/framework.hpp>
 #include <zlink/framework/contracts/locations/runtime_query.hpp>
 #include <gtest/gtest.h>

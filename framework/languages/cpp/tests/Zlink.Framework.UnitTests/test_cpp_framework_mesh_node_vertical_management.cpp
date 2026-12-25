@@ -16,6 +16,7 @@
 #include "runtime/mesh/route_mesh_runtime_options_service.hpp"
 #include "runtime/mesh/route_mesh_runtime_service.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "../support/loopback_tcp_endpoint.hpp"
 #include <algorithm>
 #include <cassert>
