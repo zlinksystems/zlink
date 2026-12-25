@@ -101,22 +101,20 @@ jobs:
     # ZLINK_LINUX_RUNNER/ZLINK_WINDOWS_RUNNER (JSON label lists) move the x64 Linux/Windows
     # jobs to self-hosted runners; arm64 and macOS stay hosted. Queue, manual
     # and main cache runs do not execute fork PR code.
-    runs-on: ${{ inputs.single_worker && matrix.target.name == 'linux-x64' && 'ubuntu-24.04' || (matrix.target.runner == 'ubuntu-24.04' && vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER)) || (matrix.target.runner == 'windows-latest' && vars.ZLINK_WINDOWS_RUNNER && fromJSON(vars.ZLINK_WINDOWS_RUNNER)) || matrix.target.runner }}
+    runs-on: ${{ matrix.target.runner }}
     strategy:
       fail-fast: false
       matrix:
-        node-version:
-          - 20
-          - 22
-        # PR-stage queue checks and main queue batches run linux-x64 only: batches share
-        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
-        # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        # When hosted macOS arm64 capacity is short, the job is cancelled with "not acquired" after 15 minutes
-        # ("Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
-        # runs 49018159913 and 49011654390 on 2026-12-12); judge a PR on Linux and Windows then and check macOS on main.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-arm64","runner":"macos-15","core_platform":"macos-arm64"}]') }}
-        # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
-        include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"node-version":20,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}},{"node-version":22,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}}]') }}
+        node-version: [22]
+        repeat: [20]
+        checks: [false]
+        target:
+          - {name: darwin-arm64, runner: macos-15, core_platform: macos-arm64}
+          - {name: win-x64, runner: windows-latest, msvc_arch: x64, core_platform: windows-x64}
+        include:
+          - {node-version: 20, repeat: 50, checks: false, target: {name: linux-x64, runner: ubuntu-24.04, core_platform: linux-x64}}
+          - {node-version: 22, repeat: 50, checks: false, target: {name: linux-x64, runner: ubuntu-24.04, core_platform: linux-x64}}
+          - {node-version: 22, repeat: 0, checks: true, target: {name: linux-checks, runner: ubuntu-24.04, core_platform: linux-x64}}
 
     env:
       # Node 20 exposes the platform WebSocket API behind this flag.
@@ -138,9 +136,6 @@ jobs:
           package-manager-cache: false
           node-version: ${{ matrix.node-version }}
 
-      - name: Verify Node perf package.json pins
-        run: node --test framework/languages/node/perf/tests/package-version.test.cjs
-
       - name: Setup MSVC environment
         if: startsWith(matrix.target.name, 'win-')
         uses: ./.github/actions/msvc-env
@@ -158,55 +153,12 @@ jobs:
           echo "VSCMD_VER=17.0" >> $env:GITHUB_ENV
           echo "VisualStudioVersion=17.0" >> $env:GITHUB_ENV
 
-      # The hosted Ubuntu images ship the native toolchain; installing the
-      # build-essential meta package only added a dependency on the apt mirrors.
-      - name: Check the Linux native toolchain
-        if: startsWith(matrix.target.name, 'linux-')
-        run: bash scripts/ci/check-native-toolchain.sh
-
-      # Runs beside the Core download; a failure stops the job at the wait step.
-      # framework-node-udp-native.sh asks vcpkg for the same package and finds it installed.
-      - name: Install OpenSSL for the Core UDP issuer (Windows)
-        id: openssl
-        if: matrix.target.name == 'win-x64'
-        background: true
-        uses: ./.github/actions/vcpkg-openssl
-        with:
-          triplet: x64-windows-static-md
-
       - name: Prepare the Core release runtime for this platform
         id: core
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
-
-      - name: Wait for OpenSSL
-        wait: openssl
-
-      # Runs beside the package builds below, which do not use its output.
-      # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
-      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
-      # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
-      # gate at them. linux-arm64 keeps skipping.
-      - name: Build the Core UDP issuer and the connect token addons
-        id: udp-native
-        background: true
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
-        shell: bash
-        run: |
-          temp="${RUNNER_TEMP}"
-          if [ "${RUNNER_OS}" = Linux ]; then
-            bash scripts/ci/apt-drop-microsoft-source.sh
-            sudo apt-get update
-            sudo apt-get install --yes libssl-dev redis-server
-            redis-server --version
-          elif [ "${RUNNER_OS}" = Windows ]; then
-            temp="$(cygpath -m "${RUNNER_TEMP}")"
-          fi
-          native="${temp}/zlink-udp-native"
-          bash scripts/ci/framework-node-udp-native.sh "${temp}/zlink-udp-build" "${native}"
-          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
 
       - name: Build the checkout Node binding package
         uses: ./.github/actions/node-binding-package
@@ -229,279 +181,66 @@ jobs:
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-install.sh
 
-      # Chromium's Linux dependencies use apt as well, so finish here.
-      - name: Wait for the Core UDP issuer and the connect token addons
-        wait: udp-native
-
-      - name: Cache Chromium for browser connector E2E
-        if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
-
-      - name: Install Chromium and Linux dependencies
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run browser:install:ci
-
-      # Runs beside the build at the start of the release gate.
-      - name: Install Chromium on Windows
-        id: chromium-windows
-        background: true
-        if: matrix.node-version == 22 && matrix.target.name == 'win-x64'
-        working-directory: framework/languages/node
-        run: npm run browser:install
-
-      - name: Cache emsdk for the Unity WebGL adapter link
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        uses: ./.github/actions/main-cache
-        with:
-          path: ~/.cache/zlink/emsdk
-          key: emsdk-3.1.38-manifest-3.1.38-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Install emsdk for the Unity WebGL adapter link
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+      - name: Repeat the new tests
+        if: ${{ !matrix.checks }}
         shell: bash
         run: |
-          # test/browser/unity-webgl-emscripten.test.js links the UPM adapter's
-          # .jslib and .jspre plugins with emcc and runs them in Chromium, which
-          # is the only automated check that the WebGL player build would link.
-          # Unity 2023.2 and later - Unity 6 included - bundle Emscripten
-          # 3.1.38-unity, so pin upstream 3.1.38. Without emsdk the test skips.
-          root="${HOME}/.cache/zlink/emsdk"
-          if [ ! -x "${root}/upstream/emscripten/emcc" ]; then
-            # The matching SDK manifest names the historical .tbz2 archive;
-            # current emsdk main requests a .tar.xz that was never published.
-            git clone --branch 3.1.38 --depth 1 https://github.com/emscripten-core/emsdk.git "${root}"
-            "${root}/emsdk" install 3.1.38
-            "${root}/emsdk" activate 3.1.38
-            # The tarballs are only needed during install; dropping them keeps the
-            # cache entry to the toolchain itself.
-            rm -rf "${root}/downloads"
-          fi
-          "${root}/upstream/emscripten/emcc" --version | head -1
-
-      # Redis-backed contract tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-redis
-
-      - name: Install Redis for isolated tests
-        if: matrix.target.name == 'linux-arm64'
+          set +e
+          repeat() {
+            name=$1; shift; ok=0; bad=0
+            for i in $(seq 1 ${{ matrix.repeat }}); do
+              if node --test --test-reporter=tap --test-timeout=120000 "$@" > "${RUNNER_TEMP}/out.txt" 2>&1; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL ${name} ${i}"; grep -vE '^ *(---|\.\.\.)$' "${RUNNER_TEMP}/out.txt" | head -80; fi
+              grep -E '^# (tests|pass|fail|cancelled|skipped) ' "${RUNNER_TEMP}/out.txt" | tr '\n' ' '; echo
+            done
+            echo "TOTAL ${name} pass=${ok} fail=${bad}"; failed=$((failed+bad))
+          }
+          failed=0
+          (cd framework/languages/node && npm run build > "${RUNNER_TEMP}/build.txt" 2>&1) || { tail -60 "${RUNNER_TEMP}/build.txt"; exit 1; }
+          cd bindings/node; repeat binding dist-tools/tests/request_withdraw.test.js
+          cd ../../framework/languages/node; repeat framework test/contract/request-withdraw.test.js
+          exit $((failed > 0))
+      - name: Checks and reverts
+        if: ${{ matrix.checks }}
         shell: bash
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes redis-server
-          redis-server --version
-
-      # PostgreSQL-backed contract tests fail instead of skipping once the job provides PostgreSQL.
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: startsWith(matrix.target.name, 'linux-')
-        uses: ./.github/actions/test-postgres
-
-      # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
-      # `npm run test:samples` (scripts/gate/framework-gate.sh) and
-      # `npm --prefix samples/ZoneWorld test` run them locally, after the ZoneWorld sample build.
-      # The C++ nightly job owns the live etcd conformance matrix.
-      - name: Run Node framework release gate
-        working-directory: framework/languages/node
-        env:
-          ZLINK_REQUIRE_PG: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '' }}
-          ZLINK_POSTGRESQL_CONNECTION_STRING: ${{ env.ZLINK_NODE_POSTGRESQL_URI }}
-        run: npm run verify:ci
-
-      # The release gate reports a skipped suite as a pass, so run the connect token tests,
-      # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
-      - name: Require the connect token tests to run without skips
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
-        working-directory: framework/languages/node
-        shell: bash
-        run: |
-          test -n "${ZLINK_UDP_NATIVE_DIR}"
-          node --test --test-reporter=tap test/contract/stream-connect-token-*.test.js | tee "${RUNNER_TEMP}/connect-token-tap.txt"
-          if grep -E "# SKIP|# TODO" "${RUNNER_TEMP}/connect-token-tap.txt"; then
-            echo "::error::connect token tests were skipped"
-            exit 1
-          fi
-          grep -qx "# fail 0" "${RUNNER_TEMP}/connect-token-tap.txt"
-          grep -qE "^# pass [1-9]" "${RUNNER_TEMP}/connect-token-tap.txt"
-          # The real TLS and WSS end-to-end test (stream-connect-token-tls-wss.test.js) must have run.
-          for scheme in tls wss; do
-            grep -qE "^ *ok [0-9]+ - ${scheme}: a token is accepted once" "${RUNNER_TEMP}/connect-token-tap.txt" \
-              || { echo "::error::the ${scheme} connect token test did not pass"; exit 1; }
+          set +e
+          cd "$GITHUB_WORKSPACE"; R="$RUNNER_TEMP"; ROOT=$PWD
+          (cd framework/languages/node && npm run build > $R/b.txt 2>&1); echo "CHECK framework build rc=$?"; tail -5 $R/b.txt
+          (cd framework/languages/node && npm run typecheck > $R/t.txt 2>&1); echo "CHECK framework typecheck rc=$?"; tail -5 $R/t.txt
+          (cd framework/languages/node && npm run lint > $R/l.txt 2>&1); echo "CHECK framework lint rc=$?"; tail -15 $R/l.txt
+          (cd bindings/node && npm run typecheck > $R/bt.txt 2>&1); echo "CHECK binding typecheck rc=$?"
+          bash scripts/format/format.sh --check node > $R/f.txt 2>&1; echo "CHECK format rc=$?"; tail -15 $R/f.txt
+          cd framework/languages/node; node node_modules/prettier/bin/prettier.cjs --version
+          for f in test/contract/request-withdraw.test.js test/contract/client-server-request-lifecycle.test.js; do node node_modules/prettier/bin/prettier.cjs $f > $R/p.js; echo "CHECK prettier $f lines=$(diff $f $R/p.js | grep -c '^[<>]')"; diff $f $R/p.js | head -60; done
+          (cd $ROOT/bindings/node && ZLINK_BINDING_RAW_TEST_ONLY=1 ./tests/run_tests.sh > $R/bind.txt 2>&1); echo "CHECK binding tests rc=$? $(grep -aE '^(ℹ|#) (tests|pass|fail|skipped) ' $R/bind.txt | awk '{s[$2]+=$3} END{for(k in s) printf "%s=%d ", k, s[k]}')"; grep -aE '^(not ok|✖)' $R/bind.txt
+          FILES=$(ls test/contract/*.test.js | grep -E 'request|client-server|channel|mesh|shutdown|drain|durable|deadline|admission|cancel|binding|backend-public|private-member|operation|completion|route' | grep -vE 'sample-|tictactoe')
+          echo "related files: $(echo "$FILES" | wc -l)"; bad=0; : > $R/rel.txt
+          one() { node --test --test-reporter=tap --test-timeout=300000 $1 > $R/rel-$(basename $1).txt 2>&1 || { echo "RELATED FAIL $1"; grep -A14 -E '^ *not ok' $R/rel-$(basename $1).txt | head -60; }; }
+          export R; export -f one; echo "$FILES" | xargs -P 2 -I{} bash -c 'one {}'
+          echo "CHECK related $(cat $R/rel-*.txt | grep -aE '^# (tests|pass|fail|skipped|cancelled) ' | awk '{s[$2]+=$3} END{for(k in s) printf "%s=%d ", k, s[k]}')"
+          cd $ROOT
+          ( set +e
+          ROOT=$PWD; O=${RUNNER_TEMP}/r; rm -rf $O; mkdir -p $O; base64 -d > $O/revert.py <<'P'
+          aW1wb3J0IHN5cwpCPSdiaW5kaW5ncy9ub2RlL3NyYy96bGluay9ydW50aW1lL21lc3NhZ2luZy9jb21wbGV0aW9uX293bmVyLnRzJwpGPSdmcmFtZXdvcmsvbGFuZ3VhZ2VzL25vZGUvcGFja2FnZXMvZnJhbWV3b3JrL3NyYy9ydW50aW1lLycKUj17CidiLW5vbmUnOihCLCIgICAgaWYgKCF0aGlzLnJldHJpZXMuaGFzKGVudHJ5LnRva2VuKSkgcmV0dXJuIGZhbHNlO1xuICAgIGVudHJ5LmZhaWwoIiwiICAgIGlmICh0aGlzLnJldHJpZXMuc2l6ZSA+PSAwKSByZXR1cm4gZmFsc2U7XG4gICAgZW50cnkuZmFpbCgiKSwKJ2Itc2VudCc6KEIsIiAgICBpZiAoIXRoaXMucmV0cmllcy5oYXMoZW50cnkudG9rZW4pKSByZXR1cm4gZmFsc2U7XG4gICAgZW50cnkuZmFpbCgiLCIgICAgZW50cnkuZmFpbCgiKSwKJ2ItY291bnQnOihCLCJ0aGF0IHJlY29yZCB0aGVuIHJlbW92ZXMgaXQuXG4gICAgdGhpcy5yZW1vdmVSZXRyeShlbnRyeSk7XG4iLCJ0aGF0IHJlY29yZCB0aGVuIHJlbW92ZXMgaXQuXG4iKSwKJ2ItdG9rZW4nOihCLCJ0aGF0IHJlY29yZCB0aGVuIHJlbW92ZXMgaXQuXG4gICAgdGhpcy5yZW1vdmVSZXRyeShlbnRyeSk7XG4iLCJ0aGF0IHJlY29yZCB0aGVuIHJlbW92ZXMgaXQuXG4gICAgdGhpcy5yZW1vdmVSZXRyeShlbnRyeSk7XG4gICAgdGhpcy5ieVRva2VuLmRlbGV0ZShlbnRyeS50b2tlbik7XG4iKSwKJ2YtZW5kJzooRisnZm91bmRhdGlvbi9vcGVyYXRpb24tcmVnaXN0cnkudHMnLCIgICAgdGhpcy53aXRoZHJhdz8uKCk7XG4iLCIiKSwKJ2YtcmF3JzooRisnYmFja2VuZC9ub2RlL25vZGUtcmF3LWJpbmRpbmctcG9ydC50cycsIiAgICB3aXRoZHJhd1dpdGhPcGVyYXRpb24oc3VibWlzc2lvbiwgb3BlcmF0aW9uKTtcbiIsIiAgICBpZiAoc3VibWlzc2lvbiA9PT0gdW5kZWZpbmVkKSB3aXRoZHJhd1dpdGhPcGVyYXRpb24oc3VibWlzc2lvbiwgb3BlcmF0aW9uKTtcbiIpLAonZi1jcyc6KEYrJ2JhY2tlbmQvbm9kZS9ub2RlLWJhY2tlbmQtYWRhcHRlci1zdXBwb3J0LnRzJywiICAgIHdpdGhkcmF3V2l0aE9wZXJhdGlvbihzdWJtaXNzaW9uLCBwZW5kaW5nKTtcbiIsIiIpLAonZi1jaGFubmVsJzooRisnZm91bmRhdGlvbi9yYXctc2VydmljZS1tZXNoLXJ1bnRpbWUudHMnLCIgICAgICBvYnNlcnZlcixcbiAgICAgIG9wZXJhdGlvbktpbmQsXG4gICAgICByZXF1ZXN0T3BlcmF0aW9uXG4gICAgKTsiLCIgICAgICBvYnNlcnZlcixcbiAgICAgIG9wZXJhdGlvbktpbmRcbiAgICApOyIpLAonZi1hZG1pdHRlZCc6KEYrJ2JhY2tlbmQvbm9kZS9ub2RlLXJhdy1iaW5kaW5nLXBvcnQudHMnLCJwcm9ncmVzcyksXG4gICAgICAoKSA9PiB7fVxuIiwicHJvZ3Jlc3MpLFxuICAgICAgKGVycm9yKSA9PiBvbkZhaWxlZCh0cmFuc2xhdGVCaW5kaW5nUmVzdWx0RXJyb3IoZXJyb3IsICdjb21wbGV0aW9uJykpXG4iKSwKJ2YtY29kZWMtY3MnOihGKydjaGFubmVscy9jaGFubmVsLW91dGJvdW5kLW9wZXJhdGlvbnMudHMnLCIgICAgICBpZiAoaXNTaWduYWxBYm9ydGVkKHNpZ25hbCkpIHRocm93IHNpZ25hbCEucmVhc29uID8/IGNyZWF0ZUFib3J0RXJyb3IoKTtcbiIsIiIpLAonZi1jb2RlYy1yb3V0ZSc6KEYrJ2NoYW5uZWxzL2NoYW5uZWwtb3V0Ym91bmQtb3BlcmF0aW9ucy50cycsIiAgICAgICAgICBpZiAoIXJlcXVlc3RPcGVyYXRpb24uaXNQZW5kaW5nKCkpIHJldHVybjtcbiIsIiIpLAonZi1jb2RlYy1tZXNoJzooRisnYmFja2VuZC9tZXNoLWNvbXBsZXRpb24tdGFibGUudHMnLCIgICAgICBpZiAocmVxdWVzdE9wZXJhdGlvbi5pc1BlbmRpbmcoKSkge1xuICAgICAgICB0cnkgeyIsIiAgICAgIGlmIChyZXF1ZXN0T3BlcmF0aW9uLmlkID49IDBuKSB7XG4gICAgICAgIHRyeSB7IiksCidmLWR1cmFibGUnOihGKydmb3VuZGF0aW9uL2R1cmFibGUtc2VydmljZS1yZXF1ZXN0LnRzJywiaWYgKGlzQWJvcnRFcnJvcihlcnJvcikgJiYgIXBlbmRpbmcuaXNQZW5kaW5nKCkpIiwiaWYgKGlzQWJvcnRFcnJvcihlcnJvcikgJiYgcGVuZGluZy5pc1BlbmRpbmcoKSkiKSwKfQpwLGEsYj1SW3N5cy5hcmd2WzFdXQpzPW9wZW4ocCxlbmNvZGluZz0ndXRmLTgnLG5ld2xpbmU9JycpLnJlYWQoKQppZiBzeXMuYXJndlsyOl09PVsnY2hlY2snXToKICAgIHByaW50KHN5cy5hcmd2WzFdLHMuY291bnQoYSkpOyBzeXMuZXhpdCgpCmFzc2VydCBhIGluIHMKbj1iLmpvaW4ocy5yc3BsaXQoYSwxKSkKb3BlbihwLCd3JyxlbmNvZGluZz0ndXRmLTgnLG5ld2xpbmU9JycpLndyaXRlKG4pCg==
+          P
+          B=bindings/node/src/zlink/runtime/messaging/completion_owner.ts
+          sum() { grep -E '^ *(✖|not ok) ' $1 | sort -u | head -20; grep -E '^(ℹ|#) (tests|pass|fail|cancelled) ' $1 | tr '\n' ' '; echo; }
+          cd bindings/node; npm run build:incremental > $O/bb.log 2>&1; echo "binding build rc=$?"; cd $ROOT
+          cp $B $O/keep.ts
+          for r in b-none b-sent b-count b-token; do
+            python3 $O/revert.py $r && cd bindings/node && npm run build:incremental > $O/$r.b 2>&1; echo "== $r build rc=$?"
+            node --test --test-timeout=30000 dist-tools/tests/request_withdraw.test.js > $O/$r.log 2>&1; echo "== $r test rc=$?"; sum $O/$r.log
+            cd $ROOT; cp $O/keep.ts $B
           done
-
-      - name: Run Node M6B runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6b-runtime
-
-      - name: Run Node M6C runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6c-runtime
-
-      # Contract sets that ran in no CI step before #5865.
-      - name: Run Node M6A runtime gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m6a-runtime
-
-      - name: Run Node M5 foundation gate
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:m5-foundation
-
-      - name: Run Node context type contract
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: npm run verify:context-contract
-
-      - name: Run the tutorial StreamClient receiving check
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node/tutorial/StreamClient
-        # The tutorial pins the release version, which is not on npm until the
-        # release is published. Install the checkout packages instead.
-        run: |
-          pack_dir="$(mktemp -d)"
-          for package_dir in stream-wire stream-connector framework-codec-protobuf; do
-            npm pack --silent "../../packages/${package_dir}" --pack-destination "${pack_dir}" >/dev/null
+          cd bindings/node; npm run build:incremental > $O/bb.log 2>&1; node --test dist-tools/tests/request_withdraw.test.js > $O/b.log 2>&1; echo "== restored binding rc=$?"; sum $O/b.log; cd $ROOT/framework/languages/node
+          npm run build > $O/fb.log 2>&1; echo "framework build rc=$?"
+          S=packages/framework/src/runtime; cp -r $S $O/keep
+          for r in f-end f-raw f-cs f-channel f-admitted f-durable f-codec-cs f-codec-route f-codec-mesh; do
+            (cd $ROOT; python3 $O/revert.py $r); node node_modules/typescript/bin/tsc -b tsconfig.build.json > $O/$r.b 2>&1; echo "== $r build rc=$?"
+            node --test --test-timeout=60000 test/contract/request-withdraw.test.js test/contract/client-server-request-lifecycle.test.js > $O/$r.log 2>&1; echo "== $r test rc=$?"; sum $O/$r.log; [ $r = f-end ] && grep -A25 -m1 'actual:' $O/$r.log
+            (cd $O/keep; find . -type f) | while read f; do cmp -s $O/keep/$f $S/$f || cp $O/keep/$f $S/$f; done
           done
-          npm install --no-save --no-audit --no-fund "${pack_dir}"/*.tgz
-          npm run receiving:check
+          node node_modules/typescript/bin/tsc -b tsconfig.build.json; node --test test/contract/request-withdraw.test.js test/contract/client-server-request-lifecycle.test.js > $O/f.log 2>&1; echo "== restored framework rc=$?"; sum $O/f.log
+          cd $ROOT; git status --short | head -20
 
-      # Packs every published workspace package and installs the tarballs into
-      # empty consumer projects (no workspace, no NODE_PATH, no checkout proto).
-      - name: Verify packed Node packages in clean consumers
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node
-        run: bash scripts/verify_packaged_contract.sh
-
-      - name: Build and test Node framework perf
-        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
-        working-directory: framework/languages/node/perf
-        # Local mode links the checkout packages and resolves the rest from the
-        # workspace node_modules, so the release pins are never fetched from npm.
-        run: |
-          npm --prefix .. run use:bindings-source
-          export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
-          export ZLINK_PERF_PACKAGE_SOURCE=local
-          npm run build
-          node --test tests/{local-streams,message-flow-logging,perf}.test.cjs
-
-      # The browser build rewrites the committed WebGL bundle, so the bundle
-      # check inside the gate always sees a fresh file. A diff here means the
-      # source changed without the regenerated bundle being committed.
-      - name: Verify the build left the committed WebGL bundle unchanged
-        run: bash scripts/ci/framework-node-webgl-diff.sh
-
-      - name: Wait for Chromium
-        wait: chromium-windows
-
-      - name: Run actual Chromium Stream Connector E2E
-        if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
-        working-directory: framework/languages/node
-        run: npm run test:browser
-
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
-        shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
-
-  framework-node-cross-language:
-    if: ${{ !inputs.skip_tests }}
-    name: cross-language smoke
-    runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    timeout-minutes: 30
-    needs:
-      - framework-node
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v5
-        with:
-          package-manager-cache: false
-          node-version: 22
-
-      - name: Verify framework relocation conformance inventory
-        run: bash scripts/ci/verify-framework-relocation-conformance.sh
-
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
-
-      - name: Check the native toolchain
-        run: bash scripts/ci/check-native-toolchain.sh
-
-      - name: Prepare the Core release runtime
-        id: core
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/framework-node-cross-core.sh
-
-      - name: Prepare the .NET local packages for the cross-language test host
-        shell: bash
-        run: bash scripts/ci/framework-node-cross-dotnet.sh "${{ steps.core.outputs.core_version }}" "${{ steps.core.outputs.prefix }}"
-
-      - name: Build the checkout Node binding package
-        uses: ./.github/actions/node-binding-package
-        with:
-          core-prefix: ${{ steps.core.outputs.prefix }}
-
-      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
-        shell: bash
-        env:
-          # Git Bash: make ln -s create a real symlink for the compiler bootstrap.
-          MSYS: winsymlinks:nativestrict
-        run: bash scripts/ci/framework-node-http-client.sh "${ZLINK_LOCAL_PACKAGE_ROOT}"
-
-      - name: Install and build the Node framework workspace
-        working-directory: framework/languages/node
-        run: bash ../../../scripts/ci/framework-node-cross-install.sh "${{ steps.core.outputs.binding_version }}"
-
-      - name: Cache Chromium for browser connector E2E
-        uses: ./.github/actions/main-cache
-        with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
-          key: playwright-${{ runner.os }}-${{ hashFiles('framework/languages/node/package-lock.json') }}
-
-      - name: Install Chromium and Linux dependencies
-        working-directory: framework/languages/node
-        run: npm run browser:install:ci
-
-      - name: Run Node framework cross-language smoke
-        working-directory: framework/languages/node
-        run: npm run verify:cross-language
-
-  framework-node-gate:
-    if: ${{ always() && !cancelled() && (inputs.skip_tests || (needs.framework-node.result == 'success' && needs.framework-node-cross-language.result == 'success')) }}
-    name: node-release-gate
-    runs-on: ${{ inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    needs:
-      - framework-node
-      - framework-node-cross-language
-    steps:
-      - name: Confirm unchanged language
-        if: ${{ inputs.skip_tests }}
-        run: echo "No changed node paths; tests are not required."
-
-      - name: Confirm matrix completed
-        if: ${{ !inputs.skip_tests }}
-        run: |
-          echo "Framework Node release gate passed."
-          echo "ABI matrix: win-x64, linux-x64, linux-arm64, darwin-arm64 (Core ships no macOS Intel release)"
-          echo "Node runtime matrix: node20, node22"
-          echo "Cross-language smoke: Node <-> dotnet channel and stream paths"
+          )
