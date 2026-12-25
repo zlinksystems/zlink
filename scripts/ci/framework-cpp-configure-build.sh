@@ -31,7 +31,7 @@ cmake --preset linux-ninja-release \
   -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/.github/workflows/framework-cpp-system-toolchain.cmake" \
   -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
   -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF
-cmake --build --preset linux-ninja-release --parallel "${BUILD_PARALLEL:-2}"
+cmake --build --preset linux-ninja-release --parallel "${BUILD_PARALLEL:-2}" --target zlink_cpp_framework_tests zlink_cpp_framework_allocation_tests zlink_cpp_framework_mesh_node_vertical_test test_cpp_framework_actor_queue_cancel_reply_conversion_failure test_cpp_framework_instance_spot_activation -- -k 0
 case "${launcher}" in
   sccache) sccache --show-stats ;;
   ccache) ccache -s ;;
