@@ -24,6 +24,7 @@ import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -602,6 +603,7 @@ final class ZLinkSameTargetActivationTest {
             assertEquals(messages, ended.stream().sorted().toList());
             assertTrue(registry.terminals().toCompletableFuture().isDone());
             assertTrue(application.takeHeld().isEmpty());
+            assertEquals(Set.of(), registry.activations.keySet());
         } finally {
             application.release();
             registry.closeAll();

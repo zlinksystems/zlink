@@ -36,7 +36,7 @@ final class ZLinkJavaInstanceSpotRegistry {
 
     final Map<String, Registration> factories = new ConcurrentHashMap<>();
     private final Map<String, String> stableTypes = new ConcurrentHashMap<>();
-    private final Map<String, ActivationOperation> activations = new ConcurrentHashMap<>();
+    final Map<String, ActivationOperation> activations = new ConcurrentHashMap<>();
 
     ZLinkJavaInstanceSpotRegistry(ZLinkStateLane ingressLane, Executor applicationExecutor) {
         this(ingressLane, applicationExecutor, null);
@@ -275,7 +275,9 @@ final class ZLinkJavaInstanceSpotRegistry {
                                                     .toCompletableFuture())
                                     .whenComplete(
                                             (value, failure) -> {
-                                                if (candidate.isCompletedExceptionally())
+                                                // The messages of a failed read end before their
+                                                // operations do.
+                                                if (candidate.leader.ended())
                                                     activations.remove(spotId, candidate);
                                                 candidate.terminal.complete(null);
                                             });
@@ -703,7 +705,7 @@ final class ZLinkJavaInstanceSpotRegistry {
         }
     }
 
-    private static final class ActivationOperation extends CompletableFuture<Activation> {
+    static final class ActivationOperation extends CompletableFuture<Activation> {
         // Followers replace the registry tail to preserve arrival order. They all
         // refer to one first operation until the owner opens the queue or fails.
         private ActivationOperation leader = this;
