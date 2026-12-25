@@ -59,6 +59,8 @@ const shapes = {
   'Map key': (message) => ({ items: new Map([[message, 'value']]) }),
   'Set value': (message) => ({ items: new Set([message]) }),
   'object inside Map': (message) => ({ items: new Map([['key', { body: message }]]) }),
+  'Map field': (message) => ({ items: Object.assign(new Map(), { body: message }) }),
+  'Set field': (message) => ({ items: Object.assign(new Set(), { body: message }) }),
   'two levels deep': (message) => ({ outer: { inner: { body: message } } })
 };
 

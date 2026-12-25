@@ -173,13 +173,10 @@ export function rejectProtobufInside(
       rejectProtobufInsideItem(key, codec, types, seen);
       rejectProtobufInsideItem(item, codec, types, seen);
     }
-    return;
-  }
-  if (value instanceof Set) {
+  } else if (value instanceof Set) {
     for (const item of value) {
       rejectProtobufInsideItem(item, codec, types, seen);
     }
-    return;
   }
   for (const item of Object.values(value)) {
     rejectProtobufInsideItem(item, codec, types, seen);
