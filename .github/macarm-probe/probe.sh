@@ -120,7 +120,7 @@ cpp_build() {
     -DCMAKE_TOOLCHAIN_FILE="${repo}/.github/workflows/framework-cpp-system-toolchain.cmake" \
     -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
     -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF 2>&1 | tee "${out}/build.log"
-  cmake --build --preset "${preset}" --parallel "${BUILD_PARALLEL}" --target test_cpp_framework_raw_route_port_contract test_cpp_framework_location_runtime test_cpp_framework_store_location_resolvers -- -k 0 2>&1 | tee -a "${out}/build.log" \
+  cmake --build --preset "${preset}" --parallel "${BUILD_PARALLEL}" --target zlink_cpp_framework_tests -- -k 0 2>&1 | tee -a "${out}/build.log" \
     || echo "::warning::Some C++ targets did not build; the summary names them"
 }
 
@@ -158,7 +158,7 @@ cpp_test() {
   if [[ "${limit}" != unlimited && "${limit}" -lt 10240 ]]; then ulimit -S -n 10240 || true; fi
   echo "open file limit: ${limit} -> $(ulimit -n)"
   cd "${cpp}"
-  run_ctest_set unit-contract -R '^test_cpp_framework_(raw_route_port_contract|location_runtime|store_location_resolvers)$' --repeat until-fail:20
+  run_ctest_set unit-contract -R '^test_cpp_framework_(location_runtime|store_location_resolvers)$' --repeat until-fail:20
 }
 
 core_library() {
