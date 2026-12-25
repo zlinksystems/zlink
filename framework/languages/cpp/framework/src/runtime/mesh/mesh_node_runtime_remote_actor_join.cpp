@@ -108,15 +108,20 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::join_remote_application_actor_to
   std::shared_ptr<remote_actor_join_state_t> s, std::optional<observed_spot_authority_t> observed)
 {
     assign_remote_actor_join_operation_id (*s);
-    if (const auto rejected = co_await _state->spot_state->lane.run_task (
-          [&] { return _state->spot_state->host_relocation_admission_rejection (); })) {
-        co_return co_await fail_remote_actor_join (
-          *s,
-          result_t<actor_join_reply_t>::failure (
-            *rejected, *rejected == framework_error_kind_t::shutting_down
-                         ? "spot node is draining and rejects new actor joins"
-                         : "spot node is relocating and rejects new actor joins"),
-          "Actor Join rejected by host lifecycle state");
+    const bool pre_admitted =
+      s->admission_already_reserved
+      || spot_node_runtime_t (_state->spot_state).reserved_actor_transfer_id (s->actor).has_value ();
+    if (!pre_admitted) {
+        if (const auto rejected = co_await _state->spot_state->lane.run_task (
+              [&] { return _state->spot_state->host_relocation_admission_rejection (); })) {
+            co_return co_await fail_remote_actor_join (
+              *s,
+              result_t<actor_join_reply_t>::failure (
+                *rejected, *rejected == framework_error_kind_t::shutting_down
+                             ? "spot node is draining and rejects new actor joins"
+                             : "spot node is relocating and rejects new actor joins"),
+              "Actor Join rejected by host lifecycle state");
+        }
     }
     // The source owns the policy in its immutable startup factory catalog.
     const auto &factories = _state->spot_state->actor_factories;
@@ -898,30 +903,32 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
           if (settled.outcome != runtime::stateful::relocation_authority_t::source_preserved
               || !s->completion_requested)
               co_return;
-          const auto now = std::chrono::steady_clock::now ();
-          const auto failure_kind = now >= s->deadline ? framework_error_kind_t::deadline_exceeded
-                                    : _state->spot_state->stopping.load (std::memory_order_acquire)
-                                      ? framework_error_kind_t::shutting_down
-                                      : framework_error_kind_t::internal_failure;
+          const auto failure_kind = framework_error_kind_t::deadline_exceeded;
           const auto failures = _state->spot_state->runtime_failures ();
-          spot_node_runtime_t spot (_state->spot_state);
-          const actor_join_failed_t completion{s->completion_operation_id_high,
-                                               s->completion_operation_id_low, failure_kind};
-          if (spot.actor_uses_spot_execution_gate (s->actor)) {
-              // Post ahead of the retained replay prefix without waiting on the sealed gate.
-              auto delivery = spot.deliver_actor_join_completion (
+          try {
+              spot_node_runtime_t spot (_state->spot_state);
+              const actor_join_failed_t completion{s->completion_operation_id_high,
+                                                   s->completion_operation_id_low, failure_kind};
+              if (spot.actor_uses_spot_execution_gate (s->actor)) {
+                  // Post ahead of the retained replay prefix without waiting on the sealed gate.
+                  auto delivery = spot.deliver_actor_join_completion (
+                    s->actor, completion, "Actor Join stopped after source preserved ownership");
+                  detail::observe_task_terminal (
+                    delivery, [failures] (const result_t<result_t<void>> &result) {
+                        if (auto failure =
+                              result ? result.value ().exception () : result.exception ())
+                            failures->report (std::move (failure));
+                    });
+                  co_return;
+              }
+              auto delivered = co_await spot.deliver_actor_join_completion (
                 s->actor, completion, "Actor Join stopped after source preserved ownership");
-              detail::observe_task_terminal (
-                delivery, [failures] (const result_t<result_t<void>> &result) {
-                    if (auto failure = result ? result.value ().exception () : result.exception ())
-                        failures->report (std::move (failure));
-                });
-              co_return;
+              if (!delivered)
+                  failures->report (delivered.exception ());
           }
-          auto delivered = co_await spot.deliver_actor_join_completion (
-            s->actor, completion, "Actor Join stopped after source preserved ownership");
-          if (!delivered)
-              failures->report (delivered.exception ());
+          catch (...) {
+              failures->report (std::current_exception ());
+          }
           co_return;
       }};
     configure_relocation_metric_context (wire, s->source_actor.kind, object.stable_type);
@@ -1044,11 +1051,8 @@ task_t<void> mesh_node_runtime_t::settle_remote_application_actor_join_source (
           : authority_lost ? framework_error_kind_t::unavailable
           : relocated.target_failure_code
             ? classify_remote_actor_join_target_failure (relocated.target_failure_code)
-          : (source_preserved && std::chrono::steady_clock::now () >= s->deadline)
-            ? framework_error_kind_t::deadline_exceeded
-          : (source_preserved && _state->spot_state->stopping.load (std::memory_order_acquire))
-            ? framework_error_kind_t::shutting_down
-            : framework_error_kind_t::internal_failure;
+          : source_preserved ? framework_error_kind_t::deadline_exceeded
+                             : framework_error_kind_t::internal_failure;
         throw framework_exception_t (
           failure_kind,
           "canonical Actor Join relocation did not complete (terminal="

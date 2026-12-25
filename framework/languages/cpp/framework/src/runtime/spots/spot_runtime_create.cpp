@@ -169,7 +169,8 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
   std::uint64_t authority_owner_generation,
   std::shared_ptr<runtime::serial_execution_queue_t> retained_queue,
   std::function<task_t<void> (bool)> *preparation_terminal,
-  std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation)
+  std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation,
+  bool admission_reserved)
 {
     auto context_state = std::make_shared<spot_context_state_t> ();
     const auto id_value = std::string (spot_id);
@@ -185,12 +186,14 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
     };
     auto plan = co_await _state->lane.run_task ([&] {
         /* Host relocation §15: reject new Spot creation while Relocating,
-         * Relocated, or Draining. Existing spots keep serving until sealed. */
-        if (const auto rejected = _state->host_relocation_admission_rejection ()) {
-            throw framework_exception_t (
-              *rejected, *rejected == framework_error_kind_t::shutting_down
-                           ? "spot node is draining and rejects new spot creation"
-                           : "spot node is relocating and rejects new spot creation");
+         * Relocated, or Draining. Already-reserved creations continue. */
+        if (!admission_reserved) {
+            if (const auto rejected = _state->host_relocation_admission_rejection ()) {
+                throw framework_exception_t (
+                  *rejected, *rejected == framework_error_kind_t::shutting_down
+                               ? "spot node is draining and rejects new spot creation"
+                               : "spot node is relocating and rejects new spot creation");
+            }
         }
         const auto found = _state->spot_factories.find (spot_name);
         if (found == _state->spot_factories.end ()) {
@@ -619,7 +622,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
     try {
         creation = co_await owner.create_spot_context (
           std::move (spot_name), std::move (spot_id), std::move (request), object_generation,
-          std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal);
+          std::move (mesh_name), {}, authority_owner_generation, {}, preparation_terminal, {}, true);
     }
     catch (...) {
         failure = std::current_exception ();

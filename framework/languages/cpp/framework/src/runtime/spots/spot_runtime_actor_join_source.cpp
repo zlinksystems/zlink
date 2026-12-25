@@ -205,7 +205,8 @@ spot_node_runtime_t::reserve_actor_join_barrier (const actor_ref_t &actor_ref,
     const auto key = actor_key (actor_ref);
     const auto reservation_id = next_actor_transfer_id ();
     const auto claimed = _state->actor_transfer_coordinator->try_reserve_source (
-      key, reservation_id, pending_relocation_request);
+      key, reservation_id, pending_relocation_request,
+      [state = _state] { return state->host_relocation_admission_rejection (); });
     if (!claimed)
         return detail::propagate_failure<std::shared_ptr<deferred_barrier_t>> (
           claimed, "Actor join reservation failed");

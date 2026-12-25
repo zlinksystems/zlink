@@ -9,6 +9,8 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/stateful/maintenance_runtime.hpp"
+#include "runtime/stateful/stateful_object_runtime.hpp"
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 #include <zlink/framework.hpp>
@@ -1950,6 +1952,545 @@ TEST (ActorMaintenanceJoinSettlementContracts,
                       .async ()
                       .result ();
     ASSERT_TRUE (reopened) << (reopened.error () ? reopened.error ()->what () : "");
+}
+
+struct handler_hold_t
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered = false;
+    bool released = false;
+    ~handler_hold_t () { release (); }
+    void enter_and_wait ()
+    {
+        std::unique_lock lock (mutex);
+        entered = true;
+        cv.notify_all ();
+        cv.wait (lock, [&] { return released; });
+    }
+    bool wait_entered (std::chrono::milliseconds budget)
+    {
+        std::unique_lock lock (mutex);
+        return cv.wait_for (lock, budget, [&] { return entered; });
+    }
+    void release ()
+    {
+        std::lock_guard lock (mutex);
+        released = true;
+        cv.notify_all ();
+    }
+};
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      PreAdmittedSameNodeJoinCompletesWhenRelocationSealsDuringHandler)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto hold = std::make_shared<handler_hold_t> ();
+    evidence->after_move_deferred = [hold] { hold->enter_and_wait (); };
+
+    host_t source, target;
+    struct hold_release_t
+    {
+        std::shared_ptr<handler_hold_t> h;
+        ~hold_release_t () { h->release (); }
+    } hold_release{hold};
+    release_callbacks_t release{*evidence};
+    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 0);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+
+    auto spot_created = source_services.get_required<fw::spot_manager_t> ()
+                          .get_or_create (fw::spot_id_t (previous_spot), room_type)
+                          .timeout (wait_budget)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
+    auto actor_created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (actor_created);
+    ASSERT_TRUE (set_published_placement_weight (target_services, 10, &source_services));
+
+    auto sent = source_services.get_required<fw::actor_client_t> ()
+                  .send (fw::actor_id_t (actor_id), move_t{previous_spot})
+                  .async ()
+                  .result ();
+    ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "");
+    ASSERT_TRUE (hold->wait_entered (10s));
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    auto reloc_task =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 10s});
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return source_state->relocation_admission_sealed.load (std::memory_order_acquire); },
+      10s));
+
+    hold->release ();
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (
+          evidence->changed.wait_for (lock, 10s, [&] { return !evidence->completions.empty (); }));
+        ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions[0]))
+          << "expected Accepted for pre-admitted same-node Join";
+    }
+
+    ASSERT_TRUE (contract_wait_until (
+      [&] {
+          return source.app.runtime_state () == fw::framework_runtime_state_t::relocating
+                 || reloc_task.await_ready ();
+      },
+      10s));
+    if (source.app.runtime_state () == fw::framework_runtime_state_t::relocating)
+        signal_spot_relocation_ready (source, previous_spot);
+    const auto relocated = reloc_task.result ();
+    ASSERT_TRUE (relocated);
+    EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (relocated.value ().reason);
+    EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::none);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      PreAdmittedCrossNodeJoinCompletesWhenRelocationSealsDuringHandler)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto hold = std::make_shared<handler_hold_t> ();
+    evidence->after_move_deferred = [hold] { hold->enter_and_wait (); };
+
+    host_t source, target;
+    struct hold_release_t
+    {
+        std::shared_ptr<handler_hold_t> h;
+        ~hold_release_t () { h->release (); }
+    } hold_release{hold};
+    release_callbacks_t release{*evidence};
+    configure (target, evidence, second_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::none, 10);
+    target.start ();
+    ASSERT_TRUE (ready (target));
+    auto target_services = target.app.advanced ().services ().build_provider ();
+    auto spot_created = target_services.get_required<fw::spot_manager_t> ()
+                          .get_or_create (fw::spot_id_t (local_spot), room_type)
+                          .timeout (wait_budget)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
+
+    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (
+      peer_ready (source_services.get_required<fw::route_mesh_runtime_t> (), second_rid));
+    ASSERT_TRUE (peer_ready (target_services.get_required<fw::route_mesh_runtime_t> (), first_rid));
+
+    ASSERT_TRUE (set_published_placement_weight (target_services, 0, &source_services));
+    auto actor_created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (actor_created);
+    ASSERT_TRUE (set_published_placement_weight (target_services, 10, &source_services));
+
+    auto sent = source_services.get_required<fw::actor_client_t> ()
+                  .send (fw::actor_id_t (actor_id), move_t{local_spot})
+                  .async ()
+                  .result ();
+    ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "");
+    ASSERT_TRUE (hold->wait_entered (10s));
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    auto reloc_task =
+      source.app.relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = 10s});
+    ASSERT_TRUE (contract_wait_until (
+      [&] { return source_state->relocation_admission_sealed.load (std::memory_order_acquire); },
+      10s));
+
+    hold->release ();
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (
+          evidence->changed.wait_for (lock, 10s, [&] { return !evidence->completions.empty (); }));
+        EXPECT_EQ (evidence->completion_owners[0], second_rid);
+        ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions[0]))
+          << "expected Accepted for pre-admitted cross-node Join";
+    }
+
+    const auto relocated = reloc_task.result ();
+    ASSERT_TRUE (relocated);
+    EXPECT_EQ (relocated.value ().outcome, fw::relocation_outcome_t::relocated)
+      << "reason=" << static_cast<int> (relocated.value ().reason);
+    EXPECT_EQ (relocated.value ().reason, fw::relocation_reason_t::none);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      PreAdmittedJoinCompletesWhenShutdownOverlapsDuringHandler)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    auto hold = std::make_shared<handler_hold_t> ();
+    evidence->after_move_deferred = [hold] { hold->enter_and_wait (); };
+
+    host_t source;
+    struct hold_release_t
+    {
+        std::shared_ptr<handler_hold_t> h;
+        ~hold_release_t () { h->release (); }
+    } hold_release{hold};
+    release_callbacks_t release{*evidence};
+    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto spot_created = source_services.get_required<fw::spot_manager_t> ()
+                          .get_or_create (fw::spot_id_t (previous_spot), room_type)
+                          .timeout (wait_budget)
+                          .async ()
+                          .result ();
+    ASSERT_TRUE (spot_created) << (spot_created.error () ? spot_created.error ()->what () : "");
+    auto actor_created = source_services.get_required<fw::actor_manager_t> ()
+                           .get_or_create (fw::actor_id_t (actor_id), actor_type)
+                           .timeout (wait_budget)
+                           .async ()
+                           .result ();
+    ASSERT_TRUE (actor_created);
+
+    auto sent = source_services.get_required<fw::actor_client_t> ()
+                  .send (fw::actor_id_t (actor_id), move_t{previous_spot})
+                  .async ()
+                  .result ();
+    ASSERT_TRUE (sent) << (sent.error () ? sent.error ()->what () : "");
+    ASSERT_TRUE (hold->wait_entered (10s));
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    auto shutdown_task = source.app.shutdown (5s);
+    ASSERT_TRUE (contract_wait_until ([&] { return source_state->host_draining (); }, 10s));
+
+    hold->release ();
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (
+          evidence->changed.wait_for (lock, 10s, [&] { return !evidence->completions.empty (); }));
+        ASSERT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (evidence->completions[0]))
+          << "expected Accepted for pre-admitted Join overlapping Shutdown";
+    }
+    const auto stopped = shutdown_task.result ();
+    ASSERT_TRUE (stopped);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      PreAdmittedLeaveAndReservedSpotCreationContinueAfterAdmissionSeals)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+
+    host_t source;
+    release_callbacks_t release{*evidence};
+    configure (source, evidence, first_rid, shared, relocations, default_follow_duration, 0, true,
+               entry_kind_t::member, 10);
+    source.start ();
+    ASSERT_TRUE (ready (source));
+
+    const auto source_state = spot_state_of (source);
+    ASSERT_NE (source_state, nullptr);
+    fw::detail::spot_node_runtime_t source_spots (source_state);
+    source_state->lane
+      .run ([&] { source_state->relocation_admission_sealed.store (true, std::memory_order_release); })
+      .get ();
+
+    struct unseal_t
+    {
+        std::shared_ptr<fw::detail::spot_node_builder_state_t> s;
+        ~unseal_t ()
+        {
+            s->lane
+              .run ([&] { s->relocation_admission_sealed.store (false, std::memory_order_release); })
+              .get ();
+        }
+    } unseal{source_state};
+
+    // Unreserved direct create_spot_context rejects with Unavailable when sealed.
+    auto unreserved =
+      source_spots
+        .create_spot_context (room_type, fw::spot_id_t ("unreserved-spot"), zlink::message_t{})
+        .result ();
+    ASSERT_FALSE (unreserved);
+    EXPECT_EQ (unreserved.error_kind (), fw::framework_error_kind_t::unavailable);
+
+    // Pre-reserved create_spot_context continues despite sealed admission.
+    auto reserved = source_spots
+                      .create_spot_context (room_type, fw::spot_id_t ("reserved-spot"),
+                                            zlink::message_t{}, 1, {}, {}, 1, {}, nullptr, {}, true)
+                      .result ();
+    ASSERT_TRUE (reserved) << (reserved.error () ? reserved.error ()->what () : "");
+
+    // Unreserved remote entry Join rejects with Unavailable when sealed; admitted leave hop skips
+    // the duplicate host_relocation_admission_rejection check.
+    auto mesh = fw::detail::mesh_node_runtime_t::registrations (source.app.advanced ().zlink ())
+                  .front ();
+    ASSERT_NE (mesh, nullptr);
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto actor_ref = fw::detail::actor_ref_access_t::make (
+      fw::node_rid_t::from_string (first_rid), actor_type, actor_id, 1);
+    fw::mesh_node_descriptor_t fake_target;
+    fake_target.rid = zlink::routing_id_t::from (second_rid);
+    fake_target.mesh_name = mesh_name;
+    auto unreserved_join =
+      mesh
+        ->join_application_actor_to_entry_spot (actor_ref, fake_target, zlink::message_t{}, 2s,
+                                                false, std::nullopt, std::nullopt, false)
+        .result ();
+    ASSERT_FALSE (unreserved_join);
+    EXPECT_EQ (unreserved_join.error_kind (), fw::framework_error_kind_t::unavailable);
+    EXPECT_NE (std::string (unreserved_join.error ()->what ()).find ("relocating"),
+               std::string::npos);
+
+    auto admitted_leave_join =
+      mesh
+        ->join_application_actor_to_entry_spot (actor_ref, fake_target, zlink::message_t{}, 2s,
+                                                false, std::nullopt, std::nullopt, true)
+        .result ();
+    ASSERT_FALSE (admitted_leave_join);
+    EXPECT_EQ (std::string (admitted_leave_join.error ()->what ()).find ("relocating"),
+               std::string::npos);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts,
+      DeferredJoinReportsDeadlineExceededWhenSourcePreservedBeforeJoinDeadline)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    // Long Join deadline so source_preserved happens well before s->deadline.
+    evidence->join_timeout = 15s;
+    auto shared = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    class conflict_commit_pair_t
+    {
+      public:
+        explicit conflict_commit_pair_t (std::shared_ptr<fw::location_store_t> inner) :
+            _inner (std::move (inner)),
+            _actor_row (contract_actor_store_key ()),
+            source_store (std::make_shared<wrapper_t> (*this, true)),
+            target_store (std::make_shared<wrapper_t> (*this, false))
+        {
+        }
+        fw::task_t<void> source_preserved () { return _source_preserved.task (); }
+        std::shared_ptr<fw::location_store_t> source_store;
+        std::shared_ptr<fw::location_store_t> target_store;
+
+      private:
+        class wrapper_t final : public fw::location_store_t
+        {
+          public:
+            wrapper_t (conflict_commit_pair_t &p, bool is_source) :
+                _p (p), _is_source (is_source)
+            {
+            }
+            fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+            {
+                return _p._inner->read (std::move (key));
+            }
+            fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t req) override
+            {
+                return _p._inner->scan (std::move (req));
+            }
+            fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t req) override
+            {
+                bool is_committed = false;
+                bool is_aborted = false;
+                for (const auto &mutation : req.mutations) {
+                    const auto *put = std::get_if<fw::store_put_t> (&mutation);
+                    if (!put || put->key.value != _p._actor_row.value)
+                        continue;
+                    const auto phase = contract_relocation_phase (put->bytes);
+                    if (phase == "committed")
+                        is_committed = true;
+                    if (phase == "aborted")
+                        is_aborted = true;
+                }
+                if (!_is_source && is_committed && !_p._conflicted.exchange (true))
+                    co_return fw::store_write_result_t{fw::store_write_conflict_t{}};
+                auto result = co_await _p._inner->write (std::move (req));
+                if (_is_source && is_aborted
+                    && std::holds_alternative<fw::store_write_applied_t> (result))
+                    _p._source_preserved.complete (fw::result_t<void>::success ());
+                co_return result;
+            }
+
+          private:
+            conflict_commit_pair_t &_p;
+            bool _is_source;
+        };
+        std::shared_ptr<fw::location_store_t> _inner;
+        fw::store_key_t _actor_row;
+        std::atomic<bool> _conflicted{false};
+        fw::task_completion_source_t<void> _source_preserved;
+    } pair (shared);
+
+    host_t source, target;
+    release_callbacks_t release{*evidence};
+    start_cross_node_join_pair (source, target, evidence, pair.source_store, pair.target_store);
+    ASSERT_TRUE (contract_wait_task (pair.source_preserved (), 10s));
+
+    {
+        std::unique_lock lock (evidence->mutex);
+        ASSERT_TRUE (
+          evidence->changed.wait_for (lock, 10s, [&] { return !evidence->completions.empty (); }));
+        const auto *fail = std::get_if<fw::actor_join_failed_t> (&evidence->completions[0]);
+        ASSERT_NE (fail, nullptr);
+        EXPECT_EQ (fail->error_kind, fw::framework_error_kind_t::deadline_exceeded);
+    }
+
+    auto source_services = source.app.advanced ().services ().build_provider ();
+    auto probe = source_services.get_required<fw::actor_client_t> ()
+                   .request (fw::actor_id_t (actor_id), probe_t{99})
+                   .timeout (5s)
+                   .async<probe_t> ()
+                   .result ();
+    ASSERT_TRUE (probe) << (probe.error () ? probe.error ()->what () : "");
+    EXPECT_EQ (probe.value ().value, 99);
+}
+
+TEST (ActorMaintenanceJoinSettlementContracts, SourcePreservedResumeRunsWhenHookThrows)
+{
+    namespace st = fw::runtime::stateful;
+    struct noop_store_t final : public st::relocation_store_port_t
+    {
+        st::relocation_stored_t put (const std::vector<std::uint8_t> &,
+                                     std::chrono::hours,
+                                     std::chrono::steady_clock::time_point) override
+        {
+            return {true, "ref-1"};
+        }
+        std::optional<std::vector<std::uint8_t>> get (const std::string &) override
+        {
+            return std::nullopt;
+        }
+        void remove (const std::string &) override {}
+    };
+    struct preserve_authority_t final : public st::authority_relocation_port_t
+    {
+        st::source_relocation_settlement_t
+        settle_source_relocation (const st::relocation_authority_fence_t &,
+                                  const std::vector<st::object_ref_t> &,
+                                  bool,
+                                  fw::location_store_cancellation_t) override
+        {
+            return {st::relocation_authority_t::source_preserved, {}, false};
+        }
+        st::authority_publish_result_t
+        publish (const st::object_ref_t &,
+                 const st::object_ref_t &,
+                 fw::location_owner_token_t,
+                 st::object_creation_target_t,
+                 std::string,
+                 std::uint32_t,
+                 st::inventory_digest_t,
+                 std::string,
+                 fw::runtime::protocol::relocation_id_t,
+                 fw::location_owner_token_t,
+                 const fw::runtime::protocol::relocation_prepare_t *,
+                 const std::optional<st::actor_relocation_spot_t> &,
+                 std::vector<std::byte>,
+                 std::span<const fw::store_put_t>) override
+        {
+            return {st::authority_publish_status_t::conflict, {}};
+        }
+        std::optional<st::authority_relocation_reference_t> read (st::object_kind_t,
+                                                                  const std::string &) override
+        {
+            return std::nullopt;
+        }
+    };
+
+    st::stateful_object_runtime_t objects;
+    objects.configure_relocation_state (
+      [] (const st::object_ref_t &, const std::string &,
+          std::stop_token) -> fw::task_t<st::frozen_object_state_t> {
+          st::frozen_object_state_t captured;
+          captured.application_state = {0x42};
+          co_return captured;
+      },
+      [] (const st::frozen_object_state_t &, const st::object_ref_t &,
+          std::stop_token) -> fw::task_t<bool> { co_return true; });
+    auto created = objects.begin_create (
+      {st::object_kind_t::actor, "hook-throw-actor", "member", "mesh", "source", 1, {}});
+    ASSERT_TRUE (created.factory_owner);
+    ASSERT_EQ (objects.commit_create (created.attempt), st::stateful_error_t::none);
+    const auto actor = created.reference;
+
+    auto authority = std::make_shared<preserve_authority_t> ();
+    auto store = std::make_shared<noop_store_t> ();
+    st::maintenance_runtime_t maintenance (objects, authority, store);
+
+    std::atomic<bool> hook_called{false};
+    st::eligible_relocation_unit_t::canonical_wire_context_t wire{
+      .relocation = {0x1217, 1},
+      .target_attempt_generation = 1,
+      .coordinator = {"source-owner", 1, {'s'}, 1, "1"},
+      .target_node_routing_id = {'t'},
+      .target_node_generation = 1,
+      .application_version = 1,
+      .prepare_target = [] (const std::vector<st::frozen_object_state_t> &,
+                            const st::relocation_payload_manifest_t &)
+        -> fw::task_t<st::relocation_prepare_result_t> {
+          co_return st::relocation_prepare_result_t{st::relocation_reason_t::none};
+      },
+      .send_state_chunk = [] (const fw::runtime::protocol::relocation_state_t &)
+        -> fw::task_t<bool> { co_return true; },
+      .send_relocation_data = [] (const std::vector<fw::runtime::protocol::relocation_data_t> &,
+                                  const st::relocation_ingress_batch_t &) -> fw::task_t<bool> {
+          co_return true;
+      },
+      .send_cutover = [] (const fw::runtime::protocol::relocation_cutover_t &) -> fw::task_t<bool> {
+          co_return false;
+      },
+      .restore_deadline = std::chrono::steady_clock::now () + 5s,
+      .before_source_preserved_resume =
+        [&] (const st::source_relocation_settlement_t &) -> fw::task_t<void> {
+          hook_called.store (true, std::memory_order_release);
+          throw std::runtime_error ("hook failure");
+      }};
+    auto result = maintenance
+                    .relocate_to_ready (actor, "target", {"target-owner", 1}, 1024 * 1024,
+                                        st::inventory_digest_t{}, wire, {}, 0)
+                    .result ();
+    ASSERT_TRUE (result);
+    ASSERT_TRUE (std::holds_alternative<st::relocation_result_t> (result.value ()));
+    const auto failed = std::get<st::relocation_result_t> (result.value ());
+    EXPECT_EQ (failed.terminal, st::relocation_terminal_t::blocked);
+    EXPECT_EQ (failed.reason, st::relocation_reason_t::restore_failed);
+    EXPECT_TRUE (hook_called.load (std::memory_order_acquire));
+
+    // Source must be unsealed (ready) and able to accept a new application turn.
+    auto found = objects.find_async (st::object_kind_t::actor, "hook-throw-actor",
+                                     st::object_state_t::ready)
+                   .result ();
+    ASSERT_TRUE (found);
+    EXPECT_TRUE (found.value ().has_value ());
 }
 
 } // namespace

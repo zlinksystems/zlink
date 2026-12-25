@@ -2048,7 +2048,8 @@ class spot_node_runtime_t
       std::uint64_t authority_owner_generation = 1,
       std::shared_ptr<runtime::serial_execution_queue_t> retained_queue = {},
       std::function<task_t<void> (bool)> *preparation_terminal = nullptr,
-      std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation = {});
+      std::shared_ptr<spot_serial_executor_t::preparation_t> inherited_operation = {},
+      bool admission_reserved = false);
     struct actor_join_state_snapshot_t
     {
         std::optional<spot_context_t> context;

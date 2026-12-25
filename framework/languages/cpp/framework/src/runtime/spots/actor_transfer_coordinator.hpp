@@ -256,9 +256,11 @@ class actor_transfer_coordinator_t
     source_cleanup_completion (const std::string &actor_key, const std::string &transfer_id);
     task_t<void> wait_for_source_completions (std::chrono::steady_clock::time_point deadline_at =
                                                 std::chrono::steady_clock::time_point::max ());
-    result_t<void> try_reserve_source (const std::string &actor_key,
-                                       std::string transfer_id = {},
-                                       bool pending_relocation_request = false);
+    result_t<void> try_reserve_source (
+      const std::string &actor_key,
+      std::string transfer_id = {},
+      bool pending_relocation_request = false,
+      std::function<std::optional<framework_error_kind_t> ()> relocation_rejection = {});
     result_t<void> try_begin_local (const std::string &actor_key);
     // A committed target returns the backlog it retired, including an empty
     // backlog when no packet was retained. A local Join keeps its sealed prefix.

@@ -366,7 +366,8 @@ class mesh_node_runtime_t
       std::chrono::milliseconds timeout,
       bool completion_requested,
       std::optional<zlink::routing_id_t> bound_session_node_rid = {},
-      std::optional<zlink::routing_id_t> bound_session_rid = {});
+      std::optional<zlink::routing_id_t> bound_session_rid = {},
+      bool admission_already_reserved = false);
     task_t<result_t<void>>
     submit_application_actor_entry_spot_join (actor_ref_t actor,
                                               node_rid_t target_node,

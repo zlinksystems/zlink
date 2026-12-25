@@ -311,13 +311,15 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
   std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     /* Host relocation §15: reject new actor joins while Relocating, Relocated,
-     * or Draining; already-admitted transfer commits stay accepted. */
-    if (const auto rejected = co_await _state->lane.run_task (
-          [&] { return _state->host_relocation_admission_rejection (); })) {
-        co_return result_t<actor_join_reply_t>::failure (
-          *rejected, *rejected == framework_error_kind_t::shutting_down
-                       ? "spot node is draining and rejects new actor joins"
-                       : "spot node is relocating and rejects new actor joins");
+     * or Draining; already-admitted source claims and transfer commits continue. */
+    if (!reserved_actor_transfer_id (actor_ref).has_value ()) {
+        if (const auto rejected = co_await _state->lane.run_task (
+              [&] { return _state->host_relocation_admission_rejection (); })) {
+            co_return result_t<actor_join_reply_t>::failure (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new actor joins"
+                           : "spot node is relocating and rejects new actor joins");
+        }
     }
     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
         co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
@@ -484,13 +486,15 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_remote_actor_to_spot_erased
   std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     /* Host relocation §15: reject new actor joins while Relocating, Relocated,
-     * or Draining; already-admitted transfer commits stay accepted. */
-    if (const auto rejected = co_await _state->lane.run_task (
-          [&] { return _state->host_relocation_admission_rejection (); })) {
-        co_return result_t<actor_join_reply_t>::failure (
-          *rejected, *rejected == framework_error_kind_t::shutting_down
-                       ? "spot node is draining and rejects new actor joins"
-                       : "spot node is relocating and rejects new actor joins");
+     * or Draining; already-admitted source claims and transfer commits continue. */
+    if (!reserved_actor_transfer_id (actor_ref).has_value ()) {
+        if (const auto rejected = co_await _state->lane.run_task (
+              [&] { return _state->host_relocation_admission_rejection (); })) {
+            co_return result_t<actor_join_reply_t>::failure (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new actor joins"
+                           : "spot node is relocating and rejects new actor joins");
+        }
     }
     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
         co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
@@ -643,13 +647,15 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_entry_spot_erased 
   std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     /* Host relocation §15: reject new actor joins while Relocating, Relocated,
-     * or Draining; already-admitted transfer commits stay accepted. */
-    if (const auto rejected = co_await _state->lane.run_task (
-          [&] { return _state->host_relocation_admission_rejection (); })) {
-        co_return result_t<actor_join_reply_t>::failure (
-          *rejected, *rejected == framework_error_kind_t::shutting_down
-                       ? "spot node is draining and rejects new actor joins"
-                       : "spot node is relocating and rejects new actor joins");
+     * or Draining; already-admitted source claims and transfer commits continue. */
+    if (!reserved_actor_transfer_id (actor_ref).has_value ()) {
+        if (const auto rejected = co_await _state->lane.run_task (
+              [&] { return _state->host_relocation_admission_rejection (); })) {
+            co_return result_t<actor_join_reply_t>::failure (
+              *rejected, *rejected == framework_error_kind_t::shutting_down
+                           ? "spot node is draining and rejects new actor joins"
+                           : "spot node is relocating and rejects new actor joins");
+        }
     }
     enum class entry_selection_t
     {

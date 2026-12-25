@@ -249,12 +249,21 @@ result_t<void> actor_transfer_coordinator_t::try_claim_source_on_lane (const std
     return result_t<void>::success ();
 }
 
-result_t<void> actor_transfer_coordinator_t::try_reserve_source (const std::string &actor_key,
-                                                                 std::string transfer_id,
-                                                                 bool pending_relocation_request)
+result_t<void> actor_transfer_coordinator_t::try_reserve_source (
+  const std::string &actor_key,
+  std::string transfer_id,
+  bool pending_relocation_request,
+  std::function<std::optional<framework_error_kind_t> ()> relocation_rejection)
 {
     return _lane
       .run ([&, this] {
+          if (relocation_rejection) {
+              if (const auto rejected = relocation_rejection ())
+                  return result_t<void>::failure (
+                    *rejected, *rejected == framework_error_kind_t::shutting_down
+                                 ? "spot node is draining and rejects new actor joins"
+                                 : "spot node is relocating and rejects new actor joins");
+          }
           return try_claim_source_on_lane (
             actor_key, {.phase = actor_move_phase_t::source_reserved,
                         .transfer_id = std::move (transfer_id),
