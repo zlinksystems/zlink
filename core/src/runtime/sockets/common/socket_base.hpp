@@ -1450,7 +1450,7 @@ class socket_base_t : public own_t,
     void schedule_finalize_destroy ();
     void finalize_destroy ();
     void finish_close_reap ();
-    void materialize_pending_inprocs_before_reap ();
+    void release_pending_inprocs_before_reap ();
     void process_async_mailbox ();
     int wait_blocking_receive (uint64_t observed_epoch_, int timeout_ms_);
     int wait_receive_progress (uint64_t observed_epoch_, int timeout_ms_);
