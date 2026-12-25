@@ -378,31 +378,20 @@ function fromGeneratedRoutingId(value: Uint8Array): string {
   return decodeRoutingId(bytes.toString('utf8'), bytes.toString('hex'));
 }
 
-function toGeneratedReservation(
-  value: ServiceUserSpotReservationFence
-): GeneratedUserSpotCreate47['reservation'] {
-  return {
-    ...value,
-    targetNodeRid: toGeneratedRoutingId(value.targetNodeRid)
-  };
-}
-
-function fromGeneratedReservation(
-  value: GeneratedUserSpotCreate47['reservation']
-): ServiceUserSpotReservationFence {
-  return {
-    ...value,
-    targetNodeRid: fromGeneratedRoutingId(value.targetNodeRid)
-  };
-}
-
 function toGeneratedUserSpotCreate(
   value: Omit<ServiceUserSpotCreateRecord, 'kind'>
 ): GeneratedUserSpotCreate47 {
   return {
-    ...value,
+    correlation: value.correlation,
+    operation: value.operation,
     sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid),
-    reservation: toGeneratedReservation(value.reservation)
+    sourceNodeGeneration: value.sourceNodeGeneration,
+    spotId: value.spotId,
+    stableType: value.stableType,
+    deadlineUnixMs: value.deadlineUnixMs,
+    targetNodeRid: toGeneratedRoutingId(value.targetNodeRid),
+    targetNodeGeneration: value.targetNodeGeneration,
+    payloadDescriptor: value.payloadDescriptor
   };
 }
 
@@ -411,9 +400,16 @@ function fromGeneratedUserSpotCreate(
 ): ServiceUserSpotCreateRecord {
   return {
     kind: 'userSpotCreate',
-    ...value,
+    correlation: value.correlation,
+    operation: value.operation,
     sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid),
-    reservation: fromGeneratedReservation(value.reservation)
+    sourceNodeGeneration: value.sourceNodeGeneration,
+    spotId: value.spotId,
+    stableType: value.stableType,
+    deadlineUnixMs: value.deadlineUnixMs,
+    targetNodeRid: fromGeneratedRoutingId(value.targetNodeRid),
+    targetNodeGeneration: value.targetNodeGeneration,
+    payloadDescriptor: value.payloadDescriptor
   };
 }
 
@@ -457,18 +453,32 @@ function toGeneratedActorCreate(
   value: Omit<ServiceActorCreateRecord, 'kind'>
 ): GeneratedActorCreate49 {
   return {
-    ...value,
+    correlation: value.correlation,
+    operation: value.operation,
     sourceNodeRid: toGeneratedRoutingId(value.sourceNodeRid),
-    reservation: toGeneratedReservation(value.reservation)
+    sourceNodeGeneration: value.sourceNodeGeneration,
+    actorId: value.actorId,
+    stableType: value.stableType,
+    deadlineUnixMs: value.deadlineUnixMs,
+    targetNodeRid: toGeneratedRoutingId(value.targetNodeRid),
+    targetNodeGeneration: value.targetNodeGeneration,
+    payloadDescriptor: value.payloadDescriptor
   };
 }
 
 function fromGeneratedActorCreate(value: GeneratedActorCreate49): ServiceActorCreateRecord {
   return {
     kind: 'actorCreate',
-    ...value,
+    correlation: value.correlation,
+    operation: value.operation,
     sourceNodeRid: fromGeneratedRoutingId(value.sourceNodeRid),
-    reservation: fromGeneratedReservation(value.reservation)
+    sourceNodeGeneration: value.sourceNodeGeneration,
+    actorId: value.actorId,
+    stableType: value.stableType,
+    deadlineUnixMs: value.deadlineUnixMs,
+    targetNodeRid: fromGeneratedRoutingId(value.targetNodeRid),
+    targetNodeGeneration: value.targetNodeGeneration,
+    payloadDescriptor: value.payloadDescriptor
   };
 }
 
@@ -635,16 +645,12 @@ export interface ServiceInstanceColdActivationTarget extends ServiceInstanceActi
   readonly targetMeshName: string;
 }
 
-export interface ServiceUserSpotReservationFence {
-  readonly reservationId: string;
-  readonly expectedStoreVersion: string;
-  readonly objectGeneration: bigint;
-  readonly authorityOwnerGeneration: bigint;
-  readonly targetNodeRid: string;
-  readonly targetNodeGeneration: bigint;
-  readonly targetOwnerId: string;
-  readonly targetOwnerLeaseGeneration: bigint;
-  readonly pendingCapacityDelta: number;
+/** Shared packet name of Actor and User Spot creation requests (wire protocol §7). */
+export const CREATION_REQUEST_PACKET_NAME = 'ZLinkFrameworkCreationRequest';
+
+export interface ServiceCreationPayloadDescriptor {
+  readonly packetName: string;
+  readonly contentType: string;
 }
 
 export interface ServiceUserSpotCreateRecord {
@@ -655,8 +661,10 @@ export interface ServiceUserSpotCreateRecord {
   readonly sourceNodeGeneration: bigint;
   readonly spotId: string;
   readonly stableType: string;
-  readonly reservation: ServiceUserSpotReservationFence;
   readonly deadlineUnixMs: bigint;
+  readonly targetNodeRid: string;
+  readonly targetNodeGeneration: bigint;
+  readonly payloadDescriptor: ServiceCreationPayloadDescriptor;
 }
 
 export interface ServiceActorCreateRecord {
@@ -667,8 +675,10 @@ export interface ServiceActorCreateRecord {
   readonly sourceNodeGeneration: bigint;
   readonly actorId: string;
   readonly stableType: string;
-  readonly reservation: ServiceUserSpotReservationFence;
   readonly deadlineUnixMs: bigint;
+  readonly targetNodeRid: string;
+  readonly targetNodeGeneration: bigint;
+  readonly payloadDescriptor: ServiceCreationPayloadDescriptor;
 }
 
 export interface ServiceUserSpotCloseRecord {
@@ -2134,12 +2144,17 @@ function decodeReplyTail(
       const creation = tail.creation as {
         case_1?: { actorId: string; actorObjectGeneration: bigint };
         case_2?: { actorId: string; actorObjectGeneration: bigint };
+        case_3?: { actorId: string; actorObjectGeneration: bigint };
       };
-      const actor = creation.case_1 ?? creation.case_2;
+      const actor = creation.case_1 ?? creation.case_2 ?? creation.case_3;
       return {
         kind: 'actorCreate',
         createResult:
-          creation.case_1 !== undefined ? 'existing' : actor !== undefined ? 'created' : 'rejected',
+          creation.case_1 !== undefined
+            ? 'existing'
+            : creation.case_2 !== undefined
+              ? 'created'
+              : 'rejected',
         ...(actor === undefined
           ? {}
           : {
@@ -2237,7 +2252,7 @@ function encodeReplyTail(tail: ServiceStatefulReplyTail | undefined): ServiceWir
               ? { case_1: actor }
               : tail.createResult === 'created'
                 ? { case_2: actor }
-                : { case_3: {} }
+                : { case_3: actor }
         }
       };
     }

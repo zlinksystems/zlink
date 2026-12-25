@@ -107,10 +107,15 @@ function fixture(request, disconnectOnFailure = true) {
     start(kind, timeoutMs = 80) {
       const common = { sourceNodeRid: 'source-node', sourceNodeGeneration: 7n,
         deadlineUnixMs: BigInt(Date.now() + timeoutMs) };
+      const payloadDescriptor = {
+        packetName: wire.CREATION_REQUEST_PACKET_NAME,
+        contentType: 'application/octet-stream'
+      };
+      const payload = { ...payloadDescriptor, payload: Buffer.from('req') };
       if (kind === 'userSpotCreate') return runtime.requestUserSpotCreate('target-node',
-        { ...common, spotId: 'spot', stableType: 'Room', reservation }, timeoutMs);
+        { ...common, spotId: 'spot', stableType: 'Room', targetNodeRid: 'target-node', targetNodeGeneration: 7n, payloadDescriptor }, payload, timeoutMs);
       if (kind === 'actorCreate') return runtime.requestActorCreate('target-node',
-        { ...common, operation: randomOperationId(), actorId: 'actor', stableType: 'Player', reservation }, timeoutMs);
+        { ...common, operation: randomOperationId(), actorId: 'actor', stableType: 'Player', targetNodeRid: 'target-node', targetNodeGeneration: 7n, payloadDescriptor }, payload, timeoutMs);
       if (kind === 'userSpotClose') return runtime.requestUserSpotClose('target-node', { ...common,
         target: { spotId: 'spot', objectGeneration: 3n, targetNodeRid: 'target-node',
           targetNodeGeneration: 7n, authorityOwnerGeneration: 5n, expectedStoreVersion: 'version' }
@@ -151,7 +156,7 @@ test('remote Actor create reports ShuttingDown while Location admission is tempo
     replyService(_ingress, parts) { reply(parts); }
   }, 'target-node', 7n);
   target.registerUserSpotOperationHandler({
-    async createActor(record, signal) {
+    async createActor(record, _payload, signal) {
       await actors.createReservedActorResult(record.actorId, record.stableType, undefined, signal);
       assert.fail('Actor creation passed closed admission');
     }
@@ -209,7 +214,7 @@ test('remote Spot create reports ShuttingDown while Location admission is tempor
     replyService(_ingress, parts) { reply(parts); }
   }, 'target-node', 7n);
   target.registerUserSpotOperationHandler({
-    async create(record, signal) {
+    async create(record, _payload, signal) {
       await spots.getOrCreateWithAuthority(
         'durable-lifecycle', Room, record.spotId, undefined, undefined, signal
       );

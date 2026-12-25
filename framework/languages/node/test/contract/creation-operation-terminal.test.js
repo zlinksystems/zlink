@@ -15,10 +15,11 @@ for (const vector of terminal.canonical) {
   });
 }
 for (const vector of terminal.reject) {
-  test(`creation-operation-terminal-v2 rejects ${vector.name} in the parser`, () => {
-    assert.equal(vector.layer, 'parse');
+  test(`creation-operation-terminal-v2 rejects ${vector.name} in the ${vector.layer}`, () => {
+    const expectedName =
+      vector.layer === 'validator' ? 'ServiceWireValidationError' : 'ServiceWireParseError';
     assert.throws(() => decodeCreationOperationTerminal(Buffer.from(vector.framesHex[0], 'hex')), {
-      name: 'ServiceWireParseError'
+      name: expectedName
     });
   });
 }

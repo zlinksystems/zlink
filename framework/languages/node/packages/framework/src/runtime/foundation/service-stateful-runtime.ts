@@ -40,6 +40,8 @@ import {
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
 import { flowIfEnabled, traceSessionBindingControlDrop } from '../diagnostics/message-flow';
 import { captureZLinkExecutionTurn } from '../execution';
+import { isTargetOutcomeUnconfirmedError } from '../locations/target-creation-settlement';
+import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -594,6 +596,7 @@ export interface ServiceUserSpotOperationResult {
 export interface ServiceUserSpotOperationHandler {
   create(
     record: ServiceUserSpotCreateRecord,
+    payload: ServiceApplicationPayload,
     signal: AbortSignal
   ): Promise<ServiceUserSpotOperationResult>;
   close(
@@ -603,6 +606,7 @@ export interface ServiceUserSpotOperationHandler {
   destroyActor?(fence: ServiceActorRouteFence): void;
   createActor?(
     record: ServiceActorCreateRecord,
+    payload: ServiceApplicationPayload,
     signal: AbortSignal
   ): Promise<ServiceUserSpotOperationResult>;
 }
@@ -1094,27 +1098,40 @@ export class ServiceStatefulRuntime {
 
   requestUserSpotCreate(
     targetNodeRid: string,
-    request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'>,
+    request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'> & {
+      readonly operation?: ServiceWireOperationId;
+    },
+    payload: ServiceApplicationPayload,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult> {
+    if (payload.payload.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
+      throw new RangeError('Creation request exceeds the Location Store value limit.');
+    }
     const correlation = this.nextObjectOperationCorrelation++;
-    const operation = {
+    const operation = request.operation ?? {
       high: this.nodeGeneration,
       low: correlation
     };
     return this.requestUserSpotOperation(
       targetNodeRid,
-      encodeUserSpotCreateHeader({
-        ...request,
-        sourceNodeRid: this.nodeRid,
-        sourceNodeGeneration: this.nodeGeneration,
-        correlation,
-        operation
-      }),
+      [
+        encodeUserSpotCreateHeader({
+          ...request,
+          sourceNodeRid: this.nodeRid,
+          sourceNodeGeneration: this.nodeGeneration,
+          correlation,
+          operation,
+          payloadDescriptor: {
+            packetName: payload.packetName,
+            contentType: payload.contentType
+          }
+        }),
+        payloadView(payload.payload)
+      ],
       correlation,
       'userSpotCreate',
       timeoutMs,
-      request.reservation.targetNodeGeneration
+      request.targetNodeGeneration
     );
   }
 
@@ -1130,13 +1147,15 @@ export class ServiceStatefulRuntime {
     };
     return this.requestUserSpotOperation(
       targetNodeRid,
-      encodeUserSpotCloseHeader({
-        ...request,
-        sourceNodeRid: this.nodeRid,
-        sourceNodeGeneration: this.nodeGeneration,
-        correlation,
-        operation
-      }),
+      [
+        encodeUserSpotCloseHeader({
+          ...request,
+          sourceNodeRid: this.nodeRid,
+          sourceNodeGeneration: this.nodeGeneration,
+          correlation,
+          operation
+        })
+      ],
       correlation,
       'userSpotClose',
       timeoutMs,
@@ -1147,22 +1166,33 @@ export class ServiceStatefulRuntime {
   requestActorCreate(
     targetNodeRid: string,
     request: Omit<ServiceActorCreateRecord, 'kind' | 'correlation'>,
+    payload: ServiceApplicationPayload,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult> {
+    if (payload.payload.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
+      throw new RangeError('Creation request exceeds the Location Store value limit.');
+    }
     const correlation = this.nextObjectOperationCorrelation++;
     return this.requestUserSpotOperation(
       targetNodeRid,
-      encodeActorCreateHeader({
-        ...request,
-        sourceNodeRid: this.nodeRid,
-        sourceNodeGeneration: this.nodeGeneration,
-        correlation,
-        operation: request.operation
-      }),
+      [
+        encodeActorCreateHeader({
+          ...request,
+          sourceNodeRid: this.nodeRid,
+          sourceNodeGeneration: this.nodeGeneration,
+          correlation,
+          operation: request.operation,
+          payloadDescriptor: {
+            packetName: payload.packetName,
+            contentType: payload.contentType
+          }
+        }),
+        payloadView(payload.payload)
+      ],
       correlation,
       'actorCreate',
       timeoutMs,
-      request.reservation.targetNodeGeneration
+      request.targetNodeGeneration
     );
   }
 
@@ -2311,7 +2341,7 @@ export class ServiceStatefulRuntime {
       retiredBindingGeneration: expectedBindingGeneration
     });
     const reply = routingIdsEqual(binding.sessionOwnerNodeRid, this.nodeRid)
-      ? this.requestLocalInfrastructure(header, pending.id, pending)
+      ? this.requestLocalInfrastructure([header], pending.id, pending)
       : requestDurableService(
           this.raw,
           binding.sessionOwnerNodeRid,
@@ -2815,7 +2845,7 @@ export class ServiceStatefulRuntime {
       case userSpotCreateCommand:
       case 'userSpotClose':
       case 'actorCreate':
-        return this.handleUserSpotOperation(ingress, record);
+        return this.handleUserSpotOperation(ingress, record, payloadFrame);
     }
   }
 
@@ -5063,6 +5093,8 @@ export class ServiceStatefulRuntime {
     error: unknown,
     localReply?: ServiceStatefulMailboxData['reply']
   ): void {
+    // §7: target owner lease or lifecycle ended after submitting an unconfirmed settlement write.
+    if (isTargetOutcomeUnconfirmedError(error)) return;
     const result = failure(error);
     try {
       if (localReply !== undefined) {
@@ -5082,32 +5114,33 @@ export class ServiceStatefulRuntime {
 
   private handleUserSpotOperation(
     ingress: RawServiceIngressRecord,
-    record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord
+    record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord,
+    payloadFrame?: Buffer
   ): RawServicePumpResult {
     if (
       ingress.requestSequence === undefined ||
       record.sourceNodeRid !== ingress.sourceRoutingId ||
-      record.sourceNodeGeneration !== this.ingressSourceGeneration(ingress) ||
-      (record.kind === 'actorCreate' && record.reservation.pendingCapacityDelta !== 1)
+      record.sourceNodeGeneration !== this.ingressSourceGeneration(ingress)
     ) {
       return 'protocolError';
     }
-    const target =
-      record.kind === userSpotCreateCommand || record.kind === 'actorCreate'
-        ? record.reservation
-        : record.target;
+    const target = record.kind === 'userSpotClose' ? record.target : record;
     if (
       target.targetNodeRid !== this.nodeRid ||
       target.targetNodeGeneration !== this.nodeGeneration
     ) {
-      const stale = internalFrameworkWireReply(
-        record.kind === 'actorCreate'
-          ? ZLinkFrameworkInternalErrorKind.ActorLocationStale
-          : ZLinkFrameworkInternalErrorKind.SpotMoving
+      const mismatch = internalFrameworkWireReply(
+        record.kind === 'userSpotClose'
+          ? ZLinkFrameworkInternalErrorKind.SpotMoving
+          : ZLinkFrameworkInternalErrorKind.RouteNotConnected
       );
-      this.replyWire(ingress, record.correlation, stale.terminalResult, stale.failureCode);
+      this.replyWire(ingress, record.correlation, mismatch.terminalResult, mismatch.failureCode);
       return 'infrastructure';
     }
+    const requestPayload =
+      record.kind === 'userSpotClose'
+        ? undefined
+        : serviceApplicationPayload(statefulIngressBody(ingress), payloadFrame ?? Buffer.alloc(0));
     const operationKey = [
       record.sourceNodeRid,
       record.sourceNodeGeneration,
@@ -5155,7 +5188,8 @@ export class ServiceStatefulRuntime {
           ? Promise.resolve(
               internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation)
             )
-          : this.executeUserSpotOperation(handler, record);
+          : this.executeUserSpotOperation(handler, record, requestPayload);
+      const retainReplayAfterSettle = record.kind === 'userSpotClose';
       admitted = {
         request: encodedRequest,
         replayExpiresAtMs,
@@ -5166,7 +5200,12 @@ export class ServiceStatefulRuntime {
       void result
         .finally(() => {
           const current = this.admittedUserSpotOperations.get(operationKey);
-          if (current?.result === result) current.settled = true;
+          if (current?.result !== result) return;
+          if (retainReplayAfterSettle) {
+            current.settled = true;
+          } else {
+            this.admittedUserSpotOperations.delete(operationKey);
+          }
         })
         .catch(() => undefined);
     }
@@ -5198,7 +5237,8 @@ export class ServiceStatefulRuntime {
 
   private async executeUserSpotOperation(
     handler: ServiceUserSpotOperationHandler,
-    record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord
+    record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord,
+    requestPayload?: ServiceApplicationPayload
   ): Promise<ServiceUserSpotOperationResult> {
     const deadline = operationDeadline(record.deadlineUnixMs);
     const creationSignal =
@@ -5208,10 +5248,10 @@ export class ServiceStatefulRuntime {
     try {
       const result: ServiceUserSpotOperationResult =
         record.kind === userSpotCreateCommand
-          ? await handler.create(record, creationSignal)
+          ? await handler.create(record, requestPayload!, creationSignal)
           : record.kind === 'userSpotClose'
             ? await handler.close(record, deadline.signal)
-            : ((await handler.createActor?.(record, creationSignal)) ??
+            : ((await handler.createActor?.(record, requestPayload!, creationSignal)) ??
               internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation));
       if (
         result.terminalResult === RequestResult.Ok &&
@@ -5221,6 +5261,7 @@ export class ServiceStatefulRuntime {
       }
       return result;
     } catch (error) {
+      if (isTargetOutcomeUnconfirmedError(error)) throw error;
       const failed = failure(error);
       return failed;
     } finally {
@@ -5230,7 +5271,7 @@ export class ServiceStatefulRuntime {
 
   private async requestUserSpotOperation(
     targetNodeRid: string,
-    header: Buffer,
+    parts: readonly Buffer[],
     correlation: bigint,
     operationKind: 'userSpotCreate' | 'userSpotClose' | 'actorCreate',
     timeoutMs: number,
@@ -5243,9 +5284,9 @@ export class ServiceStatefulRuntime {
       undefined,
       deadlineMs
     );
-    const completed = (parts: readonly Buffer[]) => {
+    const completed = (replyParts: readonly Buffer[]) => {
       try {
-        const decoded = decodeStatefulReply(parts, correlation, operationKind, targetNodeRid);
+        const decoded = decodeStatefulReply(replyParts, correlation, operationKind, targetNodeRid);
         const value: ServiceUserSpotOperationResult = {
           terminalResult: decoded.terminalResult,
           failureCode: decoded.failureCode,
@@ -5262,7 +5303,7 @@ export class ServiceStatefulRuntime {
     };
     void this.requestDurableOperation(
       targetNodeRid,
-      [header],
+      parts,
       correlation,
       operationKind,
       pending,
@@ -5282,7 +5323,7 @@ export class ServiceStatefulRuntime {
     this.requireOpen();
     if (targetNodeRid === this.nodeRid) {
       return this.requestLocalInfrastructure(
-        (typeof parts === 'function' ? parts() : parts)[0]!,
+        typeof parts === 'function' ? parts() : parts,
         correlation,
         pending
       );
@@ -5301,7 +5342,7 @@ export class ServiceStatefulRuntime {
   }
 
   private requestLocalInfrastructure(
-    header: Buffer,
+    requestParts: readonly Buffer[],
     requestSequence: bigint,
     pending: PendingOperation<unknown>
   ): Promise<readonly Buffer[]> {
@@ -5327,18 +5368,19 @@ export class ServiceStatefulRuntime {
         }
       };
       void (async () => {
-        const applicationJobOwner = await this.raw.reserveLocalIngress(header.byteLength);
+        const totalBytes = requestParts.reduce((sum, part) => sum + part.byteLength, 0);
+        const applicationJobOwner = await this.raw.reserveLocalIngress(totalBytes);
         try {
           if (!pending.isPending()) {
             await pending.promise;
             throw new OperationCancelledError(pending.id, 'Request is already terminal.');
           }
           const result = await this.ingress({
-            ...decodeRouteMeshIngress([header], true),
+            ...decodeRouteMeshIngress(requestParts, true),
             sourceRoutingId: this.nodeRid,
             requestSequence,
             reply: finish,
-            parts: [header],
+            parts: [...requestParts],
             applicationJobOwner
           });
           if (result !== 'infrastructure') {

@@ -833,6 +833,27 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     state.markLocationOwned();
   }
 
+  async discardCreatedActor(actorId: string, objectGeneration: bigint): Promise<void> {
+    const state = this.states.get(actorId);
+    if (state === undefined) return;
+    const ref = state.nativeActorRef;
+    if (ref !== undefined && ref.generation !== objectGeneration) return;
+    const nativeNode = this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.();
+    try {
+      if (nativeNode !== undefined && ref !== undefined) {
+        await nativeNode.destroyActor(ref, 0);
+        state.markNativeActorDestroyed(ref);
+      }
+      if (state.actor !== undefined) {
+        await disposeLifecycleHandlers(state.actor, this.detachedTaskRunner);
+      }
+    } finally {
+      await this.options.actorDestroyedCleanup?.(actorId);
+      state.clearAfterDestroy();
+      this.states.delete(actorId);
+    }
+  }
+
   getState(actorId: string): ZLinkActorRuntimeState | undefined {
     return this.states.get(actorId);
   }

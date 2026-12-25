@@ -39,6 +39,17 @@ export interface DurableServiceRequestPort {
   ): Promise<readonly Buffer[]>;
 }
 
+const notSubmittedErrors = new WeakSet<object>();
+
+export function markRequestNotSubmitted(error: unknown): unknown {
+  if (typeof error === 'object' && error !== null) notSubmittedErrors.add(error);
+  return error;
+}
+
+export function wasRequestNotSubmitted(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && notSubmittedErrors.has(error);
+}
+
 /** Submit §5: one admission decision for application and lifecycle requests. */
 export function admitServiceRequest(
   port: Pick<
@@ -74,8 +85,10 @@ export function admitServiceRequest(
     failed(error);
   };
   const lifecycleFailure = (error: unknown) => {
-    if (!submitted) fail(error);
-    else {
+    if (!submitted) {
+      markRequestNotSubmitted(error);
+      fail(error);
+    } else {
       cleanup();
       pending.fail(error);
     }

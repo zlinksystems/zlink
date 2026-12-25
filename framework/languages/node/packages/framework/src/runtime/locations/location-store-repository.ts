@@ -124,11 +124,7 @@ import {
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
-import {
-  clonePendingCreation,
-  describeCreationRequest,
-  matchesCreationRequest
-} from './creation-request-record';
+import { clonePendingCreation } from './creation-request-record';
 import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent,
@@ -695,14 +691,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     }
     const descriptor = meshKey(allocation.descriptor.meshName, allocation.descriptor.rid);
     conditions.push(conditionFor(descriptor, await this.provider.read(descriptor, signal)));
-    addCreationRequestDelete(mutations, snapshot);
-    for (const mutation of mutations) {
-      if (pendingCreation === undefined) return undefined;
-      const request = await this.provider.read(mutation.key, signal);
-      if (request.kind === 'found' && !matchesCreationRequest(pendingCreation, request.value.bytes))
-        return undefined;
-      conditions.push(conditionFor(mutation.key, request));
-    }
     return { conditions, mutations, allocation };
   }
 
@@ -2274,7 +2262,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
         { kind: 'delete', key: rowKey }
       ];
-      addCreationRequestDelete(mutations, snapshot);
       const owners = new Map<string, ZLinkStoreReadResult>([[snapshot.ownerId, lease]]);
       for (const [ownerId, observation] of memberObservation.owners)
         owners.set(ownerId, observation);
@@ -2416,7 +2403,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   ): Promise<ZLinkObjectReserveResult> {
     const encodedAuthorityKey = encodeAuthorityKey(request.key.kind, request.key.globalId);
     const reservationId = request.reservationId ?? randomUUID();
-    const { content, bytes } = describeCreationRequest(request);
+    const terminalRowKey =
+      request.operation === undefined ? undefined : creationTerminalKey(request.operation);
     let reclaimVersion: string | undefined;
     let capacityConflict = false;
     for (;;) {
@@ -2456,6 +2444,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       if (reclaimVersion !== undefined)
         return { kind: 'conflict', current: { kind: 'missing', storeNow: current.storeNow } };
+      if (terminalRowKey !== undefined) {
+        const existingTerminal = await this.provider.read(terminalRowKey, signal);
+        if (existingTerminal.kind === 'found') {
+          return {
+            kind: 'alreadyCompleted',
+            terminalEnvelope: Buffer.from(existingTerminal.value.bytes)
+          };
+        }
+      }
       const [descriptorRead, leaseRead] = await Promise.all([
         this.provider.read(descriptorKey, signal),
         this.provider.read(leaseKey, signal)
@@ -2502,11 +2499,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           ownerId: request.target.owner.ownerId,
           ownerLeaseGeneration: request.target.owner.leaseGeneration,
           allocation,
-          pendingCreation: { reservationId, ...content }
+          pendingCreation: { reservationId }
         }
       };
       const conditions: ZLinkStoreCondition[] = [
         { kind: 'missing', key: rowKey },
+        ...(terminalRowKey === undefined
+          ? []
+          : [{ kind: 'missing' as const, key: terminalRowKey }]),
         versionCondition(descriptorKey, descriptorRead),
         leaseValueCondition(leaseKey, request.target.owner),
         ...requester,
@@ -2518,11 +2518,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         ...generations.mutations,
         ...capacityMutations({ ...allocation, pending: 1 })
       ];
-      if (bytes !== undefined) {
-        const requestKey = creationRequestKey(reservationId);
-        conditions.push({ kind: 'missing', key: requestKey });
-        mutations.push({ kind: 'put', key: requestKey, bytes });
-      }
       // §7.1: the reads above can outlast the deadline, and nothing is submitted after it.
       throwIfOperationExpired(signal, deadlineUnixMs);
       request.onReserving?.();
@@ -2607,7 +2602,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(ready) },
         ...capacityMutations({ ...record.snapshot.allocation, pending: -1, active: 1 })
       ];
-      addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
           conditions: [
@@ -2671,7 +2665,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         { kind: 'delete', key: rowKey },
         ...capacityMutations({ ...record.snapshot.allocation, pending: -1 })
       ];
-      addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
           conditions: [
@@ -2704,25 +2697,19 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     request: ZLinkObjectCreationCompleteRequest,
     signal?: AbortSignal
   ): Promise<ZLinkObjectCreationCompleteResult> {
-    if (
-      request.key.kind !== 'actor' &&
-      !(request.key.kind === 'user_spot' && request.completion.kind !== 'created')
-    ) {
-      throw new TypeError(
-        'Creation terminal requires an Actor creation or an unsuccessful User Spot request.'
-      );
+    if (request.key.kind !== 'actor' && request.key.kind !== 'user_spot') {
+      throw new TypeError('Creation terminal requires an Actor or User Spot creation.');
     }
     const terminal = createTerminalRecord(request, this.nowProvider());
     const rowKey = authorityKey(encodeAuthorityKey(request.key.kind, request.key.globalId).value);
     const terminalRowKey = creationTerminalKey(terminal.operation);
     for (;;) {
-      throwIfOperationExpired(
-        signal,
-        BigInt(request.completion.terminal.operationDeadline.getTime())
-      );
+      signal?.throwIfAborted();
+      // §7: Read authority FIRST, THEN creation-terminal.
+      const current = await this.provider.read(rowKey, signal);
       const existingTerminal = await this.provider.read(terminalRowKey, signal);
       if (existingTerminal.kind === 'found') {
-        await this.requireVisibleAuthority(rowKey, signal);
+        if (current.kind === 'found') await this.requireVisibleAuthority(rowKey, signal);
         return {
           kind: 'alreadyCompleted',
           terminal: retainedCreationTerminal(
@@ -2733,7 +2720,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           )
         };
       }
-      const current = await this.provider.read(rowKey, signal);
       if (current.kind === 'missing') return { kind: 'stale' };
       const record = await this.decodeAuthorityRecord(
         rowKey,
@@ -2763,14 +2749,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         ...terminal,
         storeNow: current.value.storeNow
       };
+      // §7: Omit the terminal record if its retention (deadline + 5 min) has already passed.
       const retentionMs = terminalAtStore.expiresAt.getTime() - current.value.storeNow.getTime();
-      if (retentionMs <= 0) {
-        throw new RangeError(
-          'Creation terminal expiry must be the live operation deadline plus five minutes.'
-        );
-      }
+      const writeTerminal = retentionMs > 0;
       const actor =
-        request.completion.kind === 'created'
+        request.key.kind === 'actor' && request.completion.kind === 'created'
           ? decodeActorAuthorityPayload(
               serviceRelocationAuthorityApplicationPayload(request.completion.readyPayload)
             )
@@ -2801,33 +2784,32 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         ready === undefined
           ? [{ kind: 'delete', key: rowKey }]
           : [{ kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(ready) }];
-      addCreationRequestDelete(mutations, record.snapshot);
-      const result = await this.provider.write(
-        {
-          conditions: [
-            { kind: 'version', key: rowKey, expected: current.value.version },
-            { kind: 'missing', key: terminalRowKey },
-            ...membershipConditions,
-            versionCondition(descriptorKey, descriptorRead),
-            leaseValueCondition(leaseKey, request.target.owner)
-          ],
-          mutations: [
-            ...mutations,
-            ...capacityMutations({
-              ...record.snapshot.allocation,
-              pending: -1,
-              active: request.completion.kind === 'created' ? 1 : undefined
-            }),
-            {
-              kind: 'put',
-              key: terminalRowKey,
-              bytes: terminalAtStore.terminalEnvelope,
-              retentionMs
-            }
-          ]
-        },
-        signal
-      );
+      const conditions: ZLinkStoreCondition[] = [
+        { kind: 'version', key: rowKey, expected: current.value.version },
+        ...(writeTerminal ? [{ kind: 'missing' as const, key: terminalRowKey }] : []),
+        ...membershipConditions,
+        versionCondition(descriptorKey, descriptorRead),
+        leaseValueCondition(leaseKey, request.target.owner)
+      ];
+      const allMutations: ZLinkStoreWriteRequest['mutations'][number][] = [
+        ...mutations,
+        ...capacityMutations({
+          ...record.snapshot.allocation,
+          pending: -1,
+          active: request.completion.kind === 'created' ? 1 : undefined
+        }),
+        ...(writeTerminal
+          ? [
+              {
+                kind: 'put' as const,
+                key: terminalRowKey,
+                bytes: terminalAtStore.terminalEnvelope,
+                retentionMs
+              }
+            ]
+          : [])
+      ];
+      const result = await this.provider.write({ conditions, mutations: allMutations }, signal);
       if (result.kind === 'conflict') {
         await this.requireVisibleAuthority(rowKey, signal);
         continue;
@@ -2841,7 +2823,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       const version = result.putVersions.find((entry) => entry.key.value === rowKey.value)?.version;
       if (version === undefined || ready === undefined) {
-        throw new Error('Actor creation completion did not return an authority row version.');
+        throw new Error('Creation completion did not return an authority row version.');
       }
       return {
         kind: 'created',
@@ -5087,21 +5069,6 @@ function creationRequestKey(reservationId: string): ZLinkStoreKey {
   );
 }
 
-function addCreationRequestDelete(
-  mutations: ZLinkStoreWriteRequest['mutations'][number][],
-  snapshot: AuthorityRecord['snapshot']
-): void {
-  if (
-    snapshot.allocation.objectKind !== 'instance_spot' &&
-    snapshot.pendingCreation !== undefined
-  ) {
-    mutations.push({
-      kind: 'delete',
-      key: creationRequestKey(snapshot.pendingCreation.reservationId)
-    });
-  }
-}
-
 function creationTerminalKey(operation: ZLinkCreationOperationIdentity) {
   validateCreationOperation(operation);
   return storeKey(creationTerminalPreimage(operation));
@@ -5473,27 +5440,11 @@ function parseAuthorityEnvelope(
   let pendingCreation: StoredAuthoritySnapshot['pendingCreation'];
   if (pending !== null) {
     const reservationId = authorityRecordText(pending.reservationId, 'reservationId');
-    if (objectKind === 'instance_spot') {
-      // §3.4: an Instance Spot reservation names no request.
-      if (intent === 'read' && Object.keys(pending).length !== 1) {
-        throw new TypeError('Location Store Instance Spot reservation must not name a request.');
-      }
-      pendingCreation = { reservationId };
-    } else {
-      pendingCreation = {
-        reservationId,
-        // §7 deletes Actor and User Spot request records by reservationId even if their
-        // reference is unreadable. This metadata is never returned to a request reader.
-        requestContentReference:
-          intent === 'cleanup'
-            ? ''
-            : authorityRecordText(pending.requestContentReference, 'requestContentReference'),
-        requestSha256: authorityRecordSha256(pending.requestSha256),
-        requestEncodedSize: BigInt(
-          authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
-        )
-      };
+    // §3.4: pendingCreation carries only reservationId for Actor, User Spot, and Instance Spot.
+    if (intent === 'read' && Object.keys(pending).length !== 1) {
+      throw new TypeError('Location Store pendingCreation must contain only reservationId.');
     }
+    pendingCreation = { reservationId };
   }
   const routingIdHex = authorityRecordText(descriptor.routingIdHex, 'routingIdHex');
   const payloadBase64 = authorityRecordText(value.payload, 'payload');
@@ -5559,13 +5510,6 @@ function authorityRecordCount(value: unknown, field: string): number {
   return value;
 }
 
-function authorityRecordSha256(value: unknown): Buffer {
-  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/u.test(value)) {
-    throw new TypeError('Location Store authority requestSha256 must be lowercase hex.');
-  }
-  return Buffer.from(value, 'hex');
-}
-
 function runtimePlacementObjectKind(kind: string): ZLinkPlacementAllocation['objectKind'] {
   switch (kind) {
     case 'actor':
@@ -5613,11 +5557,7 @@ function createTerminalRecord(
   }
   const deadlineMs = publication.operationDeadline.getTime();
   const expiresAtMs = deadlineMs + CREATION_TERMINAL_RETENTION_MS;
-  if (
-    !Number.isSafeInteger(deadlineMs) ||
-    !Number.isSafeInteger(expiresAtMs) ||
-    expiresAtMs <= now.getTime()
-  ) {
+  if (!Number.isSafeInteger(deadlineMs) || !Number.isSafeInteger(expiresAtMs)) {
     throw new RangeError(
       'Creation terminal expiry must be the live operation deadline plus five minutes.'
     );

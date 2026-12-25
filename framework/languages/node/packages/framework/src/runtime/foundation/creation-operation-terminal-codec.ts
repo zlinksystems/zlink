@@ -16,9 +16,10 @@ type TerminalActor = { readonly actorId: string; readonly objectGeneration: bigi
 interface CreationOperationTerminal {
   readonly terminalResult: number;
   readonly failureCode: number;
-  readonly creation?:
-    | { readonly createResult: 'existing' | 'created'; readonly actor: TerminalActor }
-    | { readonly createResult: 'rejected' };
+  readonly creation?: {
+    readonly createResult: 'existing' | 'created' | 'rejected';
+    readonly actor: TerminalActor;
+  };
   readonly applicationPayload?: ServiceApplicationPayload;
 }
 
@@ -28,15 +29,16 @@ export function encodeCreationOperationTerminal(value: CreationOperationTerminal
   const { creation, applicationPayload } = value;
   let wireCreation;
   if (creation !== undefined) {
-    if (creation.createResult === 'rejected') {
-      wireCreation = { case_3: {} };
-    } else {
-      const actor = {
-        actorId: creation.actor.actorId,
-        actorObjectGeneration: creation.actor.objectGeneration
-      };
-      wireCreation = creation.createResult === 'existing' ? { case_1: actor } : { case_2: actor };
-    }
+    const actor = {
+      actorId: creation.actor.actorId,
+      actorObjectGeneration: creation.actor.objectGeneration
+    };
+    wireCreation =
+      creation.createResult === 'existing'
+        ? { case_1: actor }
+        : creation.createResult === 'created'
+          ? { case_2: actor }
+          : { case_3: actor };
   }
   const wireValue = {
     terminalResult: toWireTerminalResult(value.terminalResult),
@@ -58,23 +60,26 @@ export function decodeCreationOperationTerminal(bytes: Uint8Array): CreationOper
   const value = parseServiceWireMessage(message, bytes);
   validateServiceWireMessage(message, value, {});
   type WireActor = { actorId: string; actorObjectGeneration: bigint };
-  const wireCreation = value.creation as { case_1?: WireActor; case_2?: WireActor } | undefined;
-  const actor = wireCreation?.case_1 ?? wireCreation?.case_2;
+  const wireCreation = value.creation as
+    { case_1?: WireActor; case_2?: WireActor; case_3?: WireActor } | undefined;
+  const actor = wireCreation?.case_1 ?? wireCreation?.case_2 ?? wireCreation?.case_3;
   const descriptor = value.payloadDescriptor as
     Omit<ServiceApplicationPayload, 'payload'> | undefined;
   return {
     terminalResult: fromWireTerminalResult(value.terminalResult as number),
     failureCode: fromWireFailureCode(value.failureCode as number | undefined),
-    ...(wireCreation === undefined
+    ...(wireCreation === undefined || actor === undefined
       ? {}
       : {
-          creation:
-            actor === undefined
-              ? { createResult: 'rejected' }
-              : {
-                  createResult: wireCreation.case_1 === undefined ? 'created' : 'existing',
-                  actor: { actorId: actor.actorId, objectGeneration: actor.actorObjectGeneration }
-                }
+          creation: {
+            createResult:
+              wireCreation.case_1 !== undefined
+                ? 'existing'
+                : wireCreation.case_2 !== undefined
+                  ? 'created'
+                  : 'rejected',
+            actor: { actorId: actor.actorId, objectGeneration: actor.actorObjectGeneration }
+          }
         }),
     ...(descriptor === undefined
       ? {}

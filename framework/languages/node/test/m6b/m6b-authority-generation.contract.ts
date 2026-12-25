@@ -186,9 +186,12 @@ async function fixture(discovery: 'newer' | 'older' | 'absent' = 'newer') {
             sourceNodeRid: 'source',
             sourceNodeGeneration: 7n,
             operation: { high: 7n, low: 1n },
-            reservation,
+            targetNodeRid: 'target',
+            targetNodeGeneration: 11n,
+            payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType },
             deadlineUnixMs: BigInt(Date.now() + timeoutMs)
           },
+          payload,
           timeoutMs
         );
       if (path === 'User Spot create')
@@ -199,9 +202,12 @@ async function fixture(discovery: 'newer' | 'older' | 'absent' = 'newer') {
             stableType: 'spot',
             sourceNodeRid: 'source',
             sourceNodeGeneration: 7n,
-            reservation,
+            targetNodeRid: 'target',
+            targetNodeGeneration: 11n,
+            payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType },
             deadlineUnixMs: BigInt(Date.now() + timeoutMs)
           },
+          payload,
           timeoutMs
         );
       return runtime.requestUserSpotClose(
@@ -346,7 +352,9 @@ for (const discovery of ['absent', 'newer'] as const) {
           operation: { high: 7n, low: 1n },
           actorId: 'created',
           stableType: 'actor',
-          reservation: { ...f.reservation, targetNodeRid: 'source', targetNodeGeneration: 7n },
+          targetNodeRid: 'source',
+          targetNodeGeneration: 7n,
+          payloadDescriptor: { packetName: payload.packetName, contentType: payload.contentType },
           deadlineUnixMs: BigInt(Date.now() + 1000)
         } as const;
         const ingress = {
@@ -356,7 +364,7 @@ for (const discovery of ['absent', 'newer'] as const) {
           reply() {},
           command: M6bServiceWireCommand.actorCreate,
 
-          parts: [encodeActorCreateHeader(record)],
+          parts: [encodeActorCreateHeader(record), payload.payload],
           applicationJobOwner: owner
         } as Omit<RawServiceIngressRecord, 'wire'>;
         try {
