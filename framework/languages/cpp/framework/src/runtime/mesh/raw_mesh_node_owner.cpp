@@ -2014,9 +2014,11 @@ task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_bound_session_result 
             signal_activity ();
             co_return zlink::submit_result_t::ok;
         }
+        const bool closed = _mailbox.is_closed ();
         if (trace)
-            trace ("router_admission_submit", "backpressured");
-        co_return zlink::submit_result_t::backpressured;
+            trace ("router_admission_submit", closed ? "terminated" : "backpressured");
+        co_return closed ? zlink::submit_result_t::terminated
+                         : zlink::submit_result_t::backpressured;
     }
     co_return co_await send_with_header_result (
       session_owner_routing_id,
