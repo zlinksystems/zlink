@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_close.cpp
+@@ -483,7 +483,7 @@
+     try {
+         const auto instance = spot_instance;
+         auto on_closing =
+-          owner->lane.run ([&] { return std::exchange (lifecycle.on_closing, {}); }).get ();
++          owner->lane.run ([&] { return lifecycle.on_closing; }).get ();
+         if (on_closing && instance) {
+             runtime::host::after_close_step (
+               invoke_spot_closing (std::move (on_closing), instance.get (),

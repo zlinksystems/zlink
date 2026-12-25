@@ -1,0 +1,10 @@
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+@@ -174,7 +174,6 @@
+                                 std::shared_ptr<isolated_cleanup_t> cleanup,
+                                 bool close)
+     {
+-        co_await wait_handlers (cleanup->handlers);
+         if (!close)
+             co_return;
+         co_await state->lane.run_task ([spots = cleanup->spots] {

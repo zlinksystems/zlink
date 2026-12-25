@@ -1,0 +1,13 @@
+--- a/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
+@@ -2912,8 +2912,8 @@
+                        [&] (const auto &token) { return holders.acknowledged.contains (token); });
+         // Every ended token is observed in this pass, because its wait starts at the first one.
+         for (const auto &token : seen)
+-            if (holders.live_unacknowledged.contains (token)
+-                || !release_wait_elapsed ({token.first, token.second}, holders.store_now))
++            if (!release_wait_elapsed ({token.first, token.second}, holders.store_now)
++                || holders.live_unacknowledged.contains (token))
+                 held = true;
+     }
+     // By this age every lease that was live at the isolation has renewed past the marker or expired.

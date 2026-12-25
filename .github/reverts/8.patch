@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
+@@ -2917,7 +2917,7 @@
+                 held = true;
+     }
+     // By this age every lease that was live at the isolation has renewed past the marker or expired.
+-    if (held || holders.store_now < isolated_at + isolation_age ())
++    if (held || holders.store_now < isolated_at)
+         co_return false;
+     for (const auto &ack : holders.acknowledgments) {
+         batch.conditions.push_back (version_condition (ack.key, ack.value.version));

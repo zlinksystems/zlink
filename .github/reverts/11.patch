@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
+@@ -2908,8 +2908,6 @@
+         const std::lock_guard lock (_isolation_waits_mutex);
+         auto &seen = _isolation_waits[generation];
+         seen.insert (holders.live_unacknowledged.begin (), holders.live_unacknowledged.end ());
+-        std::erase_if (seen,
+-                       [&] (const auto &token) { return holders.acknowledged.contains (token); });
+         // Every ended token is observed in this pass, because its wait starts at the first one.
+         for (const auto &token : seen)
+             if (holders.live_unacknowledged.contains (token)

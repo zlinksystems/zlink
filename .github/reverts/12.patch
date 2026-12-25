@@ -1,0 +1,11 @@
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+@@ -242,6 +242,8 @@
+                     queue->cancel_pending (status_t::ownership_lost);
+                     cleanup->handlers.push_back (queue->started_handlers_ended ());
+                 }
++                if (spot->spot_serial_executor)
++                    spot->spot_serial_executor->close (nullptr, status_t::ownership_lost);
+                 cleanup->spots->push_back ({spot, {}, status_t::ownership_lost});
+             }
+             for (const auto &[id, type] : state.actor_types_by_id) {

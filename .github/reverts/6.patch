@@ -1,0 +1,16 @@
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+@@ -163,6 +163,13 @@
+                     spot->spot_serial_executor->close (&completions, status);
+         });
+         co_await close_discarded_objects (state, cleanup->spots, cleanup->actors);
++        // Reverted retry: a failed object leaves the local maps, so nothing selects it again.
++        co_await state->lane.run_task ([state, cleanup] {
++            for (const auto &[actor, _] : cleanup->actors)
++                state->actor_types_by_id.erase (std::string (actor.actor_id ().value ()));
++            for (const auto &entry : *cleanup->spots)
++                state->spot_contexts_by_id.erase (std::string (entry.spot->spot_id));
++        });
+     }
+ };
+ 

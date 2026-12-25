@@ -1,0 +1,26 @@
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+@@ -146,6 +146,7 @@
+       std::make_shared<std::vector<discarded_spot_t>> ();
+     std::vector<discarded_actor_t> actors;
+     std::vector<task_t<void>> handlers;
++    inline static std::map<const void *, std::shared_ptr<const void>> kept;
+ 
+     // Await every started handler together so one failed wait ends the cleanup for retry instead
+     // of blocking behind an earlier pending handler.
+@@ -183,6 +184,7 @@
+                     spot->spot_serial_executor->close (&completions, status);
+         });
+         co_await close_discarded_objects (state, cleanup->spots, cleanup->actors);
++        co_await state->lane.run_task ([cleanup] { kept.erase (cleanup.get ()); });
+     }
+ };
+ 
+@@ -225,6 +227,7 @@
+             };
+             const auto claim = [&] (const std::shared_ptr<isolated_cleanup_t> &cleanup,
+                                     std::string id) {
++                isolated_cleanup_t::kept.insert_or_assign (cleanup.get (), cleanup);
+                 state.isolated_cleanups.insert_or_assign (id, cleanup);
+                 result.unfinished.insert (id);
+                 cleanup->ids.push_back (std::move (id));

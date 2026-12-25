@@ -1,0 +1,13 @@
+--- a/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
+@@ -2638,9 +2638,7 @@
+         // lease write. An ID whose cleanup has not ended only puts off its acknowledgment.
+         const auto access = host_access ();
+         if (access && access->isolate) {
+-            const auto unfinished = co_await access->isolate (std::move (ids));
+-            for (const auto &id : unfinished)
+-                pending_acknowledgments.erase (id);
++            (void) co_await access->isolate (std::move (ids));
+         }
+ 
+         auto combined = batch;

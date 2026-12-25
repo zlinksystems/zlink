@@ -1,0 +1,37 @@
+--- a/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
+@@ -474,6 +474,18 @@
+         if (std::holds_alternative<store_write_conflict_t> (result))
+             continue;
+         const auto &applied = std::get<store_write_applied_t> (result);
++        if (const auto access = host_access (); access && access->isolate) {
++            auto ids = std::make_shared<std::set<std::string>> ();
++            for (const auto &item : scan.markers) {
++                const auto marker = json_t::parse (to_string (item.value.bytes));
++                ids->insert (
++                  authority_from_store_key (
++                    store_key_t{preimage ({authority_domain, marker.at ("kind").get<std::string> (),
++                                           marker.at ("id").get<std::string> ()})})
++                    .value);
++            }
++            (void) co_await access->isolate (std::move (ids));
++        }
+         schedule_isolation_cleanup (std::move (scan));
+         co_return owner_lease_renew_result_t{
+           owner_lease_renewed_t{applied.store_now + lease_ttl, applied.store_now}};
+@@ -2636,12 +2648,9 @@
+         }
+         // Location runtime §3.5, step 3: the admission of every isolated ID closes before the
+         // lease write. An ID whose cleanup has not ended only puts off its acknowledgment.
+-        const auto access = host_access ();
+-        if (access && access->isolate) {
+-            const auto unfinished = co_await access->isolate (std::move (ids));
+-            for (const auto &id : unfinished)
+-                pending_acknowledgments.erase (id);
+-        }
++        // Reverted order: the caller closes the admission after the lease write.
++        for (const auto &id : *ids)
++            pending_acknowledgments.erase (id);
+ 
+         auto combined = batch;
+         combined.conditions.push_back (scan.revision);
