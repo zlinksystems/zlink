@@ -120,6 +120,26 @@ final class ZLinkStoredCreationResultTest {
         assertEquals(0, reads.get());
     }
 
+    /** The Store answers after the deadline, before the call's own timer ends it. */
+    @Test
+    void aResultReadAfterTheDeadlineIsTheDeadline() throws Exception {
+        long deadline = System.currentTimeMillis() + SHORT.toMillis();
+        var result =
+                ZLinkObjectCreationDeadline.afterLostAnswer(
+                        operations,
+                        caller,
+                        lost,
+                        deadline,
+                        LONG,
+                        this::read,
+                        ZLinkStoredCreationResultTest::decode);
+        readStarted.get(10, TimeUnit.SECONDS);
+        while (System.currentTimeMillis() < deadline) Thread.sleep(10);
+        store.complete(found("created"));
+
+        assertDeadline(result.toCompletableFuture());
+    }
+
     @ParameterizedTest
     @EnumSource(
             value = ZLinkFrameworkErrorKind.class,

@@ -126,16 +126,17 @@ public final class ZLinkObjectCreationDeadline {
                         ignored -> {})
                 .handle(
                         (stored, readFailure) -> {
+                            // The Store can answer before the timer of the call runs.
+                            if (System.currentTimeMillis() >= deadlineUnixMs) {
+                                return CompletableFuture.<T>failedFuture(exceeded(failure));
+                            }
                             if (stored instanceof ZLinkCreationTerminalFound found) {
                                 return decodeStored(found.terminalEnvelope(), decode);
                             }
                             Throwable cause = unwrap(readFailure);
-                            if (isKind(cause, ZLinkFrameworkErrorKind.DATA_LOST)) {
-                                return CompletableFuture.<T>failedFuture(cause);
-                            }
                             return CompletableFuture.<T>failedFuture(
-                                    System.currentTimeMillis() >= deadlineUnixMs
-                                            ? exceeded(failure)
+                                    isKind(cause, ZLinkFrameworkErrorKind.DATA_LOST)
+                                            ? cause
                                             : failure);
                         })
                 .thenCompose(answer -> answer);

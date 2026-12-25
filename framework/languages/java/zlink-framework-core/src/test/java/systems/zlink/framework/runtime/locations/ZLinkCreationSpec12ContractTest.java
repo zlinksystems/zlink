@@ -27,7 +27,9 @@ import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
@@ -56,7 +58,9 @@ import systems.zlink.framework.spots.ZLinkSpotCreateResponse;
 import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotCreateState;
 
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -236,19 +240,11 @@ final class ZLinkCreationSpec12ContractTest {
                 var source =
                         new FixtureHost(name + "-source", 0, target.endpoint(), backing, null)) {
             holdReplyAfterFinalWrite(target, stored, reservedGen);
-            var key =
-                    actor ? ZLinkAuthorityKeyCodec.actor(name) : ZLinkAuthorityKeyCodec.spot(name);
             var storedResultReads = new AtomicInteger();
-            var placementReads = new AtomicInteger();
             source.calls =
                     (method, args, call) -> {
-                        if (stored.isDone()) {
-                            if (method.equals("readCreationTerminal"))
-                                storedResultReads.incrementAndGet();
-                            // Another attempt starts by reading the object's authority.
-                            if (method.equals("read") && key.equals(args[0]))
-                                placementReads.incrementAndGet();
-                        }
+                        if (stored.isDone() && method.equals("readCreationTerminal"))
+                            storedResultReads.incrementAndGet();
                         return call.get();
                     };
             awaitPeer(source.runtime, target.rid());
@@ -277,7 +273,7 @@ final class ZLinkCreationSpec12ContractTest {
             }
             if (rejected) assertEquals("denied", reply.decode(String.class));
             assertEquals(1, storedResultReads.get());
-            assertEquals(0, placementReads.get(), "the request must not be sent again");
+            assertEquals(1, source.creationRequests.get());
             assertEquals(
                     1, actor ? target.state.actorFactories.get() : target.state.spotCreates.get());
         }
@@ -1001,6 +997,7 @@ final class ZLinkCreationSpec12ContractTest {
         final ZLinkLocationRuntime locations;
         final ZLinkFrameworkRuntime runtime;
         final FixtureState state;
+        final AtomicInteger creationRequests = new AtomicInteger();
         volatile CallInterceptor calls = (method, args, call) -> call.get();
 
         FixtureHost(
@@ -1056,7 +1053,7 @@ final class ZLinkCreationSpec12ContractTest {
             runtime =
                     ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                             options,
-                            new ZLinkJavaBackendAdapterFactory(),
+                            countingCreationRequests(),
                             ZLinkHandlerActivator.services().add(FixtureState.class, state),
                             null,
                             new ZLinkFrameworkRuntimeTestAccess.Construction()
@@ -1065,6 +1062,44 @@ final class ZLinkCreationSpec12ContractTest {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(WAIT.toNanos(), TimeUnit.NANOSECONDS);
+        }
+
+        /** The Java backend, with each creation request this host sends counted. */
+        private ZLinkBackendAdapterProvider countingCreationRequests() {
+            var backend = new ZLinkJavaBackendAdapterFactory();
+            return proxy(
+                    ZLinkBackendAdapterProvider.class,
+                    (proxy, method, args) -> {
+                        var made = forward(method, backend, args);
+                        if (!(made instanceof ZLinkMeshBackendAdapter adapter)) return made;
+                        return (ZLinkMeshBackendAdapter)
+                                (context, name) -> {
+                                    var node = adapter.createMeshNode(context, name);
+                                    return proxy(
+                                            ZLinkInternalMeshNode.class,
+                                            (self, call, values) -> {
+                                                if (call.getName().equals("requestActorCreate")
+                                                        || call.getName()
+                                                                .equals("requestUserSpotCreate"))
+                                                    creationRequests.incrementAndGet();
+                                                return forward(call, node, values);
+                                            });
+                                };
+                    });
+        }
+
+        private static <T> T proxy(Class<T> type, InvocationHandler handler) {
+            return type.cast(
+                    Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] {type}, handler));
+        }
+
+        private static Object forward(Method method, Object target, Object[] args)
+                throws Throwable {
+            try {
+                return method.invoke(target, args);
+            } catch (InvocationTargetException failure) {
+                throw failure.getCause();
+            }
         }
 
         String endpoint() {
