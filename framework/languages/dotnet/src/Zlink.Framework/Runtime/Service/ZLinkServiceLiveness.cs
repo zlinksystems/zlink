@@ -54,10 +54,7 @@ internal sealed class ZLinkServiceLiveness
     // and immediately issues a new one tagged with the confirmation number.
     internal bool TryGetProbe(long timestamp, long confirmation, out ulong probeId)
     {
-        if (
-            confirmation != ZLinkExecutionRight.NoConfirmation
-            && confirmation != _sentConfirmation
-        )
+        if (confirmation != ZLinkExecutionRight.NoConfirmation && confirmation != _sentConfirmation)
         {
             _nextProbeTimestamp = Add(timestamp, ProbeInterval);
             _nextProbeId++;
