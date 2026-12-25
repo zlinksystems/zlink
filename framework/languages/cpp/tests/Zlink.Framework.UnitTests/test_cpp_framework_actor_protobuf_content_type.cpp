@@ -369,9 +369,10 @@ class session_t final : public fw::packet_stream_session_t
               co_await _actors.get_or_create (fw::actor_id_t ("session-member"), member_type)
                 .in_mesh (mesh_name)
                 .async ();
-            co_await stream.actors ()
-              .bind_or_get (std::get<fw::actor_create_created_t> (created).actor)
-              .async ();
+            const auto actor_ref = std::holds_alternative<fw::actor_create_created_t> (created)
+                                     ? std::get<fw::actor_create_created_t> (created).actor
+                                     : std::get<fw::actor_create_existing_t> (created).actor;
+            co_await stream.actors ().bind_or_get (actor_ref).async ();
         }
         auto actor = stream.actors ().bound ().front ();
         if (name == note_t::descriptor ()->name ()) {
