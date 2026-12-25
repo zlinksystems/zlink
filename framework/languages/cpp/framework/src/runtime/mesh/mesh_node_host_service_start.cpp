@@ -244,9 +244,40 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                     }
                     std::optional<protocol::application_payload_t> application_reply;
                     if (created->reply) {
-                        application_reply = protocol::application_payload_t{
-                          stable_type, "application/octet-stream",
-                          detail::message_to_raw (*created->reply, *serializers).to_bytes ()};
+                        try {
+                            application_reply = protocol::application_payload_t{
+                              stable_type, "application/octet-stream",
+                              detail::message_to_raw (*created->reply, *serializers).to_bytes ()};
+                        }
+                        catch (const std::exception &error) {
+                            // 01-location-runtime §7: post-callback reply encoding failure must
+                            // discard the staged object and record typed Failed once (NOT
+                            // pre-callback abort). Re-throw as non-framework std::runtime_error.
+                            if (preparation_terminal)
+                                (void) co_await await_result (preparation_terminal (false));
+                            co_await registration->spot_state->lane.run_task ([&] {
+                                const auto found =
+                                  registration->spot_state->native_spots_by_id.find (native_id);
+                                if (found != registration->spot_state->native_spots_by_id.end ()
+                                    && found->second == native_spot)
+                                    registration->spot_state->native_spots_by_id.erase (found);
+                            });
+                            throw std::runtime_error (
+                              std::string ("User Spot creation reply encoding failed: ")
+                              + error.what ());
+                        }
+                        catch (...) {
+                            if (preparation_terminal)
+                                (void) co_await await_result (preparation_terminal (false));
+                            co_await registration->spot_state->lane.run_task ([&] {
+                                const auto found =
+                                  registration->spot_state->native_spots_by_id.find (native_id);
+                                if (found != registration->spot_state->native_spots_by_id.end ()
+                                    && found->second == native_spot)
+                                    registration->spot_state->native_spots_by_id.erase (found);
+                            });
+                            throw std::runtime_error ("User Spot creation reply encoding failed");
+                        }
                     }
                     co_return host::user_spot_materialize_result_t{
                       created->state == spot_create_state_t::created

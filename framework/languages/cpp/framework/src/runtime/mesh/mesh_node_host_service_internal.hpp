@@ -111,14 +111,17 @@ struct prepared_creation_terminal_t
 {
     std::vector<std::byte> envelope;
     bool oversized = false;
+    bool encode_failed = false;
+
+    bool failed () const noexcept { return oversized || encode_failed; }
 };
 
 // Serializes the creation terminal result (including Application reply) and checks
 // the 1,048,576-byte limit before submitting to the Store (01-location-runtime §7).
-// When the serialized terminal exceeds the limit, returns oversized = true with the
-// typed Failed envelope for `kind` so callers treat it identically to a callback
-// exception (delete Creating, return capacity, discard object, record Failed once,
-// and finish with InternalFailure).
+// When the serialized terminal exceeds the limit OR encoding/validation fails,
+// returns failed() == true with the typed Failed envelope for `kind` so callers
+// treat it identically to a callback exception (delete Creating, return capacity,
+// discard object, record Failed once, and finish with InternalFailure).
 prepared_creation_terminal_t
 prepare_creation_terminal_envelope (placement_object_kind_t kind,
                                     service::v1::RequestTerminalResult terminal_result,

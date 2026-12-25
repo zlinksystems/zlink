@@ -65,21 +65,28 @@ prepare_creation_terminal_envelope (placement_object_kind_t kind,
                                     const std::optional<actor_ref_t> &actor,
                                     const std::optional<protocol::application_payload_t> &reply)
 {
-    auto terminal =
-      build_creation_terminal (terminal_result, failure_code, creation_result, actor, reply);
-    const auto byte_size = terminal.ByteSizeLong ();
-    if (byte_size > kMaxCreationTerminalResultBytes
-        || byte_size > wire::BOUNDS.creationTerminalEnvelopeBytes)
-        return {creation_failed_envelope (kind), true};
-    if (const auto error = wire::validate (terminal)) {
-        if (reply && reply->payload_bytes ().size () > wire::BOUNDS.creationTerminalEnvelopeBytes)
-            return {creation_failed_envelope (kind), true};
-        throw std::invalid_argument (std::string (error->rule));
+    try {
+        auto terminal =
+          build_creation_terminal (terminal_result, failure_code, creation_result, actor, reply);
+        const auto byte_size = terminal.ByteSizeLong ();
+        if (byte_size > kMaxCreationTerminalResultBytes
+            || byte_size > wire::BOUNDS.creationTerminalEnvelopeBytes)
+            return {creation_failed_envelope (kind), true, false};
+        if (const auto error = wire::validate (terminal)) {
+            if (reply && reply->payload_bytes ().size () > wire::BOUNDS.creationTerminalEnvelopeBytes)
+                return {creation_failed_envelope (kind), true, false};
+            // Any reply/envelope validation failure after the callback ran is treated as
+            // a typed Failed creation result, never a pre-callback abort (01-location-runtime §7).
+            return {creation_failed_envelope (kind), false, true};
+        }
+        std::vector<std::byte> result (byte_size);
+        if (!terminal.SerializeToArray (result.data (), static_cast<int> (result.size ())))
+            return {creation_failed_envelope (kind), false, true};
+        return {std::move (result), false, false};
     }
-    std::vector<std::byte> result (byte_size);
-    if (!terminal.SerializeToArray (result.data (), static_cast<int> (result.size ())))
-        throw std::invalid_argument ("creation terminal protobuf serialization failed");
-    return {std::move (result), false};
+    catch (...) {
+        return {creation_failed_envelope (kind), false, true};
+    }
 }
 
 std::vector<std::byte>

@@ -692,4 +692,157 @@ TEST (CreationTerminalSizeTest, OversizedResultRecordsFailedOnceReleasesAndAllow
     }
 }
 
+TEST (CreationTerminalSizeTest, UnencodableAcceptAndRejectBecomeTypedFailedOnceAndAllowRetry)
+{
+    for (const auto kind : {placement_object_kind_t::actor, placement_object_kind_t::user_spot}) {
+        for (const auto result_kind :
+             {protocol::actor_create_result_t::created,
+              protocol::actor_create_result_t::rejected}) {
+            const std::string id =
+              kind == placement_object_kind_t::actor ? "actor-unencodable" : "spot-unencodable";
+            const auto auth_key = kind == placement_object_kind_t::actor ? actor_authority_key (id)
+                                                                         : spot_authority_key (id);
+            const auto owner = make_owner ();
+            const auto op1 = make_operation (20);
+            const auto op2 = make_operation (21);
+
+            bool authority_exists = false;
+            bool authority_active = false;
+            std::uint64_t next_gen = 1;
+            std::uint64_t current_gen = 0;
+            int pending_capacity = 0;
+            int used_capacity = 0;
+            int failed_terminal_writes = 0;
+            std::optional<creation_terminal_record_t> stored_op1_terminal;
+
+            auto make_snap = [&] (const std::string &res_id, const std::string &ver,
+                                  placement_allocation_state_t state) {
+                auto snap = make_creating_snapshot (id, res_id, ver, current_gen, 1, owner);
+                snap.allocation.object_kind = kind;
+                snap.allocation.state = state;
+                if (state == placement_allocation_state_t::active)
+                    snap.pending_creation.reset ();
+                return snap;
+            };
+
+            target_reservation_ops_t ops;
+            ops.owns_live = [] { return true; };
+            ops.new_reservation_id = [&next_gen] {
+                return "res-enc-" + std::to_string (next_gen);
+            };
+            ops.reserve = [&] (const object_reserve_request_t &,
+                               const std::string &res_id) -> task_t<target_reserve_result_t> {
+                if (authority_exists)
+                    co_return target_reserve_result_t{
+                      object_reserve_conflict_t{authority_missing_t{}}};
+                authority_exists = true;
+                authority_active = false;
+                current_gen = next_gen++;
+                ++pending_capacity;
+                auto snap = make_snap (res_id, "v1", placement_allocation_state_t::reserved);
+                object_reservation_fence_t fence{res_id, "v1", current_gen, 1,
+                                                 snap.allocation.target,
+                                                 snap.allocation.capacity_bundle};
+                co_return target_reserve_result_t{object_reserved_t{fence, snap}};
+            };
+            ops.read_authority = [&] (const authority_key_t &) -> task_t<authority_read_result_t> {
+                if (!authority_exists)
+                    co_return authority_read_result_t{authority_missing_t{}};
+                co_return authority_read_result_t{
+                  make_snap ("res", "v1",
+                             authority_active ? placement_allocation_state_t::active
+                                              : placement_allocation_state_t::reserved)};
+            };
+            ops.read_creation_terminal =
+              [&] (const creation_operation_identity_t &op)
+                -> task_t<std::optional<creation_terminal_record_t>> {
+                if (op.operation_id.low == op1.operation_id.low)
+                    co_return stored_op1_terminal;
+                co_return std::nullopt;
+            };
+
+            object_reserve_request_t req = make_reserve_request (id, owner);
+            req.key = {kind, id};
+            const auto reserved1 =
+              reserve_target_creation ({ops, unconfirmed_reservation_tracker_t::create (), req, op1,
+                                        std::chrono::steady_clock::now () + 5s, {}})
+                .result ()
+                .value ();
+            const auto *win1 = std::get_if<object_reserved_t> (&reserved1.result);
+            ASSERT_NE (win1, nullptr);
+
+            const auto ref1 = zlink::framework::detail::actor_ref_access_t::make (
+              node_rid_t::from_string ("node-1"), "type-a", id, win1->fence.object_generation);
+            // Invalid empty packet_name/content_type triggers terminal validation/encoding failure.
+            protocol::application_payload_t unencodable_reply{"", "", {0x01}};
+            auto prepared = mesh_node_host_service_detail::prepare_creation_terminal_envelope (
+              kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind, ref1,
+              unencodable_reply);
+            ASSERT_TRUE (prepared.failed ());
+            EXPECT_TRUE (prepared.encode_failed);
+            EXPECT_FALSE (prepared.oversized);
+
+            service::v1::CreationOperationTerminalV2 decoded;
+            ASSERT_TRUE (decoded.ParseFromArray (prepared.envelope.data (),
+                                                 static_cast<int> (prepared.envelope.size ())));
+            EXPECT_EQ (decoded.terminal_result (),
+                       service::v1::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+            EXPECT_FALSE (decoded.has_creation ());
+            const auto expected_code = kind == placement_object_kind_t::user_spot
+                                         ? service::v1::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED
+                                         : service::v1::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED;
+            EXPECT_EQ (decoded.failure_code (), expected_code);
+            EXPECT_EQ (user_spot_terminal::map_user_spot_wire_failure (
+                         {0, static_cast<std::uint32_t> (decoded.terminal_result ()),
+                          static_cast<std::uint32_t> (decoded.failure_code ())},
+                         true),
+                       framework_error_kind_t::internal_failure);
+
+            const auto settled1 =
+              settle_target_creation (
+                {ops, auth_key, win1->creating, win1->fence.reservation_id, op1,
+                 [&] (const authority_snapshot_t &) -> task_t<bool> {
+                     ++failed_terminal_writes;
+                     authority_exists = false;
+                     authority_active = false;
+                     --pending_capacity;
+                     stored_op1_terminal = creation_terminal_record_t{
+                       op1, prepared.envelope, std::chrono::system_clock::now () + 5min};
+                     co_return true;
+                 }})
+                .result ()
+                .value ();
+            EXPECT_EQ (settled1.outcome, settle_outcome_t::applied);
+            EXPECT_EQ (failed_terminal_writes, 1);
+            EXPECT_FALSE (authority_exists);
+            EXPECT_EQ (pending_capacity, 0);
+            EXPECT_EQ (used_capacity, 0);
+
+            // Subsequent GetOrCreate creates a fresh object with a new generation.
+            const auto reserved2 =
+              reserve_target_creation ({ops, unconfirmed_reservation_tracker_t::create (), req, op2,
+                                        std::chrono::steady_clock::now () + 5s, {}})
+                .result ()
+                .value ();
+            const auto *win2 = std::get_if<object_reserved_t> (&reserved2.result);
+            ASSERT_NE (win2, nullptr);
+            EXPECT_EQ (win2->fence.object_generation, win1->fence.object_generation + 1);
+            const auto settled2 =
+              settle_target_creation ({ops, auth_key, win2->creating, win2->fence.reservation_id,
+                                       op2, [&] (const authority_snapshot_t &) -> task_t<bool> {
+                                           authority_active = true;
+                                           --pending_capacity;
+                                           ++used_capacity;
+                                           co_return true;
+                                       }})
+                .result ()
+                .value ();
+            EXPECT_EQ (settled2.outcome, settle_outcome_t::applied);
+            EXPECT_TRUE (authority_exists && authority_active);
+            EXPECT_EQ (pending_capacity, 0);
+            EXPECT_EQ (used_capacity, 1);
+        }
+    }
+}
+
 } // namespace

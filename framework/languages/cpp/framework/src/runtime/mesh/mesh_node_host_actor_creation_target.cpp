@@ -377,16 +377,23 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     const auto result_kind = accepted ? protocol::actor_create_result_t::created
                                       : protocol::actor_create_result_t::rejected;
     std::optional<protocol::application_payload_t> application_reply;
-    if (!joined.value ().reply.is_empty ())
-        application_reply.emplace (request.stable_type, "application/octet-stream",
-                                   joined.value ().reply.to_bytes ());
-    // 01-location-runtime §7: check serialized terminal result (incl. reply) <= 1,048,576 bytes
-    // before submitting. Oversized approval OR rejection is treated like a callback exception:
-    // delete Creating, return capacity, record typed Failed once, discard object, InternalFailure.
-    auto prepared_terminal = prepare_creation_terminal_envelope (
-      key.kind, terminal::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind, actor,
-      application_reply);
-    if (prepared_terminal.oversized) {
+    prepared_creation_terminal_t prepared_terminal;
+    try {
+        if (!joined.value ().reply.is_empty ())
+            application_reply.emplace (request.stable_type, "application/octet-stream",
+                                       joined.value ().reply.to_bytes ());
+        // 01-location-runtime §7: check reply encoding AND serialized terminal result <=
+        // 1,048,576 bytes before submitting. Either failure (approval OR rejection) is treated
+        // like a callback exception: delete Creating, return capacity, record typed Failed once,
+        // discard object, and finish with InternalFailure.
+        prepared_terminal = prepare_creation_terminal_envelope (
+          key.kind, terminal::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind, actor,
+          application_reply);
+    }
+    catch (...) {
+        prepared_terminal = {creation_failed_envelope (key.kind), false, true};
+    }
+    if (prepared_terminal.failed ()) {
         co_await settle_failure ();
         co_return;
     }

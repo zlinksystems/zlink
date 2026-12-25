@@ -1459,17 +1459,17 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto spot_identity = ::zlink::framework::detail::actor_ref_access_t::make (
                   fence.target.node_rid, fence.target.mesh_name, key.global_id,
                   fence.object_generation);
-                // 01-location-runtime §7: check serialized terminal result (incl. reply) <=
-                // 1,048,576 bytes before submitting. Oversized approval OR rejection is treated
-                // identically to a callback exception: delete Creating, return capacity, discard
-                // object, record typed Failed once, and finish with InternalFailure.
+                // 01-location-runtime §7: check reply encoding AND serialized terminal result <=
+                // 1,048,576 bytes before submitting. Either failure (approval OR rejection) is
+                // treated identically to a callback exception: delete Creating, return capacity,
+                // discard object, record typed Failed once, and finish with InternalFailure.
                 auto prepared_terminal =
                   mesh_node_host_service_detail::prepare_creation_terminal_envelope (
                     key.kind, protocol::pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
                     materialized.accepted ? protocol::actor_create_result_t::created
                                           : protocol::actor_create_result_t::rejected,
                     spot_identity, materialized.application_reply);
-                if (prepared_terminal.oversized) {
+                if (prepared_terminal.failed ()) {
                     co_await preparation_terminal.finish (false);
                     (void) _objects.abort_create (local.attempt);
                     const auto settled = co_await settle_terminal (

@@ -462,21 +462,29 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
 
     const bool accepted = joined.value ().result_code == 0;
     std::optional<message_t> reply;
-    if (!joined.value ().reply.is_empty ())
-        reply = message_t::from_raw (joined.value ().reply, _serializers);
     std::optional<protocol::application_payload_t> terminal_reply;
-    if (!joined.value ().reply.is_empty ())
-        terminal_reply = protocol::application_payload_t{stable_type, "application/octet-stream",
-                                                         joined.value ().reply.to_bytes ()};
-    // 01-location-runtime §7: check serialized terminal result (incl. reply) <= 1,048,576 bytes
-    // before submitting. Oversized approval OR rejection is treated like a callback exception:
-    // delete Creating, return capacity, record typed Failed once, discard object, InternalFailure.
-    auto prepared_terminal = prepare_creation_terminal_envelope (
-      reserve_key.kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
-      accepted ? protocol::actor_create_result_t::created
-               : protocol::actor_create_result_t::rejected,
-      created, terminal_reply);
-    if (prepared_terminal.oversized) {
+    prepared_creation_terminal_t prepared_terminal;
+    try {
+        if (!joined.value ().reply.is_empty ()) {
+            reply = message_t::from_raw (joined.value ().reply, _serializers);
+            terminal_reply = protocol::application_payload_t{
+              stable_type, "application/octet-stream", joined.value ().reply.to_bytes ()};
+        }
+        // 01-location-runtime §7: check reply encoding AND serialized terminal result <=
+        // 1,048,576 bytes before submitting. Either failure (approval OR rejection) is treated
+        // like a callback exception: delete Creating, return capacity, record typed Failed once,
+        // discard object, and finish with InternalFailure.
+        prepared_terminal = prepare_creation_terminal_envelope (
+          reserve_key.kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+          accepted ? protocol::actor_create_result_t::created
+                   : protocol::actor_create_result_t::rejected,
+          created, terminal_reply);
+    }
+    catch (...) {
+        prepared_terminal = {creation_failed_envelope (reserve_key.kind), false, true};
+    }
+    if (prepared_terminal.failed ()) {
+        const bool was_oversized = prepared_terminal.oversized;
         const creation_terminal_publication_t failed_publication{
           operation, std::move (prepared_terminal.envelope), operation_deadline};
         const auto settled_failed = co_await settle_target_creation (
@@ -496,7 +504,8 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
         tracked.mark_creation_finished ();
         co_return result_t<actor_create_result_t>::failure (
           framework_error_kind_t::internal_failure,
-          "Actor creation terminal result exceeds 1 MiB limit");
+          was_oversized ? "Actor creation terminal result exceeds 1 MiB limit"
+                        : "Actor creation reply encoding failed");
     }
     const creation_terminal_publication_t publication{
       operation, std::move (prepared_terminal.envelope), operation_deadline};
