@@ -1537,6 +1537,410 @@ public sealed class RealHostCreationStoredResultTests
         }
     }
 
+    [Fact]
+    public async Task AcceptedActorCreationCompletesDuringShutdownAfterReadyWriteResumes()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(
+            targetStore,
+            rawStore
+        );
+        LookupEntrySpot.Reset(true);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("shutdown-actor-ready"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+        var actorId = $"actor-shutdown-ready-{Guid.NewGuid():N}";
+        var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        var readyEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        targetStore.HoldWriteNumberFor(metaKey, 2, readyEntered, releaseReady.Task);
+        Task<(ActorCreateCompletion? Completion, IReadOnlyList<Message> Reply)>? createTask = null;
+        var replyDisposed = false;
+        try
+        {
+            var op = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                991,
+                992
+            );
+            createTask = sourceNode
+                .CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    actorId,
+                    ActorType,
+                    op,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
+
+            await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
+                await Task.Delay(5, wait.Token);
+            Assert.False(stopTask.IsCompleted);
+
+            releaseReady.TrySetResult();
+
+            var reply = await createTask.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                Assert.NotNull(reply.Completion);
+                Assert.Equal(ActorCreateResult.Created, reply.Completion.Result);
+            }
+            finally
+            {
+                replyDisposed = true;
+                ZLinkMessageParts.DisposeAll(reply.Reply);
+            }
+
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(
+                ZLinkFrameworkRuntimeState.Stopped,
+                harness.TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+            );
+        }
+        finally
+        {
+            releaseReady.TrySetResult();
+            if (!replyDisposed && createTask is not null)
+                _ = createTask.ContinueWith(
+                    static task =>
+                    {
+                        if (task.IsCompletedSuccessfully)
+                            ZLinkMessageParts.DisposeAll(task.Result.Reply);
+                        else
+                            _ = task.Exception;
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            LookupEntrySpot.Reset(true);
+        }
+    }
+
+    [Fact]
+    public async Task AcceptedUserSpotCreationCompletesDuringShutdownAfterReadyWriteResumes()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(
+            targetStore,
+            rawStore
+        );
+        LookupUserSpot.Reset(true);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("shutdown-spot-ready"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+        var spotId = $"spot-shutdown-ready-{Guid.NewGuid():N}";
+        var metaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
+        );
+        var readyEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        targetStore.HoldWriteNumberFor(metaKey, 2, readyEntered, releaseReady.Task);
+        Task<(UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply)>? createTask =
+            null;
+        var replyDisposed = false;
+        try
+        {
+            var op = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                993,
+                994
+            );
+            createTask = sourceNode
+                .CreateUserSpotAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    spotId,
+                    SpotType,
+                    op,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
+
+            await readyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
+                await Task.Delay(5, wait.Token);
+            Assert.False(stopTask.IsCompleted);
+
+            releaseReady.TrySetResult();
+
+            var reply = await createTask.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                Assert.NotNull(reply.Completion);
+                Assert.Equal(UserSpotCreateResult.Created, reply.Completion.Result);
+            }
+            finally
+            {
+                replyDisposed = true;
+                ZLinkMessageParts.DisposeAll(reply.Reply);
+            }
+
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(
+                ZLinkFrameworkRuntimeState.Stopped,
+                harness.TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+            );
+        }
+        finally
+        {
+            releaseReady.TrySetResult();
+            if (!replyDisposed && createTask is not null)
+                _ = createTask.ContinueWith(
+                    static task =>
+                    {
+                        if (task.IsCompletedSuccessfully)
+                            ZLinkMessageParts.DisposeAll(task.Result.Reply);
+                        else
+                            _ = task.Exception;
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            LookupUserSpot.Reset(true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ActorCreationCompletesDuringShutdownAfterCallbackResumes(bool accept)
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(
+            targetStore,
+            rawStore
+        );
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        LookupEntrySpot.ConfigureSequence(entered, release.Task, accept, accept);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("shutdown-actor-callback"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+        var actorId = $"actor-shutdown-cb-{accept}-{Guid.NewGuid():N}";
+        Task<(ActorCreateCompletion? Completion, IReadOnlyList<Message> Reply)>? createTask = null;
+        var replyDisposed = false;
+        try
+        {
+            var op = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                995,
+                accept ? 996UL : 997UL
+            );
+            createTask = sourceNode
+                .CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    actorId,
+                    ActorType,
+                    op,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
+
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
+                await Task.Delay(5, wait.Token);
+            Assert.False(stopTask.IsCompleted);
+
+            release.TrySetResult();
+
+            var reply = await createTask.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                Assert.NotNull(reply.Completion);
+                Assert.Equal(
+                    accept ? ActorCreateResult.Created : ActorCreateResult.Rejected,
+                    reply.Completion.Result
+                );
+            }
+            finally
+            {
+                replyDisposed = true;
+                ZLinkMessageParts.DisposeAll(reply.Reply);
+            }
+
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(
+                ZLinkFrameworkRuntimeState.Stopped,
+                harness.TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (!replyDisposed && createTask is not null)
+                _ = createTask.ContinueWith(
+                    static task =>
+                    {
+                        if (task.IsCompletedSuccessfully)
+                            ZLinkMessageParts.DisposeAll(task.Result.Reply);
+                        else
+                            _ = task.Exception;
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            LookupEntrySpot.Reset(true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UserSpotCreationCompletesDuringShutdownAfterCallbackResumes(bool accept)
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(
+            targetStore,
+            rawStore
+        );
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        LookupUserSpot.ConfigureSequence(entered, release.Task, accept, accept);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("shutdown-spot-callback"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+        var spotId = $"spot-shutdown-cb-{accept}-{Guid.NewGuid():N}";
+        Task<(UserSpotCreateCompletion Completion, IReadOnlyList<Message> Reply)>? createTask =
+            null;
+        var replyDisposed = false;
+        try
+        {
+            var op = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                998,
+                accept ? 999UL : 1000UL
+            );
+            createTask = sourceNode
+                .CreateUserSpotAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    spotId,
+                    SpotType,
+                    op,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(15),
+                    CancellationToken.None
+                )
+                .AsTask();
+
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stopTask = harness.TargetHosted.StopAsync(CancellationToken.None);
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (harness.TargetRuntime.DrainAdmission.DrainOwner != ZLinkDrainOwner.Shutdown)
+                await Task.Delay(5, wait.Token);
+            Assert.False(stopTask.IsCompleted);
+
+            release.TrySetResult();
+
+            var reply = await createTask.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                Assert.NotNull(reply.Completion);
+                Assert.Equal(
+                    accept ? UserSpotCreateResult.Created : UserSpotCreateResult.Rejected,
+                    reply.Completion.Result
+                );
+            }
+            finally
+            {
+                replyDisposed = true;
+                ZLinkMessageParts.DisposeAll(reply.Reply);
+            }
+
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(
+                ZLinkFrameworkRuntimeState.Stopped,
+                harness.TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+            );
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (!replyDisposed && createTask is not null)
+                _ = createTask.ContinueWith(
+                    static task =>
+                    {
+                        if (task.IsCompletedSuccessfully)
+                            ZLinkMessageParts.DisposeAll(task.Result.Reply);
+                        else
+                            _ = task.Exception;
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            LookupUserSpot.Reset(true);
+        }
+    }
+
     private static async Task<
         IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>
     > ScanPrefixAsync(IZLinkLocationStore store, string prefix) =>

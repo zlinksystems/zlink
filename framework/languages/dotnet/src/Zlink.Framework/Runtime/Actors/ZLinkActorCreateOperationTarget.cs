@@ -513,7 +513,7 @@ internal sealed class ZLinkActorOperationTarget(
         try
         {
             settled = await ZLinkTargetReservation
-                .SettleDetachedAsync(
+                .SettleDetachedForCallerAsync(
                     runtime,
                     authorityStore,
                     reservation,
@@ -538,9 +538,9 @@ internal sealed class ZLinkActorOperationTarget(
                             ? created.Snapshot
                             : null,
                     outcome => ConcludeAsync(outcome?.Committed),
+                    cancellationToken,
                     expectActiveOnApply: true
                 )
-                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ArgumentException)
@@ -749,7 +749,7 @@ internal sealed class ZLinkActorOperationTarget(
         try
         {
             settled = await ZLinkTargetReservation
-                .SettleDetachedAsync(
+                .SettleDetachedForCallerAsync(
                     runtime,
                     authorityStore,
                     reservation,
@@ -766,9 +766,9 @@ internal sealed class ZLinkActorOperationTarget(
                             ? existing.Terminal
                             : null,
                     static _ => null,
-                    static _ => ValueTask.CompletedTask
+                    static _ => ValueTask.CompletedTask,
+                    cancellationToken
                 )
-                .WaitAsync(cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (ArgumentException) when (allowFailFallback)
@@ -847,7 +847,7 @@ internal sealed class ZLinkActorOperationTarget(
     )
     {
         var settled = await ZLinkTargetReservation
-            .SettleDetachedAsync(
+            .SettleDetachedForCallerAsync(
                 runtime,
                 authorityStore,
                 reservation,
@@ -860,9 +860,9 @@ internal sealed class ZLinkActorOperationTarget(
                             or ZLinkObjectAbortResult.AlreadyAborted,
                 static _ => null,
                 static _ => null,
-                static _ => ValueTask.CompletedTask
+                static _ => ValueTask.CompletedTask,
+                cancellationToken
             )
-            .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
         if (settled.Kind == ZLinkTargetReservation.SettleOutcomeKind.LeaseEnded)
             throw new ZLinkTargetReservation.OutcomeUnconfirmedException();
