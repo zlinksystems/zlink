@@ -1364,6 +1364,15 @@ public final class ZLinkChannelRuntime
         sockets.setClientServerSendTimeout(Duration.ZERO);
     }
 
+    /**
+     * Ends every ClientServer wait at the start of the forced stop. An Actor handler that waits for
+     * a send or a request holds the teardown stages that would close its socket.
+     */
+    public void releaseClientServerWaits() {
+        sockets.releaseClientServerClientWaits();
+        disableClientServerReplyWait();
+    }
+
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
     public CompletionStage<Void> closeAsync(long deadline) {
         return closeAsync(deadline, null);

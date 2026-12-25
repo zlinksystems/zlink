@@ -615,8 +615,8 @@ test('routed local one-way carries its shared job permit through the owner seria
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n }, () => 8n)
   );
-  const permit = await queue.acquire(undefined, 'remote');
-  permit.markApplicationQueued();
+  const permit = await queue.acquire(undefined, 'unpausable');
+  permit.markApplicationQueued(0);
   let admitted = false;
   const first = runWithApplicationJobPermit(permit, () =>
     dispatch.send(
@@ -637,7 +637,7 @@ test('routed local one-way carries its shared job permit through the owner seria
   assert.equal(queue.snapshot().queuedApplicationJobs, 1n);
 
   let nextPermitAcquired = false;
-  const nextPermitPending = queue.acquire(undefined, 'remote').then((nextPermit) => {
+  const nextPermitPending = queue.acquire(undefined, 'unpausable').then((nextPermit) => {
     nextPermitAcquired = true;
     return nextPermit;
   });

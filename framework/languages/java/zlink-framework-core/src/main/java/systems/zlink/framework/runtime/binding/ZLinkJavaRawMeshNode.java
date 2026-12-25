@@ -4971,19 +4971,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     public CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> requestActorCreate(
             RoutingId targetNodeRid,
             ZLinkInternalMeshNode.ActorCreateIntent intent,
-            Duration timeout) {
-        return requestActorCreate(
-                targetNodeRid, intent, timeout, intent.operationHigh(), intent.operationLow());
-    }
-
-    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> requestActorCreate(
-            RoutingId targetNodeRid,
-            ZLinkInternalMeshNode.ActorCreateIntent intent,
             Duration timeout,
-            long operationHigh,
-            long operationLow) {
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         Objects.requireNonNull(intent, "intent");
+        long operationHigh = intent.operationHigh();
+        long operationLow = intent.operationLow();
         if (targetNodeRid.equals(routingId)) {
             long localGeneration = lifecycleGeneration();
             if (intent.reservation().targetNodeGeneration() != localGeneration
@@ -4998,6 +4991,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             routingId, localGeneration, operationHigh, operationLow, intent));
         }
         long correlation = allocateCorrelation();
+        var request =
+                ZLinkServiceOperationRegistry
+                        .<ZLinkInternalMeshNode.ActorCreateResponse>prepareOperation(
+                                ZLinkServiceOperationIds.next());
+        request.sentFor(application);
         return requestDurable(
                 targetNodeRid,
                 () -> {
@@ -5025,15 +5023,18 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 targetNodeRid,
                                 frames.stream().map(Message::toByteArray).toList()),
                 null,
-                intent.reservation().targetNodeGeneration());
+                intent.reservation().targetNodeGeneration(),
+                request);
     }
 
     @Override
     public CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> requestUserSpotCreate(
             RoutingId targetNodeRid,
             ZLinkInternalMeshNode.UserSpotCreateIntent intent,
-            Duration timeout) {
-        return requestUserSpotCreate(targetNodeRid, intent, timeout, 0, allocateCorrelation());
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
+        return requestUserSpotCreate(
+                targetNodeRid, intent, timeout, 0, allocateCorrelation(), application);
     }
 
     CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> requestUserSpotCreate(
@@ -5041,7 +5042,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             ZLinkInternalMeshNode.UserSpotCreateIntent intent,
             Duration timeout,
             long operationHigh,
-            long operationLow) {
+            long operationLow,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         Objects.requireNonNull(intent, "intent");
         if (targetNodeRid.equals(routingId)) {
@@ -5089,6 +5091,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     ZLinkServiceOperationRegistry.Operation<
                                     ZLinkInternalMeshNode.UserSpotCreateResponse>
                             operation = operations.registerOnOwner(remainingTimeout);
+                    operation.sentFor(application);
                     long attemptCorrelation = allocateCorrelation();
                     ZLinkServiceM6BWireCodec.UserSpotCreate command =
                             new ZLinkServiceM6BWireCodec.UserSpotCreate(
@@ -5219,7 +5222,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     public CompletionStage<ZLinkInternalMeshNode.UserSpotCloseResponse> requestUserSpotClose(
             RoutingId targetNodeRid,
             ZLinkInternalMeshNode.UserSpotCloseIntent intent,
-            Duration timeout) {
+            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> application) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         Objects.requireNonNull(intent, "intent");
         if (targetNodeRid.equals(routingId)) {
@@ -5264,6 +5268,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     ZLinkServiceOperationRegistry.Operation<
                                     ZLinkInternalMeshNode.UserSpotCloseResponse>
                             operation = operations.registerOnOwner(remainingTimeout);
+                    operation.sentFor(application);
                     ZLinkServiceM6BWireCodec.UserSpotClose command =
                             new ZLinkServiceM6BWireCodec.UserSpotClose(
                                     correlation,
@@ -9780,7 +9785,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 },
                 submit,
                 () -> observePeerRoute(target, targetLifecycleGeneration),
-                (changed, ended) -> onPeerStateChanged(target, changed, ended),
+                (changed, ended) -> waitForPeer(target, caller, changed, ended),
                 this::runAdmissionTurn,
                 timeout,
                 operations,
@@ -9869,7 +9874,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 (ignored, remaining, admission, completed) -> submit.apply(remaining),
                 () -> observePeerRoute(target, targetLifecycleGeneration),
                 () -> connectionAttemptsFor(target),
-                (changed, ended) -> onPeerStateChanged(target, changed, ended),
+                (changed, ended) -> waitForPeer(target, caller, changed, ended),
                 this::runAdmissionTurn,
                 registry,
                 caller,
@@ -9877,6 +9882,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 requestAdmission,
                 () -> Message.closeAll(frames),
                 telemetryHost);
+    }
+
+    /** A request that waits for its connection is not out, even when an earlier attempt was. */
+    private AutoCloseable waitForPeer(
+            RoutingId target,
+            ZLinkServiceOperationRegistry.Operation<?> caller,
+            Runnable changed,
+            Runnable ended) {
+        caller.retractSent(port.sentRequests);
+        return onPeerStateChanged(target, changed, ended);
     }
 
     private record PeerCloseRequest(long connectionIntentId, String endpoint) {}

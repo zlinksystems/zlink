@@ -175,6 +175,12 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         return submitActor(() -> enqueueActor(activation, operation, release, admission), null);
     }
 
+    @Override
+    public CompletionStage<Void> executeActorDisconnect(
+            ZLinkActorSerialExecutor activation, Supplier<CompletionStage<Void>> operation) {
+        return submitActor(() -> activation.executeActorDisconnect(operation), null);
+    }
+
     private CompletionStage<Void> enqueueActor(
             ZLinkActorSerialExecutor activation,
             Supplier<CompletionStage<Void>> operation,
