@@ -755,7 +755,9 @@ class location_repository_t
         std::function<bool ()> admit;
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
         std::function<void (authority_key_t, std::optional<std::string>)> observe_route;
-        std::function<task_t<void> (isolated_authorities_t)> isolate;
+        // Closes the admission of each isolated ID, then returns the IDs whose cleanup has not ended.
+        std::function<task_t<std::set<std::string>> (isolated_authorities_t, isolation_attempt_t)>
+          isolate;
         // The owner lease this host holds now; empty while it holds none.
         std::function<std::optional<location_owner_token_t> ()> owner;
         // The Store answered a request, whatever the answer was.
@@ -797,6 +799,13 @@ class location_repository_t
     {
         const std::lock_guard lock (_reclaim_mutex);
         _release_wait = wait;
+    }
+
+    // Location runtime §3.5, step 4: the least age of an isolation marker at its removal.
+    void configure_isolation_age (std::chrono::milliseconds age)
+    {
+        const std::lock_guard lock (_reclaim_mutex);
+        _isolation_age = age;
     }
 
     // The Store ID this process remembers, and the one the Store holds now. Reading never creates
@@ -862,10 +871,32 @@ class location_repository_t
     list_fanout_publishers (std::string channel_name, location_page_request_t page = {}) = 0;
     virtual task_t<owner_lease_claim_result_t>
     claim_owner_lease (std::string owner_id, std::chrono::milliseconds lease_ttl) = 0;
+    virtual task_t<owner_lease_claim_result_t> claim_owner_lease (
+      std::string owner_id, std::chrono::milliseconds lease_ttl, isolation_attempt_t attempt)
+    {
+        if (!attempt.active ())
+            return task_t<owner_lease_claim_result_t> (
+              result_t<owner_lease_claim_result_t>::failure (
+                framework_error_kind_t::deadline_exceeded,
+                "owner lease claim is no longer active"));
+        return claim_owner_lease (std::move (owner_id), lease_ttl);
+    }
     virtual task_t<owner_lease_read_result_t>
     read_owner_lease (std::string owner_id, location_store_cancellation_t cancellation = {}) = 0;
     virtual task_t<owner_lease_renew_result_t>
     renew_owner_lease (location_owner_token_t token, std::chrono::milliseconds lease_ttl) = 0;
+    virtual task_t<owner_lease_renew_result_t>
+    renew_owner_lease (location_owner_token_t token,
+                       std::chrono::milliseconds lease_ttl,
+                       isolation_attempt_t attempt)
+    {
+        if (!attempt.active ())
+            return task_t<owner_lease_renew_result_t> (
+              result_t<owner_lease_renew_result_t>::failure (
+                framework_error_kind_t::deadline_exceeded,
+                "owner lease renewal is no longer active"));
+        return renew_owner_lease (std::move (token), lease_ttl);
+    }
     virtual task_t<owner_lease_release_result_t>
     release_owner_lease (location_owner_token_t token) = 0;
     task_t<authority_read_result_t> read_authority (authority_key_t key,
@@ -1167,16 +1198,10 @@ class location_repository_t
         return now - first.at >= _release_wait && store_now - first.store_now >= _release_wait;
     }
 
-    std::chrono::steady_clock::time_point release_clock_now ()
+    std::chrono::milliseconds isolation_age ()
     {
         const std::lock_guard lock (_reclaim_mutex);
-        return _reclaim_now ();
-    }
-
-    std::chrono::milliseconds release_wait ()
-    {
-        const std::lock_guard lock (_reclaim_mutex);
-        return _release_wait;
+        return _isolation_age;
     }
 
   private:
@@ -1191,6 +1216,8 @@ class location_repository_t
       owner_release_wait (default_owner_isolation_timeout (detail::default_owner_lease_ttl ()),
                           detail::default_owner_lease_fencing_margin (),
                           detail::default_owner_lease_ttl ())};
+    std::chrono::milliseconds _isolation_age{detail::default_owner_lease_renew_interval ()
+                                             + detail::default_owner_lease_ttl ()};
     std::function<std::chrono::steady_clock::time_point ()> _reclaim_now{
       std::chrono::steady_clock::now};
 };

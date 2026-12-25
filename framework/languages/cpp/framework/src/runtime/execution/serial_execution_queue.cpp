@@ -2488,6 +2488,25 @@ task_t<void> wait_handler_terminals (std::vector<task_t<void>> terminals)
 }
 } // namespace
 
+task_t<void> serial_execution_queue_t::started_handlers_ended ()
+{
+    return control_async<void> ([this] {
+        std::vector<task_t<void>> terminals;
+        std::unique_lock lock (_mutex, std::defer_lock);
+        if (!owns_shared_gate ())
+            lock.lock ();
+        for (const auto &entry : _handler_turns)
+            if (!entry.turn->is_barrier ())
+                terminals.push_back (entry.turn->observe_handler ());
+        if (_suspended_lifecycle && _suspended_lifecycle->turn
+            && !_suspended_lifecycle->turn->is_barrier ())
+            terminals.push_back (_suspended_lifecycle->turn->observe_handler ());
+        if (lock.owns_lock ())
+            lock.unlock ();
+        return wait_handler_terminals (std::move (terminals));
+    });
+}
+
 result_t<std::shared_ptr<serial_handler_participant_t>>
 serial_execution_queue_t::observe_handler_terminal ()
 {

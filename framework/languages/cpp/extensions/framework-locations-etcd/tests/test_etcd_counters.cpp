@@ -26,12 +26,14 @@ TEST (EtcdCounterTransaction, AuthorityIsolationWaitsForBothClocksAndNewLeaseGen
     const auto suffix = std::string (1, '\0') + "actor" + '\0' + "damaged";
     const store_key_t raw{"authority" + suffix};
     const store_key_t marker{"authority-isolation" + suffix};
-    const auto claim = [&] {
+    const auto claim = [&] (std::string owner) {
         return std::get<owner_lease_claimed_t> (
-                 repository.claim_owner_lease ("host", 30s).result ().value ())
+                 repository.claim_owner_lease (std::move (owner), 30s).result ().value ())
           .token;
     };
-    const auto first = claim ();
+    const auto first = claim ("host");
+    // This lease never acknowledges, so the removal waits after it is first seen expired.
+    (void) claim ("other");
     ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
       store.write ({{}, {store_put_t{raw, {std::byte{'{'}}, {}}}}).result ().value ()));
     const auto failure =
@@ -45,13 +47,18 @@ TEST (EtcdCounterTransaction, AuthorityIsolationWaitsForBothClocksAndNewLeaseGen
     EXPECT_TRUE (std::holds_alternative<store_found_t> (store.read (marker).result ().value ()));
     EXPECT_TRUE (std::holds_alternative<store_found_t> (store.read (raw).result ().value ()));
     backend.clock (120000);
-    const auto next = claim ();
+    const auto next = claim ("host");
     EXPECT_GT (next.lease_generation, first.lease_generation);
     provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_TRUE (std::holds_alternative<store_found_t> (store.read (raw).result ().value ()));
     release_clock.advance_monotonic (location_reclaim_test_access_t::default_wait);
     ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
-      repository.renew_owner_lease (next, 30s).result ().value ()));
+      repository.renew_owner_lease (next, 1min).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+    EXPECT_TRUE (std::holds_alternative<store_found_t> (store.read (raw).result ().value ()));
+    backend.clock (120000 + location_reclaim_test_access_t::default_wait.count ());
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      repository.renew_owner_lease (next, 1min).result ().value ()));
     provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (store.read (raw).result ().value ()));
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (store.read (marker).result ().value ()));

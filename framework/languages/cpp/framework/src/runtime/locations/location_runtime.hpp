@@ -114,7 +114,8 @@ class location_runtime_t
         std::function<task_t<void> (serial_execution_queue_t::execution_admission_t)> discard;
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
         std::function<void ()> resume;
-        std::function<task_t<void> (isolated_authorities_t)> isolate;
+        std::function<task_t<std::set<std::string>> (isolated_authorities_t, isolation_attempt_t)>
+          isolate;
     };
 
     // The execution right and whether it decides yet. A runtime that never asked for a lease does
@@ -332,11 +333,12 @@ class location_runtime_t
     void on_store_replaced (std::function<void ()> replaced);
 
     template <typename Request>
-    task_t<void>
-    on_execution_discard (Request request,
-                          std::function<void (authority_key_t, authority_snapshot_t)> observe = {},
-                          std::function<void ()> resume = {},
-                          std::function<task_t<void> (isolated_authorities_t)> isolate = {})
+    task_t<void> on_execution_discard (
+      Request request,
+      std::function<void (authority_key_t, authority_snapshot_t)> observe = {},
+      std::function<void ()> resume = {},
+      std::function<task_t<std::set<std::string>> (isolated_authorities_t, isolation_attempt_t)>
+        isolate = {})
     {
         return _lane->run_task ([this, request = std::move (request), observe = std::move (observe),
                                  resume = std::move (resume),

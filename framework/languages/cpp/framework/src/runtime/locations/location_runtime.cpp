@@ -275,6 +275,30 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
             return heartbeat_failure (attempt, store_changed_message);
         };
         lease_request_t request (runtime->_execution);
+        auto make_isolation_attempt = [runtime, attempt] (
+                                        std::optional<location_owner_token_t> expected_token) {
+            isolation_attempt_t guard;
+            guard.is_current = [weak_heartbeat = attempt->heartbeat,
+                                cancellation = attempt->cancellation,
+                                deadline_at = attempt->deadline_at, now = runtime->_lease_now,
+                                owner_lease = runtime->_owner_lease,
+                                expected_token = std::move (expected_token)] {
+                if (cancellation.stop_requested ())
+                    return false;
+                if (const auto hb = weak_heartbeat.lock ();
+                    !hb || hb->stop.load (std::memory_order_acquire))
+                    return false;
+                if ((*now) () >= deadline_at)
+                    return false;
+                const auto snapshot =
+                  std::atomic_load_explicit (owner_lease.get (), std::memory_order_acquire);
+                if (expected_token)
+                    return snapshot->token && snapshot->token->owner_id == expected_token->owner_id
+                           && snapshot->token->lease_generation == expected_token->lease_generation;
+                return !snapshot->token;
+            };
+            return guard;
+        };
         if (owner_token) {
             std::string failure = "owner lease renewal timed out";
             std::optional<owner_lease_renew_result_t> result;
@@ -284,10 +308,11 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
                     co_await heartbeat_failure (attempt, failure);
                     co_return outcome;
                 }
-                auto response = co_await await_heartbeat_store (
-                  runtime->_store->renew_owner_lease (*owner_token,
-                                                      runtime->_options.owner_lease_ttl),
-                  attempt);
+                auto response =
+                  co_await await_heartbeat_store (runtime->_store->renew_owner_lease (
+                                                    *owner_token, runtime->_options.owner_lease_ttl,
+                                                    make_isolation_attempt (owner_token)),
+                                                  attempt);
                 if (response)
                     result = response->value ();
             }
@@ -380,7 +405,8 @@ location_runtime_t::heartbeat_renew_once_async (std::weak_ptr<heartbeat_attempt_
             }
             request.restart ();
             auto response = co_await await_heartbeat_store (
-              runtime->_store->claim_owner_lease (owner_id, runtime->_options.owner_lease_ttl),
+              runtime->_store->claim_owner_lease (owner_id, runtime->_options.owner_lease_ttl,
+                                                  make_isolation_attempt (std::nullopt)),
               attempt);
             if (response)
                 claim = response->value ();
@@ -1347,16 +1373,28 @@ location_runtime_t::location_runtime_t (
     _store->configure_release_wait (
       owner_release_wait (detail::effective_owner_isolation_timeout (_options),
                           _options.owner_lease_fencing_margin, _options.owner_lease_ttl));
+    _store->configure_isolation_age (_options.owner_lease_renew_interval
+                                     + _options.owner_lease_ttl);
     auto access = std::make_shared<location_repository_t::access_t> ();
     access->owner = [lease = _owner_lease] {
         return std::atomic_load_explicit (lease.get (), std::memory_order_acquire)->token;
     };
     access->isolate = [lane = _lane, observers = _execution_discard_requests] (
-                        isolated_authorities_t ids) -> task_t<void> {
+                        isolated_authorities_t ids,
+                        isolation_attempt_t attempt) -> task_t<std::set<std::string>> {
+        if (!attempt.active ())
+            co_return *ids;
         const auto registered = co_await lane->run_task ([observers] { return *observers; });
-        for (const auto &observer : registered)
+        if (!attempt.active ())
+            co_return *ids;
+        std::set<std::string> unfinished;
+        for (const auto &observer : registered) {
+            if (!attempt.active ())
+                co_return *ids;
             if (observer.isolate)
-                co_await observer.isolate (ids);
+                unfinished.merge (co_await observer.isolate (ids, attempt));
+        }
+        co_return unfinished;
     };
     access->observe_route = std::move (observe_route);
     access->admit = [execution = _execution] { return execution->open (); };

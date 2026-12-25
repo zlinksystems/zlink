@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -113,5 +114,32 @@ struct owner_lease_missing_t
 {
 };
 using owner_lease_read_result_t = std::variant<owner_lease_found_t, owner_lease_missing_t>;
+
+namespace runtime
+{
+
+std::uint64_t next_local_object_sequence () noexcept;
+std::uint64_t current_local_object_sequence () noexcept;
+
+// Attempt context fixed before reading the isolation marker list.
+struct isolation_attempt_t
+{
+    std::uint64_t sequence = 0;
+    std::uint64_t creation_watermark = 0;
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max ();
+    std::function<bool ()> is_current;
+
+    bool active () const
+    {
+        return std::chrono::steady_clock::now () < deadline && (!is_current || is_current ());
+    }
+
+    bool created_after_start (std::uint64_t object_sequence) const noexcept
+    {
+        return creation_watermark != 0 && object_sequence > creation_watermark;
+    }
+};
+
+} // namespace runtime
 
 } // namespace zlink::framework
