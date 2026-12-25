@@ -1505,6 +1505,9 @@ class socket_base_t : public own_t,
         fail_all_blocking_send_waits (terminal_errno_);
         notify_submit_progress ();
     }
+    void test_notify_submit_progress () { notify_submit_progress (); }
+    static void test_set_blocking_send_wait_cancel_flag (
+      std::atomic<bool> *flag_);
     size_t test_record_credit_waiter_count () const;
     uint64_t test_send_attempt_part_copy_count () const
     {

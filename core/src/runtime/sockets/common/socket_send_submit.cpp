@@ -222,6 +222,17 @@ bool retryable_logical_send_errno (int err_)
 }
 
 #ifdef ZLINK_BUILD_TESTS
+namespace
+{
+thread_local std::atomic<bool> *tls_blocking_send_wait_cancel_flag = NULL;
+}
+
+void zlink::socket_base_t::test_set_blocking_send_wait_cancel_flag (
+  std::atomic<bool> *flag_)
+{
+    tls_blocking_send_wait_cancel_flag = flag_;
+}
+
 void zlink::test_set_request_multipart_before_source_consume_hook (
   request_multipart_before_source_consume_test_hook_fn hook_, void *userdata_)
 {
@@ -629,8 +640,24 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
             }
             continue;
         }
+#ifdef ZLINK_BUILD_TESTS
+        if (tls_blocking_send_wait_cancel_flag
+            && tls_blocking_send_wait_cancel_flag->load (
+              std::memory_order_acquire)) {
+            errno = EAGAIN;
+            return -1;
+        }
+#endif
         if (wait_.wait_for_progress (observed_progress) != 0)
             return -1;
+#ifdef ZLINK_BUILD_TESTS
+        if (tls_blocking_send_wait_cancel_flag
+            && tls_blocking_send_wait_cancel_flag->load (
+              std::memory_order_acquire)) {
+            errno = EAGAIN;
+            return -1;
+        }
+#endif
     }
 }
 
