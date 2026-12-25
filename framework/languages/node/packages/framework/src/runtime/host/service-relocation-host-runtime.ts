@@ -6664,10 +6664,8 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
   }
 
   private isCapturedSpotClosed(activation: ZLinkSpotActivation): boolean {
-    const candidate = activation as Partial<Pick<ZLinkSpotActivation, 'isClosed'>> & {
-      readonly executionBarrier?: { readonly isCloseSealed?: boolean };
-    };
-    return candidate.isClosed === true || candidate.executionBarrier?.isCloseSealed === true;
+    const candidate = activation as Partial<Pick<ZLinkSpotActivation, 'isClosed'>>;
+    return candidate.isClosed === true;
   }
 
   private isCapturedSpotClosingOrClosed(

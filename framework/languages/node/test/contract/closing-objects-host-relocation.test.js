@@ -1266,8 +1266,12 @@ test('Spot activation removed without closing is not skipped by relocation', asy
   });
   runtime.spotKind = () => 'instance_spot';
 
+  // Simulate execution-right discard: barrier gets a close seal, registry removes activation,
+  // but runCloseOperation never marked the activation closed.
+  activation.executionBarrier.discard();
   manager.activations.finishClose(MESH, spotId);
   assert.equal(manager.resolveRelocationActivation(MESH, spotId), undefined);
+  assert.equal(activation.executionBarrier.isCloseSealed, true);
   assert.equal(activation.isClosed, false);
 
   await assert.rejects(runtime.relocateMesh(MESH), /activation is no longer active/);

@@ -383,7 +383,7 @@ export class ZLinkSpotActivation {
   }
 
   get isClosed(): boolean {
-    return this.closed || this.executionBarrier.isCloseSealed;
+    return this.closed;
   }
 
   beginIdleEviction(): boolean {
