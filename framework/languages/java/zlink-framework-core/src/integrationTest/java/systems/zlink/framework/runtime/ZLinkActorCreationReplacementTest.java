@@ -79,18 +79,15 @@ final class ZLinkActorCreationReplacementTest {
                     new ZLinkFrameworkException(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
                             "replacement owner is unavailable"));
-            var failed = assertThrows(CompletionException.class, () -> getOrCreate(replacement));
-            assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                    assertInstanceOf(ZLinkFrameworkException.class, failed.getCause()).kind());
+            // §7: result-recording batch retries on unanswered responses without a deadline until
+            // the reservation settles or the owner lease/lifecycle ends.
+            var created =
+                    assertInstanceOf(ZLinkActorCreateResult.Created.class, getOrCreate(replacement));
             assertTrue(store.failActorWrites.isEmpty());
             String endpoint =
                     replacement.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint();
             try (var requester = startRequester(store, endpoint)) {
                 awaitPeerReady(requester);
-                var created =
-                        assertInstanceOf(
-                                ZLinkActorCreateResult.Created.class, getOrCreate(requester));
                 var existing =
                         assertInstanceOf(
                                 ZLinkActorCreateResult.Existing.class, getOrCreate(requester));

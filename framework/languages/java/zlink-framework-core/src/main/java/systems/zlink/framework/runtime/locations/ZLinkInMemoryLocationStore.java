@@ -189,6 +189,14 @@ public final class ZLinkInMemoryLocationStore
     }
 
     @Override
+    public CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            String reservationId) {
+        return authority.reserve(request, cancellation, reservationId);
+    }
+
+    @Override
     public CompletionStage<ZLinkObjectCommitResult> commit(
             ZLinkObjectReservation reservation,
             byte[] readyPayload,
@@ -225,12 +233,6 @@ public final class ZLinkInMemoryLocationStore
             ZLinkCreationOperationTerminal terminal,
             ZLinkStoreCancellation cancellation) {
         return authority.abort(reservation, terminal, cancellation);
-    }
-
-    @Override
-    public CompletionStage<Optional<byte[]>> readCreationRequest(
-            String reservationId, ZLinkStoreCancellation cancellation) {
-        return authority.readCreationRequest(reservationId, cancellation);
     }
 
     @Override

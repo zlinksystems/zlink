@@ -497,6 +497,16 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            String reservationId) {
+        return observeStore(
+                LocationOperation.COMPARE_EXCHANGE,
+                () -> authority().reserve(request, cancellation, reservationId));
+    }
+
+    @Override
     public CompletionStage<ZLinkObjectCommitResult> commit(
             ZLinkObjectReservation reservation,
             byte[] readyPayload,
@@ -562,14 +572,6 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         return observeStore(
                 LocationOperation.COMPARE_EXCHANGE,
                 () -> authority.abort(reservation, terminal, cancellation));
-    }
-
-    @Override
-    public CompletionStage<Optional<byte[]>> readCreationRequest(
-            String reservationId, ZLinkStoreCancellation cancellation) {
-        return observeStore(
-                LocationOperation.READ,
-                () -> authority.readCreationRequest(reservationId, cancellation));
     }
 
     @Override

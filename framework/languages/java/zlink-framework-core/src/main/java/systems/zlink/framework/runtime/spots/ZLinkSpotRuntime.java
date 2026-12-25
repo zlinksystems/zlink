@@ -72,6 +72,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectAlreadyExists;
+import systems.zlink.framework.runtime.internal.locations.ZLinkCreationOperationIdentity;
+import systems.zlink.framework.runtime.internal.locations.ZLinkCreationTerminalFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
@@ -84,6 +86,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityExhausted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreLifetime;
+import systems.zlink.framework.runtime.internal.locations.ZLinkTargetReservation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkLocalActorJoiner;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
@@ -257,6 +261,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     private final systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
             userSpotPayloads =
                     new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec();
+    private final systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+            userSpotWireCodec =
+                    new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec();
     final ZLinkSpotRelocationReplyRoutes relocationReplyRoutes =
             new ZLinkSpotRelocationReplyRoutes();
     private final ZLinkSpotOutboundScope outboundScope = new ZLinkSpotOutboundScope();
@@ -1517,17 +1524,18 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             applicationBytes = new byte[buffer.remaining()];
             buffer.get(applicationBytes);
         }
-        byte[] envelope =
-                userSpotPayloads.encodeApplicationPayload(
-                        new systems.zlink.framework.runtime.internal.service
-                                .ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                systems.zlink.framework.runtime.internal.service
-                                        .ZLinkServiceM6AWireCodec.CREATION_REQUEST_PACKET_NAME,
-                                encodedRequest.contentType(),
-                                applicationBytes));
-        if (envelope.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
+        var payload =
+                new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                        .ApplicationPayload(
+                        systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                                .CREATION_REQUEST_PACKET_NAME,
+                        encodedRequest.contentType(),
+                        applicationBytes);
+        if (applicationBytes.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
             return CompletableFuture.failedFuture(
-                    new IllegalArgumentException("User Spot creation request exceeds 1 MiB"));
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                            "User Spot creation request exceeds 1 MiB"));
         }
         Duration effectiveTimeout = timeout == null ? defaultRequestTimeout : timeout;
         long deadline = System.currentTimeMillis() + effectiveTimeout.toMillis();
@@ -1535,6 +1543,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 channels != null
                         ? channels.spotRequestOperations()
                         : primaryNode.operationRegistry();
+        var sourceNode = routeMeshNodesByName.get(selectedMesh);
+        if (sourceNode == null) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException(
+                            "Object client Mesh is not configured: " + selectedMesh));
+        }
+        UUID operationUuid = UUID.randomUUID();
+        long operationHigh = operationUuid.getMostSignificantBits() & Long.MAX_VALUE;
+        long operationLow = operationUuid.getLeastSignificantBits() & Long.MAX_VALUE;
+        if (operationHigh == 0 && operationLow == 0) {
+            operationLow = 1;
+        }
+        var operation =
+                new ZLinkCreationOperationIdentity(
+                        sourceNode.status().routingId(),
+                        sourceNode.status().lifecycleGeneration(),
+                        operationHigh,
+                        operationLow);
         var caller =
                 ZLinkServiceOperationRegistry.<ZLinkSpotCreateResult>prepareOperation(
                         systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
@@ -1549,7 +1575,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         selectedMesh,
                                         spotId,
                                         stableType,
-                                        envelope,
+                                        payload,
+                                        operation,
                                         deadline,
                                         effectiveTimeout,
                                         getOrCreate,
@@ -1565,55 +1592,40 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             String meshName,
             String spotId,
             String stableType,
-            byte[] envelope,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                            .ApplicationPayload
+                    payload,
+            ZLinkCreationOperationIdentity operation,
             long deadline,
             Duration timeout,
             boolean getOrCreate,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             boolean refreshCapacity,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
-        Supplier<CompletionStage<ZLinkMeshNodeDescriptor>> selectTarget =
-                new Supplier<>() {
-                    private CompletionStage<ZLinkMeshNodeDescriptor> selection;
-
-                    @Override
-                    public CompletionStage<ZLinkMeshNodeDescriptor> get() {
-                        if (selection == null) {
-                            selection =
-                                    selectUserSpotTarget(
-                                            meshName,
-                                            stableType,
-                                            excludedTargets,
-                                            refreshCapacity,
-                                            terminal);
-                        }
-                        return selection;
-                    }
-                };
         return observeUserSpotAuthority(
-                        locations,
-                        spotId,
-                        stableType,
-                        envelope,
-                        deadline,
-                        getOrCreate,
-                        selectTarget)
+                        locations, meshName, spotId, stableType, operation, deadline, getOrCreate,
+                        excludedTargets, refreshCapacity, terminal)
                 .thenCompose(
                         existing -> {
                             if (existing.isPresent()) {
                                 return CompletableFuture.completedFuture(existing.orElseThrow());
                             }
-                            return selectTarget
-                                    .get()
+                            return selectUserSpotTarget(
+                                            meshName,
+                                            stableType,
+                                            excludedTargets,
+                                            refreshCapacity,
+                                            terminal)
                                     .handle(
                                             (target, failure) -> {
                                                 if (failure == null) {
-                                                    return reserveAndCreate(
+                                                    return sendUserSpotCreate(
                                                             locations,
                                                             meshName,
                                                             spotId,
                                                             stableType,
-                                                            envelope,
+                                                            payload,
+                                                            operation,
                                                             target,
                                                             deadline,
                                                             timeout,
@@ -1651,7 +1663,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 meshName,
                                                                                 spotId,
                                                                                 stableType,
-                                                                                envelope,
+                                                                                payload,
+                                                                                operation,
                                                                                 deadline,
                                                                                 timeout,
                                                                                 getOrCreate,
@@ -1669,128 +1682,212 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     private CompletionStage<Optional<ZLinkSpotCreateResult>> observeUserSpotAuthority(
             ZLinkLocationRepository locations,
+            String meshName,
             String spotId,
             String stableType,
-            byte[] envelope,
+            ZLinkCreationOperationIdentity operation,
             long deadline,
             boolean getOrCreate,
-            Supplier<CompletionStage<ZLinkMeshNodeDescriptor>> selectTarget) {
+            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            boolean refreshCapacity,
+            ZLinkServiceOperationRegistry.Operation<?> terminal) {
         String key = systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(spotId);
         ZLinkStoreCancellation cancellation = () -> System.currentTimeMillis() >= deadline;
         return settleEndedSpotCreation(spotId)
-                .thenCompose(ignored -> locations.read(key, cancellation))
+                .thenCompose(ignored -> locations.readCreationTerminal(operation, cancellation))
                 .thenCompose(
-                        read -> {
-                            if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
-                                return CompletableFuture.completedFuture(Optional.empty());
+                        found -> {
+                            if (found instanceof ZLinkCreationTerminalFound terminalFound) {
+                                return CompletableFuture.completedFuture(
+                                        Optional.of(
+                                                decodeUserSpotTerminalResult(
+                                                        meshName,
+                                                        routeMeshNodesByName.containsKey(meshName)
+                                                                ? routeMeshNodesByName
+                                                                        .get(meshName)
+                                                                        .status()
+                                                                        .routingId()
+                                                                : null,
+                                                        spotId,
+                                                        terminalFound.terminalEnvelope())));
                             }
-                            boolean active =
-                                    snapshot.allocation().state()
-                                            == ZLinkPlacementAllocationState.ACTIVE;
-                            if (!getOrCreate && active) {
-                                return CompletableFuture.failedFuture(
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.ALREADY_EXISTS,
-                                                "User Spot already exists"));
-                            }
-                            var existing = existingResult(snapshot, spotId, stableType);
-                            CompletionStage<Boolean> release;
-                            if (active) {
-                                release =
-                                        snapshot.hasLiveOwner(locations)
-                                                .thenCompose(
-                                                        live ->
-                                                                live
-                                                                        ? CompletableFuture
-                                                                                .completedFuture(
-                                                                                        false)
-                                                                        : selectTarget
-                                                                                .get()
+                            return locations.read(key, cancellation).thenCompose(read -> {
+                                if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
+                                    return CompletableFuture.completedFuture(Optional.empty());
+                                }
+                                boolean active =
+                                        snapshot.allocation().state()
+                                                == ZLinkPlacementAllocationState.ACTIVE;
+                                if (!getOrCreate && active) {
+                                    return CompletableFuture.failedFuture(
+                                            new ZLinkFrameworkException(
+                                                    ZLinkFrameworkErrorKind.ALREADY_EXISTS,
+                                                    "User Spot already exists"));
+                                }
+                                var existing = existingResult(snapshot, spotId, stableType);
+                                return snapshot.hasLiveOwner(locations)
+                                        .thenCompose(
+                                                live -> {
+                                                    if (!live) {
+                                                        CompletionStage<Boolean> release =
+                                                                active
+                                                                        ? selectUserSpotTarget(
+                                                                                        meshName,
+                                                                                        stableType,
+                                                                                        excludedTargets,
+                                                                                        refreshCapacity,
+                                                                                        terminal)
                                                                                 .thenCompose(
-                                                                                        target -> {
-                                                                                            var
-                                                                                                    request =
-                                                                                                            userSpotReservationRequest(
-                                                                                                                    spotId,
-                                                                                                                    stableType,
-                                                                                                                    envelope,
-                                                                                                                    descriptorKey(
-                                                                                                                            target),
-                                                                                                                    target
-                                                                                                                            .lifecycleGeneration(),
-                                                                                                                    new ZLinkLocationOwnerToken(
-                                                                                                                            target
-                                                                                                                                    .ownerId(),
-                                                                                                                            target
-                                                                                                                                    .leaseGeneration()),
-                                                                                                                    snapshot
-                                                                                                                            .payload());
-                                                                                            return locations
-                                                                                                    .releaseEndedReservation(
-                                                                                                            request,
-                                                                                                            snapshot
-                                                                                                                    .storeVersion(),
-                                                                                                            cancellation);
-                                                                                        }));
-                            } else {
-                                release =
-                                        locations.releaseEndedReservation(
-                                                key, snapshot.storeVersion(), cancellation);
-                            }
-                            return release.thenCompose(ignored -> locations.read(key, cancellation))
-                                    .thenCompose(
-                                            current -> {
-                                                if (!(current
-                                                        instanceof
-                                                        ZLinkAuthoritySnapshot observed)) {
-                                                    return CompletableFuture.completedFuture(
-                                                            Optional.empty());
-                                                }
-                                                if (!observed.storeVersion()
-                                                        .equals(snapshot.storeVersion())) {
-                                                    return observeUserSpotAuthority(
-                                                            locations,
-                                                            spotId,
-                                                            stableType,
-                                                            envelope,
-                                                            deadline,
-                                                            getOrCreate,
-                                                            selectTarget);
-                                                }
-                                                if (existing.isPresent()) {
-                                                    return userSpotLocationResolvers
-                                                            .resolveReadySpot(spotId, observed)
-                                                            .thenApply(
-                                                                    route -> {
-                                                                        if (route == null) {
-                                                                            throw new ZLinkFrameworkException(
-                                                                                    ZLinkFrameworkErrorKind
-                                                                                            .UNAVAILABLE,
-                                                                                    "User Spot"
-                                                                                            + " authority"
-                                                                                            + " is unavailable");
-                                                                        }
-                                                                        return existing;
-                                                                    });
-                                                }
-                                                if (cancellation.isCancellationRequested()) {
-                                                    return CompletableFuture.failedFuture(
-                                                            ZLinkObjectCreationDeadline.exceeded(
-                                                                    null));
-                                                }
-                                                return delayForAuthorityPoll(
-                                                                OptionalLong.of(deadline))
-                                                        .thenCompose(
+                                                                                        target ->
+                                                                                                locations
+                                                                                                        .releaseEndedReservation(
+                                                                                                                new ZLinkObjectReservationRequest(
+                                                                                                                        ZLinkPlacementObjectKind
+                                                                                                                                .USER_SPOT,
+                                                                                                                        key,
+                                                                                                                        stableType,
+                                                                                                                        operation,
+                                                                                                                        descriptorKey(
+                                                                                                                                target),
+                                                                                                                        target
+                                                                                                                                .lifecycleGeneration(),
+                                                                                                                        new ZLinkLocationOwnerToken(
+                                                                                                                                target
+                                                                                                                                        .ownerId(),
+                                                                                                                                target
+                                                                                                                                        .leaseGeneration()),
+                                                                                                                        snapshot
+                                                                                                                                .payload(),
+                                                                                                                        ZLinkPlacementCapacityBundle
+                                                                                                                                .spot(
+                                                                                                                                        ZLinkPlacementObjectKind
+                                                                                                                                                .USER_SPOT,
+                                                                                                                                        stableType,
+                                                                                                                                        1)),
+                                                                                                                snapshot
+                                                                                                                        .storeVersion(),
+                                                                                                                cancellation))
+                                                                        : locations
+                                                                                .releaseEndedReservation(
+                                                                                        key,
+                                                                                        snapshot
+                                                                                                .storeVersion(),
+                                                                                        cancellation);
+                                                        return release.thenCompose(
                                                                 ignored ->
-                                                                        observeUserSpotAuthority(
-                                                                                locations,
-                                                                                spotId,
-                                                                                stableType,
-                                                                                envelope,
-                                                                                deadline,
-                                                                                getOrCreate,
-                                                                                selectTarget));
-                                            });
+                                                                        locations.read(
+                                                                                key, cancellation))
+                                                                .thenCompose(
+                                                                        afterRelease -> {
+                                                                            if (!(afterRelease
+                                                                                    instanceof
+                                                                                    ZLinkAuthoritySnapshot
+                                                                                            observed)) {
+                                                                                return CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                Optional
+                                                                                                        .empty());
+                                                                            }
+                                                                            if (!observed
+                                                                                    .storeVersion()
+                                                                                    .equals(
+                                                                                            snapshot
+                                                                                                    .storeVersion())) {
+                                                                                return observeUserSpotAuthority(
+                                                                                        locations,
+                                                                                        meshName,
+                                                                                        spotId,
+                                                                                        stableType,
+                                                                                        operation,
+                                                                                        deadline,
+                                                                                        getOrCreate,
+                                                                                        excludedTargets,
+                                                                                        refreshCapacity,
+                                                                                        terminal);
+                                                                            }
+                                                                            if (existing
+                                                                                    .isPresent()) {
+                                                                                return userSpotLocationResolvers
+                                                                                        .resolveReadySpot(
+                                                                                                spotId,
+                                                                                                observed)
+                                                                                        .thenApply(
+                                                                                                route -> {
+                                                                                                    if (route
+                                                                                                            == null) {
+                                                                                                        throw new ZLinkFrameworkException(
+                                                                                                                ZLinkFrameworkErrorKind
+                                                                                                                        .UNAVAILABLE,
+                                                                                                                "User Spot authority is unavailable");
+                                                                                                    }
+                                                                                                    return existing;
+                                                                                                });
+                                                                            }
+                                                                            if (cancellation
+                                                                                    .isCancellationRequested()) {
+                                                                                return CompletableFuture
+                                                                                        .failedFuture(
+                                                                                                ZLinkObjectCreationDeadline
+                                                                                                        .exceeded(
+                                                                                                                null));
+                                                                            }
+                                                                            return delayForAuthorityPoll(
+                                                                                            OptionalLong
+                                                                                                    .of(
+                                                                                                            deadline))
+                                                                                    .thenCompose(
+                                                                                            ignored ->
+                                                                                                    observeUserSpotAuthority(
+                                                                                                            locations,
+                                                                                                            meshName,
+                                                                                                            spotId,
+                                                                                                            stableType,
+                                                                                                            operation,
+                                                                                                            deadline,
+                                                                                                            getOrCreate,
+                                                                                                            excludedTargets,
+                                                                                                            refreshCapacity,
+                                                                                                            terminal));
+                                                                        });
+                                                    }
+                                                    if (existing.isPresent()) {
+                                                        return userSpotLocationResolvers
+                                                                .resolveReadySpot(spotId, snapshot)
+                                                                .thenApply(
+                                                                        route -> {
+                                                                            if (route == null) {
+                                                                                throw new ZLinkFrameworkException(
+                                                                                        ZLinkFrameworkErrorKind
+                                                                                                .UNAVAILABLE,
+                                                                                        "User Spot"
+                                                                                                + " authority"
+                                                                                                + " is unavailable");
+                                                                            }
+                                                                            return existing;
+                                                                        });
+                                                    }
+                                                    if (cancellation.isCancellationRequested()) {
+                                                        return CompletableFuture.failedFuture(
+                                                                ZLinkObjectCreationDeadline
+                                                                        .exceeded(null));
+                                                    }
+                                                    return delayForAuthorityPoll(
+                                                                    OptionalLong.of(deadline))
+                                                            .thenCompose(
+                                                                    ignored ->
+                                                                            observeUserSpotAuthority(
+                                                                                    locations,
+                                                                                    meshName,
+                                                                                    spotId,
+                                                                                    stableType,
+                                                                                    operation,
+                                                                                    deadline,
+                                                                                    getOrCreate,
+                                                                                    excludedTargets,
+                                                                                    refreshCapacity,
+                                                                                    terminal));
+                                                });
+                            });
                         });
     }
 
@@ -1802,72 +1899,61 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 () -> {}, ZLinkExecutionSubmission.delayedExecutor(10, TimeUnit.MILLISECONDS));
     }
 
-    private ZLinkObjectReservationRequest userSpotReservationRequest(
-            String spotId,
-            String stableType,
-            byte[] envelope,
-            ZLinkMeshNodeDescriptorKey target,
-            long lifecycleGeneration,
-            ZLinkLocationOwnerToken owner,
-            byte[] creatingPayload) {
-        return new ZLinkObjectReservationRequest(
-                ZLinkPlacementObjectKind.USER_SPOT,
-                systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(spotId),
-                stableType,
-                envelope,
-                target,
-                lifecycleGeneration,
-                owner,
-                creatingPayload,
-                ZLinkPlacementCapacityBundle.spot(
-                        ZLinkPlacementObjectKind.USER_SPOT, stableType, 1));
-    }
-
-    private CompletionStage<ZLinkSpotCreateResult> reserveAndCreate(
+    private CompletionStage<ZLinkSpotCreateResult> sendUserSpotCreate(
             ZLinkLocationRepository locations,
             String meshName,
             String spotId,
             String stableType,
-            byte[] envelope,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                            .ApplicationPayload
+                    payload,
+            ZLinkCreationOperationIdentity operation,
             ZLinkMeshNodeDescriptor target,
             long deadline,
             Duration timeout,
             boolean getOrCreate,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
-        var owner = new ZLinkLocationOwnerToken(target.ownerId(), target.leaseGeneration());
-        byte[] creating =
-                userSpotAuthorities.encodeUser(
-                        systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec
-                                .State.CREATING,
-                        stableType,
+        ZLinkInternalMeshNode source = routeMeshNodesByName.get(meshName);
+        if (source == null) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException(
+                            "Object client Mesh is not configured: " + meshName));
+        }
+        var intent =
+                new ZLinkInternalMeshNode.UserSpotCreateIntent(
                         spotId,
-                        target.ownerId(),
-                        target.leaseGeneration(),
-                        meshName,
+                        stableType,
                         target.rid(),
-                        target.lifecycleGeneration());
-        var reserve =
-                userSpotReservationRequest(
-                        spotId,
-                        stableType,
-                        envelope,
-                        new ZLinkMeshNodeDescriptorKey(meshName, target.rid()),
                         target.lifecycleGeneration(),
-                        owner,
-                        creating);
-        return locations
-                .reserve(reserve, () -> System.currentTimeMillis() >= deadline)
+                        payload,
+                        deadline);
+        return ensureManualObjectPeer(meshName, source, target)
                 .thenCompose(
-                        result -> {
-                            if (result instanceof ZLinkObjectConflict conflict
-                                    && conflict.current() instanceof ZLinkAuthorityMissing) {
+                        ignored ->
+                                source.requestUserSpotCreate(
+                                        target.rid(),
+                                        intent,
+                                        remainingTimeout(deadline),
+                                        operation.operationIdHigh(),
+                                        operation.operationIdLow(),
+                                        terminal))
+                .thenApply(response -> toSpotCreateResult(meshName, target, response))
+                .exceptionallyCompose(
+                        error -> {
+                            Throwable cause = unwrapCompletion(error);
+                            if (cause instanceof ZLinkFrameworkException framework
+                                    && framework.kind() == ZLinkFrameworkErrorKind.DATA_LOST) {
+                                return CompletableFuture.failedFuture(framework);
+                            }
+                            if (isRouteNotConnected(cause)) {
                                 return placeUserSpot(
                                         locations,
                                         meshName,
                                         spotId,
                                         stableType,
-                                        envelope,
+                                        payload,
+                                        operation,
                                         deadline,
                                         timeout,
                                         getOrCreate,
@@ -1875,133 +1961,163 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         false,
                                         terminal);
                             }
-                            boolean refreshCapacity =
-                                    result instanceof ZLinkPlacementCapacityExhausted;
-                            if (refreshCapacity
-                                    || result instanceof ZLinkObjectAlreadyExists
-                                    || result instanceof ZLinkObjectConflict
-                                    || result instanceof ZLinkObjectTypeMismatch) {
-                                return placeUserSpot(
-                                        locations,
-                                        meshName,
-                                        spotId,
-                                        stableType,
-                                        envelope,
-                                        deadline,
-                                        timeout,
-                                        getOrCreate,
-                                        excludedTargets,
-                                        refreshCapacity,
-                                        terminal);
-                            }
-                            if (!(result instanceof ZLinkObjectReserved reserved)) {
-                                return CompletableFuture.failedFuture(
-                                        new IllegalStateException(
-                                                "User Spot reservation failed: "
-                                                        + result.getClass().getSimpleName()));
-                            }
-                            var reservation = reserved.reservation();
-                            ZLinkInternalMeshNode source = routeMeshNodesByName.get(meshName);
-                            if (source == null) {
-                                return locations
-                                        .abort(reservation, () -> false)
+                            if (isSpotMoving(cause)) {
+                                return delayForAuthorityPoll(OptionalLong.of(deadline))
                                         .thenCompose(
                                                 ignored ->
-                                                        CompletableFuture.failedFuture(
-                                                                new IllegalStateException(
-                                                                        "Object client Mesh is not"
-                                                                                + " configured: "
-                                                                                + meshName)));
-                            }
-                            var fence =
-                                    new systems.zlink.framework.runtime.internal.service
-                                            .ZLinkServiceM6BWireCodec.ReservationFence(
-                                            reservation.reservationVersion(),
-                                            reservation.storeVersion(),
-                                            reservation.objectGeneration(),
-                                            reservation.authorityOwnerGeneration(),
-                                            target.rid(),
-                                            target.lifecycleGeneration(),
-                                            target.ownerId(),
-                                            target.leaseGeneration(),
-                                            1);
-                            var intent =
-                                    new ZLinkInternalMeshNode.UserSpotCreateIntent(
-                                            spotId, stableType, fence, deadline);
-                            return ensureManualObjectPeer(meshName, source, target)
-                                    .thenCompose(
-                                            ignored ->
-                                                    source.requestUserSpotCreate(
-                                                            target.rid(),
-                                                            intent,
-                                                            timeout,
-                                                            terminal))
-                                    .exceptionallyCompose(
-                                            error -> {
-                                                if (unwrapCompletion(error)
-                                                                instanceof
-                                                                ZLinkFrameworkException failure
-                                                        && failure.kind()
-                                                                == ZLinkFrameworkErrorKind
-                                                                        .DATA_LOST) {
-                                                    return CompletableFuture.failedFuture(failure);
-                                                }
-                                                return ZLinkStoreLifetime.afterFailure(
-                                                                error,
-                                                                locations.abort(
-                                                                        reservation, () -> false))
-                                                        .thenCompose(
-                                                                ignored ->
-                                                                        CompletableFuture
-                                                                                .failedFuture(
-                                                                                        error));
-                                            })
-                                    .thenApply(
-                                            response -> {
-                                                ZLinkMessage reply = null;
-                                                if (!response.applicationReply().isEmpty()) {
-                                                    byte[] replyBytes =
-                                                            response.applicationReply()
-                                                                    .getLast()
-                                                                    .toByteArray();
-                                                    String contentType =
-                                                            response.applicationReplyContentType();
-                                                    reply =
-                                                            contentType == null
-                                                                    ? ZLinkMessage.fromEncoded(
-                                                                            ZLinkEncodedPayload
-                                                                                    .from(
-                                                                                            replyBytes),
-                                                                            serializer)
-                                                                    : ZLinkReceivedPayload
-                                                                            .fromEncoded(
-                                                                                    ZLinkEncodedPayload
-                                                                                            .from(
-                                                                                                    replyBytes),
-                                                                                    ZLinkCodecRegistration
-                                                                                            .serializerForReceivedContentType(
-                                                                                                    serializer,
-                                                                                                    contentType),
-                                                                                    contentType);
-                                                }
-                                                response.applicationReply().forEach(Message::close);
-                                                return new ZLinkSpotCreateResult(
-                                                        new SpotRef(
-                                                                response.spotId(),
-                                                                response.objectGeneration(),
+                                                        placeUserSpot(
+                                                                locations,
                                                                 meshName,
-                                                                target.rid()),
-                                                        switch (response.result()) {
-                                                            case EXISTING ->
-                                                                    ZLinkSpotCreateState.EXISTING;
-                                                            case CREATED ->
-                                                                    ZLinkSpotCreateState.CREATED;
-                                                            case REJECTED ->
-                                                                    ZLinkSpotCreateState.REJECTED;
-                                                        },
-                                                        reply);
-                                            });
+                                                                spotId,
+                                                                stableType,
+                                                                payload,
+                                                                operation,
+                                                                deadline,
+                                                                timeout,
+                                                                getOrCreate,
+                                                                excludedTargets,
+                                                                false,
+                                                                terminal));
+                            }
+                            if (cause instanceof ZLinkFrameworkException framework
+                                    && ZLinkRequestFailureMapping.causeCode(framework)
+                                            == zlink.framework.service.v1.ServiceWireV1
+                                                    .FrameworkErrorCode
+                                                    .FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE) {
+                                return CompletableFuture.failedFuture(framework);
+                            }
+                            return ZLinkStoreLifetime.afterFailure(
+                                            cause,
+                                            locations.readCreationTerminal(operation, () -> false))
+                                    .thenCompose(
+                                            read ->
+                                                    read
+                                                                    instanceof
+                                                                    ZLinkCreationTerminalFound found
+                                                            ? CompletableFuture.completedFuture(
+                                                                    decodeUserSpotTerminalResult(
+                                                                            meshName,
+                                                                            target.rid(),
+                                                                            spotId,
+                                                                            found
+                                                                                    .terminalEnvelope()))
+                                                            : CompletableFuture.failedFuture(
+                                                                    cause));
                         });
+    }
+
+    private static Duration remainingTimeout(long deadlineUnixMs) {
+        long remainingMillis = deadlineUnixMs - System.currentTimeMillis();
+        return remainingMillis <= 0 ? Duration.ofNanos(1) : Duration.ofMillis(remainingMillis);
+    }
+
+    private static boolean isRouteNotConnected(Throwable cause) {
+        return cause instanceof ZLinkFrameworkException framework
+                && ZLinkRequestFailureMapping.causeCode(framework)
+                        == zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                                .FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+    }
+
+    private static boolean isSpotMoving(Throwable cause) {
+        return cause instanceof ZLinkFrameworkException framework
+                && ZLinkRequestFailureMapping.causeCode(framework)
+                        == zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                                .FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+    }
+
+    private ZLinkSpotCreateResult toSpotCreateResult(
+            String meshName,
+            ZLinkMeshNodeDescriptor target,
+            ZLinkInternalMeshNode.UserSpotCreateResponse response) {
+        ZLinkMessage reply = null;
+        if (!response.applicationReply().isEmpty()) {
+            byte[] replyBytes = response.applicationReply().getLast().toByteArray();
+            String contentType = response.applicationReplyContentType();
+            reply =
+                    contentType == null
+                            ? ZLinkMessage.fromEncoded(
+                                    ZLinkEncodedPayload.from(replyBytes), serializer)
+                            : ZLinkReceivedPayload.fromEncoded(
+                                    ZLinkEncodedPayload.from(replyBytes),
+                                    ZLinkCodecRegistration.serializerForReceivedContentType(
+                                            serializer, contentType),
+                                    contentType);
+        }
+        response.applicationReply().forEach(Message::close);
+        SpotRef spotRef =
+                response.result()
+                                        == systems.zlink.framework.runtime.internal.service
+                                                .ZLinkServiceM6BWireCodec.UserSpotCreateResult
+                                                .REJECTED
+                                && response.objectGeneration() == 0
+                        ? null
+                        : new SpotRef(
+                                response.spotId(),
+                                response.objectGeneration(),
+                                meshName,
+                                target.rid());
+        return new ZLinkSpotCreateResult(
+                spotRef,
+                switch (response.result()) {
+                    case EXISTING -> ZLinkSpotCreateState.EXISTING;
+                    case CREATED -> ZLinkSpotCreateState.CREATED;
+                    case REJECTED -> ZLinkSpotCreateState.REJECTED;
+                },
+                reply);
+    }
+
+    private ZLinkSpotCreateResult decodeUserSpotTerminalResult(
+            String meshName, RoutingId fallbackNodeRid, String spotId, byte[] envelope) {
+        var decoded =
+                userSpotWireCodec.decodeCreationOperationTerminal(
+                        envelope, meshName, fallbackNodeRid);
+        if (decoded.terminalResult()
+                        != systems.zlink.contracts.sockets.RequestResult.OK.value()
+                || decoded.creation() == null) {
+            ZLinkBackendRequestResult result =
+                    ZLinkBackendRequestResult.fromWireTerminal(decoded.terminalResult());
+            ZLinkFrameworkErrorKind kind = result.toFrameworkErrorKind(decoded.failureCode());
+            throw ZLinkRequestFailureMapping.receivedFailure(
+                    kind,
+                    "User Spot create failed with terminal result "
+                            + result
+                            + " and failure code "
+                            + ZLinkRequestFailureMapping.failureName(decoded.failureCode()),
+                    decoded.failureCode(),
+                    Map.of());
+        }
+        var frame = decoded.applicationPayload();
+        ZLinkMessage reply =
+                frame == null
+                        ? null
+                        : ZLinkReceivedPayload.fromEncoded(
+                                ZLinkEncodedPayload.from(frame.payload()),
+                                ZLinkCodecRegistration.serializerForReceivedContentType(
+                                        serializer, frame.contentType()),
+                                frame.contentType());
+        var ref = decoded.creation().actor();
+        SpotRef spotRef =
+                ref == null
+                        ? null
+                        : new SpotRef(spotId, ref.objectGeneration(), ref.meshName(), ref.nodeRid());
+        return new ZLinkSpotCreateResult(
+                spotRef,
+                switch (decoded.creation().result()) {
+                    case EXISTING -> ZLinkSpotCreateState.EXISTING;
+                    case CREATED -> ZLinkSpotCreateState.CREATED;
+                    case REJECTED -> ZLinkSpotCreateState.REJECTED;
+                },
+                reply);
+    }
+
+    ZLinkLocationOwnerToken currentLocationOwnerToken() {
+        return userSpotLocationRuntime == null ? null : userSpotLocationRuntime.currentOwnerToken();
+    }
+
+    ZLinkUnconfirmedReservationTracker unconfirmedReservationTracker() {
+        return userSpotLocationRuntime == null
+                ? ZLinkUnconfirmedReservationTracker.NOOP
+                : userSpotLocationRuntime.unconfirmedReservationTracker();
     }
 
     private CompletionStage<Void> ensureManualObjectPeer(
@@ -3372,7 +3488,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                 ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                                 key,
                                                 envelope.stableType(),
-                                                new byte[0],
+                                                null,
                                                 new ZLinkMeshNodeDescriptorKey(
                                                         envelope.targetMeshName(),
                                                         envelope.targetNodeRid()),
@@ -3439,7 +3555,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                         .INSTANCE_SPOT,
                                                                 key,
                                                                 envelope.stableType(),
-                                                                new byte[0],
+                                                                null,
                                                                 descriptorKey(descriptor),
                                                                 descriptor.lifecycleGeneration(),
                                                                 new ZLinkLocationOwnerToken(
@@ -3463,7 +3579,30 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                                 .INSTANCE_SPOT,
                                                                         envelope.stableType(),
                                                                         1));
-                                                return store.reserve(request, cancellation)
+                                                var tracker =
+                                                        userSpotLocationRuntime == null
+                                                                ? null
+                                                                : userSpotLocationRuntime
+                                                                        .unconfirmedReservationTracker();
+                                                return ZLinkTargetReservation.reserve(
+                                                                store,
+                                                                tracker,
+                                                                request,
+                                                                () ->
+                                                                        instanceSpotActivationExpired(
+                                                                                envelope
+                                                                                        .deadlineUnixMs()),
+                                                                snapshot ->
+                                                                        local.lifecycleGeneration()
+                                                                                        == envelope
+                                                                                                .targetNodeGeneration()
+                                                                                && snapshot.ownerId()
+                                                                                        .equals(
+                                                                                                descriptor
+                                                                                                        .ownerId())
+                                                                                && snapshot.ownerLeaseGeneration()
+                                                                                        == descriptor
+                                                                                                .leaseGeneration())
                                                         .thenCompose(
                                                                 result -> {
                                                                     if (result

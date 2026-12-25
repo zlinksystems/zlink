@@ -96,9 +96,7 @@ final class ZLinkEndedInstanceCreationCleanupTest {
                         "pending-v1",
                         ZLinkPlacementAllocationState.PENDING,
                         otherRid,
-                        Optional.of(
-                                new ZLinkPendingObjectCreation(
-                                        "reservation-b", null, new byte[0], 0)),
+                        Optional.of(new ZLinkPendingObjectCreation("reservation-b")),
                         codec.encodeInstance(
                                 ZLinkServiceAuthorityPayloadCodec.State.CREATING,
                                 STABLE_TYPE,

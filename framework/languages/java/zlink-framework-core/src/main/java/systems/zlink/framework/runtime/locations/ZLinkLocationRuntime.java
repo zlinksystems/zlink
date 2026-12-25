@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailabi
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkElapsedTime;
 import systems.zlink.framework.runtime.internal.locations.ZLinkExecutionRight;
@@ -28,6 +29,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescripto
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectAbortResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCommitResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReservation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkPendingObjectCreation;
+import systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.UnconfirmedPublicationException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimConflict;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimResult;
@@ -135,6 +138,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private final Set<Creation> creations = ConcurrentHashMap.newKeySet();
     // Reservations of ended creations, until a renewal has removed them from the Store.
     private final Set<ZLinkObjectReservation> endedReservations = ConcurrentHashMap.newKeySet();
+    private final Set<UnconfirmedReservation> unconfirmedReservations =
+            ConcurrentHashMap.newKeySet();
     private final List<ZLinkStoreNewsMesh> meshes = new CopyOnWriteArrayList<>();
     // Object hosts of the MeshNames this host lists itself, by MeshName.
     private final Map<String, Boolean> listedObjectHosts = new HashMap<>();
@@ -459,9 +464,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             creations.remove(this);
         }
 
+        /** Returns whether this creation still holds its execution right under {@code reservedFor}. */
+        public boolean isHeld(ZLinkLocationOwnerToken reservedFor) {
+            return right.check(term) != Admission.DISCARDED && right.holdsLease(reservedFor);
+        }
+
         /** Asked before Ready is written and before the queue opens. */
         public void requireHeld(ZLinkLocationOwnerToken reservedFor) {
-            if (right.check(term) != Admission.DISCARDED && right.holdsLease(reservedFor)) return;
+            if (isHeld(reservedFor)) return;
             // The lease can have ended before this creation started, so its loss is noticed here.
             // The Store refuses the ended lease, and a renewal removes the record instead.
             ZLinkObjectReservation reserved = reservation;
@@ -470,14 +480,12 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
 
         /**
-         * Writes Ready. A write without an answer may have been applied, so the Store is asked once
-         * more under the same reservation (§10). Without an answer again the creation fails, and
-         * the next renewal removes whatever the Store holds for the reservation.
+         * Writes Ready. When the response is lost, the reservation is recorded so a renewal
+         * removes whatever the Store holds if the caller cannot finish confirming it (§7, §10).
          */
         public CompletionStage<ZLinkObjectCommitResult> writeReady(
                 Supplier<CompletionStage<ZLinkObjectCommitResult>> write) {
             return write.get()
-                    .exceptionallyCompose(unanswered -> write.get())
                     .whenComplete(
                             (result, unanswered) -> {
                                 if (unanswered != null) endedReservations.add(reservation);
@@ -1282,6 +1290,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         ownOwnerIds.add(ownerId);
         listedObjectHosts.clear();
         endedReservations.clear();
+        unconfirmedReservations.clear();
         stores.unifiedStore().storeReplaced();
         storeReplacedListener.run();
         followRightCore();
@@ -1655,12 +1664,16 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         .toList();
         List<ZLinkObjectReservation> reservations =
                 owner == null ? List.of() : List.copyOf(endedReservations);
+        List<UnconfirmedReservation> unconfirmed =
+                owner == null ? List.of() : List.copyOf(unconfirmedReservations);
         boolean published = owner != null && right.isDescriptorPublished(owner);
         return () -> {
             scan.run();
             var work = new ArrayList<CompletableFuture<Void>>();
             for (ZLinkObjectReservation reservation : reservations)
                 work.add(cleanupReservation(reservation, owner).toCompletableFuture());
+            for (UnconfirmedReservation entry : unconfirmed)
+                work.add(cleanupUnconfirmedReservation(entry, owner).toCompletableFuture());
             for (Execution execution : discarded)
                 work.add(cleanupExecution(execution, owner).toCompletableFuture());
             work.add(
@@ -1922,6 +1935,93 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             Throwable terminal = laneFailure == null ? failure : laneFailure;
                             if (terminal == null) completion.complete(null);
                             else completion.completeExceptionally(unwrap(terminal));
+                        });
+    }
+
+    public ZLinkUnconfirmedReservationTracker unconfirmedReservationTracker() {
+        return (authorityKey, reservationId, owner) -> {
+            var entry = new UnconfirmedReservation(authorityKey, reservationId, owner);
+            return new ZLinkUnconfirmedReservationTracker.Handle() {
+                @Override
+                public void writeSubmitted() {
+                    entry.inFlight.incrementAndGet();
+                    unconfirmedReservations.add(entry);
+                }
+
+                @Override
+                public void writeReturned() {
+                    entry.inFlight.decrementAndGet();
+                }
+
+                @Override
+                public void settled() {
+                    entry.settled = true;
+                    unconfirmedReservations.remove(entry);
+                }
+            };
+        };
+    }
+
+    private static final class UnconfirmedReservation {
+        final String authorityKey;
+        final String reservationId;
+        final ZLinkLocationOwnerToken owner;
+        final java.util.concurrent.atomic.AtomicInteger inFlight =
+                new java.util.concurrent.atomic.AtomicInteger();
+        volatile boolean settled;
+
+        UnconfirmedReservation(
+                String authorityKey, String reservationId, ZLinkLocationOwnerToken owner) {
+            this.authorityKey = authorityKey;
+            this.reservationId = reservationId;
+            this.owner = owner;
+        }
+    }
+
+    private CompletionStage<Void> cleanupUnconfirmedReservation(
+            UnconfirmedReservation entry, ZLinkLocationOwnerToken owner) {
+        if (entry.settled) {
+            unconfirmedReservations.remove(entry);
+            return CompletableFuture.completedFuture(null);
+        }
+        ZLinkLocationRepository store = locationStore();
+        return store.read(entry.authorityKey, () -> false)
+                .thenCompose(
+                        read -> {
+                            if (read instanceof ZLinkAuthorityMissing) {
+                                // §7.1: a single Missing read does not prove a lost write cannot
+                                // still apply later, so keep tracking until cleanup or replacement.
+                                return CompletableFuture.completedFuture(false);
+                            }
+                            if (!(read instanceof ZLinkAuthoritySnapshot current)) {
+                                return CompletableFuture.completedFuture(false);
+                            }
+                            String storedReservationId =
+                                    current.pendingCreation()
+                                            .map(ZLinkPendingObjectCreation::reservationId)
+                                            .orElse(null);
+                            if (!entry.reservationId.equals(storedReservationId)) {
+                                // Another record replaced Missing, so this reservation can no
+                                // longer apply.
+                                return CompletableFuture.completedFuture(true);
+                            }
+                            ZLinkObjectReservation reservation =
+                                    ZLinkObjectReservation.fromSnapshot(
+                                            entry.authorityKey, current, entry.reservationId);
+                            return entry.owner.equals(owner)
+                                    ? store.abort(reservation, () -> false)
+                                            .thenApply(
+                                                    result ->
+                                                            result != ZLinkObjectAbortResult.STALE)
+                                    : store.releaseEndedReservation(
+                                            entry.authorityKey, current.storeVersion(), () -> false);
+                        })
+                .thenAccept(
+                        done -> {
+                            if (done) {
+                                entry.settled = true;
+                                unconfirmedReservations.remove(entry);
+                            }
                         });
     }
 

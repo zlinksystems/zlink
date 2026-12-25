@@ -21,7 +21,10 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
     private final ZLinkServiceM6BWireCodec codec = new ZLinkServiceM6BWireCodec();
 
     @Test
-    void command49RoundTripsSourceOperationDeadlineAndReservation() {
+    void command49RoundTripsSourceOperationDeadlineTargetAndPayload() {
+        var payload =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "ZLinkFrameworkCreationRequest", "application/json", new byte[] {'{', '}'});
         var command =
                 new ZLinkServiceM6BWireCodec.ActorCreate(
                         71,
@@ -31,30 +34,35 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         4,
                         "actor-1",
                         "player",
-                        reservation(),
+                        RoutingId.from("target"),
+                        5,
+                        payload,
                         1_900_000_000_000L);
 
         var decoded =
                 ZLinkControlWireTestDecoder.decodeActorCreateHeader(
                         codec, codec.encodeActorCreateHeader(command));
 
-        assertEquals(command, decoded);
+        assertEquals(command.correlation(), decoded.correlation());
+        assertEquals(command.operationHigh(), decoded.operationHigh());
+        assertEquals(command.operationLow(), decoded.operationLow());
+        assertEquals(command.sourceNodeRid(), decoded.sourceNodeRid());
+        assertEquals(command.sourceNodeGeneration(), decoded.sourceNodeGeneration());
+        assertEquals(command.actorId(), decoded.actorId());
+        assertEquals(command.stableType(), decoded.stableType());
+        assertEquals(command.targetNodeRid(), decoded.targetNodeRid());
+        assertEquals(command.targetNodeGeneration(), decoded.targetNodeGeneration());
+        assertEquals(command.payload().descriptor(), decoded.payload().descriptor());
+        assertArrayEquals(command.payload().payload(), decoded.payload().payload());
+        assertEquals(command.deadlineUnixMs(), decoded.deadlineUnixMs());
     }
 
     @Test
     void highBitOpaqueTokensRoundTripAcrossActorCreate() {
         long highBit = Long.MIN_VALUE;
-        var reservation =
-                new ZLinkServiceM6BWireCodec.ReservationFence(
-                        "reservation",
-                        "store-version",
-                        9,
-                        10,
-                        RoutingId.from("target"),
-                        highBit,
-                        "owner",
-                        6,
-                        1);
+        var payload =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "ZLinkFrameworkCreationRequest", "application/json", new byte[0]);
         var command =
                 new ZLinkServiceM6BWireCodec.ActorCreate(
                         Long.MAX_VALUE,
@@ -64,12 +72,18 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         highBit,
                         "actor-1",
                         "player",
-                        reservation,
+                        RoutingId.from("target"),
+                        highBit,
+                        payload,
                         1_900_000_000_000L);
-        assertEquals(
-                command,
+        var decoded =
                 ZLinkControlWireTestDecoder.decodeActorCreateHeader(
-                        codec, codec.encodeActorCreateHeader(command)));
+                        codec, codec.encodeActorCreateHeader(command));
+        assertEquals(command.targetNodeGeneration(), decoded.targetNodeGeneration());
+        assertEquals(command.sourceNodeGeneration(), decoded.sourceNodeGeneration());
+        assertEquals(command.operationHigh(), decoded.operationHigh());
+        assertEquals(command.payload().descriptor(), decoded.payload().descriptor());
+        assertArrayEquals(command.payload().payload(), decoded.payload().payload());
         var overbound =
                 new ZLinkServiceM6BWireCodec.ActorCreate(
                         highBit,
@@ -79,7 +93,9 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         highBit,
                         "actor-1",
                         "player",
-                        reservation,
+                        RoutingId.from("target"),
+                        highBit,
+                        payload,
                         1_900_000_000_000L);
         assertThrows(
                 ZLinkServiceWireException.class, () -> codec.encodeActorCreateHeader(overbound));
@@ -196,10 +212,5 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
         assertEquals(
                 FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, failed.terminal().failureCode());
         assertEquals(null, failed.terminal().creation());
-    }
-
-    private static ZLinkServiceM6BWireCodec.ReservationFence reservation() {
-        return new ZLinkServiceM6BWireCodec.ReservationFence(
-                "reservation", "store-version", 9, 10, RoutingId.from("target"), 5, "owner", 6, 1);
     }
 }

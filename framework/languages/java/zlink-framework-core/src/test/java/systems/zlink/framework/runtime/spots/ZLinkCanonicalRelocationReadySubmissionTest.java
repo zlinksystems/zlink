@@ -132,7 +132,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         authorityKey,
                                                         "actor-type",
-                                                        new byte[32],
+                                                        systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh", sourceRid),
                                                         11,

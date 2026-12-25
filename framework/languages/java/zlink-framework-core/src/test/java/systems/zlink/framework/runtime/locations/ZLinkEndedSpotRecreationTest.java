@@ -620,7 +620,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                         ZLinkAuthorityKeyCodec.spot(
                                                                 "non-membership-creation"),
                                                         "room",
-                                                        new byte[0],
+                                                        null,
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh",
                                                                 fixture.newDescriptor.rid()),
@@ -875,9 +875,7 @@ final class ZLinkEndedSpotRecreationTest {
                         requestedKind,
                         fixture.key,
                         requestedType,
-                        requestedKind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                                ? new byte[0]
-                                : new byte[1],
+                        systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(requestedKind),
                         original.targetDescriptor(),
                         original.targetDescriptorLifecycleGeneration(),
                         original.targetOwner(),
@@ -1698,7 +1696,7 @@ final class ZLinkEndedSpotRecreationTest {
                 ZLinkPlacementObjectKind.ACTOR,
                 ZLinkAuthorityKeyCodec.actor(id),
                 "player",
-                new byte[1],
+                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                 new ZLinkMeshNodeDescriptorKey("mesh", descriptor.rid()),
                 1,
                 owner,
@@ -1768,7 +1766,7 @@ final class ZLinkEndedSpotRecreationTest {
                                                         ZLinkPlacementObjectKind.ACTOR,
                                                         ZLinkAuthorityKeyCodec.actor(id),
                                                         "player",
-                                                        new byte[1],
+                                                        systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 "mesh",
                                                                 fixture.newDescriptor.rid()),
@@ -2227,7 +2225,7 @@ final class ZLinkEndedSpotRecreationTest {
                 fixture.kind,
                 fixture.key,
                 "room",
-                fixture.kind == ZLinkPlacementObjectKind.INSTANCE_SPOT ? new byte[0] : new byte[1],
+                systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(fixture.kind),
                 new ZLinkMeshNodeDescriptorKey("mesh", descriptor.rid()),
                 1,
                 owner,

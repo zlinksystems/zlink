@@ -113,16 +113,14 @@ final class ZLinkJavaRawMeshNodeDurableReplayTest {
                                         new ZLinkInternalMeshNode.ActorCreateIntent(
                                                 "actor",
                                                 "player",
-                                                new ZLinkServiceM6BWireCodec.ReservationFence(
-                                                        "reservation",
-                                                        "version",
-                                                        9,
-                                                        10,
-                                                        targetRid,
-                                                        8,
-                                                        "owner",
-                                                        6,
-                                                        1),
+                                                targetRid,
+                                                8,
+                                                new systems.zlink.framework.runtime.internal.service
+                                                        .ZLinkServiceM6AWireCodec
+                                                        .ApplicationPayload(
+                                                        "ZLinkFrameworkCreationRequest",
+                                                        "application/json",
+                                                        new byte[] {'{', '}'}),
                                                 18,
                                                 19,
                                                 System.currentTimeMillis() + timeout.toMillis()),

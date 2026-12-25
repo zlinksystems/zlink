@@ -1052,7 +1052,7 @@ final class ZLinkAggregateRelocationAttemptTest {
                             ZLinkPlacementObjectKind.ACTOR,
                             key,
                             "room",
-                            new byte[4],
+                            systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                             new ZLinkMeshNodeDescriptorKey(source.meshName(), source.rid()),
                             source.lifecycleGeneration(),
                             owner,

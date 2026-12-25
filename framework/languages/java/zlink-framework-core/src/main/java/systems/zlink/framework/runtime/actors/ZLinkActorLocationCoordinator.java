@@ -78,6 +78,18 @@ final class ZLinkActorLocationCoordinator {
         return lifecycle == null ? null : lifecycle.startCreation();
     }
 
+    systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken currentOwnerToken() {
+        return lifecycle == null ? null : lifecycle.currentOwnerToken();
+    }
+
+    systems.zlink.framework.runtime.internal.locations.ZLinkUnconfirmedReservationTracker
+            unconfirmedReservationTracker() {
+        return lifecycle == null
+                ? systems.zlink.framework.runtime.internal.locations
+                        .ZLinkUnconfirmedReservationTracker.NOOP
+                : lifecycle.unconfirmedReservationTracker();
+    }
+
     /** Before this host uses the record of an Actor whose creation ended here (§10). */
     CompletionStage<Void> settleEndedCreation(String actorId) {
         return lifecycle == null

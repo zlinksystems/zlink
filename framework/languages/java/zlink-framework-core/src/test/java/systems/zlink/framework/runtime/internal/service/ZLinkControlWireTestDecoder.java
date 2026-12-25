@@ -49,17 +49,21 @@ public final class ZLinkControlWireTestDecoder {
 
     public static ZLinkServiceM6BWireCodec.UserSpotCreate decodeUserSpotCreateHeader(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
+        var bytes = ZLinkServiceM6AWireCodec.serviceBytes(java.util.List.of(frame));
         return codec.projectUserSpotCreate(
                 requireControlRecord(
                                 frame, ServiceWireV1.ServiceRecord.CommandCase.USER_SPOT_CREATE)
-                        .getUserSpotCreate());
+                        .getUserSpotCreate(),
+                bytes.payload());
     }
 
     public static ZLinkServiceM6BWireCodec.ActorCreate decodeActorCreateHeader(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
+        var bytes = ZLinkServiceM6AWireCodec.serviceBytes(java.util.List.of(frame));
         return codec.projectActorCreate(
                 requireControlRecord(frame, ServiceWireV1.ServiceRecord.CommandCase.ACTOR_CREATE)
-                        .getActorCreate());
+                        .getActorCreate(),
+                bytes.payload());
     }
 
     public static ZLinkServiceM6BWireCodec.UserSpotClose decodeUserSpotCloseHeader(

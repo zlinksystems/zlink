@@ -183,7 +183,13 @@ public final class ZLinkObjectServerDescriptorPublisher {
                             // after that.
                             return runtime.runIfOwnerRemains(
                                             attempt.owner(),
-                                            () -> node.confirmLocalOwnerFence(fence))
+                                            () -> {
+                                                node.confirmLocalOwnerFence(fence);
+                                                if (descriptor.state()
+                                                        == ZLinkFrameworkRuntimeState.SERVING) {
+                                                    node.markServiceReady();
+                                                }
+                                            })
                                     .thenCompose(
                                             ran ->
                                                     ran

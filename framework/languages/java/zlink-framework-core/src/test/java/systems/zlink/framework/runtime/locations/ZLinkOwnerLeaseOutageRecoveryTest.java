@@ -355,6 +355,13 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             f.replaceLease();
             if (id.equals(RetainedHost.LOBBY_ACTOR)) {
                 assertInstanceOf(ZLinkActorCreateResult.Created.class, get(created));
+            } else if (id.equals(RetainedHost.ROOM)) {
+                assertEquals(
+                        systems.zlink.framework.spots.ZLinkSpotCreateState.CREATED,
+                        assertInstanceOf(
+                                        systems.zlink.framework.spots.ZLinkSpotCreateResult.class,
+                                        get(created))
+                                .state());
             } else {
                 assertFails(ZLinkFrameworkErrorKind.UNAVAILABLE, created);
             }
@@ -618,9 +625,17 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
             owner.loseReadyAnswers(id);
             CompletionStage<?> created =
                     id.equals(RetainedHost.INSTANCE) ? owner.start(id) : owner.submitCreate(id);
-            // For an Actor the Store holds the result Created with that Ready and answers reads.
+            // §7: for Actor and User Spot the Store holds Created with that Ready and answers
+            // reads; Instance Spot has no creation terminal record.
             if (id.equals(RetainedHost.LOBBY_ACTOR))
                 assertInstanceOf(ZLinkActorCreateResult.Created.class, get(created));
+            else if (id.equals(RetainedHost.ROOM))
+                assertEquals(
+                        systems.zlink.framework.spots.ZLinkSpotCreateState.CREATED,
+                        assertInstanceOf(
+                                        systems.zlink.framework.spots.ZLinkSpotCreateResult.class,
+                                        get(created))
+                                .state());
             else assertThrows(ExecutionException.class, () -> get(created));
             owner.calls = RetainedHost.PASS;
             assertTrue(owner.authorityOf(id).steadyReady());

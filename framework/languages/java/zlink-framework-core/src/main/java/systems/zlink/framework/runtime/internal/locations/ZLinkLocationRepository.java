@@ -176,6 +176,13 @@ public interface ZLinkLocationRepository {
     CompletionStage<ZLinkObjectReserveResult> reserve(
             ZLinkObjectReservationRequest request, ZLinkStoreCancellation cancellation);
 
+    default CompletionStage<ZLinkObjectReserveResult> reserve(
+            ZLinkObjectReservationRequest request,
+            ZLinkStoreCancellation cancellation,
+            String reservationId) {
+        return reserve(request, cancellation);
+    }
+
     CompletionStage<ZLinkObjectCommitResult> commit(
             ZLinkObjectReservation reservation,
             byte[] readyPayload,
@@ -232,9 +239,6 @@ public interface ZLinkLocationRepository {
             ZLinkObjectReservation reservation,
             ZLinkCreationOperationTerminal terminal,
             ZLinkStoreCancellation cancellation);
-
-    CompletionStage<Optional<byte[]>> readCreationRequest(
-            String reservationId, ZLinkStoreCancellation cancellation);
 
     CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
             ZLinkCreationOperationIdentity operation, ZLinkStoreCancellation cancellation);

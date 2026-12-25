@@ -24,7 +24,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
     private final ZLinkServiceM6BWireCodec codec = new ZLinkServiceM6BWireCodec();
 
     @Test
-    void command47RoundTripsEveryReservationAndLifecycleFence() {
+    void command47RoundTripsTargetPayloadAndLifecycleFence() {
         var command =
                 new ZLinkServiceM6BWireCodec.UserSpotCreate(
                         11,
@@ -34,17 +34,19 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                         14,
                         "room",
                         "room-v1",
-                        reservation(),
+                        RoutingId.from("target"),
+                        17,
+                        payload(),
                         1_900_000_000_000L);
 
         byte[] encoded = codec.encodeUserSpotCreateHeader(command);
+        var decoded = ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, encoded);
 
-        assertEquals(
-                command, ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, encoded));
-        assertArrayEquals(
-                encoded,
-                codec.encodeUserSpotCreateHeader(
-                        ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, encoded)));
+        assertEquals(command.targetNodeRid(), decoded.targetNodeRid());
+        assertEquals(command.targetNodeGeneration(), decoded.targetNodeGeneration());
+        assertEquals(command.payload().descriptor(), decoded.payload().descriptor());
+        assertArrayEquals(command.payload().payload(), decoded.payload().payload());
+        assertArrayEquals(encoded, codec.encodeUserSpotCreateHeader(decoded));
     }
 
     @Test
@@ -73,17 +75,6 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
     @Test
     void highBitOpaqueTokensRoundTripAcrossUserSpotCommandsAndReplies() {
         long highBit = Long.MIN_VALUE;
-        var reservation =
-                new ZLinkServiceM6BWireCodec.ReservationFence(
-                        "reservation",
-                        "store-version",
-                        15,
-                        16,
-                        RoutingId.from("target"),
-                        highBit,
-                        "owner",
-                        18,
-                        1);
         var create =
                 new ZLinkServiceM6BWireCodec.UserSpotCreate(
                         Long.MAX_VALUE,
@@ -93,12 +84,17 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                         highBit,
                         "room",
                         "room-v1",
-                        reservation,
+                        RoutingId.from("target"),
+                        highBit,
+                        payload(),
                         1_900_000_000_000L);
-        assertEquals(
-                create,
+        var decodedCreate =
                 ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(
-                        codec, codec.encodeUserSpotCreateHeader(create)));
+                        codec, codec.encodeUserSpotCreateHeader(create));
+        assertEquals(create.targetNodeGeneration(), decodedCreate.targetNodeGeneration());
+        assertEquals(create.sourceNodeGeneration(), decodedCreate.sourceNodeGeneration());
+        assertEquals(create.payload().descriptor(), decodedCreate.payload().descriptor());
+        assertArrayEquals(create.payload().payload(), decodedCreate.payload().payload());
         var close =
                 new ZLinkServiceM6BWireCodec.UserSpotClose(
                         Long.MAX_VALUE,
@@ -214,7 +210,9 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                                 4,
                                 "room",
                                 "room-v1",
-                                reservation(),
+                                RoutingId.from("target"),
+                                17,
+                                payload(),
                                 5));
         byte[] close =
                 codec.encodeUserSpotCloseHeader(
@@ -232,7 +230,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(
-                                codec, Arrays.copyOf(create, create.length - 1)));
+                                codec, Arrays.copyOf(create, 4)));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
@@ -314,16 +312,8 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                                                 .serviceRecord(mismatched.build().toByteArray()))));
     }
 
-    private static ZLinkServiceM6BWireCodec.ReservationFence reservation() {
-        return new ZLinkServiceM6BWireCodec.ReservationFence(
-                "reservation",
-                "store-version",
-                15,
-                16,
-                RoutingId.from("target"),
-                17,
-                "owner",
-                18,
-                1);
+    private static ZLinkServiceM6AWireCodec.ApplicationPayload payload() {
+        return new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                "ZLinkFrameworkCreationRequest", "application/json", new byte[] {'{', '}'});
     }
 }

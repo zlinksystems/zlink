@@ -22,4 +22,18 @@ public record ZLinkObjectReservation(
         }
         Objects.requireNonNull(targetOwner, "targetOwner");
     }
+
+    public static ZLinkObjectReservation fromSnapshot(
+            String authorityKey, ZLinkAuthoritySnapshot snapshot, String reservationId) {
+        var allocation = snapshot.allocation();
+        return new ZLinkObjectReservation(
+                authorityKey,
+                snapshot.storeVersion(),
+                snapshot.objectGeneration(),
+                snapshot.authorityOwnerGeneration(),
+                reservationId,
+                allocation.descriptor(),
+                allocation.descriptorLifecycleGeneration(),
+                new ZLinkLocationOwnerToken(snapshot.ownerId(), snapshot.ownerLeaseGeneration()));
+    }
 }

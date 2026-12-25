@@ -133,7 +133,7 @@ final class ZLinkProviderCreationDescriptorTest {
                         candidate.objectKind(),
                         candidate.authorityKey(),
                         candidate.stableType(),
-                        candidate.creationRequest(),
+                        candidate.creationOperation(),
                         candidate.targetDescriptor(),
                         nextGeneration,
                         candidate.targetOwner(),

@@ -185,11 +185,19 @@ final class ZLinkActorDestroyContractTest {
                             commitReached.complete(null);
                             return releaseCommit.thenCompose(
                                     ignored ->
-                                            repository.commit(
-                                                    (ZLinkObjectReservation) args[0],
-                                                    (byte[]) args[1],
-                                                    (ZLinkCreationOperationTerminal) args[2],
-                                                    (long) args[3]));
+                                            args[3] instanceof Long deadline
+                                                    ? repository.commit(
+                                                            (ZLinkObjectReservation) args[0],
+                                                            (byte[]) args[1],
+                                                            (ZLinkCreationOperationTerminal)
+                                                                    args[2],
+                                                            deadline)
+                                                    : repository.commit(
+                                                            (ZLinkObjectReservation) args[0],
+                                                            (byte[]) args[1],
+                                                            (ZLinkCreationOperationTerminal)
+                                                                    args[2],
+                                                            (ZLinkStoreCancellation) args[3]));
                         });
         var construction =
                 new ZLinkFrameworkRuntimeTestAccess.Construction()
@@ -690,15 +698,18 @@ final class ZLinkActorDestroyContractTest {
         String key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
         return intercept(
                 repository,
-                "reserve",
+                "read",
                 args -> {
-                    var request = (ZLinkObjectReservationRequest) args[0];
-                    if (!gateReached.isDone() || !key.equals(request.authorityKey())) return null;
+                    String readKey = (String) args[0];
+                    if (!gateReached.isDone() || !key.equals(readKey)) return null;
                     return repository
-                            .reserve(request, (ZLinkStoreCancellation) args[1])
+                            .read(readKey, (ZLinkStoreCancellation) args[1])
                             .thenApply(
                                     result -> {
-                                        if (reads.incrementAndGet() == 2) reread.complete(null);
+                                        if (result instanceof ZLinkAuthoritySnapshot
+                                                && reads.incrementAndGet() == 2) {
+                                            reread.complete(null);
+                                        }
                                         return result;
                                     });
                 });

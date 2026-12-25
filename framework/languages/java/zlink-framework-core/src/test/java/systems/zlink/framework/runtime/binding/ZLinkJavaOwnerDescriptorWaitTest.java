@@ -359,18 +359,15 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                     new ZLinkInternalMeshNode.ActorCreateIntent(
                                                             "created-actor",
                                                             "player",
-                                                            new ZLinkServiceM6BWireCodec
-                                                                    .ReservationFence(
-                                                                    "reservation",
-                                                                    "version",
-                                                                    9,
-                                                                    10,
-                                                                    fixture.target.routingId(),
-                                                                    fixture.target
-                                                                            .lifecycleGeneration(),
-                                                                    "owner",
-                                                                    6,
-                                                                    1),
+                                                            fixture.target.routingId(),
+                                                            fixture.target.lifecycleGeneration(),
+                                                            new systems.zlink.framework.runtime
+                                                                    .internal.service
+                                                                    .ZLinkServiceM6AWireCodec
+                                                                    .ApplicationPayload(
+                                                                    "ZLinkFrameworkCreationRequest",
+                                                                    "application/json",
+                                                                    new byte[] {'{', '}'}),
                                                             18,
                                                             19,
                                                             System.currentTimeMillis()

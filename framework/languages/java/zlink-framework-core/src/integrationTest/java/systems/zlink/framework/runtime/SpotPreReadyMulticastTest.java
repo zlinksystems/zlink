@@ -189,9 +189,12 @@ final class SpotPreReadyMulticastTest {
                 assertFalse(creating.isDone());
                 store.release.complete(discard);
                 if (discard) {
-                    assertThrows(
-                            ExecutionException.class,
-                            () -> creating.get(WAIT_SECONDS, TimeUnit.SECONDS));
+                    // §7: the revoked reservation answers spotMoving and discards its queued
+                    // payload; the source re-reads Missing and completes creation on a fresh
+                    // reservation without delivering the revoked Spot's held payload.
+                    assertEquals(
+                            ZLinkSpotCreateState.CREATED,
+                            creating.get(WAIT_SECONDS, TimeUnit.SECONDS).state());
                     assertEquals(0, HeldSpot.calls.get());
                 } else {
                     assertEquals(

@@ -606,9 +606,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                             kind,
                             key,
                             "room",
-                            kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                                    ? new byte[0]
-                                    : new byte[1],
+                            systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(kind),
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             1,
                             owner,
@@ -802,16 +800,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var seed =
                 (com.fasterxml.jackson.databind.node.ObjectNode)
                         json.readTree(encodedAuthorityRecord());
-        seed.putObject("pendingCreation")
-                .put("reservationId", "pending-reservation")
-                .put("requestContentReference", "record-v1")
-                .put(
-                        "requestSha256",
-                        HexFormat.of()
-                                .formatHex(
-                                        java.security.MessageDigest.getInstance("SHA-256")
-                                                .digest(new byte[] {0})))
-                .put("requestEncodedSize", 1);
+        seed.putObject("pendingCreation").put("reservationId", "pending-reservation");
         var fixture =
                 preparedFixture(
                         1,
@@ -819,19 +808,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         7,
                         ZLinkAuthorityGenerationTransition.PRESERVE,
                         json.writeValueAsBytes(seed));
-        var requestKey = ZLinkOpaqueRecordKey.of("creation-request", "pending-reservation");
-        assertInstanceOf(
-                ZLinkStoreWriteApplied.class,
-                fixture.store()
-                        .write(
-                                new ZLinkStoreWriteRequest(
-                                        List.of(new ZLinkStoreMissingCondition(requestKey)),
-                                        List.of(
-                                                new ZLinkStorePut(
-                                                        requestKey, new byte[] {0}, null))),
-                                () -> false)
-                        .toCompletableFuture()
-                        .join());
         var key = fixture.request().participants().getFirst().authorityKey();
         var before =
                 assertInstanceOf(
@@ -864,9 +840,6 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkAuthoritySnapshot.class,
                         fixture.repository().read(key, () -> false).toCompletableFuture().join());
         assertTrue(committed.pendingCreation().isEmpty(), "commit must clear pending creation");
-        assertInstanceOf(
-                ZLinkStoreReadMissing.class,
-                fixture.store().read(requestKey, () -> false).toCompletableFuture().join());
     }
 
     @Test
@@ -1588,7 +1561,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkPlacementObjectKind.ACTOR,
                         key,
                         "player",
-                        new byte[1],
+                        systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                         new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                         descriptor.lifecycleGeneration(),
                         owner,
@@ -1680,7 +1653,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkPlacementObjectKind.ACTOR,
                         key,
                         scenario.equals("typeMismatch") ? "different" : "player",
-                        new byte[1],
+                        systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                         new ZLinkMeshNodeDescriptorKey(
                                 nextDescriptor.meshName(), nextDescriptor.rid()),
                         nextDescriptor.lifecycleGeneration(),
@@ -2164,7 +2137,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                                         key,
                                                         "room",
-                                                        new byte[0],
+                                                        null,
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 descriptor.meshName(),
                                                                 descriptor.rid()),
@@ -2321,7 +2294,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                         endedKey,
                                         "room",
-                                        new byte[0],
+                                        null,
                                         new ZLinkMeshNodeDescriptorKey(
                                                 endedDescriptor.meshName(), endedRid),
                                         1,
@@ -2368,7 +2341,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                         ZLinkPlacementObjectKind.INSTANCE_SPOT,
                                         liveKey,
                                         "room",
-                                        new byte[0],
+                                        null,
                                         new ZLinkMeshNodeDescriptorKey(
                                                 liveDescriptor.meshName(), liveRid),
                                         1,
@@ -5667,7 +5640,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 ZLinkPlacementObjectKind.ACTOR,
                                 participant.authorityKey(),
                                 "actor",
-                                new byte[4],
+                                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                                 new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                                 target.lifecycleGeneration(),
                                 owner,
@@ -6064,11 +6037,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                                         kind,
                                                         key,
                                                         type,
-                                                        kind
-                                                                        == ZLinkPlacementObjectKind
-                                                                                .INSTANCE_SPOT
-                                                                ? new byte[0]
-                                                                : new byte[4],
+                                                        systems.zlink.framework.testing.ZLinkTestCreationOperations.forKind(kind),
                                                         sourceDescriptor,
                                                         source.lifecycleGeneration(),
                                                         sourceOwner,
@@ -6397,7 +6366,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 ZLinkPlacementObjectKind.USER_SPOT,
                 authorityKey,
                 "room",
-                new byte[4],
+                systems.zlink.framework.testing.ZLinkTestCreationOperations.next(),
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,

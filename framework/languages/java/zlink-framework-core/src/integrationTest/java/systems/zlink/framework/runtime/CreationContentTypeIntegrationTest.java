@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.google.protobuf.StringValue;
 
@@ -176,7 +177,7 @@ final class CreationContentTypeIntegrationTest {
                                 .submit());
         ZLinkMessage handlerMessage = await(receivedActorRequest);
         assertEquals(request, handlerMessage.decode(request.getClass()));
-        assertEquals(contentType, store.requestContentType.get());
+        assertNull(store.requestContentType.get());
         assertEquals(contentType, store.terminalContentType.get());
 
         ZLinkMessage callerReply =
@@ -199,7 +200,7 @@ final class CreationContentTypeIntegrationTest {
                         .request(callerReply)
                         .timeout(TIMEOUT)
                         .submit());
-        assertEquals(contentType, store.requestContentType.get());
+        assertNull(store.requestContentType.get());
         assertEquals(replyValue, await(receivedActorRequest).decode(replyValue.getClass()));
     }
 
@@ -230,10 +231,8 @@ final class CreationContentTypeIntegrationTest {
                                 .submit());
         ZLinkMessage handlerMessage = await(receivedSpotRequest);
         assertEquals(request, handlerMessage.decode(request.getClass()));
-        assertEquals(contentType, store.requestContentType.get());
-        if (!accept) {
-            assertEquals(contentType, store.terminalContentType.get());
-        }
+        assertNull(store.requestContentType.get());
+        assertEquals(contentType, store.terminalContentType.get());
         if (wireReplyContentType != null) {
             assertEquals(contentType, wireReplyContentType.get());
         }
@@ -257,7 +256,7 @@ final class CreationContentTypeIntegrationTest {
                         .request(callerReply)
                         .timeout(TIMEOUT)
                         .submit());
-        assertEquals(contentType, store.requestContentType.get());
+        assertNull(store.requestContentType.get());
         assertEquals(replyValue, await(receivedSpotRequest).decode(replyValue.getClass()));
     }
 
