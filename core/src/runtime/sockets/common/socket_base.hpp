@@ -549,6 +549,13 @@ class socket_base_t : public own_t,
     // request-reply submitter. The waiter check keeps ordinary transitions
     // out of the condition-variable mutex.
     void notify_submit_progress ();
+    // A blocking NONE submit ended. Ends only the credit wait owned by
+    // owner_id_, preserving waits held by DONTWAIT refusals or other waiting
+    // submits. The caller holds the socket turn for the first two forms.
+    void withdraw_record_credit_wait (pipe_t *pipe_, uint64_t owner_id_);
+    void withdraw_record_credit_waits_in_scope (uint64_t owner_id_);
+    // Takes the socket turn and keeps errno.
+    void withdraw_record_credit_waits (uint64_t owner_id_);
     int close ();
     int close (int handoff_timeout_ms_);
     // Reserve close before the public wrapper tears down request state.
@@ -1487,6 +1494,12 @@ class socket_base_t : public own_t,
         return _test_admit_send_parts_scoped_count.load (
           std::memory_order_acquire);
     }
+    void test_fail_blocking_send_waits_for_logical_target (
+      const zlink_routing_id_t *peer_rid_,
+      zlink_send_complete_result_t result_)
+    {
+        fail_blocking_send_waits_for_logical_target (peer_rid_, result_);
+    }
     uint64_t test_send_attempt_part_copy_count () const
     {
         return _test_send_attempt_part_copy_count.load (
@@ -1547,7 +1560,8 @@ class socket_base_t : public own_t,
       zlink_msg_t *parts_, size_t part_count_,
       const routed_send_target_key_t *committed_dealer_target_or_null_,
       const zlink_routing_id_t *transient_routed_target_or_null_,
-      completion_submit_wait_context_t &wait_);
+      completion_submit_wait_context_t &wait_,
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_);
     request_admission_fast_result_t try_request_admission_submit_fast (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,
@@ -1566,7 +1580,8 @@ class socket_base_t : public own_t,
       const routed_send_target_key_t &target_,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
-      submit_timeout_budget_t &timeout_);
+      submit_timeout_budget_t &timeout_,
+      pipe_record_credit_wait_owner_t *wait_owner_or_null_);
     static void reaper_mailbox_handler (void *arg_);
     static void reaper_mailbox_pre_post (void *arg_);
     static void async_mailbox_handler (void *arg_);

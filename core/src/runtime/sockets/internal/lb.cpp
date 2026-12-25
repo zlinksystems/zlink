@@ -333,6 +333,9 @@ int zlink::lb_t::sendpipe_to (
     const pipe_message_admission_t initial_admission =
       pipe_->check_write_admission ();
     if (initial_admission != pipe_message_admission_ready) {
+        if (initial_admission == pipe_message_admission_hwm_full)
+            pipe_->record_blocked_none_credit_wait (
+              pipe_t::frame_accounted_bytes (msg_), true);
         deactivate (pipe_);
         if (admission_out_)
             *admission_out_ = initial_admission;

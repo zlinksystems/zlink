@@ -14,6 +14,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ### Fixed
 
+- Blocking `zlink_publish()` with `ZLINK_PUB_OPT_NODROP`, and blocking `zlink_send()`, `zlink_send_rid()`, `zlink_request()`, and `zlink_reply()` now wake and release their own credit waits cleanly (#1062).
 - A ROUTER no longer stops the process with `Assertion failed: ok (socket_base_routing.cpp)` (#1069).
 - Closing a ROUTER no longer stops the process with `Assertion failed: _pipes.empty () (fq.cpp)`, and a ROUTER no longer uses the memory of a connection that already ended (#1069).
 - A STREAM `zlink_send_rid()` that starts after the monitor delivered `DISCONNECTED` for that connection returns `ZLINK_SUBMIT_NOT_CONNECTED`. Before, it could return `ZLINK_SUBMIT_OK` and the message was lost. A connection that Core ends because of an invalid STREAM packet reports `DISCONNECTED` once; it could report it twice (#908).

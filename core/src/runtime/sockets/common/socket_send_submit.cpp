@@ -162,6 +162,58 @@ class blocking_send_wait_guard_t
     bool _acquired;
 };
 
+uint64_t send_parts_accounted_bytes (const zlink_msg_t *parts_,
+                                     size_t part_count_)
+{
+    uint64_t total = 0;
+    for (size_t i = 0; i != part_count_; ++i) {
+        const uint64_t frame = zlink::pipe_t::frame_accounted_bytes (
+          reinterpret_cast<const zlink::msg_t *> (&parts_[i]));
+        if (frame == UINT64_MAX || UINT64_MAX - total < frame)
+            return UINT64_MAX;
+        total += frame;
+    }
+    return total;
+}
+
+class record_credit_wait_withdraw_guard_t
+{
+  public:
+    record_credit_wait_withdraw_guard_t (
+      zlink::socket_base_t *socket_,
+      zlink::pipe_record_credit_wait_owner_t *owner_,
+      std::optional<zlink::socket_public_send_scope_t> *held_scope_ = NULL) :
+        _socket (socket_), _owner (owner_), _held_scope (held_scope_)
+    {
+    }
+
+    ~record_credit_wait_withdraw_guard_t ()
+    {
+        if (!_owner || !_owner->registered || _owner->owner_id == 0)
+            return;
+        if (_held_scope && *_held_scope && (*_held_scope)->acquired ()) {
+            const bool relocked = !(*_held_scope)->sync_locked ();
+            if (relocked)
+                (*_held_scope)->relock_sync ();
+            _socket->withdraw_record_credit_waits_in_scope (_owner->owner_id);
+            if (relocked)
+                (*_held_scope)->unlock_sync ();
+        } else {
+            _socket->withdraw_record_credit_waits (_owner->owner_id);
+        }
+    }
+
+  private:
+    record_credit_wait_withdraw_guard_t (
+      const record_credit_wait_withdraw_guard_t &);
+    record_credit_wait_withdraw_guard_t &operator= (
+      const record_credit_wait_withdraw_guard_t &);
+
+    zlink::socket_base_t *_socket;
+    zlink::pipe_record_credit_wait_owner_t *_owner;
+    std::optional<zlink::socket_public_send_scope_t> *_held_scope;
+};
+
 bool retryable_logical_send_errno (int err_)
 {
     return err_ == EAGAIN || err_ == ENOTCONN || err_ == EHOSTUNREACH;
@@ -223,10 +275,16 @@ struct zlink::socket_base_t::submit_timeout_budget_t
 
 struct zlink::socket_base_t::completion_submit_wait_context_t
 {
-    explicit completion_submit_wait_context_t (socket_base_t *socket_) :
+    completion_submit_wait_context_t (socket_base_t *socket_,
+                                      int sndtimeo_ms_) :
         socket (socket_),
-        timeout (&socket_->_clock, socket_->send_timeout_ms ()),
+        timeout (&socket_->_clock, sndtimeo_ms_),
         progress_owner (socket_)
+    {
+    }
+
+    explicit completion_submit_wait_context_t (socket_base_t *socket_) :
+        completion_submit_wait_context_t (socket_, socket_->send_timeout_ms ())
     {
     }
 
@@ -456,7 +514,8 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
   zlink_msg_t *parts_, size_t part_count_,
   const routed_send_target_key_t *committed_dealer_target_or_null_,
   const zlink_routing_id_t *transient_routed_target_or_null_,
-  completion_submit_wait_context_t &wait_)
+  completion_submit_wait_context_t &wait_,
+  pipe_record_credit_wait_owner_t *wait_owner_or_null_)
 {
     const bool has_routed_target = transient_routed_target_or_null_ != NULL;
     bool transient_raw_target = has_routed_target;
@@ -498,6 +557,9 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
             if (!physical_scope.acquired ())
                 return -1;
             if (process_submit_commands () == 0) {
+                std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+                if (wait_owner_or_null_)
+                    credit_scope.emplace (wait_owner_or_null_);
                 // The registered wait already owns this submission's first
                 // admission; a wake must not add another metric attempt.
                 admission_rc = try_admit_send_parts_scoped (
@@ -584,22 +646,41 @@ int zlink::socket_base_t::send_completion_submit_blocking (
                   || type == ZLINK_CORE_SOCKET_DEALER
                   || type == ZLINK_CORE_SOCKET_ROUTER
                   || type == ZLINK_CORE_SOCKET_STREAM);
+    const int sndtimeo_ms = send_timeout_ms ();
+    const bool is_blocking = sndtimeo_ms != 0;
+    pipe_record_credit_wait_owner_t wait_owner (
+      is_blocking && part_count_ > 1
+        ? send_parts_accounted_bytes (parts_, part_count_)
+        : 0);
+    record_credit_wait_withdraw_guard_t withdraw_guard (
+      this, is_blocking ? &wait_owner : NULL);
+    pipe_record_credit_wait_owner_t *const active_wait_owner =
+      is_blocking ? &wait_owner : NULL;
+
     if (type == ZLINK_CORE_SOCKET_PAIR && part_count_ == 1
         && !socket_submit_retry_fault::pending ()) {
+        std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+        if (active_wait_owner)
+            credit_scope.emplace (active_wait_owner);
         const completion_submit_fast_result_t fast_result =
           try_completion_submit_selected_pipe_fast (parts_, part_count_, NULL);
+        credit_scope.reset ();
         if (fast_result == completion_submit_fast_failed)
             return -1;
         if (fast_result == completion_submit_fast_admitted)
             return 0;
     }
-    completion_submit_wait_context_t wait (this);
+    completion_submit_wait_context_t wait (this, sndtimeo_ms);
     std::optional<routed_send_target_key_t> target;
 
     if (type == ZLINK_CORE_SOCKET_DEALER) {
+        std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+        if (active_wait_owner)
+            credit_scope.emplace (active_wait_owner);
         const completion_submit_fast_result_t fast_result =
           try_completion_submit_selected_pipe_fast (
             parts_, part_count_, &target);
+        credit_scope.reset ();
         if (fast_result == completion_submit_fast_failed)
             return -1;
         if (fast_result == completion_submit_fast_admitted)
@@ -609,7 +690,7 @@ int zlink::socket_base_t::send_completion_submit_blocking (
             return -1;
         zlink_assert (target);
         return wait_for_completion_submit_admission (
-          parts_, part_count_, &*target, NULL, wait);
+          parts_, part_count_, &*target, NULL, wait, active_wait_owner);
     }
 
     const zlink_routing_id_t *const transient_routed_target =
@@ -617,7 +698,8 @@ int zlink::socket_base_t::send_completion_submit_blocking (
         ? target_rid_or_null_
         : NULL;
     return wait_for_completion_submit_admission (
-      parts_, part_count_, NULL, transient_routed_target, wait);
+      parts_, part_count_, NULL, transient_routed_target, wait,
+      active_wait_owner);
 }
 
 int zlink::socket_base_t::request_admission_submit (
@@ -884,16 +966,23 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
   const routed_send_target_key_t &target_,
   pipe_write_observer_fn admission_observer_,
   void *admission_observer_userdata_,
-  submit_timeout_budget_t &timeout_)
+  submit_timeout_budget_t &timeout_,
+  pipe_record_credit_wait_owner_t *wait_owner_or_null_)
 {
     while (true) {
         const uint64_t observed_progress = observe_submit_progress ();
         std::optional<socket_public_send_scope_t> physical_scope;
         if (!begin_complete_send_scope (&physical_scope))
             return -1;
-        const int rc = try_admit_send_parts_scoped (
-          parts_, part_count_, target_, true, *physical_scope, true, false, admission_observer_,
-          admission_observer_userdata_, true);
+        int rc = -1;
+        {
+            std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+            if (wait_owner_or_null_)
+                credit_scope.emplace (wait_owner_or_null_);
+            rc = try_admit_send_parts_scoped (
+              parts_, part_count_, target_, true, *physical_scope, true, false,
+              admission_observer_, admission_observer_userdata_, true);
+        }
         const int saved_errno = errno;
         physical_scope->unlock_sync ();
         if (rc == 0) {
@@ -961,11 +1050,25 @@ int zlink::socket_base_t::request_admission_submit_blocking (
 
     mark_private_inbound_possible ();
     submit_timeout_budget_t timeout (&_clock, send_timeout_ms ());
+    const bool is_blocking = timeout.timeout_ms != 0;
+    pipe_record_credit_wait_owner_t wait_owner (
+      is_blocking ? send_parts_accounted_bytes (parts_, part_count_) : 0);
+    record_credit_wait_withdraw_guard_t withdraw_guard (
+      this, is_blocking ? &wait_owner : NULL, &send_scope_);
+    pipe_record_credit_wait_owner_t *const active_wait_owner =
+      is_blocking ? &wait_owner : NULL;
+
     request_submit_selection_t selection;
-    const request_admission_fast_result_t fast_result =
-      try_request_admission_submit_fast (
-        parts_, part_count_, target_rid_or_null_, admission_observer_,
-        admission_observer_userdata_, &selection, send_scope_);
+    request_admission_fast_result_t fast_result =
+      request_admission_fast_failed;
+    {
+        std::optional<pipe_record_credit_wait_scope_t> credit_scope;
+        if (active_wait_owner)
+            credit_scope.emplace (active_wait_owner);
+        fast_result = try_request_admission_submit_fast (
+          parts_, part_count_, target_rid_or_null_, admission_observer_,
+          admission_observer_userdata_, &selection, send_scope_);
+    }
     if (fast_result == request_admission_fast_failed)
         return -1;
     if (fast_result == request_admission_fast_admitted)
@@ -981,5 +1084,5 @@ int zlink::socket_base_t::request_admission_submit_blocking (
         return -1;
     return wait_for_request_submit_admission (
       parts_, part_count_, target, admission_observer_,
-      admission_observer_userdata_, timeout);
+      admission_observer_userdata_, timeout, active_wait_owner);
 }
