@@ -88,6 +88,11 @@ on:
         required: false
         type: boolean
         default: false
+      windows_batch_kb:
+        description: Windows only - unity batch size in KB for test builds (0 compiles each file alone).
+        required: false
+        type: number
+        default: 0
   workflow_call:
     inputs:
       full:
@@ -95,6 +100,11 @@ on:
         required: false
         type: boolean
         default: false
+      windows_batch_kb:
+        description: Windows only - unity batch size in KB for test builds (0 compiles each file alone).
+        required: false
+        type: number
+        default: 0
       skip_tests:
         description: Succeed without running tests when this language has no changed paths.
         required: false
@@ -586,12 +596,27 @@ jobs:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}\.artifacts\windows
     steps:
-      # A hosted Windows runner has 4 cores and 16 GB. One MSVC compile of this unoptimized test
-      # build peaks below 2 GB, unlike the GCC build of the Linux job (#5177), so use every core.
+      # A hosted Windows runner has 4 cores and 16 GB. One unbatched MSVC compile peaks below
+      # 2 GB, so unbatched builds use all 4 cores. A batched compile (-BatchKB > 0) peaks around
+      # 6 GB per cl.exe process, so cap hosted batched builds at 2 to stay within 16 GB.
       - name: Choose build parallelism for this runner
         shell: pwsh
         run: |
-          $value = if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '4' } else { $env:BUILD_PARALLEL_SELF_HOSTED }
+          $rawBatchKb = '${{ inputs.windows_batch_kb }}'
+          $batchKb = if ([string]::IsNullOrWhiteSpace($rawBatchKb)) { 0 } else { [int]$rawBatchKb }
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $value = if ($batchKb -gt 0) { 2 } else { 4 }
+          } else {
+            $configured = [int]$env:BUILD_PARALLEL_SELF_HOSTED
+            if ($batchKb -gt 0) {
+              $freeKiB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory
+              $byMemory = [math]::Floor($freeKiB / (6 * 1024 * 1024))
+              $value = [math]::Max(1, [math]::Min($configured, $byMemory))
+            } else {
+              $value = $configured
+            }
+          }
+          Write-Host "BUILD_PARALLEL=$value (windows_batch_kb=$batchKb, runner=$env:RUNNER_ENVIRONMENT)"
           "BUILD_PARALLEL=$value" >> $env:GITHUB_ENV
 
       - name: Checkout repository
@@ -760,6 +785,9 @@ jobs:
           # A self-hosted runner keeps RUNNER_TEMP between jobs; a cache from another
           # source or vcpkg root makes configure fail. sccache keeps the compile reuse.
           if (Test-Path -LiteralPath $buildDir) { Remove-Item -LiteralPath $buildDir -Recurse -Force }
+          $rawBatchKb = '${{ inputs.windows_batch_kb }}'
+          $batchKb = if ([string]::IsNullOrWhiteSpace($rawBatchKb)) { 0 } else { [int]$rawBatchKb }
+          $buildSw = [System.Diagnostics.Stopwatch]::StartNew()
           .\framework\languages\cpp\build-windows.ps1 `
             -BuildDir $buildDir `
             -LocalPackageRoot $env:ZLINK_LOCAL_PACKAGE_ROOT `
@@ -767,8 +795,11 @@ jobs:
             -VcpkgInstalledDir $env:VCPKG_INSTALLED_DIR `
             -Configuration Release `
             -Parallel $env:BUILD_PARALLEL `
+            -BatchKB $batchKb `
             -IncludeTests
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ build failed: $LASTEXITCODE" }
+          $buildSw.Stop()
+          Write-Host ("Framework C++ build elapsed={0:N1}s parallel={1} batch_kb={2}" -f $buildSw.Elapsed.TotalSeconds, $env:BUILD_PARALLEL, $batchKb)
           # The archive limit is 4 GiB (LNK1248, #110); keep its size in the log.
           $frameworkLib = Join-Path $buildDir "zlink_framework.lib"
           "zlink_framework.lib bytes=$((Get-Item -LiteralPath $frameworkLib).Length)"
@@ -782,8 +813,11 @@ jobs:
         run: bash scripts/ci/sccache-recompile.sh check
 
       # Also after a failed build: the next run then compiles only what this one did not.
+      # Skip saving when batched (-BatchKB > 0): unity objects are not reused by unbatched runs
+      # and saving them under the shared v1 key would cause prune-main-caches to evict the
+      # unbatched cache.
       - name: Save Framework C++ compiler outputs
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' && !(inputs.windows_batch_kb > 0) }}
         uses: ./.github/actions/main-cache/save
         with:
           path: ${{ env.SCCACHE_DIR }}

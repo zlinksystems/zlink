@@ -348,6 +348,26 @@ internal sealed class ZLinkActorRuntimeState(
 
     private readonly ZLinkLocationRuntime? _locationRuntime =
         services?.GetService<ZLinkLocationRuntime>();
+    internal const long NoExecutionTerm = -1;
+    private long _executionTerm = NoExecutionTerm;
+    private long _createdAttempt;
+
+    internal long ExecutionTerm => Volatile.Read(ref _executionTerm);
+
+    internal long CreatedAttempt => Volatile.Read(ref _createdAttempt);
+
+    // Recorded when creation starts, not when this reusable state object is constructed.
+    internal void BeginExecutionIncarnation(long term, long createdAttempt)
+    {
+        Volatile.Write(ref _executionTerm, term);
+        Volatile.Write(ref _createdAttempt, createdAttempt);
+    }
+
+    internal void ClearExecutionIncarnation()
+    {
+        Volatile.Write(ref _executionTerm, NoExecutionTerm);
+        Volatile.Write(ref _createdAttempt, 0);
+    }
 
     internal ZLinkObjectExecutionStatus ExecutionStatus
     {
@@ -1360,6 +1380,7 @@ internal sealed class ZLinkActorRuntimeState(
         Activation = null;
         Context = null;
         Actor = null;
+        ClearExecutionIncarnation();
         ClearActorMetric();
         ActorType = null;
         IsConfigured = false;
@@ -1732,6 +1753,7 @@ internal sealed class ZLinkActorRuntimeState(
                         Context = null;
                         NativeActorRef = null;
                         IsConfigured = false;
+                        ClearExecutionIncarnation();
                         Interlocked.Exchange(ref _contextInvalidated, 0);
                     }
                     else if (Actor is null && ContextInvalidated && _actorCreationTask is null)
@@ -1744,6 +1766,7 @@ internal sealed class ZLinkActorRuntimeState(
                         Context = null;
                         NativeActorRef = null;
                         IsConfigured = false;
+                        ClearExecutionIncarnation();
                         Interlocked.Exchange(ref _contextInvalidated, 0);
                     }
 

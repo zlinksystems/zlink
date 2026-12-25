@@ -44,10 +44,7 @@ public sealed class SharedAsyncDisposalTests
         );
         var second = CreateDrainNode("drain-b", context, provider, state, clock, observed);
         state.StreamNodes.Add(ZLinkStreamNodeName.FromBoundary("drain-a", "nodeName"), first.Node);
-        state.StreamNodes.Add(
-            ZLinkStreamNodeName.FromBoundary("drain-b", "nodeName"),
-            second.Node
-        );
+        state.StreamNodes.Add(ZLinkStreamNodeName.FromBoundary("drain-b", "nodeName"), second.Node);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         first.Node.Start();
         second.Node.Start();
