@@ -512,11 +512,14 @@ export class DefaultZLinkSpotManager {
         );
         const steadyReady = () =>
           !activation.executionBarrier.isSealed && !activation.serialExecutor.isPreparing;
+        let discarding = false;
         lifecycle?.trackExecution(
           activation.spot,
           steadyReady,
           (error) => {
-            if (!steadyReady()) return;
+            // A repeated call resumes a failed disposal.
+            if (!discarding && !steadyReady()) return;
+            discarding = true;
             activation.executionBarrier.discard();
             activation.serialExecutor.discardPendingApplication(error);
             activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));

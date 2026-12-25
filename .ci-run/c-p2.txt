@@ -1,0 +1,11 @@
+LR="--test-name-pattern=isolat"
+NEW="test/contract/instance-isolation-lease.test.js test/contract/instance-failure-reply.test.js test/contract/instance-ready-materialization-reply.test.js"
+unit() { $2/node --experimental-websocket --test --test-reporter=tap $LR test/contract/location-runtime.test.js > $OUT/unit.$1.log 2>&1; echo "isolation unit $1 rc=$?"; count $OUT/unit.$1.log; show $OUT/unit.$1.log 200; }
+urep() { local bad=0; for i in $(seq $3); do $2/node --experimental-websocket --test --test-reporter=tap $LR test/contract/location-runtime.test.js > $OUT/u.$1.$i 2>&1 || { bad=$((bad+1)); echo "unit $1 run $i failed"; [ $bad -le 2 ] && show $OUT/u.$1.$i 60; }; done; echo "repeat unit $1: $3 runs, $bad failed; pass $(cat $OUT/u.$1.* | grep -E '^# pass' | awk '{s+=$3} END{print s}')"; }
+umut() { for m in $(node $D/mutate.js list p2_); do node $D/mutate.js $m on; timeout 300 $T $LR test/contract/location-runtime.test.js > $OUT/u.$m.log 2>&1; echo "== unit $m rc=$?"; node $D/mutate.js $m off; count $OUT/u.$m.log; grep -E '^ *not ok' $OUT/u.$m.log | sed 's/not ok [0-9]* - //' | sort -u | cut -c1-140 | head -14; done; }
+N22=$(dirname $(which node)); build; one n22 $N22; unit n22 $N22
+if [ $JOB = linux ]; then N20=$(node20); one n20 $N20; unit n20 $N20; checks
+  mutants p2_; umut; rep n22 $N22 50; rep n20 $N20 50; urep n22 $N22 50; urep n20 $N20 50
+  related 'location|lease|isolat|instance|spot|relocat|actor|authority|activation' $N22; m6 m6a m6b m6c
+  (cd ../../.. && git apply -R --include='*/src/*' $D/part2.patch); build; echo "== before the fix"; one before $N22; unit before $N22
+else rep $JOB $N22 20; urep $JOB $N22 20; fi

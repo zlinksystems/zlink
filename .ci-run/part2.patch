@@ -1,0 +1,898 @@
+diff --git a/framework/languages/node/packages/framework/src/runtime/actors/index.ts b/framework/languages/node/packages/framework/src/runtime/actors/index.ts
+index 78d0efd69c15726df1ec3fa7f4425b82c4cd8d80..7daac40c40b2d38cb2e074eaa037d1bd7598a768 100644
+--- a/framework/languages/node/packages/framework/src/runtime/actors/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/actors/index.ts
+@@ -574,39 +574,44 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
+   private trackExecution(state: ZLinkActorRuntimeState): void {
+     const actor = state.actor;
+     if (actor === undefined) return;
++    type CleanupStep = () => Promise<void> | void;
++    const disposeHandlers: CleanupStep = () =>
++      disposeLifecycleHandlers(actor, this.detachedTaskRunner);
++    // A repeated call resumes only the steps that failed.
++    let remaining: CleanupStep[] | undefined;
+     this.options.locationLifecycle?.trackExecution(
+       actor,
+       () => state.isSteadyReady && !this.relocationStaged.has(state.actorId),
+       (error) => {
+-        if (!state.isSteadyReady) return;
+-        const failures: unknown[] = [];
+-        for (const cleanup of [
++        const first = remaining === undefined;
++        if (first && !state.isSteadyReady) return;
++        const { actorId, nativeActorRef } = state;
++        const steps = (remaining ??= [
+           () => this.options.discardActorActivation?.(actor, error),
+-          () => this.discardNativeRelocationSource(state.nativeActorRef)
+-        ]) {
++          () => this.discardNativeRelocationSource(nativeActorRef),
++          () => this.options.actorDestroyedCleanup?.(actorId),
++          disposeHandlers
++        ]);
++        const failures: unknown[] = [];
++        const failed: CleanupStep[] = [];
++        const attempt = async (step: CleanupStep) => {
+           try {
+-            cleanup();
++            await step();
+           } catch (error) {
+             failures.push(error);
++            failed.push(step);
+           }
++        };
++        const cleanup = Promise.all(steps.filter((step) => step !== disposeHandlers).map(attempt));
++        if (first) {
++          state.clearAfterDestroy();
++          if (this.detachActorStateRegistration(state))
++            this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
+         }
+-        const cleanup = (async () => {
+-          try {
+-            await this.options.actorDestroyedCleanup?.(state.actorId);
+-          } catch (error) {
+-            failures.push(error);
+-          }
+-        })();
+-        state.clearAfterDestroy();
+-        if (this.detachActorStateRegistration(state))
+-          this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
+         const disposal = (async () => {
+           await cleanup;
+-          try {
+-            await disposeLifecycleHandlers(actor, this.detachedTaskRunner);
+-          } catch (error) {
+-            failures.push(error);
+-          }
++          if (steps.includes(disposeHandlers)) await attempt(disposeHandlers);
++          remaining = failed;
+           if (failures.length > 0)
+             throw new AggregateError(failures, 'Actor local disposal failed.');
+         })();
+diff --git a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
+index f41437305b20586de43c817f03bc8bf0d819f2de..0a840cc1ac4f73a0235ed593b0a340d7d9553c75 100644
+--- a/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/foundation/service-stateful-runtime.ts
+@@ -3375,27 +3375,19 @@ export class ServiceStatefulRuntime {
+     };
+     const onTerminalCompletion = (): Promise<void> =>
+       (completion ??= (async () => {
+-        let authorityCompletionSignaled = !started;
++        let released: ServiceInstanceRouteFence | undefined;
++        let authorityReleased = false;
+         try {
+-          const released = await this.asyncInstanceAuthority?.complete(target, route);
+-          if (!authorityCompletionSignaled) {
+-            this.completeInstanceAuthorityOperation(target.targetSpotId);
+-            authorityCompletionSignaled = true;
+-          }
+-          if (released !== undefined) {
+-            const authorityReleased =
+-              (await this.instanceApplicationLifecycle?.completeTerminal(applicationTarget)) ??
+-              false;
+-            if (!authorityReleased) {
+-              this.replaceCommittedInstanceRoute(target.stableType, route, released);
+-            } else {
+-              this.forgetClosedInstanceRoute(released);
+-            }
+-          }
++          released = await this.asyncInstanceAuthority?.complete(target, route);
+         } finally {
+-          if (!authorityCompletionSignaled) {
+-            this.completeInstanceAuthorityOperation(target.targetSpotId);
+-          }
++          // The execution has ended even when its authority record cannot be read.
++          if (started) this.completeInstanceAuthorityOperation(target.targetSpotId);
++          authorityReleased =
++            (await this.instanceApplicationLifecycle?.completeTerminal(applicationTarget)) ?? false;
++          if (authorityReleased) this.forgetClosedInstanceRoute(released ?? route);
++        }
++        if (released !== undefined && !authorityReleased) {
++          this.replaceCommittedInstanceRoute(target.stableType, route, released);
+         }
+       })());
+     return { onTerminalCompletion, onHandlerTurnStarted };
+@@ -5103,8 +5095,8 @@ export class ServiceStatefulRuntime {
+         })
+         .catch(() => undefined);
+     }
+-    void admitted.result.then(
+-      (result) => {
++    void admitted.result
++      .then((result) => {
+         if (this.closed) return;
+         this.replyWire(
+           ingress,
+@@ -5114,13 +5106,10 @@ export class ServiceStatefulRuntime {
+           result.payload,
+           result.tail
+         );
+-      },
+-      (error) => {
+-        if (this.closed) return;
+-        const failed = failure(error);
+-        this.replyWire(ingress, record.correlation, failed.terminalResult, failed.failureCode);
+-      }
+-    );
++      })
++      .catch((error) => {
++        if (!this.closed) this.replyFailure(ingress, record.correlation, error);
++      });
+     return 'infrastructure';
+   }
+ 
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/authority-isolation.ts b/framework/languages/node/packages/framework/src/runtime/locations/authority-isolation.ts
+index fae28e57e5e70b215be6c0a359a9308f91600086..5db54b30b556b5abf89099542062fdf5118591d1 100644
+--- a/framework/languages/node/packages/framework/src/runtime/locations/authority-isolation.ts
++++ b/framework/languages/node/packages/framework/src/runtime/locations/authority-isolation.ts
+@@ -62,7 +62,8 @@ export interface IsolationCleanup extends ZLinkStoreWriteRequest {
+ 
+ export interface IsolationHost {
+   readonly releaseAfterMs: number;
+-  close(keys: ReadonlySet<string>): Promise<void>;
++  /** Closes local admission and returns the keys whose cleanup has not ended yet. */
++  close(keys: ReadonlySet<string>): ReadonlySet<string>;
+ }
+ 
+ function markerKey(key: ZLinkStoreKey): ZLinkStoreKey {
+@@ -355,9 +356,9 @@ export class AuthorityIsolation {
+     const { before, markers } = await this.markerSnapshot(signal);
+     const closed = new Set(markers.map(({ key }) => key.value));
+     if (host === undefined && closed.size > 0) throw unavailable();
+-    await host?.close(closed);
++    const unfinished = host?.close(closed) ?? new Set<string>();
+     signal?.throwIfAborted();
+-    return { before, markers, closed };
++    return { before, markers, closed, unfinished };
+   }
+ 
+   async eligible({ before, markers }: IsolationScan, releaseAfterMs: number) {
+@@ -532,7 +533,8 @@ export class AuthorityIsolation {
+     for (const { marker } of markers) {
+       const { key, record } = acknowledgment(marker, owner);
+       const ack = await this.provider.read(key, signal);
+-      if (ack.kind === 'missing' || !confirms(record, ack.value.bytes)) throw unavailable();
++      // The claim leaves out an acknowledgment whose cleanup had not ended. A renewal adds it.
++      if (ack.kind === 'found' && !confirms(record, ack.value.bytes)) throw unavailable();
+     }
+     if (!(await this.revisionUnchanged(before, signal))) throw unavailable();
+   }
+@@ -563,11 +565,13 @@ export class AuthorityIsolation {
+     signal?: AbortSignal
+   ) {
+     for (;;) {
+-      const { before, markers, closed } = await this.scan(host, signal);
++      const { before, markers, closed, unfinished } = await this.scan(host, signal);
+       const fence = conditionFor(revisionKey, before);
+       const conditions = [...request.conditions, fence];
+       const missing: ZLinkStoreMutation[] = [];
+-      for (const { marker } of markers) {
++      for (const { marker, key: authority } of markers) {
++        // Without its acknowledgment, this live lease keeps the row from removal.
++        if (unfinished.has(authority.value)) continue;
+         const { key, record } = acknowledgment(marker, owner);
+         const ack = await this.provider.read(key, signal);
+         if (ack.kind === 'missing')
+diff --git a/framework/languages/node/packages/framework/src/runtime/locations/runtime.ts b/framework/languages/node/packages/framework/src/runtime/locations/runtime.ts
+index 75f5e2aafb8bddc1ffa3a902f6a4a43253e61e59..be2ab30a3e679e2e2fb289b635fb50d3ac9f0aed 100644
+--- a/framework/languages/node/packages/framework/src/runtime/locations/runtime.ts
++++ b/framework/languages/node/packages/framework/src/runtime/locations/runtime.ts
+@@ -163,6 +163,12 @@ interface ZLinkRetainedExecution {
+   phase: 'retained' | 'recovering' | 'recovered' | Promise<void>;
+ }
+ 
++interface DiscardedAuthority {
++  settled?: Promise<void> | 'failed';
++  pending?: Promise<void>;
++  readonly dispose: () => void;
++}
++
+ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
+   readonly ownerId: string;
+   private readonly options: Required<ZLinkLocationOptionOverrides>;
+@@ -217,10 +223,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
+   private readonly discardedExecutions = new WeakSet<object>();
+   private readonly discardedAuthorities = new Map<
+     ZLinkExecutionRecovery | { readonly key: ZLinkAuthorityKey },
+-    {
+-      settled?: Promise<void> | 'failed';
+-      pending?: Promise<void>;
+-    }
++    DiscardedAuthority
+   >();
+   private readonly executions = new Map<
+     object,
+@@ -253,11 +256,16 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
+       this.executions.set(owner, { steadyReady, discard, captureRecovery, key });
+   }
+ 
+-  /** The ACK certifies completed disposal, including callbacks that were already running. */
+-  private async closeIsolatedAuthorities(keys: ReadonlySet<string>): Promise<void> {
++  /**
++   * Returns the keys that cannot be acknowledged yet. An acknowledgment certifies completed
++   * disposal, including callbacks that were already running. The lease never waits for it.
++   */
++  private closeIsolatedAuthorities(keys: ReadonlySet<string>): ReadonlySet<string> {
+     this.isolatedKeys = keys;
+-    if (keys.size === 0) return;
+-    let pending = false;
++    const unfinished = new Set<string>();
++    if (keys.size === 0) return unfinished;
++    for (const [recovery, record] of this.discardedAuthorities)
++      if (record.settled === 'failed' && keys.has(recovery.key.value)) record.dispose();
+     for (const [owner, execution] of this.executions) {
+       const key =
+         execution.key?.value ?? execution.captureRecovery?.(new WeakRef(owner))?.key.value;
+@@ -266,17 +274,16 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
+         // Admission ends immediately. Existing work must settle before disposal can be acknowledged.
+         this.discardedExecutions.add(owner);
+         this.wakeExecution();
+-        pending = true;
++        unfinished.add(key);
+         continue;
+       }
+       this.discardExecution(owner);
+     }
+-    for (const [recovery, record] of this.discardedAuthorities) {
+-      if (!keys.has(recovery.key.value)) continue;
+-      if (record.settled === 'failed') pending = true;
+-      else await record.settled;
+-    }
+-    if (pending || !this.started) throw this.executionFailure();
++    for (const [recovery, record] of this.discardedAuthorities)
++      if (record.settled !== undefined && keys.has(recovery.key.value))
++        unfinished.add(recovery.key.value);
++    if (!this.started) throw this.executionFailure();
++    return unfinished;
+   }
+ 
+   forgetExecution(owner: object): void {
+@@ -292,33 +299,31 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
+     this.wakeExecution();
+     this.forgetExecution(owner);
+     if (execution === undefined) return;
+-    const record: { settled?: Promise<void> | 'failed'; pending?: Promise<void> } = {};
+     const authority =
+       recovery ?? (execution.key === undefined ? undefined : { key: execution.key });
+-    if (authority !== undefined) this.discardedAuthorities.set(authority, record);
+-    try {
+-      const settled = execution.discard(this.executionFailure());
+-      if (settled !== undefined) {
+-        record.settled = settled;
+-        void settled.then(
+-          () => {
+-            record.settled = undefined;
+-            if (authority !== undefined && recovery === undefined)
+-              this.discardedAuthorities.delete(authority);
+-          },
+-          (error: unknown) => {
+-            record.settled = 'failed';
+-            this.lastError = errorMessage(error);
+-          }
+-        );
+-      } else if (authority !== undefined && recovery === undefined) {
++    const finished = () => {
++      record.settled = undefined;
++      if (authority !== undefined && recovery === undefined)
+         this.discardedAuthorities.delete(authority);
+-      }
+-    } catch (error) {
+-      this.lastError = errorMessage(error);
+-      // A failed local disposal never qualifies as settled authority cleanup.
++    };
++    // A failed local disposal never qualifies as settled authority cleanup.
++    const failed = (error: unknown) => {
+       record.settled = 'failed';
+-    }
++      this.lastError = errorMessage(error);
++    };
++    const dispose = () => {
++      try {
++        const settled = execution.discard(this.executionFailure());
++        if (settled === undefined) return finished();
++        record.settled = settled;
++        void settled.then(finished, failed);
++      } catch (error) {
++        failed(error);
++      }
++    };
++    const record: DiscardedAuthority = { dispose };
++    if (authority !== undefined) this.discardedAuthorities.set(authority, record);
++    dispose();
+   }
+ 
+   discardSteadyExecution(owner: object): boolean {
+diff --git a/framework/languages/node/packages/framework/src/runtime/spots/index.ts b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+index 512486e1ebcf32f385a60b0663d5a637b48da53b..15c31495b3500f30e4d58c228acb79df4650edd0 100644
+--- a/framework/languages/node/packages/framework/src/runtime/spots/index.ts
++++ b/framework/languages/node/packages/framework/src/runtime/spots/index.ts
+@@ -512,11 +512,14 @@ export class DefaultZLinkSpotManager {
+         );
+         const steadyReady = () =>
+           !activation.executionBarrier.isSealed && !activation.serialExecutor.isPreparing;
++        let discarding = false;
+         lifecycle?.trackExecution(
+           activation.spot,
+           steadyReady,
+           (error) => {
+-            if (!steadyReady()) return;
++            // A repeated call resumes a failed disposal.
++            if (!discarding && !steadyReady()) return;
++            discarding = true;
+             activation.executionBarrier.discard();
+             activation.serialExecutor.discardPendingApplication(error);
+             activation.discardLocalMembers((actor) => lifecycle.discardSteadyExecution(actor));
+diff --git a/framework/languages/node/test/contract/helpers/provider-spi-contract.js b/framework/languages/node/test/contract/helpers/provider-spi-contract.js
+index 34fd8a8df8a5753d55e89dc1bea7edd210425f68..919a21fa8c307bc02f9fcc9ab7c61a2f4c81ea75 100644
+--- a/framework/languages/node/test/contract/helpers/provider-spi-contract.js
++++ b/framework/languages/node/test/contract/helpers/provider-spi-contract.js
+@@ -185,8 +185,9 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
+       let closed;
+       const host = {
+         releaseAfterMs: liveRetentionMs + expiryRetentionMs,
+-        async close(keys) {
++        close(keys) {
+           closed = keys;
++          return new Set();
+         }
+       };
+       const owner = await repository.claimOwnerLease('new', liveRetentionMs, undefined, host);
+diff --git a/framework/languages/node/test/contract/instance-failure-reply.test.js b/framework/languages/node/test/contract/instance-failure-reply.test.js
+index 87a712ce038f3b2b1475050e2c8b543f45abb86a..fc6843c5af93bf412a195ac1a87cacaa0bc1e2cb 100644
+--- a/framework/languages/node/test/contract/instance-failure-reply.test.js
++++ b/framework/languages/node/test/contract/instance-failure-reply.test.js
+@@ -9,7 +9,8 @@ const {
+ const {
+   M6bServiceWireCommand,
+   encodeInstanceSpotActivationHeader,
+-  encodeInstanceSpotHeader
++  encodeInstanceSpotHeader,
++  encodeUserSpotCloseHeader
+ } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+ const {
+   decodeRouteMeshIngress
+@@ -98,15 +99,15 @@ function fixture(t) {
+         undefined,
+         application
+       ),
+-    receive: (header, id, reply) =>
++    receive: (header, id, reply, parts = [header, payload]) =>
+       receive({
+-        ...decodeRouteMeshIngress([header, payload], true),
++        ...decodeRouteMeshIngress(parts, true),
+         command: M6bServiceWireCommand.instanceSpot,
+         sourceRoutingId: REQUESTER.rid,
+         sourceNodeGeneration: REQUESTER.generation,
+         requestSequence: id,
+         reply,
+-        parts: [header, payload],
++        parts,
+         applicationJobOwner: {
+           retain() {
+             return this;
+@@ -146,6 +147,27 @@ test('a failed Ready materialization reports a reply that cannot be sent', async
+   assert.equal((await f.report).error, disconnected);
+ });
+ 
++test('a User Spot operation reports a reply that cannot be sent', async (t) => {
++  const f = fixture(t);
++  const header = encodeUserSpotCloseHeader({
++    sourceNodeRid: REQUESTER.rid,
++    sourceNodeGeneration: REQUESTER.generation,
++    correlation: 1n,
++    operation: { high: 1n, low: 1n },
++    deadlineUnixMs: BigInt(Date.now() + 60_000),
++    target: {
++      spotId: route.targetSpotId,
++      objectGeneration: route.objectGeneration,
++      targetNodeRid: route.targetNodeRid,
++      targetNodeGeneration: route.targetNodeGeneration,
++      authorityOwnerGeneration: route.authorityOwnerGeneration,
++      expectedStoreVersion: route.storeVersion
++    }
++  });
++  assert.equal(await f.receive(header, 1n, refuse, [header]), 'infrastructure');
++  assert.equal((await f.report).error, disconnected);
++});
++
+ for (const relocated of [true, false])
+   test(`a held request is answered when another reply cannot be sent (relocated=${relocated})`, async (t) => {
+     const f = fixture(t);
+diff --git a/framework/languages/node/test/contract/instance-isolation-lease.test.js b/framework/languages/node/test/contract/instance-isolation-lease.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..11823f88a297fca4e914aaa284bc56453a4fb523
+--- /dev/null
++++ b/framework/languages/node/test/contract/instance-isolation-lease.test.js
+@@ -0,0 +1,168 @@
++'use strict';
++// Location runtime §3.5: an unreadable authority record stops only its own ID. The host keeps its
++// lease and creates other IDs. The record stays until the old Spot has ended, and then goes away.
++const assert = require('node:assert/strict');
++const test = require('node:test');
++const { setImmediate: turn } = require('node:timers/promises');
++const { Injectable, Module, Scope } = require('@nestjs/common');
++const { NestFactory } = require('@nestjs/core');
++const framework = require('../../packages/framework/dist/internal');
++const nestjs = require('../../packages/nestjs/dist');
++const {
++  encodeAuthorityKey
++} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
++const { fixedRidHostClock } = require('../helpers/fixed-rid-host-clock');
++const deferred = require('./helpers/deferred.cjs');
++const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
++
++const MESH = 'isolation-lease';
++const TTL_MS = 30_000;
++const RENEW_MS = 5_000;
++
++async function startHost(t) {
++  const clock = fixedRidHostClock(t);
++  let made = 0;
++  let hold;
++  const cleanup = { failure: undefined, failed: 0 };
++  class Ping {}
++  class Room {
++    onInitialize() {
++      this.number = ++made;
++    }
++  }
++  class PingHandler {
++    async handle(spot) {
++      const current = hold;
++      hold = undefined;
++      current?.entered.resolve();
++      await current?.released.promise;
++      return { number: spot.number };
++    }
++    dispose() {
++      const { failure } = cleanup;
++      if (failure === undefined) return;
++      cleanup.failure = undefined;
++      cleanup.failed++;
++      throw failure;
++    }
++  }
++  Injectable({ scope: Scope.TRANSIENT })(Room);
++  Injectable()(PingHandler);
++  nestjs.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'Ping' })(PingHandler);
++  const storeNow = () => new Date(performance.timeOrigin + performance.now());
++  const provider = new framework.ZLinkInMemoryProviderLocationStore(storeNow);
++  const builder = nestjs
++    .zlinkFramework()
++    .addLocationStore(provider)
++    .addRelocationStore(new MemoryRelocationStore());
++  builder.configureLocations().ownerLeaseTtlMs(TTL_MS).ownerLeaseRenewIntervalMs(RENEW_MS);
++  builder
++    .addRouteMesh(MESH)
++    .listen('tcp://127.0.0.1:0')
++    .objects()
++    .server()
++    .addInstanceSpotFactory('room', Room, (factory) => factory.disableRelocation());
++  class App {}
++  Module({
++    imports: [nestjs.ZLinkModule.forRoot(builder.build())],
++    providers: [Room, PingHandler]
++  })(App);
++  const app = await NestFactory.createApplicationContext(App, {
++    logger: false,
++    abortOnError: false
++  });
++  t.after(() => app.close());
++  const outbound = app.get(nestjs.ZLINK_SPOT_OUTBOUND);
++  const location = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME).locationOwner.currentRuntime;
++  const record = { value: 'authority\0spot\0broken' };
++  const marker = { value: 'authority-isolation\0spot\0broken' };
++  const found = async (key) => (await provider.read(key)).kind === 'found';
++  const ping = (spotId) =>
++    outbound
++      .requestToSpot(spotId, new Ping())
++      .instanceSpot('room')
++      .inMesh(MESH)
++      .timeout(10 * TTL_MS)
++      .submit();
++  return {
++    ping,
++    found,
++    record,
++    cleanup,
++    /** Starts a request whose handler runs until `release`. */
++    async pingAndHold(spotId) {
++      const current = (hold = { entered: deferred(), released: deferred() });
++      const reply = ping(spotId);
++      await Promise.race([current.entered.promise, reply]);
++      return { reply, release: () => current.released.resolve() };
++    },
++    async breakRecord() {
++      const mutations = [{ kind: 'put', key: record, bytes: Buffer.from('{') }];
++      assert.equal((await provider.write({ conditions: [], mutations })).kind, 'applied');
++      const reader = new framework.ZLinkLocationStoreRepository(provider, storeNow);
++      await assert.rejects(reader.readAuthority(encodeAuthorityKey('user_spot', 'broken')), {
++        kind: framework.ZLinkFrameworkErrorKind.DataLost
++      });
++      assert.equal(await found(marker), true);
++    },
++    /** One heartbeat, one renew interval after the last. */
++    async heartbeat() {
++      clock.advance(RENEW_MS);
++      const renewed = await location.renewOwnerLeaseOnce();
++      await turn();
++      return renewed;
++    },
++    /** Heartbeats until the record is gone, within the longest removal wait. */
++    async untilRemoved() {
++      for (let passed = 0; passed <= 3 * TTL_MS; passed += RENEW_MS) {
++        assert.equal(await this.heartbeat(), true);
++        if (!(await found(record))) return;
++      }
++      assert.fail('The unreadable record was not removed.');
++    }
++  };
++}
++
++/** The host outlives its first lease by renewals, and creates another ID after each one. */
++async function assertHostServes(host) {
++  for (let passed = 0; passed <= 2 * TTL_MS; passed += RENEW_MS) {
++    assert.equal(await host.heartbeat(), true);
++    await host.ping(`other-${passed}`);
++    assert.equal(await host.found(host.record), true);
++  }
++}
++
++test('other IDs are created while the first handler of an unreadable ID runs', async (t) => {
++  const host = await startHost(t);
++  const first = await host.pingAndHold('broken');
++  await host.breakRecord();
++  await assertHostServes(host);
++  first.release();
++  assert.deepEqual(await first.reply, { number: 1 });
++  await host.untilRemoved();
++  assert.ok((await host.ping('broken')).number > 1);
++});
++
++test('other IDs are created while a later handler of an unreadable ID outlasts the lease', async (t) => {
++  const host = await startHost(t);
++  assert.deepEqual(await host.ping('broken'), { number: 1 });
++  const second = await host.pingAndHold('broken');
++  await host.breakRecord();
++  await assertHostServes(host);
++  second.release();
++  assert.deepEqual(await second.reply, { number: 1 });
++  await host.untilRemoved();
++  assert.ok((await host.ping('broken')).number > 1);
++});
++
++test('other IDs are created after the cleanup of an unreadable ID failed once', async (t) => {
++  const host = await startHost(t);
++  assert.deepEqual(await host.ping('broken'), { number: 1 });
++  await host.breakRecord();
++  host.cleanup.failure = new Error('The handler cleanup failed.');
++  assert.equal(await host.heartbeat(), true);
++  assert.equal(host.cleanup.failed, 1);
++  await host.ping('other');
++  await host.untilRemoved();
++  assert.ok((await host.ping('broken')).number > 1);
++});
+diff --git a/framework/languages/node/test/contract/location-runtime.test.js b/framework/languages/node/test/contract/location-runtime.test.js
+index 5371850db085352e7b9deba78b100ee34abc37ca..338666e56e21e5fe3ffd36d0578670c89e6ed6de 100644
+--- a/framework/languages/node/test/contract/location-runtime.test.js
++++ b/framework/languages/node/test/contract/location-runtime.test.js
+@@ -225,7 +225,7 @@ test('authority key codec consumes the shared fixture and rejects non-canonical
+   }
+ });
+ 
+-test('an isolation racing renewal closes the old Actor before the same lease acknowledges it', async (t) => {
++test('an isolation racing renewal closes the old Actor first and acknowledges it after its cleanup', async (t) => {
+   const provider = new internal.ZLinkInMemoryProviderLocationStore();
+   const repository = testLocationStoreRepository(provider);
+   const runtime = runtimeFor(repository, { ownerId: 'live' });
+@@ -257,9 +257,11 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
+     mutations: [{ kind: 'put', key: original, bytes: Buffer.from('{') }]
+   });
+   const renewals = [];
++  const decisions = [];
+   t.mock.method(provider, 'write', async (batch, signal) => {
+     if (batch.mutations.some((m) => m.kind === 'put' && m.key.value === leaseKey.value)) {
+       renewals.push(batch);
++      decisions.push(runtime.executionDecision(actor));
+       if (renewals.length === 1) {
+         await assert.rejects(repository.readAuthority(key), {
+           kind: framework.ZLinkFrameworkErrorKind.DataLost
+@@ -269,11 +271,12 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
+     return write(batch, signal);
+   });
+ 
+-  const renewal = runtime.renewOwnerLeaseOnce();
+-  await Promise.race([closing.promise, renewal.then(() => assert.fail('renewed before disposal'))]);
+-  assert.equal(runtime.executionDecision(actor), 'lost');
++  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
++  await closing.promise;
++  // The renewal that saw the marker closed the admission of the old Actor before its write.
++  assert.deepEqual(decisions, ['allowed', 'lost']);
+   assert.equal(runtime.executionDecision({}), 'allowed');
+-  assert.deepEqual((await provider.read(leaseKey)).value.version, lease.value.version);
++  assert.notDeepEqual((await provider.read(leaseKey)).value.version, lease.value.version);
+   const marker = JSON.parse(Buffer.from((await provider.read(markerKey)).value.bytes));
+   assert.match(marker.isolationGeneration, /^[0-9a-f]{32}$/);
+   assert.equal(marker.brokenRawVersion, bad.putVersions[0].version.value);
+@@ -289,9 +292,10 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
+   };
+   assert.equal((await provider.read(ackKey)).kind, 'missing');
+   closed.resolve();
+-  assert.equal(await renewal, true);
++  await closed.promise;
++  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+   assert.deepEqual(runtime.currentOwnerToken, owner);
+-  assert.equal(renewals.length, 2);
++  assert.equal(renewals.length, 3);
+   assert.ok(
+     renewals[0].conditions.some((c) => c.kind === 'missing' && c.key.value === revisionKey.value)
+   );
+@@ -304,7 +308,8 @@ test('an isolation racing renewal closes the old Actor before the same lease ack
+         c.expected.value === revision.value.version.value
+     )
+   );
+-  assert.ok(renewals[1].mutations.some((m) => m.key.value === ackKey.value));
++  assert.ok(renewals[1].mutations.every((m) => m.key.value !== ackKey.value));
++  assert.ok(renewals[2].mutations.some((m) => m.key.value === ackKey.value));
+   assert.deepEqual(JSON.parse(Buffer.from((await provider.read(ackKey)).value.bytes)), {
+     recordVersion: 1,
+     isolationGeneration: marker.isolationGeneration,
+@@ -527,8 +532,8 @@ test('isolation on a new host rejects late activation and acknowledges its own l
+   assert.equal(next.executionDecision(late), 'lost');
+ });
+ 
+-test('isolation withholds renewal while a local operation can still publish the old Actor', async (t) => {
+-  const { provider, runtime, key, damage } = await isolationFixture(t);
++test('isolation withholds only the acknowledgment while a local operation can still publish the old Actor', async (t) => {
++  const { provider, runtime, key, marker, damage } = await isolationFixture(t);
+   let settled = false;
+   let discarded = 0;
+   const actor = {};
+@@ -544,14 +549,208 @@ test('isolation withholds renewal while a local operation can still publish the
+     key
+   );
+   await damage(Buffer.from('{'));
+-  assert.equal(await runtime.renewOwnerLeaseOnce(), false);
++  assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+   assert.equal(runtime.executionDecision(actor), 'lost');
+   assert.equal(discarded, 0);
+-  assert.deepEqual((await provider.read(lease)).value.version, original.value.version);
++  assert.notDeepEqual((await provider.read(lease)).value.version, original.value.version);
++  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
+   settled = true;
+   assert.equal(await runtime.renewOwnerLeaseOnce(), true);
+   assert.equal(discarded, 1);
+   assert.equal(runtime.executionDecision(actor), 'lost');
++  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), true);
++});
++
++async function acknowledged(provider, marker, { ownerId, leaseGeneration }) {
++  const { isolationGeneration } = JSON.parse(
++    Buffer.from((await provider.read(marker)).value.bytes)
++  );
++  const [, kind, id] = marker.value.split('\0');
++  const ack = ['authority-isolation-ack', kind, id, isolationGeneration, ownerId, leaseGeneration];
++  return (await provider.read({ value: ack.join('\0') })).kind === 'found';
++}
++
++test('isolation keeps the row while an old callback runs and removes it after the callback ends', async (t) => {
++  const { provider, runtime, key, row, marker, damage, renew } = await isolationFixture(t);
++  const ended = deferred();
++  runtime.trackExecution(
++    {},
++    () => true,
++    () => ended.promise,
++    undefined,
++    key
++  );
++  await damage(Buffer.from('{'));
++  for (const at of [500, 1250, 2000, 2750]) {
++    await renew(at);
++    assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
++    assert.equal((await provider.read(row)).kind, 'found');
++  }
++  ended.resolve();
++  await ended.promise;
++  await renew(3000);
++  assert.equal((await provider.read(row)).kind, 'missing');
++  assert.equal((await provider.read(marker)).kind, 'missing');
++});
++
++for (const failure of ['throw', 'reject']) {
++  test('isolation retries a failed cleanup in the next renewal, failure=' + failure, async (t) => {
++    const { provider, runtime, key, marker, damage, renew } = await isolationFixture(t);
++    let attempts = 0;
++    runtime.trackExecution(
++      {},
++      () => attempts === 0,
++      () => {
++        if (++attempts > 1) return Promise.resolve();
++        const error = new Error('Cleanup failed');
++        if (failure === 'throw') throw error;
++        return Promise.reject(error);
++      },
++      undefined,
++      key
++    );
++    await damage(Buffer.from('{'));
++    await renew(250);
++    assert.equal(attempts, 1);
++    assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
++    await renew(500);
++    assert.equal(attempts, 2);
++    await renew(750);
++    assert.equal(attempts, 2);
++    assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), true);
++  });
++}
++
++test('isolation repeats only the failed cleanup step of an Actor', async (t) => {
++  const { provider, repository, runtime, marker, damage, renew } = await isolationFixture(t);
++  const lifecycle = new internal.ZLinkLocationLifecycle(
++    runtime,
++    repository,
++    'mesh',
++    repository,
++    repository
++  );
++  t.after(() => lifecycle.dispose());
++  class Player {
++    constructor(context) {
++      this.context = context;
++    }
++  }
++  const steps = [];
++  const failure = new Error('Session unbind failed');
++  const reported = [];
++  const actors = new internal.DefaultZLinkActorManager(
++    {
++      actorFactories: new Map([['Player', { create: (context) => new Player(context) }]]),
++      actorMeshNameProvider: () => 'mesh',
++      actorCreatedNodeRidProvider: () => 'node',
++      nativeActorNode: {
++        actorLookup: () => undefined,
++        createActor: (actorId) => ({ nodeRid: 'node', actorId, generation: 7n }),
++        status: () => ({ routingId: 'node', lifecycleGeneration: 1n }),
++        async destroyActor() {}
++      },
++      locationLifecycle: lifecycle,
++      discardActorActivation: () => steps.push('discard'),
++      async actorDestroyedCleanup() {
++        steps.push('cleanup');
++        if (steps.length === 2) throw failure;
++      }
++    },
++    {
++      runDetached(_name, task) {
++        void Promise.resolve()
++          .then(task)
++          .catch((error) => reported.push(...error.errors));
++      }
++    }
++  );
++  const actor = await actors.getOrCreateActor('damaged', 'Player');
++  await damage(Buffer.from('{'));
++  await renew(250);
++  assert.equal(runtime.executionDecision(actor), 'lost');
++  assert.deepEqual(steps, ['discard', 'cleanup']);
++  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), false);
++  await renew(500);
++  assert.deepEqual(steps, ['discard', 'cleanup', 'cleanup']);
++  assert.deepEqual(reported, [failure]);
++  await renew(750);
++  assert.deepEqual(steps, ['discard', 'cleanup', 'cleanup']);
++  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), true);
++});
++
++for (const lostReply of [false, true]) {
++  test('isolation lets a new claim proceed while a callback of the old lease runs, lost reply=' + lostReply, async (t) => {
++    const { provider, runtime, key, marker, damage, renew, advance } = await isolationFixture(t);
++    const ended = deferred();
++    runtime.trackExecution(
++      {},
++      () => true,
++      () => ended.promise,
++      undefined,
++      key
++    );
++    await damage(Buffer.from('{'));
++    await renew(250);
++    const before = runtime.currentOwnerToken;
++    const write = provider.write.bind(provider);
++    let claims = 0;
++    t.mock.method(provider, 'write', async (batch, signal) => {
++      const result = await write(batch, signal);
++      if (batch.mutations.some((m) => m.key.value === 'zlink:v11:owner-counter')) {
++        claims++;
++        if (lostReply) throw new Error('Lost claim reply');
++      }
++      return result;
++    });
++    advance(1251);
++    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
++    assert.equal(claims, 1);
++    const claimed = runtime.currentOwnerToken;
++    assert.ok(claimed.leaseGeneration > before.leaseGeneration);
++    assert.equal(await acknowledged(provider, marker, claimed), false);
++    ended.resolve();
++    await ended.promise;
++    assert.equal(await runtime.renewOwnerLeaseOnce(), true);
++    assert.equal(await acknowledged(provider, marker, claimed), true);
++  });
++}
++
++test('isolation waits for the release delay after an observed lease without an acknowledgment ends', async (t) => {
++  const { provider, repository, runtime, key, row, damage, renew, advance } =
++    await isolationFixture(t);
++  runtime.trackExecution(
++    {},
++    () => true,
++    () => new Promise(() => {}),
++    undefined,
++    key
++  );
++  await damage(Buffer.from('{'));
++  let now = 0;
++  const observer = new internal.ZLinkLocationStoreRepository(
++    provider,
++    () => new Date(now),
++    undefined,
++    () => now,
++    100
++  );
++  const host = { close: () => new Set(), releaseAfterMs: 1250 };
++  const { token } = await repository.claimOwnerLease('observer', 10000, undefined, host);
++  const observe = async (at) => {
++    now = at;
++    advance(at);
++    assert.equal((await observer.renewOwnerLease(token, 10000, undefined, host)).kind, 'renewed');
++    await observer[inspectRuntime]().isolationRelease;
++    return (await provider.read(row)).kind;
++  };
++  await renew(500);
++  await renew(1250);
++  assert.equal(await observe(1300), 'found');
++  // The unacknowledged lease ends at 2250. Its end is first observed at 2300.
++  assert.equal(await observe(2300), 'found');
++  assert.equal(await observe(2599), 'found');
++  assert.equal(await observe(2600), 'missing');
+ });
+ 
+ for (const committed of [false, true]) {
+@@ -750,7 +949,7 @@ test('isolation requires every live owner to acknowledge the same generation', a
+   await renew(1250);
+   assert.equal((await provider.read(row)).kind, 'found');
+   assert.equal((await provider.read(marker)).kind, 'found');
+-  const host = { async close() {}, releaseAfterMs: 3250 };
++  const host = { close: () => new Set(), releaseAfterMs: 3250 };
+   assert.equal(
+     (await repository.renewOwnerLease(previouslyLive.token, 3000, undefined, host)).kind,
+     'renewed'
+@@ -1058,7 +1257,7 @@ test('isolation writes the shared Store key and canonical value vectors', async
+   await assert.rejects(repository.readAuthority(key), { kind: framework.ZLinkFrameworkErrorKind.DataLost });
+   random.mock.restore();
+   const claim = await repository.claimOwnerLease(owner.ownerId, 1000, undefined, {
+-    async close() {}, releaseAfterMs: 1250
++    close: () => new Set(), releaseAfterMs: 1250
+   });
+   assert.equal(claim.kind, 'claimed');
+   function check(batch, record, name) {
