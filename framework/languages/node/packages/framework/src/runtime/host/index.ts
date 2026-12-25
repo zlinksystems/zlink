@@ -2676,7 +2676,7 @@ export class ZLinkFrameworkRuntimeHost
           message.close();
         }
       },
-      target: async (requestedMesh, stableType, signal, excludedHostRuns) => {
+      target: async (requestedMesh, stableType, signal, excluded) => {
         const clientMeshes = [...this.options.registration.spotNodes]
           .filter(([, node]) => hasObjectClientCapability(node.objectRole))
           .map(([meshName]) => meshName);
@@ -2708,7 +2708,7 @@ export class ZLinkFrameworkRuntimeHost
             stableType,
             meshNode,
             signal,
-            excludedHostRuns
+            excluded
           );
         if (selected === undefined) return undefined;
         const localStatus = meshNode?.status();
@@ -2825,7 +2825,7 @@ export class ZLinkFrameworkRuntimeHost
           message.close();
         }
       },
-      target: async (request, signal, excludedHostRuns) => {
+      target: async (request, signal, excluded) => {
         const meshName = selectUserSpotMesh(request.meshName);
         const meshNode = this.spotNodeRuntime?.meshNode(meshName);
         const selected =
@@ -2835,7 +2835,7 @@ export class ZLinkFrameworkRuntimeHost
             request.stableType,
             meshNode,
             signal,
-            excludedHostRuns
+            excluded
           );
         if (selected === undefined) return undefined;
         const localStatus = meshNode?.status();
@@ -2843,6 +2843,7 @@ export class ZLinkFrameworkRuntimeHost
           meshName,
           nodeRid: selected.rid,
           nodeGeneration: selected.lifecycleGeneration,
+          descriptorRevision: selected.descriptorRevision,
           owner: {
             ownerId: selected.ownerId,
             leaseGeneration: selected.leaseGeneration
