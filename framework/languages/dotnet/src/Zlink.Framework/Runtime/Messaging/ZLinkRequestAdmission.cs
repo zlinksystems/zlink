@@ -6,16 +6,61 @@ internal sealed class ZLinkRequestAdmission
 {
     // The existing completion slot holds either the successful admission task or
     // the source needed when admission is still pending at observation time.
+    // Until then it holds the count this request joins, and the source keeps it as its state.
     private object? _completion;
+
+    /// <summary>
+    /// Counts this request in <paramref name="sentRequests"/> from its admission until
+    /// <see cref="End"/>. Called before the request is submitted or observed.
+    /// </summary>
+    internal void CountIn(ZLinkSentRequests sentRequests) => _completion = sentRequests;
+
+    /// <summary>The count this request joins, until it is admitted.</summary>
+    internal ZLinkSentRequests? SentRequests =>
+        Volatile.Read(ref _completion) switch
+        {
+            TaskCompletionSource pending => pending.Task.AsyncState as ZLinkSentRequests,
+            var completion => completion as ZLinkSentRequests,
+        };
 
     internal void Complete()
     {
-        if (
-            Interlocked.CompareExchange(ref _completion, Task.CompletedTask, null)
-            is TaskCompletionSource pending
-        )
-            pending.TrySetResult();
+        // Counted before the caller can hear of the admission.
+        var sentRequests = SentRequests;
+        sentRequests?.Begin();
+        if (!TryComplete())
+            sentRequests?.End();
     }
+
+    /// <summary>
+    /// Ends the request with its result. An admission reported after this no longer counts.
+    /// </summary>
+    internal void End(ZLinkSentRequests sentRequests, Exception? failure)
+    {
+        var endedBeforeAdmission = failure is null ? TryComplete() : TryFail(failure);
+        if (!endedBeforeAdmission)
+            sentRequests.End();
+    }
+
+    private bool TryComplete()
+    {
+        while (true)
+        {
+            var completion = Volatile.Read(ref _completion);
+            if (completion is Task)
+                return false;
+            if (completion is TaskCompletionSource pending)
+                return pending.TrySetResult();
+            if (
+                Interlocked.CompareExchange(ref _completion, Task.CompletedTask, completion)
+                == completion
+            )
+                return true;
+        }
+    }
+
+    private bool TryFail(Exception failure) =>
+        ObserveCompletion() is TaskCompletionSource pending && pending.TrySetException(failure);
 
     internal bool IsAdmitted =>
         Volatile.Read(ref _completion) switch
@@ -28,10 +73,14 @@ internal sealed class ZLinkRequestAdmission
     private object ObserveCompletion()
     {
         var completion = Volatile.Read(ref _completion);
-        if (completion is not null)
+        if (completion is not (null or ZLinkSentRequests))
             return completion;
-        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        return Interlocked.CompareExchange(ref _completion, pending, null) ?? pending;
+        var pending = new TaskCompletionSource(
+            completion,
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var current = Interlocked.CompareExchange(ref _completion, pending, completion);
+        return current == completion ? pending : current!;
     }
 
     private ValueTask Admitted =>
@@ -86,8 +135,7 @@ internal sealed class ZLinkRequestAdmission
             }
             catch (Exception error)
             {
-                if (admission.ObserveCompletion() is TaskCompletionSource pending)
-                    pending.TrySetException(error);
+                admission.TryFail(error);
                 throw;
             }
         }

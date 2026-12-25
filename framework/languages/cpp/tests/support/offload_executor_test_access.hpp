@@ -27,6 +27,13 @@ struct offload_executor_test_access_t
         return count;
     }
 
+    // A batch counts as one entry until its last item is claimed.
+    static std::size_t queued (offload_executor_t &executor)
+    {
+        std::lock_guard lock (executor._mutex);
+        return executor._queue.size ();
+    }
+
     static bool all_idle (offload_executor_t &executor, std::size_t workers)
     {
         std::lock_guard lock (executor._mutex);

@@ -47,8 +47,25 @@ internal static class ZLinkRequestSubmissionOutcome
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
-        var submission = operation.Async(cancellationToken);
-        if (!ZLinkBindingSubmissionOutcome.RequiresAdmission(submission.Result, requestAdmission))
+        // Counted before the submit: a request is never out while shutdown sees none waiting.
+        // Once admitted, the request counts itself.
+        var sentRequests = requestAdmission?.SentRequests;
+        sentRequests?.Begin();
+        RequestSubmission submission;
+        bool requiresAdmission;
+        try
+        {
+            submission = operation.Async(cancellationToken);
+            requiresAdmission = ZLinkBindingSubmissionOutcome.RequiresAdmission(
+                submission.Result,
+                requestAdmission
+            );
+        }
+        finally
+        {
+            sentRequests?.End();
+        }
+        if (!requiresAdmission)
         {
             nativeAdmission = Task.CompletedTask;
             return submission.Reply;

@@ -124,7 +124,9 @@ a trace ID or a locale and can total up to 1024 bytes.
 
 Web targets share a single npm package because browser, Cocos web, Unity WebGL, and Godot Web are
 all browser runtimes. React Native uses the same package and needs version 0.80 or later with Hermes. Do not add a
-polyfill to the app. JavaScript timers can run late while the app is in the background, so when it returns the connection
+polyfill to the app. A React Native app that uses Protobuf installs protobufjs 7.6.x. The versions checked from 8.6.6 on
+create a `TextDecoder` at import and fail on Hermes.
+JavaScript timers can run late while the app is in the background, so when it returns the connection
 can be judged lost and reconnect. Native engine adapters ship as source, following the convention that engine
 build systems take adapters in as source. Unity native and Godot C# have no package of their own
 and use the `.NET` connector as it is.

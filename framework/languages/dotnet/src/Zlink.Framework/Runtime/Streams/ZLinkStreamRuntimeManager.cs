@@ -29,6 +29,7 @@ internal sealed class ZLinkStreamRuntimeManager(
                         await failures
                             .CaptureAsync(async () =>
                             {
+                                socket.LimitLinger(TimeSpan.Zero);
                                 await socket.DisposeAsync().ConfigureAwait(false);
                                 _unattachedSockets.Remove(socket);
                             })
@@ -138,6 +139,7 @@ internal sealed class ZLinkStreamRuntimeManager(
                 await failures
                     .CaptureAsync(async () =>
                     {
+                        socket.LimitLinger(TimeSpan.Zero);
                         await socket.DisposeAsync().ConfigureAwait(false);
                         _unattachedSockets.Remove(socket);
                     })

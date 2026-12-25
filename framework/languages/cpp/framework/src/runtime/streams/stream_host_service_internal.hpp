@@ -322,6 +322,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void run_core_stream ();
 
   public:
+    // Gives the peers the time left until the deadline, or none without a deadline.
+    void apply_linger (std::optional<std::chrono::steady_clock::time_point> deadline);
     void close_core_resources (std::optional<std::chrono::steady_clock::time_point> deadline);
 
   private:

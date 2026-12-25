@@ -24,16 +24,24 @@ export function resolveFrameworkPacketName(
   explicitPacketName: string | undefined,
   surface: string
 ): string {
-  const packetName =
-    normalizePacketName(explicitPacketName) ??
-    tryDecoratorPacketName(payload) ??
-    tryConstructorPacketName(payload);
+  const packetName = tryResolveFrameworkPacketName(payload, explicitPacketName);
   if (packetName === undefined) {
     throw new ZLinkConfigurationException(
       `${surface} packetName is required when the payload type cannot provide one.`
     );
   }
   return packetName;
+}
+
+export function tryResolveFrameworkPacketName(
+  payload: unknown,
+  explicitPacketName?: string
+): string | undefined {
+  return (
+    normalizePacketName(explicitPacketName) ??
+    tryDecoratorPacketName(payload) ??
+    tryConstructorPacketName(payload)
+  );
 }
 
 export function resolveFrameworkPacketJsonContract(

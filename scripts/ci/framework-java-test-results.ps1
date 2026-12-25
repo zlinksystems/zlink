@@ -34,18 +34,17 @@ if ($ExpectedTasks.Count -eq 0 -and ($Mode -eq "merge" -or $PSBoundParameters.Co
     throw "-ExpectedTasks is empty"
 }
 
-# Gradle counts a skipped test as a pass. Linux CI provides the UDP issuer and PostgreSQL, so
+# Gradle counts a skipped test as a pass. Linux CI provides the UDP issuer and etcd, so
 # these suites must run there without a skip (task, class, exact test count or 0).
+# ZLinkEtcdClientLiveTest needs a separate mTLS/password etcd and is not required here.
 $requiredLinuxSuites = @(
     @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenOptionsTest", 0),
     @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenSettlementTest", 0),
     @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenSpentKeyTest", 0),
     @("zlink-framework-core:test", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenValidationTest", 0),
     @("zlink-framework-core:integrationTest", "systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest", 0),
-    @("zlink-framework-locations-postgresql:test", "systems.zlink.framework.locations.postgresql.PostgresqlFailoverTest", 5),
-    @("zlink-framework-locations-postgresql:test", "systems.zlink.framework.locations.postgresql.PostgresqlSnapshotLifetimeTest", 0)
+    @("zlink-framework-locations-etcd:integrationTest", "systems.zlink.framework.locations.etcd.ZLinkEtcdLiveTest", 2)
 )
-$noSkipLinuxTasks = @("zlink-framework-locations-postgresql:test")
 
 function Write-Utf8File([string]$Path, [string[]]$Lines) {
     $parent = Split-Path -Parent $Path
@@ -126,9 +125,6 @@ function Find-Problems([object[]]$Suites) {
             elseif ($tests -ne 0 -and $suite[0].Tests -ne $tests) {
                 "$class ran $($suite[0].Tests) tests; expected $tests"
             }
-        }
-        foreach ($suite in @($Suites | Where-Object { $_.Task -in $noSkipLinuxTasks -and $_.Skipped -ne 0 })) {
-            "$($suite.Class) skipped $($suite.Skipped) tests"
         }
     }
 }

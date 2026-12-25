@@ -330,6 +330,7 @@ export class ZLinkStreamRuntimeManager {
       const nativeMeshNode = actorDispatchEnabled ? this.options.nativeMeshNode : undefined;
       const meshCompletions = actorDispatchEnabled ? this.options.meshCompletions : undefined;
       const socket = streamAdapter.createStreamSocket(this.options.context);
+      socket.lingerMs = STREAM_LINGER_MS;
       const node: ZLinkStartedStreamNode = {
         meshName: applicationMeshName,
         socket,
@@ -493,8 +494,14 @@ export class ZLinkStreamRuntimeManager {
     }
   }
 
-  async dispose(shutdownSignal?: AbortSignal): Promise<void> {
+  async dispose(
+    shutdownSignal?: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
     clearInterval(this.admissionReportTimer);
+    for (const node of this.nodes.values()) {
+      limitStreamLinger(node.socket, listenerLingerDeadline);
+    }
     this.admissionQueueStop.abort();
     const nodes = [...this.nodes.values()];
     try {
@@ -505,6 +512,7 @@ export class ZLinkStreamRuntimeManager {
           service.close();
         }
         await node.monitor?.dispose();
+        limitStreamLinger(node.socket, listenerLingerDeadline);
         await node.socket.dispose();
       }
       this.nodes.clear();
@@ -530,20 +538,32 @@ export class ZLinkStreamRuntimeManager {
     }));
   }
 
-  async notifyServerDrain(meshName: string): Promise<void> {
-    await Promise.all(
-      [...this.nodes.values()]
-        .filter((node) => node.meshName === meshName)
-        .map((node) => node.runtime?.drainCloseSessions())
-    );
+  clearMeshLinger(meshName: string): void {
+    for (const node of this.nodes.values()) {
+      if (node.meshName === meshName) node.socket.lingerMs = 0;
+    }
   }
 
-  async notifyUnscopedServerDrain(shutdownSignal: AbortSignal): Promise<void> {
-    await Promise.all(
-      [...this.nodes.values()]
-        .filter((node) => node.meshName === undefined)
-        .map((node) => node.runtime?.drainCloseSessions(shutdownSignal))
-    );
+  async notifyServerDrain(
+    meshName: string,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
+    const nodes = [...this.nodes.values()].filter((node) => node.meshName === meshName);
+    for (const node of nodes) {
+      limitStreamLinger(node.socket, listenerLingerDeadline);
+    }
+    await Promise.all(nodes.map((node) => node.runtime?.drainCloseSessions()));
+  }
+
+  async notifyUnscopedServerDrain(
+    shutdownSignal: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
+    const nodes = [...this.nodes.values()].filter((node) => node.meshName === undefined);
+    for (const node of nodes) {
+      limitStreamLinger(node.socket, listenerLingerDeadline);
+    }
+    await Promise.all(nodes.map((node) => node.runtime?.drainCloseSessions(shutdownSignal)));
   }
 }
 
@@ -988,8 +1008,20 @@ export class ZLinkStreamBindingRuntime {
     ) as Message;
   }
 
-  createJsonSendFrame(packetName: string, metadata: ReadonlyMap<string, string>, payload: unknown) {
-    return this.frameMessages.createJsonSendFrame(packetName, metadata, payload);
+  createJsonSendFrame(
+    packetName: string,
+    metadata: ReadonlyMap<string, string>,
+    payload: unknown,
+    streamSessionId?: string,
+    actorId?: string
+  ) {
+    return this.frameMessages.createJsonSendFrame(
+      packetName,
+      metadata,
+      payload,
+      streamSessionId,
+      actorId
+    );
   }
 
   createJsonFrameMessage(
@@ -999,7 +1031,10 @@ export class ZLinkStreamBindingRuntime {
     compressed: boolean,
     requestSeq: bigint | undefined,
     payload: unknown,
-    correlationId?: string
+    correlationId?: string,
+    actorSlot?: number,
+    streamSessionId?: string,
+    actorId?: string
   ): Message {
     return this.frameMessages.createJsonFrameMessage(
       kind,
@@ -1008,7 +1043,10 @@ export class ZLinkStreamBindingRuntime {
       compressed,
       requestSeq,
       payload,
-      correlationId
+      correlationId,
+      actorSlot,
+      streamSessionId,
+      actorId
     );
   }
 
@@ -1052,4 +1090,17 @@ export class ZLinkStreamBindingRuntime {
       frame.close();
     }
   }
+}
+
+const STREAM_LINGER_MS = 1000;
+
+function limitStreamLinger(
+  socket: ZLinkBackendStreamSocket,
+  deadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+): void {
+  const remaining =
+    deadline === undefined || deadline.signal.aborted
+      ? 0
+      : Math.max(0, deadline.wallTime.getTime() - Date.now());
+  socket.lingerMs = Math.min(socket.lingerMs ?? STREAM_LINGER_MS, remaining);
 }

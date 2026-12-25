@@ -62,10 +62,10 @@ test('same Spot ID shares activation before subsequent operations enter the appl
   const queued = [];
   const failed = [];
   runtime.validateInstanceIngress = () => {};
-  runtime.runMissingInstanceActivation = async () => {
+  runtime.runMissingInstanceActivation = async (_record, open) => {
     ++activations;
     await ready;
-    return {
+    open({
       spot: { ref: { spotId: 'room', generation: 1n } },
       route: {
         targetSpotId: 'room',
@@ -77,9 +77,8 @@ test('same Spot ID shares activation before subsequent operations enter the appl
         leaseGeneration: 1n,
         storeVersion: 'v1'
       }
-    };
+    });
   };
-  runtime.activationTerminalCompletion = () => ({});
   runtime.enqueueActivatedInstanceSpot = (ingress, record) => {
     queued.push(record.operation.low);
     return 'application';

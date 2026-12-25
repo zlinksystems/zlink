@@ -766,10 +766,11 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
       "bound-session:" + target.key, mesh::service_mailbox_domain_t::application,
       zlink::framework::test::stateful_route_frames (send, application), source_node.to_bytes (),
       std::nullopt, 19);
-    auto permit = jobs->try_reserve_supply ();
+    auto permit =
+      jobs->try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     assert (permit);
     queued.application_permit.emplace (std::move (*permit));
-    queued.application_permit->mark_queued ();
+    queued.application_permit->mark_queued (0);
     assert (jobs->snapshot ().queued_application_jobs == 1);
     assert (session_owner->transport ().mailbox ().try_enqueue (std::move (queued)));
     const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,

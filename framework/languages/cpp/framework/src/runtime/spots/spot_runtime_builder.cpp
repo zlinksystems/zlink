@@ -70,39 +70,6 @@ namespace zlink::framework
 namespace
 {
 using detail::is_blank;
-zlink::message_t encode_spot_publish_frame (std::string channel_name,
-                                            std::string packet_name,
-                                            const std::string &topic,
-                                            std::string content_type,
-                                            const zlink::message_t &payload)
-{
-    runtime::messaging::envelope_header_t header;
-    header.kind = runtime::messaging::message_kind_t::publish;
-    header.channel_name = std::move (channel_name);
-    header.message_name = std::move (packet_name);
-    header.content_type = std::move (content_type);
-    header.topic = topic;
-    header.source = header.channel_name;
-
-    const auto header_bytes =
-      runtime::messaging::envelope_codec_t{}.encode_header (header).to_bytes ();
-    const auto body_bytes = payload.to_bytes ();
-    std::vector<std::uint8_t> frame;
-    frame.reserve (8 + header_bytes.size () + body_bytes.size ());
-    frame.push_back (static_cast<std::uint8_t> ('Z'));
-    frame.push_back (static_cast<std::uint8_t> ('L'));
-    frame.push_back (static_cast<std::uint8_t> ('F'));
-    frame.push_back (static_cast<std::uint8_t> ('E'));
-    const auto header_size = static_cast<std::uint32_t> (header_bytes.size ());
-    frame.push_back (static_cast<std::uint8_t> (header_size >> 24));
-    frame.push_back (static_cast<std::uint8_t> (header_size >> 16));
-    frame.push_back (static_cast<std::uint8_t> (header_size >> 8));
-    frame.push_back (static_cast<std::uint8_t> (header_size));
-    frame.insert (frame.end (), header_bytes.begin (), header_bytes.end ());
-    frame.insert (frame.end (), body_bytes.begin (), body_bytes.end ());
-    return zlink::message_t::from (frame);
-}
-
 } // namespace
 
 namespace detail
@@ -621,12 +588,11 @@ publish_call_t spot_publisher_client_t::publish_raw (std::string channel_name,
     }
 
     const auto diagnostics_mode = detail::message_flow_tracer_t (_manager._state->dispatch).mode ();
-    auto frame = encode_spot_publish_frame (channel_name, packet_name, topic,
-                                            std::move (content_type), payload);
-    auto call =
-      publish_call_t ([state = _manager._state, channel_name = std::move (channel_name),
-                       topic = std::move (topic), frame = std::move (frame), diagnostics_mode] (
-                        const publish_call_t::metadata_map_t &metadata) -> task_t<void> {
+    auto call = publish_call_t (
+      [state = _manager._state, channel_name = std::move (channel_name), topic = std::move (topic),
+       packet_name = std::move (packet_name), content_type = std::move (content_type),
+       payload = std::move (payload),
+       diagnostics_mode] (const publish_call_t::metadata_map_t &metadata) -> task_t<void> {
           auto native_node = state->lane.run_sync ([&] { return state->native_node.lock (); });
           if (!native_node)
               throw framework_exception_t (framework_error_kind_t::unavailable,
@@ -634,7 +600,19 @@ publish_call_t spot_publisher_client_t::publish_raw (std::string channel_name,
           const auto capture = detail::dispatch_error_reporter_t (state->dispatch).enabled ();
           auto flow_scope = runtime::flow_context_t::enter_current_or_create (
             flow_origin_t::application, diagnostics_mode);
-          std::vector<zlink::message_t> parts{frame};
+          // The encoder stamps the flow of this scope.
+          using text_t = runtime::messaging::header_text_t;
+          runtime::messaging::envelope_header_t header;
+          header.kind = runtime::messaging::message_kind_t::publish;
+          header.channel_name = text_t::view (channel_name);
+          header.message_name = text_t::view (packet_name);
+          header.content_type = text_t::view (content_type);
+          header.topic = text_t::view (topic);
+          header.source = text_t::view (channel_name);
+          std::vector<zlink::message_t> parts;
+          parts.reserve (2);
+          parts.push_back (runtime::messaging::envelope_codec_t{}.encode_header (header));
+          parts.push_back (payload);
           auto publisher = native_node->entry_spot ();
           if (capture) {
               const auto mesh_name = state->lane.run_sync ([&] { return state->snapshot.name; });

@@ -75,7 +75,7 @@ class LayoutTest(unittest.TestCase):
 
     def test_services_follow_the_tasks_that_need_them(self):
         needs = {"node": {":zlink-stream-connector:test"},
-                 "postgres": {":zlink-framework-locations-postgresql:test", ":zlink-framework-kotlin:contractTest"}}
+                 "etcd": {":zlink-framework-locations-etcd:integrationTest"}}
         for group in self.groups["linux-x64"] + self.single:
             group_tasks = set(tasks("linux-x64", group))
             entry = plan("linux-x64", group)

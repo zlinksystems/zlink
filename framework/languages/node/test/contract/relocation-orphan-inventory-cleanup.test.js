@@ -297,6 +297,7 @@ for (const backend of ['InMemory', 'provider repository']) {
         }),
         meshNode: () => ({
           status: meshStatus,
+          freezeSpotRelocationIngress: async () => [],
           sealSpotMessageFollowIngress: () => ({}),
           abortSpotMessageFollowIngress: () => true,
           commitSpotMessageFollowIngress: () => true
@@ -758,9 +759,9 @@ async function twoHosts(t, beforeWrite) {
       .configureLocations()
       .pollingIntervalMs(20)
       .ownerLeaseTtlMs(120_000)
-      .ownerLeaseRenewIntervalMs(40_000)
+      .ownerLeaseRenewIntervalMs(13_000)
       .ownerLeaseRenewTimeoutMs(1_000)
-      .ownerLeaseFencingMarginMs(1);
+      .ownerLeaseFencingMarginMs(1_100);
     const route = builder.addRouteMesh(meshName).listen('tcp://127.0.0.1:0').routingId(rid);
     route.channel(meshName).server();
     route
@@ -888,6 +889,11 @@ for (const first of ['source', 'target']) {
       assert.deepEqual(await rows(provider, aggregatePrefix), []);
       assert.deepEqual(await inventoryKeys(provider), []);
       const reader = new ZLinkLocationStoreRepository(provider);
+      // Wait for Rule 4 stall confirmation on source after advancing the clock past the stall limit.
+      await source.host.locationOwner.currentRuntime.renewOwnerLeaseOnce();
+      for (let i = 0; i < 40 && !source.host.locationOwner.currentRuntime.ownerAdmissionOpen; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       for (const id of members) {
         const authority = await reader.readAuthority(encodeAuthorityKey('actor', id));
         assert.equal(authority.kind, 'snapshot');

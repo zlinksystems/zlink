@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
+#include "runtime/diagnostics/telemetry_record.hpp"
 
 #include <zlink/framework/contracts/configuration/app.hpp>
 

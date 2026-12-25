@@ -203,6 +203,7 @@ internal sealed class ZLinkChannelReplyGate
     private int _state;
     private TaskCompletionSource? _repliesDrained;
     private ReplyDeadline? _deadline;
+    private ZLinkClientServerReplyQueue? _replies;
 
     private sealed record ReplyDeadline(TimeSpan At, TimeProvider Clock);
 
@@ -235,23 +236,11 @@ internal sealed class ZLinkChannelReplyGate
         }
     }
 
-    /// <summary>
-    /// Decides, right before a reply is submitted, whether it may still be sent and how long that
-    /// submit may block (client-server channel section 6, step 4). Core reads SNDTIMEO once when
-    /// the submit starts, so the time left has to be on the socket by then.
-    /// </summary>
-    internal bool TryLimitSubmitWait(IRouterSocket router)
-    {
-        if (Remaining is not { } remaining)
-            return true;
-        if (remaining == TimeSpan.Zero)
-            return false;
-        var options = router.Options;
-        var current = options.SendTimeout;
-        if (current is null || current > remaining)
-            options.SendTimeout = remaining;
-        return true;
-    }
+    /// <summary>The replies of a ClientServer listener that wait for room, once one was made.</summary>
+    internal ZLinkClientServerReplyQueue? Replies => Volatile.Read(ref _replies);
+
+    internal ZLinkClientServerReplyQueue AddReplies(ZLinkClientServerReplyQueue replies) =>
+        Interlocked.CompareExchange(ref _replies, replies, null) ?? replies;
 
     internal ValueTask<bool> TryInvokeAsync(Action reply) =>
         reply is null
@@ -277,6 +266,28 @@ internal sealed class ZLinkChannelReplyGate
         try
         {
             reply(state);
+        }
+        finally
+        {
+            EndReply();
+        }
+        return true;
+    }
+
+    /// <summary>Gives what the reply returned.</summary>
+    internal bool TryInvoke<TState, TResult>(
+        Func<TState, TResult> reply,
+        TState state,
+        out TResult? result
+    )
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+        result = default;
+        if (!TryBeginReply())
+            return false;
+        try
+        {
+            result = reply(state);
         }
         finally
         {

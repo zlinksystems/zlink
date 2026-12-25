@@ -56,9 +56,6 @@ final class ZLinkRemoteMulticastPermitTest {
             var store = new ZLinkInMemoryLocationStore();
 
             var targetOptions = new DefaultZLinkFrameworkOptions();
-            targetOptions
-                    .configureLocations()
-                    .setOwnerLeaseFencingMargin(java.time.Duration.ofNanos(1));
             targetOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
             targetOptions.addLocationStore(store);
             targetOptions.registration().inboundDispatch().setMaxQueuedApplicationJobs(1);
@@ -90,9 +87,6 @@ final class ZLinkRemoteMulticastPermitTest {
                         target.listenerStatus(ZLinkListenerKind.ROUTE_MESH, "game").endpoint();
 
                 var sourceOptions = new DefaultZLinkFrameworkOptions();
-                sourceOptions
-                        .configureLocations()
-                        .setOwnerLeaseFencingMargin(java.time.Duration.ofNanos(1));
                 sourceOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 // Explicit peering supplies the remote topology. Separate stores keep discovery
                 // from concurrently creating a second peer connection in this permit test.

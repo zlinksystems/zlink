@@ -376,6 +376,15 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                    std::nullopt});
                             return output;
                         }
+                        // The message that created this Spot is in memory already and never
+                        // waits for a permit: the Spot could not answer the callers that hold
+                        // the others. It counts as a waiting job from here, where the created
+                        // Spot's queue takes it, until its handler starts.
+                        auto job = std::make_shared<application_job_queue_t::permit_t> (
+                          _application_jobs->acquire_without_waiting (
+                            application_job_queue_t::source_kind_t::pausable,
+                            protocol::application_payload_hwm_bytes (application)));
+                        _application_jobs->publish_pressure ();
                         auto terminal = std::make_shared<std::function<void ()>> ();
                         std::shared_ptr<const detail::instance_spot_retained_message_t> original;
                         if (request.target.authority_owner_generation == 0
@@ -400,14 +409,20 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               std::string (decoded_header.content_type),
                               std::move (decoded_application.value ().body),
                               metadata.value_or (std::map<std::string, std::string>{}), request,
-                              services, *_serializers, std::move (accept_activation),
+                              services, *_serializers,
+                              [job, accept = std::move (accept_activation)] {
+                                  job->release_for_handler_entry ();
+                                  accept ();
+                              },
                               std::move (flow_id), decoded_header.flow_origin, terminal.get (),
                               original, decoded_header.flow_id ? nullptr : &terminal_flow));
                         detail::observe_task_completion (
-                          *running, [running, is_request = request.request,
+                          *running, [running, job, is_request = request.request,
                                      decoded_header = std::move (decoded_header), terminal,
                                      terminal_flow = std::move (terminal_flow),
                                      done] (const result_t<zlink::message_t> &reply) mutable {
+                              // Ended before the handler started.
+                              job->release_without_handler ();
                               if (!reply) {
                                   const auto failure =
                                     messaging::request_failure_mapper_t{}.target_failure_reply (
@@ -844,7 +859,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                             "Application owner enqueue requires a receive permit");
                       record.application_permit.emplace (std::move (**receive_permit));
                       receive_permit->reset ();
-                      record.application_permit->mark_queued ();
+                      const auto single = record.single_received_size ();
+                      const auto bytes = single ? *single : sum_part_bytes (record.parts ());
+                      record.application_permit->mark_queued (bytes);
                   }
                   node->application_work_enqueued ();
               },

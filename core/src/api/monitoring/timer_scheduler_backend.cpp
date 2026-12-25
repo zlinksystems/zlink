@@ -30,11 +30,6 @@ scheduler_state_t::scheduler_state_t () :
 {
 }
 
-namespace
-{
-std::shared_ptr<scheduler_state_t> g_global_scheduler (new scheduler_state_t ());
-}
-
 uint64_t monotonic_now_ns ()
 {
     return static_cast<uint64_t> (std::chrono::duration_cast<std::chrono::nanoseconds> (
@@ -44,7 +39,11 @@ uint64_t monotonic_now_ns ()
 
 std::shared_ptr<scheduler_state_t> global_timer_scheduler ()
 {
-    return g_global_scheduler;
+    //  Never destroyed: other threads can still use a timer while the process
+    //  runs its static destructors.
+    static const std::shared_ptr<scheduler_state_t> *const scheduler =
+      new std::shared_ptr<scheduler_state_t> (new scheduler_state_t ());
+    return *scheduler;
 }
 
 void drain_timer_signal_locked (timer_handle_t *timer_)
@@ -196,7 +195,7 @@ std::shared_ptr<scheduler_state_t> scheduler_for_timer (timer_handle_t *timer_)
 {
     if (!timer_)
         return std::shared_ptr<scheduler_state_t> ();
-    return g_global_scheduler;
+    return global_timer_scheduler ();
 }
 
 void stop_timer_scheduler (timer_handle_t *timer_)

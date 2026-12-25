@@ -1311,12 +1311,14 @@ int main (int argc, char **argv)
         assert (rejected);
     }
     std::vector<std::vector<std::uint8_t>> frozen_records;
-    auto add = [&] (frozen_pb::FrozenRecord record, bool application = true) {
+    auto add = [&] (frozen_pb::FrozenRecord record, bool application = true,
+                    std::span<const std::uint8_t> payload = {}) {
         if (application && !record.body ().has_case_11 ())
             add_frozen_metadata (record);
         frozen_records.push_back (fixture::frame_saved_turn (
-          record, application ? std::span<const std::uint8_t> (frozen_payload)
-                              : std::span<const std::uint8_t>{}));
+          record, application
+                    ? (payload.empty () ? std::span<const std::uint8_t> (frozen_payload) : payload)
+                    : std::span<const std::uint8_t>{}));
     };
     auto saved_node_send = frozen_source (1);
     *saved_node_send.mutable_body ()->mutable_case_1 ()->mutable_payload_descriptor () =
@@ -1357,8 +1359,23 @@ int main (int argc, char **argv)
     auto &multicast_body = *saved_multicast.mutable_body ()->mutable_case_7 ();
     multicast_body.set_channel_name ("channel");
     multicast_body.set_topic ("topic");
-    *multicast_body.mutable_payload_descriptor () = frozen_descriptor ();
-    add (saved_multicast);
+    multicast_body.mutable_payload_descriptor ()->set_packet_name (
+      protocol::framework_multipart_packet_name_text ());
+    multicast_body.mutable_payload_descriptor ()->set_content_type (
+      protocol::framework_multipart_content_type_text ());
+    namespace messaging = zlink::framework::runtime::messaging;
+    messaging::envelope_header_t publish_header;
+    publish_header.kind = messaging::message_kind_t::publish;
+    publish_header.channel_name = "channel";
+    publish_header.message_name = "Packet";
+    publish_header.content_type = messaging::envelope_codec_t::default_content_type;
+    publish_header.topic = "topic";
+    publish_header.source = "channel";
+    const auto multicast_payload =
+      protocol::encode_service_payload_frame (protocol::application_payload_t::from_parts (
+        {messaging::envelope_codec_t{}.encode_header (publish_header),
+         zlink::message_t::from (std::string ("multicast-body"))}));
+    add (saved_multicast, true, protocol::message_bytes (multicast_payload));
     auto saved_spot_control = frozen_source (1);
     set_frozen_operation (saved_spot_control, frozen_pb::MESH_OPERATION_KIND_ACTOR_JOIN, 5);
     *saved_spot_control.mutable_body ()
@@ -1433,6 +1450,21 @@ int main (int argc, char **argv)
       frozen_pb::FrozenRecordBody::kCase11, frozen_pb::FrozenRecordBody::kCase12,
       frozen_pb::FrozenRecordBody::kCase13, frozen_pb::FrozenRecordBody::kCase14};
     assert (frozen_records.size () == 14);
+    const auto saved_multicast_record = protocol::decode_frozen_record (frozen_records[6]);
+    assert (saved_multicast_record.kind == protocol::frozen_record_kind_t::spot_multicast);
+    assert (saved_multicast_record.application);
+    const auto saved_multicast_parts =
+      protocol::decode_application_parts (*saved_multicast_record.application);
+    assert (saved_multicast_parts.size () == 2);
+    const auto saved_multicast_header =
+      messaging::envelope_codec_t{}.decode_header (saved_multicast_parts.front ());
+    assert (saved_multicast_header);
+    assert (saved_multicast_header.value ().kind == messaging::message_kind_t::publish);
+    assert (saved_multicast_header.value ().channel_name == "channel");
+    assert (saved_multicast_header.value ().topic == "topic");
+    assert (saved_multicast_parts[1].to_bytes ()
+            == std::vector<std::uint8_t> (
+              {'m', 'u', 'l', 't', 'i', 'c', 'a', 's', 't', '-', 'b', 'o', 'd', 'y'}));
     for (std::size_t index = 0; index < frozen_records.size (); ++index) {
         const auto decoded = protocol::decode_frozen_record (frozen_records[index]);
         assert (static_cast<int> (decoded.kind) == expected_kinds[index]);

@@ -112,7 +112,7 @@ final class ClientServerShutdownReplyTimeoutIntegrationTest {
             long startedNanos = System.nanoTime();
             CompletableFuture<ZLinkFrameworkTerminationResult> shutdown =
                     server.shutdown(DRAIN_DEADLINE).toCompletableFuture();
-            // Let beginDrain lower ROUTER SNDTIMEO before releasing held handlers.
+            // Let the stop begin before releasing held handlers.
             Thread.sleep(20);
             HeldHandler.release();
 

@@ -24,6 +24,8 @@ struct manual_channel_server_test_access_t
     void signal_activity ();
     std::size_t pending_messages () const;
     std::size_t peer_count () const;
+    static bool wait_for_receive_exit (const channel_host_service_t &service,
+                                       std::chrono::steady_clock::time_point deadline);
 
   private:
     std::unique_ptr<channel_host_service_t::server_loop_t> _loop;

@@ -558,6 +558,18 @@ struct frozen_instance_spot_application_body_t
                             const frozen_instance_spot_application_body_t &) = default;
 };
 
+// A publish names no target Spot. The relocation participant that carries the
+// record is its target.
+struct frozen_spot_multicast_body_t
+{
+    std::string channel_name;
+    std::string topic;
+    application_payload_t application;
+
+    friend bool operator== (const frozen_spot_multicast_body_t &,
+                            const frozen_spot_multicast_body_t &) = default;
+};
+
 // Typed capture input for the application records that can be admitted to an
 // Actor or Spot mailbox. Infrastructure records use their dedicated writers.
 struct frozen_application_record_t
@@ -577,7 +589,8 @@ struct frozen_application_record_t
     std::optional<std::uint64_t> reply_route_id;
     std::variant<frozen_spot_application_body_t,
                  frozen_actor_application_body_t,
-                 frozen_instance_spot_application_body_t>
+                 frozen_instance_spot_application_body_t,
+                 frozen_spot_multicast_body_t>
       body;
 
     friend bool operator== (const frozen_application_record_t &,

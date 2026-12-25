@@ -7,7 +7,15 @@ const { Inject, Injectable, Module, Scope } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const framework = require('@zlink-systems/framework');
 const nestjs = require('@zlink-systems/nestjs');
+const { RoutingId } = require('@zlink-systems/zlink');
+const {
+  ZLinkLocationStoreRepository,
+  ZLinkLocationWriteIntent,
+  ZLinkLocationWriteStatus
+} = require('../../packages/framework/dist/internal');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
+const { laterStore } = require('./helpers/later-store');
+const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
 const {
   ZLinkRedisLocationStore,
   ZLinkRedisRelocationStore
@@ -22,6 +30,35 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
   const hostClock = fixedRidHostClock(t);
   const url = endpoint.startsWith('redis://') ? endpoint : `redis://${endpoint}`;
   const prefix = `node-serving-readiness:${process.pid}:${Date.now()}`;
+  let elapsedMs = 0;
+  const clock = {
+    advance(milliseconds) {
+      hostClock.advance(milliseconds);
+      elapsedMs += milliseconds;
+    }
+  };
+  const locationStore = laterStore(
+    new ZLinkRedisLocationStore({ url, keyPrefix: `${prefix}:location` }),
+    () => elapsedMs
+  );
+  // The host waits for the lease of an earlier process that used its RID.
+  const earlier = new ZLinkLocationStoreRepository(locationStore);
+  const lease = await earlier.claimOwnerLease('earlier-owner', 100);
+  assert.equal(lease.kind, 'claimed');
+  const descriptor = aggregateDescriptor(
+    {
+      meshName: 'mesh',
+      nodeRid: RoutingId.from('fixed-node'),
+      nodeLifecycleGeneration: 1n,
+      owner: lease.token
+    },
+    1
+  );
+  assert.equal(
+    (await earlier.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NewClaim)).status,
+    ZLinkLocationWriteStatus.Stored
+  );
+  clock.advance(101);
   let factories = 0;
   let initialized = 0;
   let initializationGate;
@@ -71,7 +108,7 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
   Inject(nestjs.ZLINK_ROUTE_MESH_RUNTIME)(Bootstrap, undefined, 2);
   Injectable()(Bootstrap);
   const builder = nestjs.zlinkFramework()
-    .addLocationStore(new ZLinkRedisLocationStore({ url, keyPrefix: `${prefix}:location` }))
+    .addLocationStore(locationStore)
     .addRelocationStore(new ZLinkRedisRelocationStore({ url, keyPrefix: `${prefix}:blob` }));
   builder.configureDispatch().messageFlow('detailed');
   const objects = builder.addRouteMesh('mesh').listen('tcp://127.0.0.1:0')
@@ -103,9 +140,9 @@ test('fixed RID publishes service readiness after host preparation', { timeout: 
       assert.equal(bootstrap.initialized, 0);
     });
     const runtime = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
-    // Default settings: the 15 s release wait passes at the third 5 s owner lease renewal.
+    // Default settings: the 35 s release wait passes at the seventh 5 s owner lease renewal.
     await finishFixedRidHostStartup(
-      runtime, hostClock, framework.ZLinkFrameworkRuntimeState.Preparing, 5_000, 4);
+      runtime, clock, framework.ZLinkFrameworkRuntimeState.Preparing, 5_000, 7);
     for await (const event of runtime.observe(AbortSignal.timeout(30000))) {
       if (event.status.state === framework.ZLinkFrameworkRuntimeState.Serving) break;
     }

@@ -125,6 +125,37 @@ public final class ZLinkServiceLivenessRegistry {
         return Optional.of(new Probe(nodeRoutingId, connectionId, probeId));
     }
 
+    /**
+     * Replaces the outstanding probe with one that answers {@code confirmation} (Location runtime
+     * §5.1 rule 4). An ACK of the previous probe then no longer counts.
+     */
+    public Optional<Probe> renewProbe(
+            RoutingId nodeRoutingId, String connectionId, long confirmation, long nowNanos) {
+        return inStateLane(
+                () -> {
+                    PeerState state = peers.get(nodeRoutingId);
+                    if (state == null || !state.connectionId.equals(connectionId))
+                        return Optional.<Probe>empty();
+                    long probeId = allocateProbeId();
+                    state.renewProbe(probeId, confirmation, nowNanos);
+                    return Optional.of(new Probe(nodeRoutingId, connectionId, probeId));
+                });
+    }
+
+    /** The confirmation that the outstanding probe {@code probeId} answers, or 0. */
+    public long confirmationOf(RoutingId nodeRoutingId, String connectionId, long probeId) {
+        return inStateLane(
+                () -> {
+                    PeerState state = peers.get(nodeRoutingId);
+                    return state == null
+                                    || !state.connectionId.equals(connectionId)
+                                    || probeId == 0
+                                    || state.outstandingProbe != probeId
+                            ? 0L
+                            : state.confirmation;
+                });
+    }
+
     public boolean acknowledge(
             RoutingId nodeRoutingId, String connectionId, long probeId, long nowNanos) {
         return inStateLane(() -> acknowledgeCore(nodeRoutingId, connectionId, probeId, nowNanos));
@@ -234,6 +265,15 @@ public final class ZLinkServiceLivenessRegistry {
                 });
     }
 
+    /** Makes the next management turn due at once: a newly selected route waits for its HELLO. */
+    public void routesChanged() {
+        inStateLane(
+                () -> {
+                    nextDueKnown = false;
+                    return null;
+                });
+    }
+
     public boolean tickAdmission(long nowNanos) {
         Long activity = admissionActivityNanos;
         if (activity == null || nowNanos - activity < probeIntervalNanos) return false;
@@ -302,6 +342,8 @@ public final class ZLinkServiceLivenessRegistry {
         private final AtomicLong pausedRemainingNanos = new AtomicLong(NOT_PAUSED);
         private long nextProbeNanos;
         private long outstandingProbe;
+        // The confirmation the outstanding probe answers; 0 for a periodic probe.
+        private long confirmation;
 
         public PeerState(String connectionId, long admittedNanos) {
             this(
@@ -397,10 +439,17 @@ public final class ZLinkServiceLivenessRegistry {
             return outstandingProbe;
         }
 
+        private void renewProbe(long probeId, long confirmation, long nowNanos) {
+            outstandingProbe = probeId;
+            this.confirmation = confirmation;
+            nextProbeNanos = addExact(nowNanos, probeIntervalNanos);
+        }
+
         public boolean acknowledge(long probeId, long nowNanos) {
             recordReceived(nowNanos);
             if (probeId == 0 || outstandingProbe != probeId) return false;
             outstandingProbe = 0;
+            confirmation = 0;
             return true;
         }
     }

@@ -280,7 +280,6 @@ void zlink::socket_base_t::snapshot_attached_pipes (std::vector<pipe_t *> *out_)
 
 int zlink::socket_base_t::monitor (const char *endpoint_,
                                    uint64_t events_,
-                                   int event_version_,
                                    int type_,
                                    uint64_t monitor_hwm_bytes_)
 {
@@ -345,8 +344,7 @@ int zlink::socket_base_t::monitor (const char *endpoint_,
         return -1;
     }
 
-    // The monitor worker retries non-lossy deliveries in user space. Keep the
-    // underlying PAIR socket non-blocking so shutdown can stop the worker even
+    // Keep the underlying PAIR socket non-blocking so shutdown can stop the worker even
     // if the peer disappears mid-send.
     const int sndtimeo = 0;
     rc = monitor_socket->setsockopt (ZLINK_INTERNAL_OPT_SNDTIMEO, &sndtimeo,
@@ -398,7 +396,6 @@ int zlink::socket_base_t::monitor (const char *endpoint_,
             publish_errno = ETERM;
         else if (monitor.socket == NULL) {
             monitor.events = events_;
-            monitor.lossy.store (event_version_ <= 3, std::memory_order_release);
             monitor.socket = static_cast<void *> (monitor_socket);
             // Publish the worker-visible socket before adding the task. The
             // control-runtime mutex then carries that initialization to the
@@ -416,7 +413,6 @@ int zlink::socket_base_t::monitor (const char *endpoint_,
                 publish_errno = errno != 0 ? errno : EFAULT;
                 monitor.socket = NULL;
                 monitor.events = 0;
-                monitor.lossy.store (true, std::memory_order_release);
             }
         }
     }
@@ -508,57 +504,30 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
                                                uint64_t transport_pair_id_,
                                                uint64_t transport_pair_generation_)
 {
-    uint32_t ready_count = 0;
-    bool enqueue_disconnected = false;
-    bool enqueue_ready_count = false;
-    monitor_event_record_t disconnected_record;
-    monitor_event_record_t ready_count_record;
+    monitor_runtime_t &monitor = monitor_runtime ();
     {
-        scoped_lock_t lock (monitor_runtime ().sync);
-        (void) monitor_runtime ().erase_transport_pair_readiness (
+        scoped_lock_t lock (monitor.sync);
+        (void) monitor.erase_transport_pair_readiness (
           endpoint_uri_pair_, transport_pair_id_,
           transport_pair_generation_);
-        const uint64_t events = monitor_runtime ().events;
-        if (events & ZLINK_EVENT_DISCONNECTED) {
-            uint64_t values[1] = {reason_};
-            enqueue_disconnected = build_monitor_event_record (
-              &disconnected_record, ZLINK_EVENT_DISCONNECTED, values, 1,
-              routing_id_, routing_id_size_, endpoint_uri_pair_);
-            if (enqueue_disconnected) {
-                disconnected_record.transport_lane = transport_lane_;
-                disconnected_record.transport_pair_id = transport_pair_id_;
-                disconnected_record.transport_pair_generation =
-                  transport_pair_generation_;
-            }
-        }
+        uint64_t values[1] = {reason_};
+        commit_monitor_event_locked (
+          endpoint_uri_pair_, routing_id_, routing_id_size_, values, 1,
+          ZLINK_EVENT_DISCONNECTED, 0, transport_lane_, transport_pair_id_,
+          transport_pair_generation_);
 
-        if (!monitor_runtime ().erase_ready_connection (
-          endpoint_uri_pair_, routing_id_, routing_id_size_, &ready_count,
-          transport_pair_id_, transport_pair_generation_))
-            ready_count = monitor_runtime ().ready_count ();
-
-        if (events & ZLINK_EVENT_CONNECTION_READY) {
-            uint64_t ready_values[1] = {ready_count};
-            enqueue_ready_count = build_monitor_event_record (
-              &ready_count_record, ZLINK_EVENT_CONNECTION_READY, ready_values,
-              1, routing_id_, routing_id_size_, endpoint_uri_pair_);
-            if (enqueue_ready_count) {
-                // CONNECTION_READY is a logical peer aggregate even when this
-                // edge-less ready-count snapshot accompanies a physical
-                // Completion-lane disconnect.
-                ready_count_record.transport_lane = transport_lane_application;
-                ready_count_record.transport_pair_id = transport_pair_id_;
-                ready_count_record.transport_pair_generation =
-                  transport_pair_generation_;
-            }
-        }
+        (void) monitor.erase_ready_connection (
+          endpoint_uri_pair_, routing_id_, routing_id_size_, NULL,
+          transport_pair_id_, transport_pair_generation_);
+        // CONNECTION_READY is a logical peer aggregate even when this
+        // edge-less ready-count snapshot accompanies a physical
+        // Completion-lane disconnect.
+        uint64_t ready_values[1] = {monitor.ready_count ()};
+        commit_monitor_event_locked (
+          endpoint_uri_pair_, routing_id_, routing_id_size_, ready_values, 1,
+          ZLINK_EVENT_CONNECTION_READY, 0, transport_lane_application,
+          transport_pair_id_, transport_pair_generation_);
     }
-    //  Reliable internal monitors may apply queue backpressure. Never wait for
-    //  that capacity while holding monitor.sync, which shutdown also needs.
-    if (enqueue_disconnected)
-        enqueue_monitor_event (disconnected_record);
-    if (enqueue_ready_count)
-        enqueue_monitor_event (ready_count_record);
 }
 
 void zlink::socket_base_t::event_handshake_failed_no_detail (
@@ -589,21 +558,19 @@ void zlink::socket_base_t::event_connection_ready_changed (
   uint64_t transport_pair_generation_)
 {
     uint32_t ready_count = 0;
-    bool changed = false;
     {
         scoped_lock_t lock (monitor_runtime ().sync);
-        changed = monitor_runtime ().mark_ready_connection (
-          endpoint_uri_pair_, routing_id_, routing_id_size_, &ready_count,
+        if (!monitor_runtime ().mark_ready_connection (
+              endpoint_uri_pair_, routing_id_, routing_id_size_, &ready_count,
+              transport_pair_id_, transport_pair_generation_))
+            return;
+        uint64_t values[1] = {ready_count};
+        commit_monitor_event_locked (
+          endpoint_uri_pair_, routing_id_, routing_id_size_, values, 1,
+          ZLINK_EVENT_CONNECTION_READY,
+          socket_monitor_internal_connection_ready_edge, transport_lane_,
           transport_pair_id_, transport_pair_generation_);
     }
-    if (!changed)
-        return;
-
-    uint64_t values[1] = {ready_count};
-    event (endpoint_uri_pair_, routing_id_, routing_id_size_, values, 1,
-           ZLINK_EVENT_CONNECTION_READY,
-           socket_monitor_internal_connection_ready_edge,
-           transport_lane_, transport_pair_id_, transport_pair_generation_);
 }
 
 void zlink::socket_base_t::event_transport_pair_lane_ready (
@@ -680,9 +647,9 @@ void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
         const int peer_type = pipe_->get_peer_socket_type ();
         const bool peer_paired_type = peer_type == ZLINK_CORE_SOCKET_DEALER
                                       || peer_type == ZLINK_CORE_SOCKET_ROUTER;
-        // Closing a connect-before-bind endpoint can materialize its pending
-        // pipe through an internal PAIR solely to finish termination. That is
-        // not a negotiated logical peer and must not publish readiness.
+        // A socket of another type can bind the address a DEALER or ROUTER
+        // waits for. That is not a negotiated logical peer and must not
+        // publish readiness.
         if (!local_paired_type || !peer_paired_type)
             return;
 
@@ -707,17 +674,6 @@ void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
         return;
     }
     event_connection_ready_changed (endpoint_pair, routing_id_data, routing_id.size ());
-}
-
-void zlink::socket_base_t::validate_inproc_connection (pipe_t *pipe_)
-{
-    if (!pipe_)
-        return;
-
-    // Pending inproc pipes enter the socket before a bind peer exists. Repeat
-    // pair admission only after the registry has assigned the immutable peer
-    // instance identity to this lane.
-    attach_pipe (pipe_, false, true, true);
 }
 
 void zlink::socket_base_t::emit_peer_weight_changed (
@@ -757,27 +713,41 @@ void zlink::socket_base_t::event (const endpoint_uri_pair_t &endpoint_uri_pair_,
     if (monitor_runtime ().events_atomic.load (std::memory_order_acquire) == 0)
         return;
 
-    bool enqueue = false;
-    monitor_event_record_t record;
     {
         scoped_lock_t lock (monitor_runtime ().sync);
-        if (monitor_runtime ().events & type_) {
-            enqueue = build_monitor_event_record (
-              &record, type_, values_, values_count_, routing_id_,
-              routing_id_size_, endpoint_uri_pair_);
-            if (enqueue)
-                record.internal_flags = internal_flags_;
-            if (enqueue) {
-                record.transport_lane = transport_lane_;
-                record.transport_pair_id = transport_pair_id_;
-                record.transport_pair_generation = transport_pair_generation_;
-            }
-        }
+        commit_monitor_event_locked (
+          endpoint_uri_pair_, routing_id_, routing_id_size_, values_,
+          values_count_, type_, internal_flags_, transport_lane_,
+          transport_pair_id_, transport_pair_generation_);
     }
-    //  A reliable internal monitor waits for its bounded queue. Keep the
-    //  monitor lifecycle lock out of that wait so stop_monitor can wake it.
-    if (enqueue)
-        enqueue_monitor_event (record);
+}
+
+void zlink::socket_base_t::commit_monitor_event_locked (
+  const endpoint_uri_pair_t &endpoint_uri_pair_,
+  const unsigned char *routing_id_,
+  size_t routing_id_size_,
+  const uint64_t values_[],
+  uint64_t values_count_,
+  uint64_t type_,
+  uint32_t internal_flags_,
+  transport_lane_t transport_lane_,
+  uint64_t transport_pair_id_,
+  uint64_t transport_pair_generation_)
+{
+    monitor_runtime_t &monitor = monitor_runtime ();
+    if (!(monitor.events & type_))
+        return;
+
+    monitor_event_record_t record;
+    if (!build_monitor_event_record (&record, type_, values_, values_count_,
+                                     routing_id_, routing_id_size_,
+                                     endpoint_uri_pair_))
+        return;
+    record.internal_flags = internal_flags_;
+    record.transport_lane = transport_lane_;
+    record.transport_pair_id = transport_pair_id_;
+    record.transport_pair_generation = transport_pair_generation_;
+    monitor.enqueue_worker_event (record, get_ctx ()->control_runtime_if_started ());
 }
 
 void zlink::socket_base_t::monitor_task_main (void *arg_)
@@ -808,11 +778,6 @@ void zlink::socket_base_t::pump_monitor_events ()
         // owner below uses the same pending-work deadline as a failed send.
     }
     monitor.retry_worker_events (runtime);
-}
-
-void zlink::socket_base_t::enqueue_monitor_event (const monitor_event_record_t &record_)
-{
-    monitor_runtime ().enqueue_worker_event (record_, get_ctx ()->control_runtime_if_started ());
 }
 
 bool zlink::socket_base_t::build_monitor_event_record (
@@ -879,9 +844,7 @@ bool zlink::socket_base_t::dispatch_monitor_event (void *monitor_socket_,
         return false;
     }
     memcpy (zlink_msg_data (msg.get ()), &wire_event, sizeof (wire_event));
-    const int send_flags =
-      monitor_runtime ().lossy.load (std::memory_order_acquire) ? ZLINK_DONTWAIT : 0;
-    return zlink::send_msg_internal (monitor_socket_, msg.get (), send_flags) != -1;
+    return zlink::send_msg_internal (monitor_socket_, msg.get (), ZLINK_DONTWAIT) != -1;
 }
 
 void zlink::socket_base_t::stop_monitor (bool send_monitor_stopped_event_)
@@ -942,7 +905,6 @@ zlink::socket_base_t::detach_monitor_socket (bool send_monitor_stopped_event_)
         monitor.stop_task ();
         monitor.socket = NULL;
         monitor.events = 0;
-        monitor.lossy.store (true, std::memory_order_release);
         release_async_owner =
           monitor.owns_async_command_processing.load (
             std::memory_order_acquire);

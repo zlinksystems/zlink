@@ -5,6 +5,11 @@ import {
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import type { ZLinkMessage, ZLinkMessageSerializer } from '../../contracts';
 import {
+  ZLinkDispatchErrorSurface,
+  ZLinkDispatchMessageKind
+} from '../../contracts/Dispatch/ZLinkDispatchOptions';
+import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
+import {
   decodeApplicationPayloadView,
   encodeOwnedApplicationPayload
 } from '../foundation/service-wire-m6a-codec';
@@ -30,6 +35,30 @@ export function encodeFrameworkCreationPayload(
     });
   } finally {
     message.close();
+  }
+}
+
+/** Encodes a creation request this process sends for a User Spot or an Actor. */
+export function encodeOutboundCreationPayload(
+  payload: unknown,
+  registry: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
+  dispatchErrors: ZLinkDispatchErrorReporter | undefined,
+  surface: ZLinkDispatchErrorSurface.SpotRoute | ZLinkDispatchErrorSurface.SpotActor,
+  objectId: string,
+  meshName: string | undefined
+): Buffer {
+  try {
+    return encodeFrameworkCreationPayload(payload, registry);
+  } catch (error) {
+    dispatchErrors?.reportEncodeFailure(error, payload, undefined, {
+      surface,
+      messageKind: ZLinkDispatchMessageKind.Request,
+      meshName,
+      ...(surface === ZLinkDispatchErrorSurface.SpotActor
+        ? { actorId: objectId }
+        : { spotId: objectId })
+    });
+    throw error;
   }
 }
 

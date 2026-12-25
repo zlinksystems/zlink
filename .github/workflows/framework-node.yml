@@ -486,6 +486,89 @@ jobs:
         working-directory: framework/languages/node
         run: npm run verify:cross-language
 
+  # The connector and the public codecs in a React Native release build: Hermes without a polyfill.
+  # Runs in schedule, manual and release runs, like the hosted Windows and macOS targets.
+  react-native-android:
+    if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
+    name: React Native on Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+
+      - name: Prepare the Core release runtime
+        id: core
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh linux-x64
+
+      - name: Build the checkout Node binding package
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.core.outputs.prefix }}
+
+      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
+        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
+
+      - name: Install and build the Node framework workspace
+        working-directory: framework/languages/node
+        run: |
+          bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
+          bash ../../../scripts/ci/framework-node-install.sh
+          npm run build
+
+      - name: Build the React Native release APK
+        run: bash scripts/ci/framework-node-react-native-build.sh "${RUNNER_TEMP}/react-native" "${RUNNER_TEMP}/react-native.apk"
+
+      - name: Start the Android emulator
+        run: bash scripts/ci/android-emulator-start.sh
+
+      - name: Run the connector in the React Native application
+        run: node framework/languages/node/test/react-native/run-android.js "${RUNNER_TEMP}/react-native.apk"
+
+      - name: Collect Android diagnostics on failure
+        if: failure()
+        shell: bash
+        run: |
+          set +e
+          export PATH="${ANDROID_HOME}/platform-tools:${PATH}"
+          out="${RUNNER_TEMP}/android-diagnostics"
+          mkdir -p "${out}"
+          cp "${RUNNER_TEMP}/emulator.log" "${out}/emulator.log" 2>/dev/null || true
+          if command -v adb >/dev/null 2>&1; then
+            timeout 15 adb logcat -b all -d -v threadtime > "${out}/logcat.txt" 2>&1 || true
+            timeout 10 adb shell '
+              echo "system_server=$(pidof system_server || echo none)"
+              echo "zygote=$(getprop init.svc.zygote)"
+              echo "boot_completed=$(getprop sys.boot_completed)"
+              echo "dev.bootcomplete=$(getprop dev.bootcomplete)"
+              echo "bootanim=$(getprop init.svc.bootanim)"
+              service check package
+            ' > "${out}/device-state.txt" 2>&1 || true
+          fi
+          echo "--- emulator.log (tail) ---"
+          tail -50 "${out}/emulator.log" 2>/dev/null || true
+          echo "--- device-state.txt ---"
+          cat "${out}/device-state.txt" 2>/dev/null || true
+          echo "--- logcat.txt (tail) ---"
+          tail -100 "${out}/logcat.txt" 2>/dev/null || true
+
+      - name: Upload Android diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: react-native-android-diagnostics
+          path: ${{ runner.temp }}/android-diagnostics
+          retention-days: 7
+          if-no-files-found: ignore
+
   framework-node-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || (needs.framework-node.result == 'success' && needs.framework-node-cross-language.result == 'success')) }}
     name: node-release-gate

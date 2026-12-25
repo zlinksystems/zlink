@@ -13,8 +13,8 @@ public record ApiSettings(
         List<String> playEndpoints,
         String routeEndpoint,
         List<String> spotEndpoints,
-        String redisEndpoint,
-        String redisKeyPrefix,
+        String locationEndpoint,
+        String locationNamespace,
         String logDirectory)
         implements SampleLogSettings {
 
@@ -29,8 +29,8 @@ public record ApiSettings(
         if (spotEndpoints == null || spotEndpoints.isEmpty()) {
             throw new IllegalArgumentException("sample.spotEndpoints is required");
         }
-        require(redisEndpoint, "redisEndpoint");
-        require(redisKeyPrefix, "redisKeyPrefix");
+        require(locationEndpoint, "locationEndpoint");
+        require(locationNamespace, "locationNamespace");
         require(logDirectory, "logDirectory");
     }
 

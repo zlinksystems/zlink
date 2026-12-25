@@ -45,7 +45,7 @@ test(
     async function start(role) {
       const builder = n.zlinkFramework().addLocationStore(store);
       builder.configureDispatch().messageFlow('normal');
-      builder.configureLocations().ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
       builder
         .addRouteMesh(mesh)
         .listen('tcp://127.0.0.1:0')
@@ -149,7 +149,7 @@ test('remote Spot requests decode protobuf handler replies with submit and yield
     async function start(role) {
       const builder = n.zlinkFramework().addLocationStore(store);
       builder.configureDispatch().messageFlow('normal');
-      builder.configureLocations().ownerLeaseFencingMarginMs(1);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
       builder
         .addRouteMesh(mesh)
         .listen('tcp://127.0.0.1:0')

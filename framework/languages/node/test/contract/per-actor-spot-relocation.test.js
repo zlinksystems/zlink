@@ -236,7 +236,7 @@ function relocationHosts(t, executionMode = PerActor) {
         .pollingIntervalMs(20)
         .ownerLeaseRenewIntervalMs(200)
         .ownerLeaseTtlMs(15_000)
-        .ownerLeaseFencingMarginMs(500)
+        .ownerLeaseFencingMarginMs(1_100)
         .ownerLeaseRenewTimeoutMs(500);
       const route = builder
         .addRouteMesh(mesh)

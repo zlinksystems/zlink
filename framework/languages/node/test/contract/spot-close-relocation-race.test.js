@@ -71,6 +71,7 @@ for (const { casCommits, path } of [
       }),
       meshNode: () => ({
         status: () => ({ routingId: 'source', lifecycleGeneration: 1n }),
+        freezeSpotRelocationIngress: async () => [],
         sealSpotMessageFollowIngress() {
           events.push('message-follow:seal');
           enteredSeal();
@@ -109,10 +110,7 @@ for (const { casCommits, path } of [
     closing = casCommits;
     releaseCas();
     if (casCommits) {
-      await assert.rejects(relocation, (error) => {
-        assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
-        return true;
-      });
+      await relocation;
       assert.deepEqual(events, []);
     } else {
       await relocation;
@@ -140,4 +138,17 @@ test('Spot relocation seals synchronously when Close has no pending CAS', () => 
   });
   assert.equal(result, 7);
   assert.deepEqual(events, ['sealed']);
+});
+
+test('Spot close decision guard throws Unavailable once Closing is committed', () => {
+  const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => ({
+      pendingSpotCloseDecision: () => undefined,
+      isSpotClosing: () => true
+    })
+  });
+  assert.throws(
+    () => runtime.afterSpotCloseDecision('mesh', 'spot-race', () => 7),
+    (error) => error.kind === ZLinkFrameworkErrorKind.Unavailable
+  );
 });

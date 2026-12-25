@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 final class ZLinkStreamSendFlagsTest {
     private static final ZLinkStreamHeader HEADER =
             new ZLinkStreamHeader("push", Map.of(), Optional.empty());
+    private static final int MAXIMUM_RECORDS = 2048;
 
     @Test
     void dontWaitToDisconnectedPeerIsNotConnected() throws Exception {
@@ -63,29 +64,77 @@ final class ZLinkStreamSendFlagsTest {
     }
 
     @Test
-    void blockingSendToDisconnectedPeerStillEndsAsBackpressured() throws Exception {
+    void blockingSendToDisconnectedPeerIsNotConnected() throws Exception {
         try (var context = Zlink.createContext()) {
+            context.options().autoHwmEnabled(false);
             var nativeSocket = context.createStreamSocket();
-            nativeSocket.options().sendTimeout(Duration.ofMillis(50));
+            nativeSocket.options().sendTimeout(Duration.ofSeconds(5));
             try (var stream = new ZLinkJavaStreamSocket(nativeSocket, null);
                     var body = Message.from("body")) {
                 var rid = connectAndDisconnect(stream);
                 assertAll(
-                        failsWith(
-                                SubmitResult.BACKPRESSURED,
+                        notConnected(
                                 "send header",
                                 () -> stream.send(rid, HEADER, List.of(body), SendFlags.NONE)),
-                        failsWith(
-                                SubmitResult.BACKPRESSURED,
-                                "bound push",
-                                () -> boundPush(stream, rid, body, SendFlags.NONE)));
+                        notConnected(
+                                "bound push", () -> boundPush(stream, rid, body, SendFlags.NONE)));
             }
         }
     }
 
     @Test
+    void blockingSendToAPeerThatDoesNotReadEndsAsBackpressured() throws Exception {
+        assertSentUntilBackpressured(
+                (stream, rid, body) -> stream.send(rid, HEADER, List.of(body), SendFlags.NONE));
+    }
+
+    @Test
+    void blockingBoundPushToAPeerThatDoesNotReadEndsAsBackpressured() throws Exception {
+        assertSentUntilBackpressured(
+                (stream, rid, body) -> boundPush(stream, rid, body, SendFlags.NONE));
+    }
+
+    /** The transport still takes records for a while. Each one counts as sent until a refusal. */
+    private static void assertSentUntilBackpressured(BlockingSend send) throws Exception {
+        var ready = new CompletableFuture<RoutingId>();
+        try (var context = Zlink.createContext()) {
+            context.options().autoHwmEnabled(false);
+            var nativeSocket = context.createStreamSocket();
+            nativeSocket.options().sendHwm(256 * 1024);
+            nativeSocket.options().sendTimeout(Duration.ofMillis(50));
+            try (var stream = new ZLinkJavaStreamSocket(nativeSocket, null);
+                    var body = Message.from(new byte[32 * 1024]);
+                    var client = new Socket()) {
+                stream.onTransportError(
+                        (rid, event, nativeCode, message) -> {
+                            if (event == MonitorEventType.CONNECTION_READY) ready.complete(rid);
+                        });
+                stream.bind("tcp://127.0.0.1:0");
+                client.setReceiveBufferSize(64 * 1024);
+                client.connect(address(stream));
+                var rid = ready.get(5, TimeUnit.SECONDS);
+
+                assertTrue(send.send(stream, rid, body), "the first record must be sent");
+                var refused =
+                        assertThrows(
+                                ZlinkSubmitException.class,
+                                () -> {
+                                    for (int record = 1; record < MAXIMUM_RECORDS; record++) {
+                                        assertTrue(send.send(stream, rid, body));
+                                    }
+                                });
+                assertEquals(SubmitResult.BACKPRESSURED, refused.getResult());
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface BlockingSend {
+        boolean send(ZLinkJavaStreamSocket stream, RoutingId rid, Message body);
+    }
+
+    @Test
     void backpressuredDontWaitIsRefusedAndNotSentLater() throws Exception {
-        int maximumRecords = 2048;
         var ready = new CompletableFuture<RoutingId>();
         try (var context = Zlink.createContext()) {
             context.options().autoHwmEnabled(false);
@@ -108,7 +157,7 @@ final class ZLinkStreamSendFlagsTest {
                 int accepted = 0;
                 while (stream.send(rid, "fill-" + accepted, List.of(body), SendFlags.DONT_WAIT)) {
                     accepted++;
-                    assertTrue(accepted < maximumRecords, "the peer never became backpressured");
+                    assertTrue(accepted < MAXIMUM_RECORDS, "the peer never became backpressured");
                 }
                 assertTrue(accepted > 0, "the first record must be accepted");
                 for (int index = 0; index < accepted; index++) {
@@ -125,21 +174,17 @@ final class ZLinkStreamSendFlagsTest {
         }
     }
 
-    private static void boundPush(
+    private static boolean boundPush(
             ZLinkJavaStreamSocket stream, RoutingId rid, Message body, SendFlags flags) {
         try (var frame = ZLinkJavaStreamFraming.frame(HEADER, List.of(body))) {
-            stream.sendBoundSessionPush(rid, List.of(frame), flags);
+            return stream.sendBoundSessionPush(rid, List.of(frame), flags);
         }
     }
 
     private static Executable notConnected(String path, Executable send) {
-        return failsWith(SubmitResult.NOT_CONNECTED, path, send);
-    }
-
-    private static Executable failsWith(SubmitResult expected, String path, Executable send) {
         return () ->
                 assertEquals(
-                        expected,
+                        SubmitResult.NOT_CONNECTED,
                         assertThrows(ZlinkSubmitException.class, send, path).getResult(),
                         path);
     }

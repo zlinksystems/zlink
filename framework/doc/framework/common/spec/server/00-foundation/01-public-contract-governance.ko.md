@@ -196,7 +196,7 @@ package별로 정한 contract source, 시그니처, 비동기 결과, [owner](02
   [MeshName](02-glossary.ko.md#meshname), message를 보낼 Channel 범위를 식별하는 이름인
   [ChannelName](02-glossary.ko.md#channelname), RID와 [owner](02-glossary.ko.md#owner)별
   메시징 계약이 문서와 일치한다.
-- Redis location store의 명시 등록과 manual peer 구성이 문서와 일치한다.
+- Location Store의 명시 등록과 manual peer 구성이 문서와 일치한다.
 
 검증은 source tree만 보지 않는다. 실제 배포 package를 외부 consumer가 참조해 같은 public
 surface와 동작을 얻는지 확인한다.

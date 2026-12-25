@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -551,6 +552,7 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
                         contentType,
                         metadata,
                         operationId,
+                        null,
                         channelNames,
                         names);
         ZLinkMessageFlowTracer.TracePoint sent = runtime.flow().begin(ZLinkMessageFlowOutcome.SENT);
@@ -1024,7 +1026,8 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                                                 ? Map.of()
                                                 : selectedMetadata.values(),
                                         ZLinkFlowContext.current(),
-                                        operationId),
+                                        operationId,
+                                        ZLinkRequestDeadline.after(effectiveTimeout)),
                                 payload,
                                 channelNames,
                                 names,
@@ -1155,6 +1158,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                         contentType,
                         metadata.values(),
                         operationId,
+                        null,
                         channelNames,
                         names);
         var result =

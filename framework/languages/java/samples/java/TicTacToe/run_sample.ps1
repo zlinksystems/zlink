@@ -12,7 +12,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $LogDir "*.log")
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
-$RedisContainer = $null
+$LocationContainer = $null
 
 function Print-Logs {
     param([int]$Status)
@@ -30,8 +30,8 @@ function Cleanup {
         $process = $Processes[$i]
         Stop-ZlinkSampleProcessTree -Process $process
     }
-    if ($RedisContainer) {
-        Remove-ZlinkSampleRedis $RedisContainer
+    if ($LocationContainer) {
+        Remove-ZlinkSampleLocation $LocationContainer
     }
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $RunDir
 }
@@ -119,11 +119,8 @@ try {
     $PlayBPubPort = $ports[11]
     $UnusedRouteAPort = $ports[12]
     $UnusedRouteBPort = $ports[13]
-    $redis = Start-ZlinkSampleRedis "zlink-redis-java-sample-tictactoe" `
-        "redis:7-alpine" -Language Java
-    $RedisContainer = $redis.ContainerId
-    $RedisEndpoint = $redis.Endpoint
-    $RedisKeyPrefix = "zlink:tictactoe:${PID}:$([Guid]::NewGuid().ToString('N')):room:"
+    $location = Start-ZlinkSampleLocation "zlink-location-java-sample-tictactoe" -Language Java
+    $LocationContainer = $location.ContainerId
 
     $ApiChannels = "tcp://127.0.0.1:$ApiAChannelPort,tcp://127.0.0.1:$ApiBChannelPort"
     $PlayStreams = "tcp://127.0.0.1:$PlayAStreamPort,tcp://127.0.0.1:$PlayBStreamPort"
@@ -138,8 +135,8 @@ try {
             "sample.playEndpoints=$PlayStreams",
             "sample.routeEndpoint=tcp://127.0.0.1:$RoutePort",
             "sample.spotEndpoints=$Spots",
-            "sample.redisEndpoint=$RedisEndpoint",
-            "sample.redisKeyPrefix=$RedisKeyPrefix",
+            "sample.locationEndpoint=$($location.Endpoint)",
+            "sample.locationNamespace=$($location.Namespace)",
             "sample.logDirectory=$LogDir"
         )
         Protect-ConfigFile $path
@@ -161,8 +158,8 @@ try {
         "sample.playEndpoints=$PlayStreams",
         "sample.spotEndpoint=tcp://127.0.0.1:$SpotPort",
         "sample.spotPubSubEndpoint=tcp://127.0.0.1:$PubPort",
-        "sample.redisEndpoint=$RedisEndpoint",
-        "sample.redisKeyPrefix=$RedisKeyPrefix",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.peerSpotEndpoint=tcp://127.0.0.1:$PeerSpotPort",
         "sample.peerSpotPubSubEndpoint=tcp://127.0.0.1:$PeerPubPort",
         "sample.logDirectory=$LogDir"

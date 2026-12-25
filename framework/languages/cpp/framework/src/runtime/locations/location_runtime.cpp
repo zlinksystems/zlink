@@ -821,7 +821,7 @@ void location_runtime_t::start (zlink::routing_id_t node_rid, std::stop_token ca
         if (format) {
             renew_owner_lease_once_at (operation_started_at, deadline_at, cancellation);
         } else {
-            if (format.error_kind () != framework_error_kind_t::unavailable)
+            if (detail::failure_kind (format) != framework_error_kind_t::unavailable)
                 format.value ();
             record_failure (format.error ()->what ());
         }

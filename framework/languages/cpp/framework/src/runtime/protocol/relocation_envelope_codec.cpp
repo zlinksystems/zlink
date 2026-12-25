@@ -338,6 +338,16 @@ pb::PayloadDescriptor *write_saved_instance (pb::FrozenRecordBody &wire,
     return body.mutable_payload_descriptor ();
 }
 
+pb::PayloadDescriptor *write_saved_multicast (pb::FrozenRecordBody &wire,
+                                              const std::string &channel_name,
+                                              const std::string &topic)
+{
+    auto &body = *wire.mutable_case_7 ();
+    body.set_channel_name (channel_name);
+    body.set_topic (topic);
+    return body.mutable_payload_descriptor ();
+}
+
 pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::FrozenRecordBody &wire)
 {
     switch (record.kind) {
@@ -355,12 +365,8 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
             body.set_channel_name (record.channel_name);
             return body.mutable_payload_descriptor ();
         }
-        case frozen_record_kind_t::spot_multicast: {
-            auto &body = *wire.mutable_case_7 ();
-            body.set_channel_name (record.channel_name);
-            body.set_topic (record.topic);
-            return body.mutable_payload_descriptor ();
-        }
+        case frozen_record_kind_t::spot_multicast:
+            return write_saved_multicast (wire, record.channel_name, record.topic);
         case frozen_record_kind_t::completion: {
             auto &body = *wire.mutable_case_11 ();
             body.set_terminal_result (
@@ -684,6 +690,8 @@ stored_frozen_record_t freeze_saved_record (const frozen_application_record_t &c
           else if constexpr (std::is_same_v<body_t, frozen_actor_application_body_t>)
               descriptor =
                 write_saved_actor (wire, capture.kind, body.target, body.target.actor_id);
+          else if constexpr (std::is_same_v<body_t, frozen_spot_multicast_body_t>)
+              descriptor = write_saved_multicast (wire, body.channel_name, body.topic);
           else
               descriptor = write_saved_instance (wire, body.route, body.request);
           write_payload_descriptor (body.application, *descriptor);

@@ -43,10 +43,7 @@ class KotlinInstanceSpotCloseContractTest {
         val observation = CloseObservation()
         currentObservation = observation
         val options = DefaultZLinkFrameworkOptions()
-        // This case checks closing replay, not the fixed-RID release wait (MeshNode §3.3).
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
         options.addLocationStore(ZLinkInMemoryLocationStore())
-        options.addRelocationStore(systems.zlink.framework.runtime.InMemoryRelocationStore())
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)
         val node = options.addRouteMesh(MESH_NAME)
         node.listen("inproc://kotlin-close-$suffix").setRoutingId(nodeRid)

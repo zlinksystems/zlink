@@ -103,6 +103,49 @@ followed by `cmake --preset conan`. The repository build defaults to the vcpkg m
 Each sample directory carries presets with the same names, so one sample can be opened alone in an
 IDE.
 
+### Building only the tests you pick
+
+Hundreds of tests read each internal header. While developing, you can rebuild only the product and the tests you are working on.
+
+```powershell
+framework/languages/cpp/build-windows.ps1 -IncludeTests -Configuration Release -OnlyTests '^test_cpp_framework_fanout_subscription$'
+```
+
+```bash
+cmake --preset linux-ninja -S framework/languages/cpp -DZLINK_FRAMEWORK_CPP_ONLY_TESTS='^test_cpp_framework_fanout_subscription$'
+cmake --build framework/languages/cpp/build/linux-ninja --target zlink_framework zlink_cpp_picked_tests
+```
+
+- The value is a regular expression matched against the names of tests and of their targets. Matching no test is an error.
+- CTest still lists every test. Run the picked ones with `ctest --test-dir <build folder> -R '<regex>'`. The others fail or run from an old executable.
+- When the picked tests pass, the others are still unchecked. CI always builds and runs all of them.
+- `build-windows.ps1` builds everything again when run without `-OnlyTests`. With CMake alone the value stays until you clear it with `-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=`.
+
+Compiling sources together is faster still. Shared headers are read and templates expanded once for each batch.
+
+```powershell
+framework/languages/cpp/build-windows.ps1 -IncludeTests -Configuration Release -BatchKB 256 -OnlyTests '^test_cpp_framework_fanout_subscription$'
+```
+
+With CMake itself, pass `-DZLINK_FRAMEWORK_CPP_BATCH_KB=256`. The value is the size in KB of the sources in one batch. The default, `0`, compiles each source alone.
+
+- An edit of one source compiles its whole batch again. To edit one `.cpp` over and over, a build folder without batches is faster.
+- One compiler uses up to almost 6 GB of memory. If memory runs short, lower the value or `-Parallel`.
+- Two sources of a batch that use one file-local name for different things can fail to compile. Rename one, or add its source to `ZLINK_FRAMEWORK_CPP_UNBATCHED_SOURCES` in `cmake/zlink-cpp-batches.cmake` to compile it apart from the others.
+- Batches are laid out when CMake configures. After sources have grown, configure again to split them anew. A single source larger than the value is a batch of its own.
+- All test sources share one set of include paths, definitions and options, also those compiled apart. Only a build without batches shows that a test lacks one of its own.
+- A build that installs (`ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON`) cannot be batched.
+
+### Source scan gate before a PR
+
+Before opening a C++ PR, run the standalone source scan gate:
+
+```bash
+bash scripts/ci/framework-cpp-source-scan-gate.sh
+```
+
+It compiles and runs `test_cpp_framework_source_scan_gate.cpp` as a pure C++20 STL binary with `${CXX:-c++}` in a temporary directory, with no Conan, vcpkg, CMake, or Framework build required. It is not run in PR Verify; it runs daily in `framework-release.yml` when `target` is `cpp` or `all` (alongside the full CTest run in `framework-cpp.yml`).
+
 ## 5. WSL and Windows
 
 Commands are the same on WSL and Windows. The only differences are the script extension

@@ -13,6 +13,7 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
+#include "../support/one_job_capacity.hpp"
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -642,8 +643,7 @@ void verify_local_application_enqueue_wakes_dispatch_wait ()
     host->close ();
 
     auto application_jobs = std::make_shared<zlink::framework::runtime::application_job_queue_t> (
-      zlink::framework::runtime::application_job_queue_configuration_t{
-        zlink::framework::application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+      zlink::framework::test::one_job_capacity ());
     auto fenced_descriptor = descriptor ("local-multicast-incarnation");
     fenced_descriptor.channels = {{"local", 0}};
     auto fenced = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
@@ -658,8 +658,10 @@ void verify_local_application_enqueue_wakes_dispatch_wait ()
     auto publisher = fenced->entry_spot ();
     auto original = fenced->get_or_create_spot ("recreated-subscriber");
     original.set_subscription ("local", "wake");
-    auto held = application_jobs->try_reserve_supply ();
+    auto held = application_jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     assert (held);
+    held->mark_queued (0);
     auto pending =
       publisher.publish ("local", "wake", {zlink::message_t::from (std::string ("payload"))});
     while (application_jobs->snapshot ().capacity_waiters == 0
@@ -690,13 +692,15 @@ void verify_local_application_enqueue_wakes_dispatch_wait ()
     assert ((delivered == std::vector<std::string>{"recreated-subscriber"}));
 
     assert (replacement.close ());
-    held = application_jobs->try_reserve_supply ();
+    held = application_jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     assert (held);
+    held->mark_queued (0);
     await_task (
       publisher.publish ("local", "wake", {zlink::message_t::from (std::string ("payload"))}));
     const auto closed_target_capacity = application_jobs->snapshot ();
-    assert (closed_target_capacity.reserved_supply_permits == 1);
-    assert (closed_target_capacity.queued_application_jobs == 0);
+    assert (closed_target_capacity.reserved_supply_permits == 0);
+    assert (closed_target_capacity.queued_application_jobs == 1);
     assert (closed_target_capacity.capacity_waiters == 0);
     held.reset ();
     while (await_task (fenced->dispatch_ready (dispatch)) != 0) {

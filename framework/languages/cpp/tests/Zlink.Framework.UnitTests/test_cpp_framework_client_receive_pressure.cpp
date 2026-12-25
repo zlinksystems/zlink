@@ -36,12 +36,20 @@ TEST (ClientReceivePressure, OnlyServerReceivesHostPressure)
     flow_calls = 0;
     client.start ();
     client.connect_endpoint ("inproc://client-receive-pressure");
-    auto permit = jobs->try_reserve_supply ();
+    auto permit = jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (permit);
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
+               jobs->snapshot ().pressure_state);
+    permit->mark_queued (0);
+    EXPECT_EQ (0u, flow_calls.load ());
+    jobs->publish_pressure ();
     EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::paused,
                jobs->snapshot ().pressure_state);
     EXPECT_EQ (0u, flow_calls.load ());
     permit.reset ();
+    EXPECT_EQ (zlink::framework::application_job_queue_pressure_state_t::running,
+               jobs->snapshot ().pressure_state);
     EXPECT_EQ (0u, flow_calls.load ());
     client.close ();
 
@@ -55,8 +63,13 @@ TEST (ClientReceivePressure, OnlyServerReceivesHostPressure)
     flow_calls = 0;
     server.start ();
     EXPECT_EQ (1u, flow_calls.load ());
-    permit = jobs->try_reserve_supply ();
+    permit = jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (permit);
+    EXPECT_EQ (1u, flow_calls.load ());
+    permit->mark_queued (0);
+    EXPECT_EQ (1u, flow_calls.load ());
+    jobs->publish_pressure ();
     EXPECT_EQ (2u, flow_calls.load ());
     permit.reset ();
     EXPECT_EQ (3u, flow_calls.load ());
@@ -73,8 +86,13 @@ TEST (ClientReceivePressure, OnlyServerReceivesHostPressure)
     flow_calls = 0;
     node.start ();
     EXPECT_EQ (1u, flow_calls.load ());
-    permit = jobs->try_reserve_supply ();
+    permit = jobs->try_reserve_supply (
+      zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (permit);
+    EXPECT_EQ (1u, flow_calls.load ());
+    permit->mark_queued (0);
+    EXPECT_EQ (1u, flow_calls.load ());
+    jobs->publish_pressure ();
     EXPECT_EQ (2u, flow_calls.load ());
     permit.reset ();
     EXPECT_EQ (3u, flow_calls.load ());

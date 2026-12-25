@@ -47,14 +47,46 @@
       }
     ],
     "expected": {
-      "format": "converted",
+      "format": "single-store",
       "generationFloor": 17,
       "remainingLegacyRecords": 0,
       "writesBeforeConversion": 0
     }
   },
+  "storeFormatCases": {
+    "description": "Spec Location Store §8.2. Each case seeds the raw Store rows (UTF-8 key and value) into an empty Store, starts one host and checks the outcome. 'configurationError' means startup fails with a configuration error. When the seeded rows already hold such a marker, the host writes no key at all, a Store ID included. 'value' is also the marker that a completed v11 conversion writes. 'writtenBeforeMarker' is written by an earlier version after the host found no marker and before it writes its own.",
+    "key": "zlink:v12:format",
+    "value": "single-store",
+    "earlierVersionError": "The Location Store was used by Framework 0.36 or earlier. Stop every server, empty the store, and start again.",
+    "cases": {
+      "emptyStore": {
+        "rows": [],
+        "expected": { "startup": "started", "format": "single-store" }
+      },
+      "currentFormat": {
+        "rows": [
+          { "key": "zlink:v12:generation-floor", "value": "1" },
+          { "key": "zlink:v12:format", "value": "single-store" }
+        ],
+        "expected": { "startup": "started", "format": "single-store" }
+      },
+      "earlierVersion": {
+        "rows": [{ "key": "zlink:v12:format", "value": "converted" }],
+        "expected": { "startup": "configurationError", "format": "converted" }
+      },
+      "unknownFormat": {
+        "rows": [{ "key": "zlink:v12:format", "value": "unknown" }],
+        "expected": { "startup": "configurationError", "format": "unknown" }
+      },
+      "earlierVersionStartsMeanwhile": {
+        "rows": [],
+        "writtenBeforeMarker": { "key": "zlink:v12:format", "value": "converted" },
+        "expected": { "startup": "configurationError", "format": "converted" }
+      }
+    }
+  },
   "v11ConversionCases": {
-    "description": "Spec Location Store §8.1 (#5509). Each case seeds the listed descriptors (raw RID hex) and raw Store rows (UTF-8 key and value) into an empty v11 Store, starts one host and checks the expected outcome. 'configurationError' means startup fails with a configuration error, no zlink:v12:format marker is written and every seeded row is unchanged.",
+    "description": "Spec Location Store §8.2 (#5509). Each case seeds the listed descriptors (raw RID hex) and raw Store rows (UTF-8 key and value) into an empty v11 Store, starts one host and checks the expected outcome. 'configurationError' means startup fails with a configuration error, no zlink:v12:format marker is written and every seeded row is unchanged.",
     "mesh": "mesh",
     "cases": {
       "pendingV11Aggregate": {

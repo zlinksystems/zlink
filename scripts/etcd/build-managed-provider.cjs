@@ -15,10 +15,11 @@ const javaSource = path.join(
 const dotnetAssembly = "Zlink.Framework.Locations.Etcd";
 const apply =
   "var applied = await client.Txn(apply, operation).ConfigureAwait(false);";
-const javaApply = `return client.txn(
-                                            applyRequest(
-                                                    request, decision, evaluation.minimumExpiry()),
-                                            operation)`;
+const javaApply = "client.txnWithoutAuthRetry(applyTxn, operation)";
+const javaRetryOnFailed = `                                        Decision retryDecision =
+                                                parseDecision(retryPlan, responseApplied);
+                                        readPayloads(
+                                                group, appliedEntries, retryDecision, operation);`;
 const javaHelperPosition = "    private static Evaluation evaluate(";
 
 // Each transformation changes the provider's decision, before compilation.
@@ -85,13 +86,17 @@ const dotnetMutations = {
 const javaMutations = {
   "split-record-transaction": (s) =>
     replaceExactly(
-      replaceExactly(s, javaApply, javaApply.replace("client.txn", "splitTxn")),
+      replaceExactly(
+        s,
+        javaApply,
+        javaApply.replace("client.txnWithoutAuthRetry", "splitTxn"),
+      ),
       javaHelperPosition,
       `    private CompletableFuture<TxnResponse> splitTxn(TxnRequest request, EtcdClient.Operation operation) {
         CompletableFuture<TxnResponse> result = CompletableFuture.completedFuture(null);
         for (var item : request.getSuccessList()) {
             var part = TxnRequest.newBuilder().addAllCompare(request.getCompareList()).addSuccess(item).build();
-            result = result.thenCompose(ignored -> client.txn(part, operation));
+            result = result.thenCompose(ignored -> client.txnWithoutAuthRetry(part, operation));
         }
         return result;
     }
@@ -107,15 +112,27 @@ ${javaHelperPosition}`,
   "immediate-conflict-on-failed-comparison": (s) =>
     replaceExactly(
       s,
-      ": writeAttempt(request, operation));",
-      ": CompletableFuture.completedFuture(new ZLinkStoreWriteConflict(Instant.ofEpochMilli(decision.now()))));",
+      javaRetryOnFailed,
+      `                                        Instant conflictNow = Instant.ofEpochMilli(decision.now());
+                                        group.finish(
+                                                appliedEntries.stream()
+                                                        .map(entry -> new Outcome(entry, new ZLinkStoreWriteConflict(conflictNow), null))
+                                                        .toList(),
+                                                null,
+                                                0,
+                                                0,
+                                                conflictNow);`,
     ),
   "retransmit-unknown-transaction": (s) =>
     replaceExactly(
-      replaceExactly(s, javaApply, javaApply.replace("client.txn", "retryTxn")),
+      replaceExactly(
+        s,
+        javaApply,
+        javaApply.replace("client.txnWithoutAuthRetry", "retryTxn"),
+      ),
       javaHelperPosition,
       `    private CompletableFuture<TxnResponse> retryTxn(TxnRequest request, EtcdClient.Operation operation) {
-        return client.txn(request, operation).exceptionallyCompose(error -> client.txn(request, operation));
+        return client.txnWithoutAuthRetry(request, operation).exceptionallyCompose(error -> client.txnWithoutAuthRetry(request, operation));
     }
 
 ${javaHelperPosition}`,

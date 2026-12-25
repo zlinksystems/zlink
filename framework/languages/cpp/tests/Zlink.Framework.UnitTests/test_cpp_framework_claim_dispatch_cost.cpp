@@ -10,6 +10,7 @@
 #include "runtime_failure_fixture.hpp"
 #include "../support/stateful_object_runtime_test_access.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
+#include "../support/one_job_capacity.hpp"
 #include <zlink/framework/contracts/detail/handler_invocation.hpp>
 #include <future>
 
@@ -516,9 +517,10 @@ void measure_permit_ownership_cost ()
                 record.domain = domain;
                 record.application.emplace ();
                 auto &permit = admitted ? record.application_permit : external[i];
-                permit = jobs.try_reserve_supply ();
+                permit = jobs.try_reserve_supply (
+                  runtime::application_job_queue_t::source_kind_t::pausable);
                 require (permit.has_value (), "cost permit unavailable");
-                permit->mark_queued ();
+                permit->mark_queued (0);
                 require (mailbox.try_enqueue (std::move (record)), "cost publication failed");
             }
             for (std::size_t i = 0; i < count; ++i) {
@@ -548,17 +550,17 @@ void measure_permit_ownership_cost ()
 
 void verify_inline_permit (bool bulk_release, bool enter_handler = true)
 {
-    runtime::application_job_queue_t jobs (runtime::application_job_queue_configuration_t{
-      application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+    runtime::application_job_queue_t jobs (test::one_job_capacity ());
     mesh::service_mailbox_t mailbox;
-    auto permit = jobs.try_reserve_supply ();
+    auto permit =
+      jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     require (permit.has_value (), "inline permit reservation failed");
     mesh::service_mailbox_record_t record;
     record.owner = owner;
     record.domain = domain;
     record.application.emplace ();
     record.application_permit.emplace (std::move (*permit));
-    record.application_permit->mark_queued ();
+    record.application_permit->mark_queued (0);
     require (mailbox.try_enqueue (std::move (record)), "inline permit publication failed");
     std::optional<mesh::service_mailbox_record_t> original;
     auto claim = mailbox.try_claim_owner (
@@ -575,7 +577,8 @@ void verify_inline_permit (bool bulk_release, bool enter_handler = true)
           (void) mailbox.pending_messages (domain);
           ++delivered;
       },
-      runtime::application_job_queue_t::origin_t::remote);
+      runtime::application_job_queue_t::origin_t::remote,
+      runtime::application_job_queue_t::source_kind_t::pausable);
     require (!delivered, "inline permit returned capacity before terminal");
     if (bulk_release)
         require (mailbox.release (*claim), "bulk terminal did not settle claim");
@@ -609,8 +612,7 @@ void verify_inline_permit (bool bulk_release, bool enter_handler = true)
 void verify_failure_permit ()
 {
     using queue_t = runtime::application_job_queue_t;
-    auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
-      application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+    auto jobs = std::make_shared<queue_t> (test::one_job_capacity ());
     auto target = make_host (jobs);
     auto &mailbox = target->transport ().mailbox ();
     enqueue (mailbox, true);
@@ -618,9 +620,10 @@ void verify_failure_permit ()
     malformed_parts.push_back (zlink::message_t::from ("invalid"));
     auto malformed =
       mesh::service_mailbox_record_t::from_parts (owner, domain, std::move (malformed_parts));
-    malformed.application_permit = jobs->try_reserve_supply ();
+    malformed.application_permit =
+      jobs->try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     require (malformed.application_permit.has_value (), "failure permit unavailable");
-    malformed.application_permit->mark_queued ();
+    malformed.application_permit->mark_queued (0);
     require (mailbox.try_enqueue (std::move (malformed)), "failure publication failed");
     host::reply_token_t retained_reply;
     std::size_t calls = 0;
@@ -639,8 +642,10 @@ void verify_failure_permit ()
               << " permits-after-terminal=" << jobs->snapshot ().permits_in_use << std::endl;
     require (jobs->snapshot ().permits_in_use == 0,
              "rejected original retained admission with reply routing metadata");
-    auto next = jobs->try_reserve_supply ();
+    auto next =
+      jobs->try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     require (next.has_value (), "rejection terminal did not return admission capacity");
+    next->mark_queued (0);
     retained_reply = {};
     require (jobs->snapshot ().permits_in_use == 1,
              "routing metadata destruction returned another record's admission");
@@ -658,9 +663,10 @@ void verify_cut_permit ()
     record.owner = owner;
     record.domain = domain;
     record.application.emplace ();
-    record.application_permit = jobs.try_reserve_supply ();
+    record.application_permit =
+      jobs.try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     require (record.application_permit.has_value (), "cut permit reservation failed");
-    record.application_permit->mark_queued ();
+    record.application_permit->mark_queued (0);
     require (mailbox.try_enqueue (std::move (record)), "cut permit publication failed");
     auto cut = mailbox.cut_owners ({owner}, [] (const auto &) { return true; }, [] {});
     require (cut && cut->front ().size () == 1, "unclaimed cut lost original");
@@ -696,12 +702,12 @@ void verify_reply_source_snapshot ()
 void verify_multicast_admission (bool has_target)
 {
     using queue_t = runtime::application_job_queue_t;
-    auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
-      application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
+    auto jobs = std::make_shared<queue_t> (test::one_job_capacity ());
     auto target = make_host (jobs);
     if (has_target)
         target->get_or_create_spot ("multicast-target").set_subscription ("c", "topic");
-    auto permit = jobs->try_reserve_supply ();
+    auto permit =
+      jobs->try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     require (permit.has_value (), "multicast fixture admission failed");
     auto frames = mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
       "c", "topic", "source",
@@ -714,7 +720,7 @@ void verify_multicast_admission (bool has_target)
     original.service_channel = "c";
     original.multicast_topic = "topic";
     original.application_permit.emplace (std::move (*permit));
-    original.application_permit->mark_queued ();
+    original.application_permit->mark_queued (0);
     auto &mailbox = target->transport ().mailbox ();
     require (mailbox.try_enqueue (std::move (original)), "multicast fixture publication failed");
     std::promise<void> entered, release;
@@ -774,8 +780,9 @@ void verify_multicast_admission (bool has_target)
     } else {
         std::promise<std::optional<queue_t::permit_t>> supplied;
         auto available = supplied.get_future ();
-        auto waiter = jobs->wait_for_supply (
-          [&] (auto value) { supplied.set_value (std::move (value)); }, queue_t::origin_t::remote);
+        auto waiter =
+          jobs->wait_for_supply ([&] (auto value) { supplied.set_value (std::move (value)); },
+                                 queue_t::origin_t::remote, queue_t::source_kind_t::pausable);
         require (available.wait_for (std::chrono::seconds (5)) == std::future_status::ready,
                  "empty multicast did not return admission");
         auto returned = available.get ();
@@ -792,9 +799,10 @@ void verify_multicast_failure_admission ()
     auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
       application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1});
     auto target = make_host (jobs);
-    auto permit = jobs->try_reserve_supply ();
+    auto permit =
+      jobs->try_reserve_supply (runtime::application_job_queue_t::source_kind_t::pausable);
     require (permit.has_value (), "failed multicast fixture admission failed");
-    permit->mark_queued ();
+    permit->mark_queued (0);
     task_completion_source_t<std::vector<runtime::stateful::object_ref_t>> snapshot;
     std::optional<task_t<void>> pending;
     pending.emplace (host::public_host_runtime_test_access_t::forward_multicast (

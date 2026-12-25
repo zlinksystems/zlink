@@ -21,7 +21,13 @@
 
 namespace
 {
-zlink::mutex_t random_init_sync;
+//  Never destroyed: other threads can still create or terminate a context
+//  while the process runs its static destructors.
+zlink::mutex_t &random_init_sync ()
+{
+    static zlink::mutex_t *const sync = new zlink::mutex_t ();
+    return *sync;
+}
 unsigned int random_init_refcount = 0;
 bool random_seeded = false;
 
@@ -130,8 +136,8 @@ void zlink::generate_random_bytes (unsigned char *out_, size_t size_)
 #endif
 
     if (offset < size_) {
-        static mutex_t random_sync;
-        scoped_lock_t lock (random_sync);
+        static mutex_t *const random_sync = new mutex_t ();
+        scoped_lock_t lock (*random_sync);
         while (offset < size_) {
             const uint32_t rnd = weak_random ();
             const size_t remaining = size_ - offset;
@@ -144,7 +150,7 @@ void zlink::generate_random_bytes (unsigned char *out_, size_t size_)
 
 void zlink::random_open ()
 {
-    scoped_lock_t lock (random_init_sync);
+    scoped_lock_t lock (random_init_sync ());
     if (!random_seeded) {
         seed_random ();
         random_seeded = true;
@@ -154,7 +160,7 @@ void zlink::random_open ()
 
 void zlink::random_close ()
 {
-    scoped_lock_t lock (random_init_sync);
+    scoped_lock_t lock (random_init_sync ());
     if (random_init_refcount > 0)
         --random_init_refcount;
 }

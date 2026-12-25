@@ -467,7 +467,7 @@ capture.
 
 A Spot adapter's `capture(...)` result has no relocation-adapter-specific
 size cap, and an empty vector is valid. The Framework doesn't record
-the payload in the Relocation Store; it splits the payload in source
+the payload in a store; it splits the payload in source
 memory into chunks of at most `relocation_payload_chunk_limit_bytes`
 and sends them directly over the source–target ordered mesh
 connection. Ownership of the returned vector moves to the

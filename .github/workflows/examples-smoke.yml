@@ -236,6 +236,34 @@ jobs:
           scripts/tutorial/check_jvm_packages.sh
           .artifacts/examples/
 
+      # A run that checks unpublished packages can come before the Location server image is published.
+      # The consumer jobs then load the image from here; otherwise they pull it as users do.
+      - name: Look for an unpublished Location server image
+        id: location-image
+        if: inputs.packages_artifact != ''
+        shell: bash
+        run: |
+          image="$(bash scripts/location-server/image-name.sh)"
+          if grep -rqxF --include=location-server-image.txt "${image}" .artifacts/examples; then
+            status=0
+            bash scripts/location-server/image-digest.sh "${image}" || status=$?
+            case "${status}" in
+              0) ;;
+              1|3) echo "build=true" >> "$GITHUB_OUTPUT" ;;
+              *) exit "${status}" ;;
+            esac
+          fi
+
+      - uses: actions/setup-go@v6
+        if: steps.location-image.outputs.build == 'true'
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: framework/location-server/go.sum
+
+      - name: Build the unpublished Location server image
+        if: steps.location-image.outputs.build == 'true'
+        run: bash scripts/location-server/image-archive.sh .artifacts/examples/location-server-image.tar.gz
+
       # upload-artifact stores no file modes, and the READMEs run `./run_sample.sh`
       # and `./gradlew` directly — exactly what a reader's `git clone` gets, since
       # git keeps the 755 the export set. A tar carries the modes across.
@@ -945,12 +973,25 @@ jobs:
         shell: bash
         run: bash examples/check_jvm_packages.sh "examples/zlink-${{ matrix.lang }}-examples/tutorial" packages/maven
 
-      - name: Start Redis for the tutorial (README — docker run -p 6379:6379 redis)
+      # The export job packs the Location server image when the registry does not have it yet.
+      - name: Load the unpublished Location server image
+        shell: bash
+        run: if [ -f examples/location-server-image.tar.gz ]; then docker load -i examples/location-server-image.tar.gz; fi
+
+      # A tree of a release before the Location server has no image file; its tutorial uses Redis.
+      - name: Start the tutorial's store (README — docker run)
+        working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         run: |
           set -euo pipefail
-          redis_name="zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-$$"
-          docker run -d --rm --name "${redis_name}" -p 6379:6379 redis:7
-          printf '%s\n' "${redis_name}" > examples/zlink-${{ matrix.lang }}-examples/tutorial/redis.container
+          store_name="zlink-store-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-$$"
+          if [ -f ../location-server-image.txt ]; then
+            docker run -d --rm --name "${store_name}" -p 127.0.0.1:2379:2379 "$(cat ../location-server-image.txt)"
+            printf '%s\n' "${store_name}" > store.container
+            timeout 60 bash -c 'until docker logs "$1" 2> /dev/null | grep "\"listen\"" > /dev/null; do sleep 0.2; done' - "${store_name}"
+          else
+            docker run -d --rm --name "${store_name}" -p 6379:6379 redis:7
+            printf '%s\n' "${store_name}" > store.container
+          fi
 
       - name: Tutorial run (README's own 실행/linux block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
@@ -968,15 +1009,15 @@ jobs:
             if [ -f "$f" ]; then echo "::group::$f"; tail -n 200 "$f"; echo "::endgroup::"; fi
           done
 
-      - name: Stop tutorial processes and Redis
+      - name: Stop tutorial processes and the store
         if: always()
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         run: |
           bash ../../run_readme_step.sh README.ko.md 종료 linux
-          if [ -f redis.container ]; then
-            redis_name="$(cat redis.container)"
-            case "${redis_name}" in
-              zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
+          if [ -f store.container ]; then
+            store_name="$(cat store.container)"
+            case "${store_name}" in
+              zlink-store-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-[0-9]*) docker rm -fv "${store_name}" 2>/dev/null || true ;;
             esac
           fi
 
@@ -1070,21 +1111,35 @@ jobs:
         shell: bash
         run: bash examples/check_jvm_packages.sh "examples/zlink-${{ matrix.lang }}-examples/tutorial" packages/maven
 
-      # The tutorial and every sample use Redis as a Linux container.
+      # The tutorial and every sample start their stores as Linux containers.
       - name: Start Linux Docker
         shell: pwsh
         run: ./examples/start-linux-docker.ps1
 
-      - name: Start Redis for the tutorial (README — docker run -p 6379:6379 redis)
+      # The export job packs the Location server image when the registry does not have it yet.
+      - name: Load the unpublished Location server image
+        shell: bash
+        run: if [ -f examples/location-server-image.tar.gz ]; then docker load -i examples/location-server-image.tar.gz; fi
+
+      # A tree of a release before the Location server has no image file; its tutorial uses Redis.
+      - name: Start the tutorial's store (README — docker run)
+        working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: pwsh
         run: |
-          docker run -d --rm --name zlink-redis-tutorial -p 6379:6379 redis:7-alpine
+          if (Test-Path ../location-server-image.txt) {
+            docker run -d --rm --name zlink-store-tutorial -p 127.0.0.1:2379:2379 $(cat ../location-server-image.txt)
+            $readyLine = '"listen"'
+          } else {
+            docker run -d --rm --name zlink-store-tutorial -p 6379:6379 redis:7-alpine
+            $readyLine = 'Ready to accept connections'
+          }
           if ($LASTEXITCODE -ne 0) { throw "docker run failed ($LASTEXITCODE)" }
           $ready = $false
-          for ($i = 0; $i -lt 60; $i++) {
-            try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 6379); $c.Close(); $ready = $true; break } catch { Start-Sleep -Seconds 1 }
+          for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
+            $ready = [bool]((docker logs zlink-store-tutorial 2>&1 | Out-String).Contains($readyLine))
+            if (-not $ready) { Start-Sleep -Seconds 1 }
           }
-          if (-not $ready) { throw "no Redis on 127.0.0.1:6379 after 60 s" }
+          if (-not $ready) { docker logs zlink-store-tutorial; throw "the tutorial's store is not ready after 60 s" }
 
       - name: Tutorial run (README's own 실행/windows block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
@@ -1105,13 +1160,13 @@ jobs:
             if (Test-Path $file) { Write-Host "::group::$file"; Get-Content $file -Tail 200; Write-Host "::endgroup::" }
           }
 
-      - name: Stop tutorial processes and Redis
+      - name: Stop tutorial processes and the store
         if: always()
         working-directory: examples/zlink-${{ matrix.lang }}-examples/tutorial
         shell: bash
         run: |
           bash ../../run_readme_step.sh README.ko.md 종료 windows
-          docker rm -f zlink-redis-tutorial
+          docker rm -fv zlink-store-tutorial
 
       - name: Sample build (README's own 빌드/windows block)
         working-directory: examples/zlink-${{ matrix.lang }}-examples/samples

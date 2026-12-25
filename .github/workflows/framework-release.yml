@@ -62,7 +62,7 @@ jobs:
       node_version: ${{ steps.version.outputs.node_version }}
       java_version: ${{ steps.version.outputs.java_version }}
       cpp_version: ${{ steps.version.outputs.cpp_version }}
-      node_platforms: ${{ steps.version.outputs.node_platforms }}
+      udp_issuer_platforms: ${{ steps.version.outputs.udp_issuer_platforms }}
       cpp_platforms: ${{ steps.version.outputs.cpp_platforms }}
       cpp_single_platform: ${{ steps.version.outputs.cpp_single_platform }}
       cpp_release_ref: ${{ steps.version.outputs.cpp_release_ref }}
@@ -138,7 +138,7 @@ jobs:
           done
           echo "target=${target}" >> "${GITHUB_OUTPUT}"
           echo "cpp_platforms=${cpp_platforms}" >> "${GITHUB_OUTPUT}"
-          echo "node_platforms=$(tr -d '\n' < scripts/ci/framework-node-native-platforms.json)" >> "${GITHUB_OUTPUT}"
+          echo "udp_issuer_platforms=$(tr -d '\n' < scripts/ci/framework-udp-issuer-platforms.json)" >> "${GITHUB_OUTPUT}"
           if [ "${target}" = cpp ] || [ "${target}" = all ]; then
             # The build, the tests and the examples all take this commit, so a tag that moves while the
             # release runs cannot split them. Only a run that publishes needs the tag; without one it
@@ -185,6 +185,20 @@ jobs:
           fi
           [ "$(( ${#missing[@]} + ${#unknown[@]} ))" -eq 0 ]
 
+      # The samples pull this image, and the tutorial does after the publication.
+      - name: Check that the Location server image is public
+        if: steps.version.outputs.publish_registry == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ steps.version.outputs.target }}
+        run: |
+          for language in cpp java node; do
+            file="framework/languages/${language}/location-server-image.txt"
+            if [ -f "${file}" ] && { [ "${TARGET}" = "${language}" ] || [ "${TARGET}" = all ]; }; then
+              bash scripts/location-server/image-digest.sh "$(cat "${file}")"
+            fi
+          done
+
   # A mirror that cannot be written would otherwise show up only after the packages are public, so
   # every publish job waits for this check. The build jobs do not wait for it.
   check-mirror-access:
@@ -199,7 +213,7 @@ jobs:
       language: all
 
   # Builds what the framework package loads to verify STREAM connect tokens: the Core UDP issuer and
-  # the Node addon, on every platform of scripts/ci/framework-node-native-platforms.json.
+  # the Node addon, on every platform of scripts/ci/framework-udp-issuer-platforms.json.
   build-node-native:
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     name: Build the native files of the Node framework package (${{ matrix.folder }})
@@ -207,7 +221,7 @@ jobs:
     needs: resolve
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.node_platforms) }}
+      matrix: ${{ fromJSON(needs.resolve.outputs.udp_issuer_platforms) }}
     steps:
       - uses: actions/checkout@v5
 
@@ -479,7 +493,7 @@ jobs:
     needs: [resolve, build-node]
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve.outputs.node_platforms) }}
+      matrix: ${{ fromJSON(needs.resolve.outputs.udp_issuer_platforms) }}
     steps:
       - uses: actions/checkout@v5
 
@@ -730,74 +744,73 @@ jobs:
       # concurrency group and cancel each other.
       concurrency_key: release-java-${{ github.run_id }}
 
-  build-java-udp-issuer-windows:
+  # Builds the Core UDP issuer that the framework core JAR carries to verify STREAM connect tokens, on
+  # every platform of scripts/ci/framework-udp-issuer-platforms.json.
+  build-java-udp-issuer:
     if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
-    name: Build the Core UDP issuer (Windows x64) for the Java framework JAR
-    runs-on: windows-2022
+    name: Build the UDP issuer for the Java framework JAR (${{ matrix.folder }})
+    runs-on: ${{ matrix.runner }}
     needs: resolve
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.udp_issuer_platforms) }}
     steps:
       - uses: actions/checkout@v5
 
-      # Static OpenSSL (x64-windows-static-md: static libs, dynamic CRT) keeps
-      # zlink_udp_issuer.dll free of libcrypto/libssl imports, so the JAR carries one
-      # self-contained DLL.
-      - name: Build and check the UDP issuer
-        shell: pwsh
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/msvc-env
+        with:
+          arch: x64
+
+      - name: Install Ninja
+        if: runner.os != 'Windows'
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
-          $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
-          cmake -S core/udp -B $build `
-            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
-          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
-          cmake --build $build --config Release --target zlink_udp_issuer
-          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
-          $issuerRoot = Join-Path $env:RUNNER_TEMP "java-win-x64-udp-issuer"
-          New-Item -ItemType Directory -Force -Path $issuerRoot | Out-Null
-          Copy-Item -LiteralPath (Join-Path $build "Release\zlink_udp_issuer.dll") -Destination $issuerRoot
+          if [ "${RUNNER_OS}" = macOS ]; then
+            brew install ninja
+          else
+            bash scripts/ci/apt-drop-microsoft-source.sh
+            sudo apt-get update
+            sudo apt-get install --yes ninja-build
+          fi
 
-          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
-            Select-Object -First 1
-          $imports = & $dumpbin.FullName /dependents (Join-Path $issuerRoot "zlink_udp_issuer.dll")
-          $imports | Write-Host
-          if ($imports -match 'libcrypto|libssl') {
-            throw "zlink_udp_issuer.dll must not import OpenSSL DLLs"
-          }
+      - name: Build and check the UDP issuer
+        id: udp-issuer
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: ${{ matrix.platform }}
 
-          Add-Type -TypeDefinition @"
-          using System;
-          using System.Runtime.InteropServices;
-          public static class IssuerProbe {
-              [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
-              static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
-              [DllImport("kernel32")]
-              static extern IntPtr GetProcAddress(IntPtr module, string name);
-              [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-              delegate uint AbiVersion();
-              public static uint Run(string dll) {
-                  IntPtr h = LoadLibraryEx(dll, IntPtr.Zero, 0x8);
-                  if (h == IntPtr.Zero) throw new Exception("LoadLibrary failed: " + Marshal.GetLastWin32Error());
-                  IntPtr f = GetProcAddress(h, "zlink_udp_issuer_abi_version");
-                  if (f == IntPtr.Zero) throw new Exception("zlink_udp_issuer_abi_version not exported");
-                  return ((AbiVersion)Marshal.GetDelegateForFunctionPointer(f, typeof(AbiVersion)))();
-              }
-          }
-          "@
-          Write-Host "issuer abi version: $([IssuerProbe]::Run((Join-Path $issuerRoot 'zlink_udp_issuer.dll')))"
+      - name: Load the UDP issuer and stage it for the JAR
+        shell: bash
+        env:
+          PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
+          FOLDER: ${{ matrix.folder }}
+          ISSUER: ${{ matrix.issuer }}
+        run: |
+          stage="java-udp-issuer/${FOLDER}"
+          mkdir -p "${stage}"
+          if [ "${RUNNER_OS}" = Windows ]; then
+            cp "${PREFIX}/bin/${ISSUER}" "${stage}/"
+          else
+            cp "${PREFIX}/lib/${ISSUER}" "${stage}/"
+          fi
+          python -c 'import ctypes, os, sys; print("issuer abi version:", ctypes.CDLL(os.path.abspath(sys.argv[1])).zlink_udp_issuer_abi_version())' "${stage}/${ISSUER}"
 
       - uses: actions/upload-artifact@v6
         with:
-          name: framework-java-windows-udp-issuer-${{ needs.resolve.outputs.java_version }}
-          path: ${{ runner.temp }}/java-win-x64-udp-issuer
+          name: framework-java-udp-issuer-${{ matrix.folder }}-${{ needs.resolve.outputs.java_version }}
+          path: java-udp-issuer
           if-no-files-found: error
 
   # Only builds, in every run; publish-java signs and uploads the repository this job staged.
   build-java:
     name: Build Java framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, build-java-udp-issuer-windows]
+    needs: [resolve, build-java-udp-issuer]
     permissions:
       contents: read
     env:
@@ -810,30 +823,21 @@ jobs:
           distribution: temurin
           java-version: '25'
 
-      # The framework core JAR carries the Core UDP issuer (native/linux-x64, native/win-x64)
-      # so connect token verification works without ZLINK_UDP_NATIVE_DIR. Every Gradle call
-      # below reads these properties.
-      - name: Download the Windows x64 UDP issuer
+      # With these files STREAM connect token verification works without ZLINK_UDP_NATIVE_DIR.
+      - name: Download the UDP issuer of every platform
         uses: actions/download-artifact@v7
         with:
-          name: framework-java-windows-udp-issuer-${{ needs.resolve.outputs.java_version }}
-          path: ${{ runner.temp }}/java-win-x64-udp-issuer
+          pattern: framework-java-udp-issuer-*-${{ needs.resolve.outputs.java_version }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/java-udp-issuer
 
-      - name: Build the UDP issuer (Linux x64) and point Gradle at both libraries
+      # Every Gradle call below reads these properties.
+      - name: Point Gradle at the UDP issuer and the Maven Central mirror
         shell: bash
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
-          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
-          cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
-          test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
-          test -s "${RUNNER_TEMP}/java-win-x64-udp-issuer/zlink_udp_issuer.dll"
           mkdir -p "${HOME}/.gradle"
           {
-            echo "zlink.udpIssuerLinuxX64Dir=${RUNNER_TEMP}/udp-issuer-build"
-            echo "zlink.udpIssuerWinX64Dir=${RUNNER_TEMP}/java-win-x64-udp-issuer"
+            echo "zlink.udpIssuerDir=${RUNNER_TEMP}/java-udp-issuer"
             echo "zlink.requireUdpIssuer=true"
           } >> "${HOME}/.gradle/gradle.properties"
           # Maven Central refuses some hosted runners (429); ask its mirror first.
@@ -862,17 +866,20 @@ jobs:
         working-directory: framework/languages/java
         run: ./gradlew --no-daemon --max-workers=1 assemble -Pzlink.includeSamples=false
 
-      - name: Verify the framework core JARs carry the UDP issuer
+      - name: Verify the framework core JARs carry the UDP issuer of every platform
         shell: bash
         run: |
           shopt -s nullglob
+          issuers="$(jq -er '.include[] | "native/\(.folder)/\(.issuer)"' scripts/ci/framework-udp-issuer-platforms.json)"
           jars=(framework/languages/java/zlink-framework-core/build/libs/zlink-framework-core-*.jar)
           test "${#jars[@]}" -gt 0
           for jar in "${jars[@]}"; do
             # -sources and -javadoc JARs carry no resources; check the code JARs only.
             case "${jar}" in *-sources.jar|*-javadoc.jar) continue ;; esac
-            unzip -l "${jar}" | grep -F 'native/linux-x64/libzlink_udp_issuer.so'
-            unzip -l "${jar}" | grep -F 'native/win-x64/zlink_udp_issuer.dll'
+            listing="$(unzip -Z1 "${jar}")"
+            while read -r issuer; do
+              grep -Fx "${issuer}" <<<"${listing}" || { echo "::error::${jar} has no ${issuer}" >&2; exit 1; }
+            done <<<"${issuers}"
           done
 
       # centralStaging is the local MAVEN_CENTRAL_BUNDLE_DIR
@@ -896,6 +903,44 @@ jobs:
           path: dist/framework-java/central-staging
           if-no-files-found: error
 
+  # Opens a connect token on every platform with the framework core JAR that publish-java publishes.
+  # The check loads only the token opener, so it does not need the binding JAR or its Core.
+  check-java-native:
+    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    name: Open a connect token with the Java framework JAR (${{ matrix.folder }})
+    runs-on: ${{ matrix.runner }}
+    needs: [resolve, build-java]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.udp_issuer_platforms) }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          # The Linux ARM64 runner image has no Java 25, so this one is downloaded.
+          distribution: ${{ matrix.folder == 'linux-arm64' && 'corretto' || 'temurin' }}
+          java-version: '25'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: framework-java-${{ needs.resolve.outputs.java_version }}
+          path: ${{ runner.temp }}/consumer/packages
+
+      - name: Open a connect token
+        shell: bash
+        working-directory: ${{ runner.temp }}/consumer
+        env:
+          VERSION: ${{ needs.resolve.outputs.java_version }}
+          FOLDER: ${{ matrix.folder }}
+        run: |
+          jar="packages/systems/zlink/zlink-framework-core/${VERSION}/zlink-framework-core-${VERSION}.jar"
+          separator=:
+          if [ "${RUNNER_OS}" = Windows ]; then separator=';'; fi
+          javac -d classes -cp "${jar}" "${GITHUB_WORKSPACE}/scripts/ci/framework-java-native-consumer.java"
+          java --enable-native-access=ALL-UNNAMED -cp "classes${separator}${jar}" \
+            systems.zlink.framework.runtime.streams.FrameworkJavaNativeConsumer "${FOLDER}"
+
   # Runs the examples on the files that build-java uploaded, which publish-java then publishes.
   examples-java:
     if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
@@ -914,7 +959,7 @@ jobs:
     if: needs.resolve.outputs.publish_registry == 'true'
     name: Publish Java framework packages
     runs-on: ubuntu-24.04
-    needs: [resolve, check-mirror-access, test-java, build-java, examples-java]
+    needs: [resolve, check-mirror-access, test-java, build-java, check-java-native, examples-java]
     permissions:
       contents: read
     steps:
@@ -1002,6 +1047,23 @@ jobs:
       # Without a key of its own, the tests of every language in this run would share one
       # concurrency group and cancel each other.
       concurrency_key: release-cpp-${{ github.run_id }}
+
+  # Fast standalone C++20 STL source scan gate (no vcpkg, Conan, CMake, or Framework build).
+  # Gives an early ubuntu-24.04 signal in daily and release runs alongside test-cpp.
+  source-scan-cpp:
+    if: needs.resolve.outputs.target == 'cpp' || needs.resolve.outputs.target == 'all'
+    name: Run C++ source scan gate
+    runs-on: ubuntu-24.04
+    needs: resolve
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.cpp_commit }}
+
+      - name: Run C++ source scan gate
+        run: bash scripts/ci/framework-cpp-source-scan-gate.sh
 
   # source-cpp and prebuilt-cpp only build, in every run; publish-cpp alone may write the release.
   source-cpp:
@@ -1317,8 +1379,9 @@ jobs:
       - mirror-node
       - release-unity
       - test-java
-      - build-java-udp-issuer-windows
+      - build-java-udp-issuer
       - build-java
+      - check-java-native
       - examples-java
       - publish-java
       - wait-tutorial-java
@@ -1326,6 +1389,7 @@ jobs:
       - mirror-java
       - mirror-kotlin
       - test-cpp
+      - source-scan-cpp
       - source-cpp
       - prebuilt-cpp
       - examples-cpp

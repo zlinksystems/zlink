@@ -5,17 +5,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locations.etcd.EtcdTestServer;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
-import systems.zlink.framework.locations.postgresql.ZLinkPostgresqlLocationOptions;
-import systems.zlink.framework.locations.postgresql.ZLinkPostgresqlLocationStore;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
@@ -26,7 +22,6 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
-/** Run live cases in disposable, initialized test namespaces with a Store clock. */
 final class ZLinkAuthorityIsolationProviderTest {
     @Test
     void memory() throws Exception {
@@ -34,39 +29,24 @@ final class ZLinkAuthorityIsolationProviderTest {
     }
 
     @Test
-    @EnabledIfEnvironmentVariable(named = "ZLINK_REDIS_TEST_ENDPOINT", matches = ".+")
-    void redis() throws Exception {
-        try (var store =
-                new ZLinkRedisLocationStore(
-                        new ZLinkRedisLocationOptions()
-                                .setConnectionString(System.getenv("ZLINK_REDIS_TEST_ENDPOINT"))
-                                .setKeyPrefix("isolation-" + UUID.randomUUID()))) {
-            verify(store);
-        }
-    }
-
-    @Test
-    @EnabledIfEnvironmentVariable(named = "ZLINK_POSTGRESQL_NAMESPACE", matches = ".+")
-    void postgresql() throws Exception {
-        try (var store =
-                new ZLinkPostgresqlLocationStore(
-                        new ZLinkPostgresqlLocationOptions()
-                                .setConnectionString(System.getenv("ZLINK_POSTGRESQL_JDBC_URL"))
-                                .setSchema(System.getenv("ZLINK_POSTGRESQL_NAMESPACE"))
-                                .setNamespace(System.getenv("ZLINK_POSTGRESQL_NAMESPACE")))) {
-            verify(store);
-        }
-    }
-
-    @Test
-    @EnabledIfEnvironmentVariable(named = "ZLINK_ETCD_NAMESPACE", matches = ".+")
     void etcd() throws Exception {
-        try (var store =
-                new ZLinkEtcdLocationStore(
-                        new ZLinkEtcdLocationOptions()
-                                .setEndpoints(
-                                        List.of(System.getenv("ZLINK_ETCD_ENDPOINTS").split(",")))
-                                .setNamespace(System.getenv("ZLINK_ETCD_NAMESPACE")))) {
+        String endpoints = System.getenv("ZLINK_ETCD_ENDPOINTS");
+        String namespace = System.getenv("ZLINK_ETCD_NAMESPACE");
+        if (endpoints != null
+                && !endpoints.isBlank()
+                && namespace != null
+                && !namespace.isBlank()) {
+            try (var store =
+                    new ZLinkEtcdLocationStore(
+                            new ZLinkEtcdLocationOptions()
+                                    .setEndpoints(List.of(endpoints.split(",")))
+                                    .setNamespace(namespace))) {
+                verify(store);
+            }
+            return;
+        }
+        try (var etcd = EtcdTestServer.running();
+                var store = new ZLinkEtcdLocationStore(etcd.options())) {
             verify(store);
         }
     }
@@ -107,6 +87,10 @@ final class ZLinkAuthorityIsolationProviderTest {
                                         .claimOwnerLease(
                                                 id,
                                                 Duration.ofMinutes(1),
+                                                repository
+                                                        .readOrCreateStoreId(() -> false)
+                                                        .toCompletableFuture()
+                                                        .join(),
                                                 isolated -> {
                                                     assertEquals(Set.of(authority), isolated);
                                                     return CompletableFuture.completedFuture(null);
@@ -129,17 +113,17 @@ final class ZLinkAuthorityIsolationProviderTest {
                         .get("brokenRawVersion")
                         .textValue());
         // The unit tests control the Store clock. Here the CAS must work on native provider
-        // versions.
-        assertTrue(
-                repository
-                        .cleanupIsolation(authority, Duration.ZERO, () -> false)
-                        .toCompletableFuture()
-                        .join());
+        // versions. The first pass may only read the leases that begin the wait.
+        if (!cleanup(repository, authority)) assertTrue(cleanup(repository, authority));
         for (var key : List.of(row, marker, ack))
             assertInstanceOf(
                     ZLinkStoreReadMissing.class,
                     store.read(key, () -> false).toCompletableFuture().join());
         repository.releaseOwnerLease(token).toCompletableFuture().join();
+    }
+
+    private static boolean cleanup(ZLinkProviderLocationRepository repository, String authority) {
+        return repository.cleanupIsolation(authority, () -> false).toCompletableFuture().join();
     }
 
     private static ZLinkStoreValue found(ZLinkLocationStore store, ZLinkStoreKey key) {

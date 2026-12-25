@@ -14,7 +14,7 @@ creates one
 Actor per connection, binds it to the session, and pushes each chat to every currently bound Actor
 in the lobby.
 
-The flow starts with a dedicated Redis Location Store and the .NET server ready. It ends when two
+The flow starts with a dedicated Location server and the .NET server ready. It ends when two
 clients have joined and both receive the same chat sent by one client. Authentication, lobby
 selection, stored history, moderation, reconnect recovery, and UI design are outside the scope
 because they are not needed to prove this flow.
@@ -39,7 +39,7 @@ not store chat history or define a policy for finding and rebinding an Actor aft
   key.
 - An HTTP endpoint reports readiness; the runner does not infer readiness with a fixed sleep.
 - Client self-checks compare reply and push payloads. A server log line is not success evidence.
-- Every run owns a dedicated Redis container and key prefix, uses listener ports from the .NET
+- Every run owns a dedicated Location server container and namespace, uses listener ports from the .NET
   sample range, and cleans up only the process and container it created.
 
 ## 3. System topology
@@ -48,16 +48,16 @@ not store chat history or define a policy for finding and rebinding an Actor aft
 flowchart LR
     U1["Engine client A"] -->|"STREAM"| S[".NET Engine Lobby server"]
     U2["Engine client B"] -->|"STREAM"| S
-    S -->|"Location and node descriptors"| R[("Redis Location Store")]
+    S -->|"Location and node descriptors"| R[("Location Store")]
 ```
 
 One .NET process hosts the STREAM listener, RouteMesh Object Server, Entry Spot, and participant
 Actors. This keeps the sample small without merging their responsibilities.
 
-A server that uses session handlers alone does not need Redis. This sample creates and binds
+A server that uses session handlers alone does not need a Location Store. This sample creates and binds
 Actors and runs them in an Entry Spot, so it selects the Object Server role. The MeshNode contract
-requires a Location Store for Object `Client` and `Server` roles. Redis owns only Framework object
-locations and node descriptors, not chat or participant names.
+requires a Location Store for Object `Client` and `Server` roles, so the sample uses the Location server.
+The Location Store owns only object locations and node descriptors, not chat or participant names.
 
 ## 4. Roles and responsibilities
 
@@ -67,7 +67,7 @@ locations and node descriptors, not chat or participant names.
 | STREAM session | Connection lifecycle, session packet dispatch, Actor creation and binding | Session ID and current bound Actor reference |
 | Lobby Entry Spot | Select the currently connected participants on this node for chat push | Set of Actors currently eligible for notification |
 | Participant Actor | Keep the participant name and process `ChatMsg` | Actor ID and participant name |
-| Redis Location Store | Share Object Server descriptors and Actor locations | Framework object-location records |
+| Location Store | Share Object Server descriptors and Actor locations | Framework object-location records |
 
 The Participant Actor is the sole owner of its name. The Entry Spot participant set is a current
 push-target snapshot, not a second copy of names. A session does not separately store the name or
@@ -152,8 +152,10 @@ each Actor in the current participant snapshot.
   `ChatNotify`. The client reconnects and starts with `JoinReq`.
 - If a client disconnects during push, it is removed from the current participant set. The
   application does not roll back completed pushes to other clients or retry them into duplicates.
-- If Redis cannot start or the Object Server cannot register with the Location Store, server
-  startup fails. The runner does not fall back to a host Redis instance.
+- If the Location server cannot be prepared, the runner fails without starting the server. While the
+  Object Server cannot register with the Location Store, HTTP readiness does not succeed, so the
+  runner's bounded wait ends in failure. The runner does not fall back to a Location server running on
+  the host.
 
 ## 8. Implementation structure
 
@@ -190,15 +192,15 @@ Two self-check clients verify this order directly:
 ## 10. Smoke execution
 
 The Linux lane runs install, build, run, verify, and stop. The Windows lane checks install and
-build only; the Linux lane owns Redis-backed run/verify. The server runner owns these operations:
+build only; the Linux lane owns run/verify, which uses the Location server. The server runner owns these operations:
 
 1. Build the .NET sample.
-2. Create a dedicated Docker Redis container and key prefix for the run.
+2. Create a dedicated Location server container and namespace for the run.
 3. Allocate RouteMesh, STREAM, and HTTP readiness ports and write a typed server configuration
    file.
 4. Start the server and use a bounded wait on its HTTP readiness endpoint.
 5. Run the C# probe with two connectors.
-6. On success or failure, clean up only the server PID and Redis container ID it created.
+6. On success or failure, clean up only the server PID and Location server container ID it created.
 
 Each engine client's build is verified separately, for the build targets in the §8 table, on runners
 with that engine's installation and license. The ordinary server smoke proves the
@@ -210,7 +212,7 @@ same connector contract with a C# probe and needs no engine installation.
   state owners.
 - The .NET server builds from public packages and passes its dedicated runner's client self-check.
 - The Linux lane runs install, build, run, verify, and stop. The Windows lane checks install and
-  build only; the Linux lane owns Redis-backed run/verify.
+  build only; the Linux lane owns run/verify, which uses the Location server.
 - Each engine client in the [implementation structure](#8-implementation-structure) table compiles for
   the table's build targets and, through the connector and pump location in that table, connects, pumps, and performs
   its row's client flow for the same packet contract. Unity compiles its

@@ -624,6 +624,248 @@ async function maximum(h, f, renew) {
 }
 cases["etcd.maximum-batch-renew-latency"] = (h, f) => maximum(h, f, true);
 cases["spi.maximum-atomic-batch"] = (h, f) => maximum(h, f, false);
+cases["etcd.concurrent-counter-limit"] = async (h, f) => {
+  const limit = 3n;
+  const deltas = [1n, 2n, 1n, 1n, 1n, 2n];
+  const providers = deltas.map(() => h.store(f.namespace, undefined, 30000));
+  const results = await Promise.all(
+    providers.map((store, i) =>
+      store.write({
+        conditions: [
+          {
+            kind: "sumAtMost",
+            keys: [key("counter")],
+            delta: deltas[i],
+            limit,
+          },
+        ],
+        mutations: [
+          { kind: "add", key: key("counter"), delta: deltas[i] },
+          { kind: "put", key: key(`marker/${i}`), bytes: Buffer.from(`m${i}`) },
+        ],
+      }),
+    ),
+  );
+  let appliedSum = 0n;
+  for (const [i, result] of results.entries()) {
+    assert.ok(
+      result.kind === "applied" || result.kind === "conflict",
+      `unexpected write result: ${result.kind}`,
+    );
+    if (result.kind === "applied") appliedSum += deltas[i];
+  }
+  // With limit 3 and four +1 requests in [1,2,1,1,1,2], +1 can conflict only at sum 3, so every order ends at 3.
+  assert.equal(appliedSum, limit, `applied sum ${appliedSum} must equal ${limit}`);
+  assert.ok(
+    results.some((r) => r.kind === "conflict"),
+    "at least one batch must conflict",
+  );
+  const stored = await found(f.store, "counter");
+  const text = Buffer.from(stored.bytes).toString("utf8");
+  assert.match(text, /^(0|[1-9][0-9]*)$/);
+  assert.equal(BigInt(text), appliedSum);
+  assert.equal(BigInt(text), limit);
+  for (const [i, result] of results.entries()) {
+    if (result.kind === "applied") {
+      assert.deepEqual(
+        Buffer.from((await found(f.store, `marker/${i}`)).bytes),
+        Buffer.from(`m${i}`),
+      );
+    } else {
+      await missing(f.store, `marker/${i}`);
+    }
+  }
+};
+cases["etcd.concurrent-corrupt-counter-isolation"] = async (h, f) => {
+  await h.pair(f, "counter/bad", Buffer.from("01"));
+  await h.pair(f, "counter/good-b", Buffer.from("2"));
+  const [badResult, goodAResult, goodBResult] = await Promise.all([
+    f.store.write({
+      conditions: [
+        {
+          kind: "sumAtMost",
+          keys: [key("counter/bad")],
+          delta: 1n,
+          limit: 10n,
+        },
+      ],
+      mutations: [
+        { kind: "add", key: key("counter/bad"), delta: 1n },
+        { kind: "put", key: key("marker/bad"), bytes: Buffer.from("bad") },
+      ],
+    }),
+    f.store.write({
+      conditions: [
+        {
+          kind: "sumAtMost",
+          keys: [key("counter/good-a")],
+          delta: 1n,
+          limit: 10n,
+        },
+      ],
+      mutations: [
+        { kind: "add", key: key("counter/good-a"), delta: 1n },
+        { kind: "put", key: key("marker/good-a"), bytes: Buffer.from("a") },
+      ],
+    }),
+    f.store.write({
+      conditions: [
+        {
+          kind: "sumAtMost",
+          keys: [key("counter/good-b")],
+          delta: 1n,
+          limit: 10n,
+        },
+      ],
+      mutations: [
+        { kind: "add", key: key("counter/good-b"), delta: 1n },
+        { kind: "put", key: key("marker/good-b"), bytes: Buffer.from("b") },
+      ],
+    }),
+  ]);
+  assert.equal(badResult.kind, "corrupt");
+  assert.equal(goodAResult.kind, "applied");
+  assert.equal(goodBResult.kind, "applied");
+  await missing(f.store, "marker/bad");
+  assert.deepEqual(
+    Buffer.from((await found(f.store, "counter/bad")).bytes),
+    Buffer.from("01"),
+  );
+  assert.deepEqual(
+    Buffer.from((await found(f.store, "marker/good-a")).bytes),
+    Buffer.from("a"),
+  );
+  assert.equal(
+    Buffer.from((await found(f.store, "counter/good-a")).bytes).toString(),
+    "1",
+  );
+  assert.deepEqual(
+    Buffer.from((await found(f.store, "marker/good-b")).bytes),
+    Buffer.from("b"),
+  );
+  assert.equal(
+    Buffer.from((await found(f.store, "counter/good-b")).bytes).toString(),
+    "3",
+  );
+};
+cases["etcd.concurrent-cancel-isolation"] = async (h, f) => {
+  assert.notEqual(
+    h.language,
+    "cpp",
+    "cpp does not expose per-batch public cancellation",
+  );
+  const proxy = await h.proxy(h.cluster.endpoints[0]);
+  const victimGate = proxy.arm({
+    boundary: "apply-before",
+    key: f.keys.metadata(Buffer.from("cancel/victim")),
+  });
+  const appliedGate = proxy.arm({
+    boundary: "apply-before",
+    key: f.keys.metadata(Buffer.from("cancel/other-applied")),
+  });
+  const conflictGate = proxy.arm({
+    boundary: "apply-before",
+    key: f.keys.metadata(Buffer.from("cancel/other-conflict")),
+  });
+  const store = h.store(f.namespace, [proxy.endpoint], 30000);
+  const stop = new AbortController();
+  const victim = store.write(
+    putRequest("cancel/victim", Buffer.from("victim")),
+    stop.signal,
+  );
+  victim.catch(() => {});
+  const otherApplied = store.write(
+    putRequest("cancel/other-applied", Buffer.from("applied")),
+  );
+  otherApplied.catch(() => {});
+  const otherConflict = store.write({
+    conditions: [{ kind: "missing", key: key("cancel/conflict-key") }],
+    mutations: putRequest("cancel/other-conflict", Buffer.from("conflict"))
+      .mutations,
+  });
+  otherConflict.catch(() => {});
+  let siblingSettled = null;
+  otherApplied.then(
+    () => {
+      siblingSettled ??= "other-applied resolved while held";
+    },
+    (error) => {
+      siblingSettled ??= `other-applied rejected while held: ${error.message}`;
+    },
+  );
+  otherConflict.then(
+    () => {
+      siblingSettled ??= "other-conflict resolved while held";
+    },
+    (error) => {
+      siblingSettled ??= `other-conflict rejected while held: ${error.message}`;
+    },
+  );
+  let victimOutcome;
+  try {
+    // A provider may send the others now, with the victim or after it. The gates keep them open.
+    await untilGate(victimGate, victim);
+    stop.abort();
+    let cancelTimer;
+    try {
+      victimOutcome = await Promise.race([
+        victim.then(
+          (value) => ({ status: "fulfilled", value }),
+          (reason) => ({ status: "rejected", reason }),
+        ),
+        new Promise((_, reject) => {
+          cancelTimer = setTimeout(
+            () =>
+              reject(
+                new assert.AssertionError({
+                  message: "victim did not settle after cancellation while held",
+                }),
+              ),
+            5000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(cancelTimer);
+    }
+    assert.equal(siblingSettled, null, siblingSettled);
+    // Written past the proxy, so otherConflict finds it whether or not it has read the key.
+    await h.put(f, "cancel/conflict-key", Buffer.from("winner"));
+  } finally {
+    victimGate.release();
+    appliedGate.release();
+    conflictGate.release();
+  }
+  assert.equal(
+    victimOutcome.status,
+    "rejected",
+    `expected victim store-failure while held, got ${victimOutcome.value?.kind}`,
+  );
+  assert.equal(victimOutcome.reason.category, "store-failure");
+  // Its transaction was sent, so nobody can say that it did not commit.
+  assert.equal(victimOutcome.reason.commit, "unknown");
+  const [appliedResult, conflictResult] = await Promise.allSettled([
+    otherApplied,
+    otherConflict,
+  ]);
+  assert.equal(
+    appliedResult.status,
+    "fulfilled",
+    appliedResult.reason?.message,
+  );
+  applied(appliedResult.value);
+  assert.equal(
+    conflictResult.status,
+    "fulfilled",
+    conflictResult.reason?.message,
+  );
+  assert.equal(conflictResult.value.kind, "conflict");
+  assert.deepEqual(
+    Buffer.from((await found(f.store, "cancel/other-applied")).bytes),
+    Buffer.from("applied"),
+  );
+  await missing(f.store, "cancel/other-conflict");
+};
 cases["etcd.clock-updates-during-commit"] = async (h, f) => {
   await h.put(f, "subject", Buffer.from("same"), 60000);
   const before = await found(f.store, "subject");

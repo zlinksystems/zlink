@@ -46,6 +46,8 @@ class xsub_t : public socket_base_t
                pipe_write_mode_t write_mode_ = pipe_write_incremental) ZLINK_OVERRIDE;
     bool xhas_out () ZLINK_OVERRIDE;
     int xrecv (zlink::msg_t *msg_) ZLINK_FINAL;
+    zlink::pipe_t *xopen_record_source () ZLINK_FINAL;
+    void xend_record () ZLINK_FINAL;
     bool xhas_in () ZLINK_FINAL;
     void xread_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void xwrite_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;

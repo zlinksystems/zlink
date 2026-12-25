@@ -10,7 +10,7 @@
 | `core/tests/integration/` | focused functional tests labeled `integration` |
 | `core/tests/e2e/` | executable-level smoke tests labeled `e2e` |
 | `core/tests/testutil*` | shared test helpers |
-| `core/tests/run_test_lanes.sh` | sequential lane runner |
+| `core/tests/ci-exclusions.txt` | tests that CI leaves out on one platform |
 
 ## Lane Policy
 
@@ -41,9 +41,10 @@ Important:
 `RUN_SERIAL` and `RESOURCE_LOCK` only coordinate tests inside one `ctest` process. Do not run
 several `ctest` commands for Core on one machine at the same time.
 
-CI on Windows and macOS runs `ctest` through `scripts/ci/core-ctest.py`, which leaves the tests listed in
-`core/tests/ci-exclusions.txt` out of the main run. A test of kind `fails` runs alone first, and CI fails once it passes.
-The file explains each field. Delete the line with the fix.
+The release builds on Linux, Windows and macOS, and `core/build.sh`, run `ctest` through
+`scripts/ci/core-ctest.py`. It runs every registered test, whatever its labels, except the ones listed in
+`core/tests/ci-exclusions.txt`, and fails when any other registered test did not start. A test of kind `fails`
+runs alone first, and CI fails once it passes. The file explains each field. Delete the line with the fix.
 
 ## Commands
 
@@ -60,21 +61,19 @@ cmake -S core -B core/build -DZLINK_BUILD_TESTS=ON
 cmake --build core/build -j"$(nproc)"
 ```
 
-Lane execution:
+Every registered test, as the release builds run them:
+
+```bash
+python3 scripts/ci/core-ctest.py --test-dir core/build --parallel "$(nproc)" --output-on-failure
+```
+
+One lane:
 
 ```bash
 ctest --test-dir core/build --output-on-failure -L unittest -j"$(nproc)"
 ctest --test-dir core/build --output-on-failure -L integration -j"$(nproc)"
 ctest --test-dir core/build --output-on-failure -L e2e -j"$(nproc)"
 ctest --test-dir core/build --output-on-failure -L regression -j"$(nproc)"
-```
-
-Sequential lane runner:
-
-```bash
-./core/tests/run_test_lanes.sh
-./core/tests/run_test_lanes.sh --include-e2e
-./core/tests/run_test_lanes.sh --include-e2e --include-regression
 ```
 
 Thread-safe contract stress runner:
@@ -95,13 +94,8 @@ Thread-safe contract TSan runner:
 ./core/tests/run_thread_safe_contract_tsan.sh --build-dir core/build-tsan-clang
 ```
 
-Default runner behavior:
-
-- runs one lane after another, and the tests of a lane in parallel
-- `unittest` and `integration` always
-- `e2e` only when `--include-e2e` is specified; the build must be configured with
-  `-DZLINK_CORE_BUILD_BINDING_INTEGRATION_TESTS=ON`, or the lane has no test and fails
-- `regression` only when `--include-regression` is specified
+The `e2e` tests are registered only when the build is configured with
+`-DZLINK_CORE_BUILD_BINDING_INTEGRATION_TESTS=ON`.
 
 Default time budget:
 

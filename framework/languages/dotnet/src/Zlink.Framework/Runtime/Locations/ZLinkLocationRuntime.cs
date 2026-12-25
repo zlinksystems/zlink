@@ -803,6 +803,20 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             cancellationToken,
             deadlineToken
         );
+        var activeRenewal = await _lane
+            .RunAsync(() =>
+            {
+                var next = new ActiveIsolationRenewal(
+                    checked(_isolationRenewalSequence + 1),
+                    deadlineToken
+                );
+                Volatile.Write(ref _isolationRenewalSequence, next.Sequence);
+                _activeIsolationRenewal = next;
+                return next;
+            })
+            .ConfigureAwait(false);
+        var previousRenewal = CurrentIsolationRenewal.Value;
+        CurrentIsolationRenewal.Value = activeRenewal;
         try
         {
             var renewed = await RenewOrClaimAsync().ConfigureAwait(false);
@@ -833,6 +847,16 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 throw new ZLinkOwnerLeaseCancellationCleanupException(cancellation, cleanupFailure);
             }
             throw;
+        }
+        finally
+        {
+            CurrentIsolationRenewal.Value = previousRenewal;
+            Volatile.Write(ref activeRenewal.Ended, true);
+            _lane.TryPost(() =>
+            {
+                if (ReferenceEquals(_activeIsolationRenewal, activeRenewal))
+                    _activeIsolationRenewal = null;
+            });
         }
 
         bool ClaimPending() => pendingClaim is not null && owner.Token is null;
@@ -1170,7 +1194,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             && _store is ZLinkProviderLocationRepository provider
         )
             provider.ScheduleIsolatedAuthorityRelease(
-                isolated,
+                isolated.Scan,
                 _options.OwnerLeaseRenewInterval + _options.OwnerLeaseTtl,
                 _heartbeatCts?.Token ?? CancellationToken.None
             );

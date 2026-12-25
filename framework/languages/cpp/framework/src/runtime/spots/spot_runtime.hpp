@@ -1422,7 +1422,8 @@ class spot_node_runtime_t
                            runtime::handler_entry_t before_application_handler = {},
                            std::function<void ()> transfer_owner_reservation = {},
                            std::size_t transferred_owner_byte_cost = 0,
-                           const service::receive_record_t *multicast = nullptr) const;
+                           const service::receive_record_t *multicast = nullptr,
+                           std::function<void ()> on_application_export = {}) const;
     bool dispatch_mesh_record (
       const service::ready_record_t &owner,
       const service::receive_record_t &record,

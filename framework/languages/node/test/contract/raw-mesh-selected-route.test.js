@@ -218,29 +218,133 @@ for (const deferred of [false, true]) {
 }
 
 for (const command of [ServiceWireCommand.hello, ServiceWireCommand.admit]) {
-  test(`wire admission rejects an increased revision for command ${command}`, async () => {
+  test(`an increased revision updates a ready peer for command ${command}`, async () => {
     const h = selectedRouteRuntime(new Map([['peer', 11n]]));
-    const receive = (revision) =>
+    const receive = (receivedCommand, descriptorRevision, change) =>
       h.processReceived({
         sourceRid: 'peer',
         routeGeneration: 11n,
         parts: serviceRecord([
-          encodeRouteMeshAdmission(command, {
+          encodeRouteMeshAdmission(receivedCommand, {
             ...descriptor('peer'),
-            descriptorRevision: revision
+            descriptorRevision,
+            ...change
           })
         ])
       });
     try {
       await h.runtime.observeSelectedRoutes();
-      assert.equal(await receive(1n), 'infrastructure');
-      assert.equal(await receive(2n), 'protocolError');
-      assert.equal(h.runtime.topology.peer('peer').descriptor.descriptorRevision, 1n);
+      assert.equal(await receive(ServiceWireCommand.admit, 1n), 'infrastructure');
+      assert.ok(h.runtime.topology.selectChannel('alpha'));
+      const { liveness } = h.runtime.topology.admittedPeer('peer');
+      const routeChanges = [];
+      const unsubscribe = h.runtime.observePeerRouteChanged((rid) => routeChanges.push(rid));
+      const drained = { channels: [{ name: 'alpha', weight: 0 }] };
+      // The UPDATE of the same revision can arrive after the handshake record.
+      for (const next of [command, ServiceWireCommand.update]) {
+        assert.equal(await receive(next, 2n, drained), 'infrastructure');
+        const peer = h.runtime.topology.readyPeer('peer');
+        assert.equal(peer.descriptor.descriptorRevision, 2n);
+        assert.equal(peer.liveness, liveness);
+        assert.equal(h.runtime.topology.selectChannel('alpha'), undefined);
+      }
+      await receive(command, 3n, { applicationVersion: 2n });
+      assert.equal(h.sent.at(-1)[1], ServiceWireCommand.reject);
+      assert.equal(h.runtime.topology.readyPeer('peer').descriptor.descriptorRevision, 2n);
+      unsubscribe();
+      assert.deepEqual(routeChanges, []);
     } finally {
       h.runtime.close();
     }
   });
 }
+
+test('an ADMIT with a newer revision than HELLO makes the native peer ready before its UPDATE', async () => {
+  const context = zlink.createContext();
+  const start = (nodeRoutingId) => {
+    const host = new ZLinkNodeRawBindingPort(context).createHost();
+    const createRouter = host.createRouter.bind(host);
+    let router;
+    host.createRouter = (...args) => (router = createRouter(...args));
+    const runtime = new RawServiceMeshRuntime({
+      descriptor: descriptor(nodeRoutingId),
+      applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
+      bindingPort: { createHost: () => host }
+    });
+    runtime.start();
+    return { runtime, router };
+  };
+  const source = start('source');
+  const receiver = start('receiver');
+  const results = [];
+  const pumpUntil = async (condition, message) => {
+    const deadline = performance.now() + 2000;
+    while (!condition()) {
+      assert.ok(performance.now() < deadline, message);
+      for (const { runtime } of [source, receiver]) {
+        await runtime.observeSelectedRoutes();
+        results.push(await runtime.pumpOne());
+      }
+      await turn();
+    }
+  };
+  // The native routers send every record; these two sends wait for their release.
+  let releaseHello;
+  const submitSend = receiver.router.submitSend.bind(receiver.router);
+  receiver.router.submitSend = (target, parts) => {
+    const { value } = decodeServiceWireRecord(parts);
+    if (serviceRecordCommand(value) !== ServiceWireCommand.hello) return submitSend(target, parts);
+    const admitted = new Promise((resolve) => (releaseHello = resolve)).then(
+      () => submitSend(target, parts).admitted
+    );
+    return { result: SubmitResult.Backpressured, admitted };
+  };
+  let releaseUpdate;
+  const updateReleased = new Promise((resolve) => (releaseUpdate = resolve));
+  const send = source.router.send.bind(source.router);
+  source.router.send = (target, parts) => updateReleased.then(() => send(target, parts));
+  let published;
+  try {
+    source.runtime.connectPeerByRoutingId(
+      receiver.runtime.topology.localDescriptor().advertisedEndpoint,
+      'receiver'
+    );
+    await pumpUntil(
+      () => source.runtime.isPeerRouteReady('receiver'),
+      'the receiver admits the source'
+    );
+    assert.equal(receiver.runtime.isPeerRouteReady('source'), false);
+    const { descriptorRevision } = source.runtime.topology.localDescriptor();
+
+    published = source.runtime.updateLocalDescriptor({ channelName: 'alpha', channelWeight: 50 });
+    releaseHello();
+    await pumpUntil(
+      () => receiver.runtime.isPeerRouteReady('source'),
+      'the ADMIT with the newer revision makes the source ready'
+    );
+    const { liveness, descriptor: admitted } = receiver.runtime.topology.admittedPeer('source');
+    assert.equal(admitted.descriptorRevision, descriptorRevision + 1n);
+    assert.equal(admitted.channels[0].weight, 50);
+
+    releaseUpdate();
+    await published;
+    await source.runtime.updateLocalDescriptor({ channelName: 'alpha', channelWeight: 75 });
+    const current = () => receiver.runtime.topology.readyPeer('source');
+    await pumpUntil(
+      () => current()?.descriptor.descriptorRevision === descriptorRevision + 2n,
+      'the later UPDATE applies'
+    );
+    assert.equal(current().liveness, liveness);
+    assert.equal(results.includes('protocolError'), false);
+  } finally {
+    releaseHello?.();
+    releaseUpdate();
+    await published;
+    source.runtime.close();
+    receiver.runtime.close();
+    context.close();
+  }
+});
 
 test('route replacement retires a pending HELLO snapshot before its send completes', async () => {
   const routes = new Map([['peer', 11n]]);

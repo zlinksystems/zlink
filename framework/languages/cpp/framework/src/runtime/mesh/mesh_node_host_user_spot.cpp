@@ -343,7 +343,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                 return;
             (void) cleanup_source_created_reservation (store, key, fence, true);
             completion->complete (result_t<spot_create_result_t>::failure (
-              result ? framework_error_kind_t::rejected : result.error_kind (),
+              result ? framework_error_kind_t::rejected : detail::failure_kind (result),
               result && !result.value ()
                 ? "User Spot create operation was not admitted"
                 : (result.error () ? result.error ()->what ()
@@ -433,7 +433,7 @@ mesh_node_host_service_t::close_user_spot (std::shared_ptr<detail::mesh_node_run
         if (result && result.value ())
             return;
         completion->complete (result_t<bool>::failure (
-          result ? framework_error_kind_t::rejected : result.error_kind (),
+          result ? framework_error_kind_t::rejected : detail::failure_kind (result),
           result && !result.value ()
             ? "User Spot close operation was not admitted"
             : (result.error () ? result.error ()->what () : "User Spot close submission failed")));

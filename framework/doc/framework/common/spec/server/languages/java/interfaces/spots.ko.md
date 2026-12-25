@@ -202,7 +202,7 @@ User·Instance Spot factory의 `preserveStateWith` 등록은 factory type에 맞
 `ZLinkSpotRelocationAdapter<TSpot>` class를 받는다. Adapter는 application state를 opaque
 `byte[]`로 capture·restore하며 relocation adapter 전용 size 상한을 두지 않는다. Framework는
 payload를 `relocationPayloadChunkLimitBytes` 이하의 chunk로 나눠 source–target ordered mesh 연결로
-직접 전송한다. Source memory가 복원 원본이며 handoff payload를 Relocation Store에 저장하지 않는다.
+직접 전송한다. Source memory가 복원 원본이며 handoff payload를 저장소에 저장하지 않는다.
 `TState`, `stateContractId`, state class와 `ZLinkMessage`를 사용하지 않는다. 배열의 소유권과 수명은 [공통 membership §6](../../../03-spot-actor/05-spot-actor-membership.ko.md#6-모든-이동-경로가-공유하는-relocation-policy)이 정한다. 길이가 0인 배열도 유효한 application state이며 Restore를 생략하거나 `recreateOnRelocation`으로 해석하지 않는다.
 Whole User Spot relocation에서는 Spot 자체에 Spot adapter를 사용하고 각 Actor participant에는 해당 Actor type의
 `ZLinkActorRelocationAdapter`를 사용한다.

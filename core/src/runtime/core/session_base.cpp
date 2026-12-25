@@ -34,6 +34,7 @@ namespace
 {
 std::atomic<zlink::accepted_progress_test_hook_fn> accepted_progress_test_hook (
   NULL);
+std::atomic<size_t> retired_connect_starts (0);
 }
 
 void zlink::test_set_accepted_progress_hook (
@@ -49,6 +50,16 @@ void zlink::invoke_accepted_progress_test_hook (
       accepted_progress_test_hook.load (std::memory_order_acquire);
     if (hook)
         hook (stage_, socket_);
+}
+
+void zlink::test_reset_retired_connect_starts ()
+{
+    retired_connect_starts.store (0, std::memory_order_release);
+}
+
+size_t zlink::test_retired_connect_starts ()
+{
+    return retired_connect_starts.load (std::memory_order_acquire);
 }
 #endif
 
@@ -123,6 +134,7 @@ zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,
     _transport_pair_owner_progress_held (false),
     _io_thread (io_thread_),
     _has_linger_timer (false),
+    _term_linger (0),
     _addr (addr_)
 {
 }
@@ -474,8 +486,22 @@ void zlink::session_base_t::finish_termination (bool force_, bool pipe_drained_)
     // Pipe completion releases queue ownership, not the encoder or the
     // transport's write buffer. Keep their session alive through completion.
     if (_engine) {
-        if (!_pending && !is_terminating ())
+        if (_pending || is_terminating ())
+            return;
+        if (!is_active_transport_pair () || !options.transport_pair_state->can_reconnect ()) {
             terminate ();
+            return;
+        }
+        // The connect intent outlives this connection, so this session has to
+        // dial again. The output left in the engine gets the linger period, as
+        // it does when a session terminates.
+        const int linger = _socket->linger ();
+        if (linger == 0)
+            finish_termination (true);
+        else if (linger > 0 && !_has_linger_timer) {
+            add_timer (linger, linger_timer_id);
+            _has_linger_timer = true;
+        }
         return;
     }
     release_socket_pipe ();
@@ -687,6 +713,7 @@ void zlink::session_base_t::engine_ready ()
           _engine->get_endpoint ().connection_id);
         _pending_peer_initial_weight_valid = false;
     }
+    join_lane_set ();
     if (_pipe && !_socket_pipe_bound && _socket_pipe) {
         send_bind (_socket, _socket_pipe);
         _socket_pipe_bound = true;
@@ -800,9 +827,42 @@ void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::err
         _pipe->check_read ();
 }
 
+zlink::connection_close_t zlink::session_base_t::take_connection_close ()
+{
+    connection_close_t how;
+    how.linger = remaining_linger ();
+    how.completion = std::move (_completion_connection);
+    //  Without the close of the socket this connection ended for a reason of
+    //  its own, which the peer must learn at once.
+    if (_transport_lane == transport_lane_application && _socket->close_requested ())
+        how.after_completion = std::move (_lane_set_end);
+    _completion_connection.reset ();
+    _lane_set_end.reset ();
+    return how;
+}
+
+void zlink::session_base_t::join_lane_set ()
+{
+    if (options.transport_lane_count != 2 || !_socket_pipe)
+        return;
+    _lane_set_end = is_active_transport_pair ()
+                      ? options.transport_pair_state->lane_set_end (_transport_pair_generation)
+                      : _socket->accepted_lane_set_end (_socket_pipe);
+    if (_lane_set_end && _transport_lane == transport_lane_completion)
+        _completion_connection = lane_set_end_t::open_completion (_lane_set_end);
+}
+
+int zlink::session_base_t::remaining_linger () const
+{
+    return _pending ? linger_left (_term_linger, _linger_end, std::chrono::steady_clock::now ())
+                    : _socket->linger ();
+}
+
 void zlink::session_base_t::process_term (int linger_)
 {
     zlink_assert (!_pending);
+    _term_linger = linger_;
+    _linger_end = std::chrono::steady_clock::now () + std::chrono::milliseconds (linger_);
     release_transport_pair_owner_progress_if_held ();
 
     // A missing pipe permits immediate termination only after output drains.
@@ -815,8 +875,11 @@ void zlink::session_base_t::process_term (int linger_)
     _pending = true;
 
     // The same linger deadline bounds both pipe and transport draining.
+    if (_has_linger_timer) {
+        cancel_timer (linger_timer_id);
+        _has_linger_timer = false;
+    }
     if (linger_ > 0) {
-        zlink_assert (!_has_linger_timer);
         add_timer (linger_, linger_timer_id);
         _has_linger_timer = true;
     }
@@ -912,6 +975,11 @@ void zlink::session_base_t::start_transport_pair_reconnect (bool force_)
         return;
 
     _transport_pair_reconnect_in_progress = true;
+    if (_has_linger_timer) {
+        // It bounded the output of the connection that has just ended.
+        cancel_timer (linger_timer_id);
+        _has_linger_timer = false;
+    }
     // A new generation starts only after the whole lane set was ready, or for
     // the first retry. The backoff restarts with it.
     const uint64_t generation = options.transport_pair_state->begin_reset ();
@@ -962,6 +1030,10 @@ void zlink::session_base_t::start_connecting (bool wait_)
         _transport_pair_generation =
           options.transport_pair_state->current_generation ();
         options.transport_pair_generation = _transport_pair_generation;
+#ifdef ZLINK_BUILD_TESTS
+        if (!options.transport_pair_state->can_reconnect ())
+            retired_connect_starts.fetch_add (1, std::memory_order_acq_rel);
+#endif
     }
 
     //  Run the connecter on the I/O thread already selected for this session.

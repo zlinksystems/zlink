@@ -1,4 +1,5 @@
 import type { Type, ZLinkSpot } from '../../contracts';
+import { validateOwnerLeaseTimes } from '../../runtime/locations/location-time-rules';
 import { zlinkDefaultLocationOptions } from '../Locations';
 import { ZLinkConfigurationException } from './ConfigurationException';
 import { requirePublicFanoutTopic } from './FanoutTopic';
@@ -124,29 +125,21 @@ function validateLocationRegistration(registration: ZLinkFrameworkRegistration):
     throw new ZLinkConfigurationException('Location Store must implement read, write, and scan.');
   }
   const options = { ...zlinkDefaultLocationOptions, ...locations.options };
-  if (typeof options.storeOutageRetention !== 'boolean') {
-    throw new ZLinkConfigurationException('storeOutageRetention must be a boolean.');
-  }
   for (const [name, value] of Object.entries({
     ownerLeaseRenewIntervalMs: options.ownerLeaseRenewIntervalMs,
     ownerLeaseTtlMs: options.ownerLeaseTtlMs,
     ownerLeaseFencingMarginMs: options.ownerLeaseFencingMarginMs,
     ownerLeaseRenewTimeoutMs: options.ownerLeaseRenewTimeoutMs,
+    ...(options.ownerIsolationTimeoutMs === undefined
+      ? {}
+      : { ownerIsolationTimeoutMs: options.ownerIsolationTimeoutMs }),
     sessionRelocationSealTimeoutMs: options.sessionRelocationSealTimeoutMs
   })) {
     if (!Number.isFinite(value) || value <= 0) {
       throw new ZLinkConfigurationException(`${name} must be a finite positive number.`);
     }
   }
-  if (
-    Math.max(options.ownerLeaseRenewIntervalMs, options.ownerLeaseRenewTimeoutMs) +
-      options.ownerLeaseRenewTimeoutMs >=
-    options.ownerLeaseTtlMs - options.ownerLeaseFencingMarginMs
-  ) {
-    throw new ZLinkConfigurationException(
-      'max(ownerLeaseRenewIntervalMs, ownerLeaseRenewTimeoutMs) + ownerLeaseRenewTimeoutMs must be less than ownerLeaseTtlMs - ownerLeaseFencingMarginMs.'
-    );
-  }
+  validateOwnerLeaseTimes(options);
   for (const [name, value] of Object.entries({
     relocationCutoverWaitTimeoutMs: options.relocationCutoverWaitTimeoutMs,
     relocationPayloadChunkLimitBytes: options.relocationPayloadChunkLimitBytes

@@ -1,0 +1,24 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
+const test = require('node:test');
+
+test('an open check before a turn allocates nothing', (t) => {
+  const result = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        '--expose-gc',
+        '--min-semi-space-size=64',
+        '--max-semi-space-size=64',
+        path.join(__dirname, 'fixtures/execution-right-allocation.js')
+      ],
+      { encoding: 'utf8' }
+    )
+  );
+  t.diagnostic(JSON.stringify(result));
+  assert.equal(result.decision, 'allowed');
+  assert.ok(result.control.bytesPerCall >= 8, 'the control allocates one object for each call');
+  assert.ok(result.check.bytesPerCall < 0.1, `${result.check.bytesPerCall} bytes for each check`);
+});

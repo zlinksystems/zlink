@@ -229,8 +229,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             if (conditions.Count > ZLinkLocationStoreLimits.MaximumUniqueKeys)
                 return false;
         }
-        if (acknowledgments.Count == 0)
-            return false;
         var unconfirmed = new HashSet<ZLinkLocationOwnerToken>();
         await foreach (
             var (key, value) in ScanIsolationRowsAsync(
@@ -254,8 +252,15 @@ internal sealed partial class ZLinkProviderLocationRepository
             if (conditions.Count > ZLinkLocationStoreLimits.MaximumUniqueKeys)
                 return false;
         }
+        // Every scan that sees a live lease without its acknowledgment records the sighting
+        // and restarts that lease's release wait.
         foreach (var owner in unconfirmed)
+        {
+            _ownerLeaseReleaseWait.ForgetAuthority(owner);
             _unconfirmedHolders.TryAdd((marker.IsolationGeneration, owner), 0);
+        }
+        if (acknowledgments.Count == 0)
+            return false;
         if (_unconfirmedHolders.IsEmpty)
             return true;
         var ready = unconfirmed.Count == 0;
@@ -365,9 +370,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             var keepsRecord = ZLinkReservedObjectCreation.KindKeepsRecord(allocation.ObjectKind);
             if (
                 string.IsNullOrEmpty(pending.ReservationId)
-                || (!keepsRecord && string.IsNullOrEmpty(pending.RequestContentReference))
-                || pending.RequestSha256.Length != 32
-                || pending.RequestEncodedSize < 0
+                || keepsRecord
+                    && (pending.RequestSha256.Length != 32 || pending.RequestEncodedSize < 0)
             )
                 throw new InvalidDataException("The isolated reservation is incomplete.");
             if (keepsRecord)

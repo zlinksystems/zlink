@@ -673,7 +673,7 @@ received ones, processed in the following order.
    result of a submission in progress is applied, and then the remaining replies are discarded.
    The reply of a handler that finishes later is discarded without entering the queue.
    A reply that was submitted but not yet sent is sent until the remaining
-   deadline and discarded after it. The linger of the listener socket is set to
+   deadline and discarded after it. The linger of the ClientServer Server's `ROUTER` listener socket is set to
    the remaining deadline just before closing, leaving this to Core; if no time
    remains, it is set to 0. A stop call without a deadline uses the default
    Shutdown deadline.
@@ -717,11 +717,12 @@ stops computing additions and removals of new ClientServer Server descriptors.
   stopping and the validity of an already-verified transport connection are
   separate concerns.
 
-If a Server fails to renew its owner lease and the allowed time elapses, it
-stops accepting new business messages. This final time point is called the
-[`fencing deadline`](../00-foundation/02-glossary.en.md#fencing-deadline). At that point the Server
-sets the weight of its `ROUTER` socket to `0`, and restores the configured weight once it
-confirms a new valid lease. A request that had already left for this Server ends with `Rejected`, as
+A Server keeps accepting business messages while it can't reach the Store. It sets the weight of its
+`ROUTER` socket to `0` only when the host's
+[execution right](../05-location-relocation/01-location-runtime.en.md#5-execution-right-and-new-work-during-a-store-outage)
+is temporarily closed, or when it confirms that the host lost its owner lease. It restores the
+configured weight once the execution right opens again, or once it confirms that the descriptor of
+the new lease is published. A request that had already left for this Server ends with `Rejected`, as
 during drain, and a one-way send is dropped and recorded once. Once the Store
 recovers, the target list is re-aligned based on the latest descriptor
 revision and lifecycle generation.

@@ -315,7 +315,7 @@ Spot.
 
 ```java
 context.leaveActor(actor).toCompletableFuture().get();        // User Spot: only removes the member Actor
-boolean closed = context.close().toCompletableFuture().get(); // User/Instance Spot: closes this Spot itself
+context.close();                                             // User/Instance Spot: asks this Spot itself to close
 entryContext.destroyActor(actor).toCompletableFuture().get();  // Entry Spot: destroys the Actor entirely
 ```
 
@@ -328,6 +328,11 @@ membership and does not destroy the Actor itself. `close` (`ZLinkSpotContext`/
 earlier entry in the spot-instance category), but targets this Spot itself. `destroyActor`
 (`ZLinkEntrySpotContext` only) destroys the Actor entirely — unlike `leaveActor`, it removes the
 Actor itself rather than releasing membership.
+
+**Do not wait for `close` inside a handler.** The Spot closes only after the handlers and timer callbacks that have already
+started end. Waiting for the result inside a handler or timer callback of the same Spot makes the two wait for each other
+forever, so request the close and let the handler end
+([Spot address messaging §7](../../common/spec/server/03-spot-actor/06-spot-address-messaging.en.md#self-close-wait)).
 
 **When `destroyActor` returns.** It returns once the Actor is recorded as being destroyed, wherever it is called. It does
 not wait for the remaining cleanup, whose failure is not visible through this call. Called in a callback, handler, or

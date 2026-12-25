@@ -72,6 +72,20 @@ int main ()
         const auto foreign = detail::result_access_t::failure<void> (
           std::make_exception_ptr (std::runtime_error ("foreign")));
         require (!foreign.error () && !foreign.has_value (), "foreign exception classification");
+        require (detail::failure_kind (foreign) == framework_error_kind_t::internal_failure,
+                 "foreign failure kind");
+        require (
+          detail::failure_kind (detail::result_access_t::failure<int> (std::make_exception_ptr (7)))
+            == framework_error_kind_t::internal_failure,
+          "non-standard failure kind");
+        require (detail::failure_kind (detail::result_access_t::failure<int> (
+                   detail::make_cancellation_exception ("cancelled")))
+                   == framework_error_kind_t::internal_failure,
+                 "cancelled failure kind");
+        require (detail::failure_kind (
+                   result_t<int>::failure (framework_error_kind_t::rejected, "rejected"))
+                   == framework_error_kind_t::rejected,
+                 "Framework failure kind");
         const auto derived =
           detail::result_access_t::failure<int> (std::make_exception_ptr (derived_error_t ()));
         require (std::string (derived.error ()->what ()) == "derived", "derived base message");

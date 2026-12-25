@@ -8,6 +8,8 @@ namespace Zlink.Framework.Runtime.Backend.Contracts;
 /// </summary>
 internal interface IZLinkBackendRuntimeContext : IAsyncDisposable
 {
+    void Shutdown();
+
     void ConfigureCoreHwm(AutoHwmProfile profile, ulong memoryLimitBytes, ulong budgetBytes);
 
     CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot();

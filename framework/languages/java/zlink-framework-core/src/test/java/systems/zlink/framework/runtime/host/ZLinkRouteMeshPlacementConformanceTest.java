@@ -46,7 +46,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Consumes {@code framework/runtime/conformance/route-mesh-placement-v1.json}: RouteMesh placement
@@ -100,13 +99,11 @@ final class ZLinkRouteMeshPlacementConformanceTest {
         var store = new ZLinkInMemoryLocationStore();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new systems.zlink.framework.runtime.InMemoryRelocationStore());
         var locations = options.configureLocations();
         locations.setOwnerLeaseRenewInterval(millis(lease, "renewIntervalMs"));
         locations.setOwnerLeaseRenewTimeout(millis(lease, "renewTimeoutMs"));
-        locations.setOwnerLeaseTtl(millis(lease, "ttlMs"));
-        Duration fencingMargin = millis(lease, "fencingMarginMs");
-        locations.setOwnerLeaseFencingMargin(fencingMargin);
+        // The vector's ttlMs and fencingMarginMs cannot start a host: Location runtime §6.1 needs a
+        // margin of more than one second. Placement does not depend on either.
         for (JsonNode node : scenario.path("meshNodes")) {
             String meshName = node.path("meshName").asText();
             assertEquals("disabled", node.path("spotRelocation").asText(), name + ":" + meshName);
@@ -141,11 +138,9 @@ final class ZLinkRouteMeshPlacementConformanceTest {
             }
         }
 
-        var monotonicNanos = new AtomicLong();
         var registeredStores =
                 ZLinkRegisteredLocationStores.fromUnified(
-                        new ZLinkProviderLocationRepository(
-                                store, monotonicNanos::get, fencingMargin));
+                        new ZLinkProviderLocationRepository(store));
         try (ZLinkFrameworkRuntime runtime =
                         ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
                                 options,
@@ -158,7 +153,6 @@ final class ZLinkRouteMeshPlacementConformanceTest {
                 var readiness = new MeshReadiness(runtime, scenario)) {
             List<CompletableFuture<?>> held = new ArrayList<>();
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime).toCompletableFuture().join();
-            monotonicNanos.set(fencingMargin.multipliedBy(3).toNanos());
             assertTrue(
                     ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)
                             .toCompletableFuture()

@@ -37,12 +37,13 @@ internal sealed class ZLinkInstanceSpotMonitoring
         StringComparer.Ordinal
     );
 
-    internal async Task<InstanceSpotActivationTerminal> ObserveAsync(
+    /// <summary>Counts a repeated operation once, also when it is dropped with null.</summary>
+    internal async Task<InstanceSpotActivationTerminal?> ObserveAsync(
         string operationKey,
         string meshName,
         string stableType,
         ulong pendingBytes,
-        Func<Task<InstanceSpotActivationTerminal>> operation,
+        Func<Task<InstanceSpotActivationTerminal?>> operation,
         InstanceSpotActivationOperation activation,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         ZLinkMessageFlowTracer? flow
@@ -51,23 +52,22 @@ internal sealed class ZLinkInstanceSpotMonitoring
         var selected = _operations.GetOrAdd(
             operationKey,
             _ => new Operation(
-                stableType,
                 ZLinkRuntimeMetrics.StartInstanceSpotActivation(meshName, stableType)
             )
         );
-        if (!StringComparer.Ordinal.Equals(selected.StableType, stableType))
-            throw new InvalidOperationException(
-                $"Instance operation '{operationKey}' changed stable type."
-            );
+        if (!selected.TryAccept())
+            return await operation().ConfigureAwait(false);
 
         var aggregate = _aggregates.GetOrAdd(stableType, static _ => new Aggregate());
-        if (selected.TryAccept())
-            aggregate.Accept(pendingBytes);
+        aggregate.Accept(pendingBytes);
+        var outcome = ActivationOutcome.Ready;
         Exception? failure = null;
         try
         {
             var terminal = await operation().ConfigureAwait(false);
-            if (terminal.Result != RequestResult.Ok)
+            if (terminal is null)
+                outcome = ActivationOutcome.Rejected;
+            else if (terminal.Result != RequestResult.Ok)
                 failure = ZLinkRequestFailureMapper.CreateCompletionException(
                     terminal.Result,
                     (int)terminal.FailureCode,
@@ -82,15 +82,14 @@ internal sealed class ZLinkInstanceSpotMonitoring
         }
         finally
         {
-            if (_operations.TryRemove(new KeyValuePair<string, Operation>(operationKey, selected)))
-            {
-                var outcome = failure is null ? ActivationOutcome.Ready : Outcome(failure);
-                var key = OutcomeKey(outcome);
-                aggregate.Complete(pendingBytes, key);
-                selected.Metrics.Complete(key);
-                if (failure is not null)
-                    TraceFailure(activation, payload, flow, outcome, failure);
-            }
+            _operations.TryRemove(new KeyValuePair<string, Operation>(operationKey, selected));
+            if (failure is not null)
+                outcome = Outcome(failure);
+            var key = OutcomeKey(outcome);
+            aggregate.Complete(pendingBytes, key);
+            selected.Metrics.Complete(key);
+            if (failure is not null)
+                TraceFailure(activation, payload, flow, outcome, failure);
         }
     }
 
@@ -170,14 +169,10 @@ internal sealed class ZLinkInstanceSpotMonitoring
             _ => ActivationOutcome.Rejected,
         };
 
-    private sealed class Operation(
-        string stableType,
-        ZLinkRuntimeMetrics.ZLinkInstanceSpotMetricOperation metrics
-    )
+    private sealed class Operation(ZLinkRuntimeMetrics.ZLinkInstanceSpotMetricOperation metrics)
     {
         private int _accepted;
 
-        internal string StableType { get; } = stableType;
         internal ZLinkRuntimeMetrics.ZLinkInstanceSpotMetricOperation Metrics { get; } = metrics;
 
         internal bool TryAccept() => Interlocked.Exchange(ref _accepted, 1) == 0;

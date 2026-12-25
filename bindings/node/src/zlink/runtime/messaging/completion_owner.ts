@@ -64,6 +64,12 @@ interface RetryState {
 
 const RESOLVED_SEND = Promise.resolve();
 
+/**
+ * The Framework's path to CompletionOwner.withdrawRequest, on a submission that
+ * waits for room. It is not public: no contract type or package export names it.
+ */
+const WITHDRAW_REQUEST = Symbol.for('@zlink-systems/zlink:withdraw-request');
+
 function ignoreUnobservedRejection(): void {}
 
 function snapshotRetryPart(part: MessageLike): Buffer {
@@ -438,11 +444,27 @@ export class CompletionOwner {
       timeoutMs,
     });
     this.managedWritableWaitCount += 1;
-    return {
+    const submission: RequestSubmission = {
       result: SubmitResult.Backpressured,
       admitted: entry.admitted,
       reply: entry.promise,
     };
+    return Object.defineProperty(submission, WITHDRAW_REQUEST, {
+      value: () => this.withdrawRequest(entry),
+    });
+  }
+
+  /**
+   * True: the request waited for room, will never be sent, and both of its
+   * stages are canceled. False: it was sent or has ended, and nothing changes.
+   */
+  private withdrawRequest(entry: CompletionEntry<Message[]>): boolean {
+    if (!this.retries.has(entry.token)) return false;
+    entry.fail(new DOMException('request was withdrawn before it was sent', 'AbortError'), true);
+    // Core owns the wait token until its WRITABLE record is taken, so the
+    // entry stays registered; that record then removes it.
+    this.removeRetry(entry);
+    return true;
   }
 
   requestSync(

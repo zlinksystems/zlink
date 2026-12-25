@@ -12,6 +12,13 @@
         p_object = 0;                                                                              \
     }
 
+// Keeps a rare path out of the frequent function that calls it.
+#if defined _MSC_VER
+#define ZLINK_NOINLINE __declspec (noinline)
+#else
+#define ZLINK_NOINLINE __attribute__ ((noinline))
+#endif
+
 /******************************************************************************/
 
 #if !defined ZLINK_NOEXCEPT

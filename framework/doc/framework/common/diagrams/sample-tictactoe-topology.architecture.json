@@ -3,7 +3,7 @@
   "diagram_type": "architecture",
   "meta": {
     "title": "시스템 구성과 topology — 구조적 연결",
-    "subtitle": "수동 endpoint로 Client·Api·Play를 잇는다 (Redis Location·Relocation Store는 resource 표에서 설명)",
+    "subtitle": "수동 endpoint로 Client·Api·Play를 잇는다 (Location Store는 resource 표에서 설명)",
     "output": "sample-tictactoe-topology.html",
     "legend": {
       "mode": "hidden"

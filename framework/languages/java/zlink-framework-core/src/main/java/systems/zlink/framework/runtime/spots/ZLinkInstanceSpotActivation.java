@@ -490,7 +490,12 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                         failure -> {
                             Throwable cause = unwrapCompletion(failure);
                             return cause instanceof RelocatedOwnerException
-                                    ? CompletableFuture.completedFuture(false)
+                                    ? CompletableFuture.failedFuture(
+                                            systems.zlink.framework.runtime.messaging
+                                                    .ZLinkFrameworkErrorOrigin.framework(
+                                                    systems.zlink.framework.errors
+                                                            .ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                    "Spot is sealed for relocation"))
                                     : CompletableFuture.failedFuture(cause);
                         })
                 .whenComplete(
@@ -499,7 +504,9 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                     !coordinator.committed()
                                             && !ZLinkSpotCloseCoordinator.isUncertainCommit(
                                                     failure);
-                            if (coordinator.finished() || uncommitted) {
+                            if (coordinator.isDiscarded()
+                                    || coordinator.finished()
+                                    || uncommitted) {
                                 context.releaseClose(
                                         expectedAuthorityOwnerGeneration(), coordinator);
                             }
@@ -612,9 +619,25 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                                                     }
                                                                     return null;
                                                                 }))),
-                        failure -> host.reportSpotLifecycleFailure(context.spotId(), failure));
+                        failure -> host.reportSpotLifecycleFailure(context.spotId(), failure),
+                        this::markClosingCommitted);
         coordinatorOwner.set(coordinator);
+        coordinator.setUncertainResolver(
+                failedDecision ->
+                        host.reconcileUncertainInstanceSpotClose(
+                                this, coordinator, failedDecision));
         return coordinator;
+    }
+
+    void resumeCommittedClose(ZLinkSpotCloseCoordinator coordinator) {
+        var attempt = coordinator.reserve();
+        attempt.execute(run -> enqueueClose(coordinator, run, ZLinkSpotCloseReason.EXPLICIT_CLOSE));
+    }
+
+    void releaseUncommittedCloseIfIdle(ZLinkSpotCloseCoordinator coordinator) {
+        if (clearUncommittedCloseIfIdle(coordinator)) {
+            context.releaseClose(expectedAuthorityOwnerGeneration(), coordinator);
+        }
     }
 
     CompletionStage<Void> replayMessage(

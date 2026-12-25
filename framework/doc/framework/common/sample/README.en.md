@@ -34,7 +34,7 @@ To run a sample, see the "14. Picking a sample" chapter of the guide for the lan
 | Sample | Purpose | Server Composition | Connection Method | Handler Registration Method | Default Payload Codec |
 |------|------|-----------|-----------|-------------------|--------------------|
 | [Bingo](bingo/README.en.md) | Shows a level-based matchmaking Instance Spot, session gateway, actor binding, room User Spot, timer, and bound push in one flow. | `Session`, `Api`, `Matchmaking`, `Play` separated | Location-store-based automatic connection | **automatic registration** | Protobuf |
-| [TicTacToe](tictactoe/README.en.md) | Shows manual endpoint scale-out with 2 APIs and 2 Plays, room routing based on the official Redis Location Store, and a realtime game flow. | 2 `Api`, 2 `Play`, `Play` owns the stream session together, with no separate `Session` server | **manual endpoint connection** | **manual registration** | JSON |
+| [TicTacToe](tictactoe/README.en.md) | Shows manual endpoint scale-out with 2 APIs and 2 Plays, room routing based on the Location Store, and a realtime game flow. | 2 `Api`, 2 `Play`, `Play` owns the stream session together, with no separate `Session` server | **manual endpoint connection** | **manual registration** | JSON |
 | [SupportChat](supportchat/README.en.md) | A customer and an agent talk in the same conversation Spot, confirming reconnect, idle timer, close, and bound push. | `Session`, `Api`, `Support` separated | Location-store-based automatic connection | **automatic registration** | JSON |
 | [DeliveryDispatch](deliverydispatch/README.en.md) | Confirms delivery assignment, timeout reassignment, status push, and customer stream push. | `Dispatch`, `CourierSession`, 2 `CourierMeshNode`, `Tracking`, `CustomerGateway` separated | Location-store-based automatic connection | **automatic registration** | JSON |
 | [ShoppingMall](event/shoppingmall.en.md) | Separates `CommerceApi` (the HTTP edge) from `OrderWorkflow` (the order owner) to build event-sourced order processing and a lookup model. | `CommerceApi`, `OrderWorkflow` separated | Location-store-based automatic connection | **automatic registration** | JSON |
@@ -56,17 +56,16 @@ support policy, and a sample verifies only the scope below.
 
 | Sample | Relocation scope | Factory policy and resources |
 |---|---|---|
-| Bingo | Verifies planned relocation of a room `SpotWide` unit and its member Actors. | The Matchmaker Instance Spot uses `RecreateOnRelocation`; the Room Spot and Player Actor use `PreserveStateWith`. It requires separate Location and Relocation Stores. |
-| ZoneWorld | Verifies cross-node Player Actor relocation when a player crosses a zone boundary. | The Player Actor uses `PreserveStateWith`; Zone Spots that don't move use `DisableRelocation`. It requires separate Location and Relocation Stores. |
-| ShoppingMall | Verifies resuming from the next event-sourced step after planned `OrderWorkflowSpot` relocation. | Uses `RecreateOnRelocation` and a separate Relocation Store. |
-| GameQuest | Verifies cold activation of a Missing Instance Spot and a new generation after explicit close. | `PlayerQuestSpot` uses `DisableRelocation`. A separate Relocation Store is still required for the Instance activation record. |
-| DeliveryDispatch | Doesn't verify planned relocation. | Every Actor and Spot factory uses `DisableRelocation`; no Relocation Store is registered. |
-| SupportChat | Doesn't verify planned relocation. | Conversation Spot and Actor factories use `DisableRelocation`; no Relocation Store is registered. |
-| TicTacToe | Verifies cross-node relocation when a Player Actor joins a Room Spot owned by another node. It doesn't run a separate planned-relocation scenario. | The Player Actor uses `PreserveStateWith`; the Room Spot that stays in place uses `DisableRelocation`. It requires separate Location and Relocation Stores. |
+| Bingo | Verifies planned relocation of a room `SpotWide` unit and its member Actors. | The Matchmaker Instance Spot uses `RecreateOnRelocation`; the Room Spot and Player Actor use `PreserveStateWith`. |
+| ZoneWorld | Verifies cross-node Player Actor relocation when a player crosses a zone boundary. | The Player Actor uses `PreserveStateWith`; Zone Spots that don't move use `DisableRelocation`. |
+| ShoppingMall | Verifies resuming from the next event-sourced step after planned `OrderWorkflowSpot` relocation. | `OrderWorkflowSpot` uses `RecreateOnRelocation`. |
+| GameQuest | Verifies cold activation of a Missing Instance Spot and a new generation after explicit close. | `PlayerQuestSpot` uses `RecreateOnRelocation`. |
+| DeliveryDispatch | Doesn't verify planned relocation. | Every Actor and Spot factory uses `DisableRelocation`. |
+| SupportChat | Doesn't verify planned relocation. | Conversation Spot and Actor factories use `DisableRelocation`. |
+| TicTacToe | Verifies cross-node relocation when a Player Actor joins a Room Spot owned by another node. It doesn't run a separate planned-relocation scenario. | The Player Actor uses `PreserveStateWith`; the Room Spot that stays in place uses `DisableRelocation`. |
 
-The Location and Relocation Stores may use the same Redis deployment, but their providers and key
-prefixes stay separate. They own different contracts: authority lookup and relocation-payload
-retention.
+Every sample registers one Location Store. A sample that verifies relocation doesn't prepare a
+separate store either. The state being moved is transferred directly from source to target.
 
 ## Channel Roles And The Physical Topology Standard
 
@@ -129,7 +128,7 @@ judgment.
 | Sample | RouteMesh Scope | ClientServer Scope | Separate Connections |
 |---|---|---|---|
 | Bingo | Api/Matchmaking use `bingo.matchmaking`; Session/Api/Play use `bingo.play`. The two Meshes don't share an object provider or placement pool. Object Clients with no RouteMesh Channel Server don't connect to each other. | `bingo.api`: Session/Play Client → Api Server | Session STREAM, Redis matchmaking state |
-| TicTacToe | The Api Object Client and the two Play Object Servers manually connect on `tictactoe`. Both Plays also provide milestone-multicast Server membership. | `tictactoe.api`: Play Client → Api Server | Play STREAM, Redis location store |
+| TicTacToe | The Api Object Client and the two Play Object Servers manually connect on `tictactoe`. Both Plays also provide milestone-multicast Server membership. | `tictactoe.api`: Play Client → Api Server | Play STREAM, Location Store |
 | SupportChat | Session/Api are an Object Client, and Support is an Object Server, sharing `supportchat`. Since the two Object Clients have no RouteMesh Channel Server, they don't connect to each other. | `supportchat.api`: Session/Support Client → Api Server | Session STREAM |
 | DeliveryDispatch | Dispatch/CourierSession are an Object Client, and CourierActorNode is an Object Server, sharing `deliverydispatch.courier`. Tracking is an Object Client, and CustomerGateway is an Object Server, sharing `deliverydispatch.customer`. | `deliverydispatch.dispatch`: CourierActorNode Client → Dispatch Server; `deliverydispatch.tracking`: Dispatch Client → Tracking Server | Courier STREAM, Customer STREAM |
 | ShoppingMall | CommerceApi/OrderWorkflow share one `shoppingmall.workflow`, with only OrderWorkflow providing an Instance factory | none | Commerce HTTP, shared event/projection store |
@@ -216,7 +215,7 @@ default of within 1 second. Exceeding 1 second doesn't cancel or roll back the r
 detailed standard follows [Graceful Drain And Handoff §7.1](../spec/server/05-location-relocation/05-host-relocation-flow.en.md).
 
 A SpotWide User Spot moves Spot state and member Actor state as a single relocation unit. Multiple
-Actor payloads don't pass through the Relocation Store — they're transferred directly from source
+Actor payloads aren't stored in the Location Store — they're transferred directly from source
 to target, processed in parallel within the chunk limit and the in-flight payload budget. The
 queue, accepted journal, and logical timer are preserved by the Framework and restored at the
 target, keeping their order.
@@ -439,7 +438,7 @@ Every language's sample must follow the
 per-run role configuration file, and hands the framework host only the configuration file path. A
 standalone client that isn't a Framework host receives the endpoint it directly connects to, the
 request timeout, and the scenario selector as explicit CLI options, validated once at startup.
-Endpoint, Redis, routing id, timeout, and log path aren't delivered via environment variables or JVM
+Endpoint, Location Store, routing id, timeout, and log path aren't delivered via environment variables or JVM
 system properties, and the number of environment variables the server and client application code
 can use directly is 0.
 
@@ -447,9 +446,9 @@ An environment-variable interface isn't provided together as a compatibility pat
 uses a configuration file and typed binding; a standalone client uses validated CLI input, or a typed
 configuration file when needed.
 
-## The Sample Run Script And Redis Isolation Standard
+## The Sample Run Script And Location Server Isolation Standard
 
-Every language's sample runner must have the same usage meaning and the same Redis launch method. A
+Every language's sample runner must have the same usage meaning and the same Location server launch method. A
 per-language implementation can use different tools — shell, PowerShell, npm, Gradle, dotnet, CMake —
 but matches the execution contract below.
 
@@ -457,34 +456,40 @@ but matches the execution contract below.
 sample's `run_sample.sh` or `run_sample.ps1` directly. No aggregate runner that walks several
 samples exists, because one stalled sample takes the whole language's run with it and makes
 interference between samples look like a defect in any one of them. Don't run two samples of the
-same language at once — they take fixed ports and Redis containers, so they mix. Runs in different
+same language at once — they share the same port ranges, so they mix. Runs in different
 languages may proceed at the same time.
 
 A sample's verdict is the exit status of its own runner. No separate place collects several
 samples' results and decides from them.
 
-**Mandatory isolation rule:** each sample run that needs Redis must create a fresh, dedicated Docker
-Redis container used only by that run. An already-running container, host Redis, or a Redis endpoint
+**Mandatory isolation rule:** each sample run must create a fresh, dedicated Location server
+container used only by that run. An already-running container, a Location server running on the host, or an endpoint
 created by a different sample or E2E must not be shared or used as a fallback. Specifying only a
-different key prefix doesn't permit instance sharing either. This rule's purpose is to make sure
+different namespace doesn't permit instance sharing either. This rule's purpose is to make sure
 cleanup timing and stored data don't affect a different run.
 
 This isolation rule applies both to repeated runs in one language and to concurrent runs of the same
 sample in different languages. Even when language implementations use the same Mesh, Channel, Actor,
-and Spot names, each run must use its own Redis endpoint and direct-connection endpoints and must not
-discover nodes from another language run. Isolation uses a separate Redis container and key prefix
-per run, not separate Redis database numbers. The runner doesn't let Docker choose an arbitrary host
-port. It selects a bindable port from the language-specific Redis range below and publishes it
+and Spot names, each run must use its own Location server endpoint and direct-connection endpoints and must not
+discover nodes from another language run. One Location server manages exactly one namespace, so each
+run uses a separate container and namespace. The runner doesn't let Docker choose an arbitrary host
+port. It selects a bindable port from the language-specific Location server range below and publishes it
 explicitly. If Docker can't bind that port, the runner removes only the container created by that
 attempt and retries another port in the same range.
 
-| Language | Redis host port | Application listener port |
+| Language | Location server host port | Application listener port |
 |----------|-----------------|---------------------------|
 | C++ | `20000-20099` | `20100-21999` |
 | .NET | `22000-22099` | `22100-23999` |
 | Java | `24000-24099` | `24100-25999` |
 | Kotlin | `26000-26099` | `26100-27999` |
 | Node.js | `28000-28099` | `28100-29999` |
+
+If a sample keeps its own data in Redis, the runner creates one more container, a Redis container,
+separate from the Location server. For example, Bingo keeps match reservations in Redis. This Redis
+is the application's store, not the Location Store. Its isolation and cleanup rules are the same as
+the Location server container's, and its host port is a different port from the same language's
+Location server range.
 
 An application listener port selected in advance by the runner is assigned from that language's
 range only after an OS bind verifies availability. A runtime may bind a socket atomically with port
@@ -495,62 +500,72 @@ and release it before starting server processes. The lock is shared within one r
 environment. Running WSL Bash and Windows PowerShell against the same checkout at the same time is
 unsupported because they use different operating-system lock namespaces. Temporary configuration
 is created per run, and cleanup targets only the PIDs or process handles started by that run and the
-exact Redis container ID it created. A runtime log root is not shared with another language
+exact container ID it created. A runtime log root is not shared with another language
 implementation.
 
 The standard templates are placed under this directory's `runner-templates/`.
 
-- `runner-templates/redis-common.template.sh`: the Redis helper standard
+- `runner-templates/location-common.template.sh`: the Location server helper standard
+- `runner-templates/redis-common.template.sh`: the helper standard for a Redis where a sample keeps
+  its own data
 - `runner-templates/run_sample.template.sh`: the sample runner standard
 
 - A `run_sample.*` is responsible for the order: build → create log directory →
-  prepare Redis if needed → start servers → confirm readiness → run the client self-check → clean
-  up servers and Redis.
-- Each language has a Redis helper shared by its sample runners. The helper provides, as common
-  functions, per-run Redis container start and cleanup of the container id that run created, so an
+  prepare the Location server → start servers → confirm readiness → run the client self-check → clean
+  up servers and the Location server.
+- Each language has a Location server helper shared by its sample runners. The helper provides, as common
+  functions, per-run container start and cleanup of the container id that run created, so an
   individual sample script doesn't assemble Docker commands directly.
-- For a sample that needs Redis, the runner directly starts a dedicated Docker Redis container per
-  run. It must not reuse an already-running Redis container or a host Redis endpoint. Even with a
-  different Redis key prefix, mixed cleanup, fault injection, latency injection, and inter-sample
+- The runner directly starts a dedicated Location server container per run. It must not reuse an
+  already-running container or a Location server running on the host. Even with a
+  different namespace, mixed cleanup, fault injection, latency injection, and inter-sample
   data-cleanup timing can cause test interference. The sample application code must not call Docker
-  or own the Redis container lifecycle.
-- If a Docker Redis can't be created, the runner fails immediately. It must not auto-fall-back to
-  host Redis or a different run's endpoint and treat that as success.
-- Starting the Redis container uses the same order in every language. The runner first selects a
-  bindable `<redis-port>` from that language's Redis range, then creates the container with
-  `docker create --name <scoped-name> --tmpfs /data -p 127.0.0.1:<redis-port>:6379 <pinned-redis-image>`.
-  After `docker start <container-id>`, `docker inspect` verifies that the container is running and
+  or own the container lifecycle.
+- If the Location server container can't be created, the runner fails immediately. It must not
+  auto-fall-back to a Location server on the host or a different run's endpoint and treat that as success.
+- The image is `ghcr.io/zlinksystems/zlink-location:<version>`. Its name and version are written in
+  one file per language (`framework/languages/<language>/location-server-image.txt`), and that
+  language's sample and e2e runners both read it. Kotlin reads Java's file. For a version that isn't
+  published, build an image with the same name from the repository's
+  `scripts/location-server/Dockerfile`.
+- Starting the Location server container uses the same order in every language. The runner first selects a
+  bindable `<location-port>` from that language's Location server range, then creates the container with
+  `docker create --name <scoped-name> -p 127.0.0.1:<location-port>:2379 <image>`. It puts the server
+  configuration file holding the per-run namespace at the image's default configuration path,
+  `/etc/zlink-location/location.json`, with `docker cp`, and starts the container with
+  `docker start <container-id>`. After the server is ready, `docker inspect` verifies that the container is running and
   the published host port equals the selected value. On a bind conflict, the runner removes only
   that attempt's container and retries another port in the same range. Relying on `docker run -d`'s
   output to handle the container id and port at the same time isn't used.
-- Since sample Redis data is needed only during the run, a Docker volume isn't created. The `/data`
-  volume the Redis image declares is overridden with `--tmpfs /data`, and container cleanup uses
-  `docker rm -fv`. This keeps an anonymous volume from being left behind after repeated runs.
-- When an individual `run_sample.*` starts Redis, it adds a prefix to the container name that
+- Since a sample's location records are needed only during the run, they stay in `/data` inside the
+  container and a Docker volume isn't created. Container cleanup uses `docker rm -fv`. This keeps an anonymous volume from being left behind after repeated runs.
+- When an individual `run_sample.*` starts the Location server, it adds a prefix to the container name that
   reveals the language and sample run scope. For example, a Java sample should be clearly
-  identifiable at a glance as the same language/sample scope, like `zlink-redis-java-sample...`, and
-  a Kotlin sample as `zlink-redis-kotlin-sample...`.
+  identifiable at a glance as the same language/sample scope, like `zlink-location-java-sample...`, and
+  a Kotlin sample as `zlink-location-kotlin-sample...`.
 - A `run_sample.*` doesn't delete a different container with the same prefix at startup. Since
   runners of different languages can run concurrently, prefix cleanup could remove a different run's
-  dedicated Redis.
-- A `run_sample.*` cleans up only the Redis container id it created itself, on both normal and
+  dedicated container.
+- A `run_sample.*` cleans up only the container id it created itself, on both normal and
   failure exit. Broad prefix-based cleanup isn't put into its exit trap.
-- The Redis host port is selected per run from the language-specific Redis range. The runner verifies
+- The Location server host port is selected per run from the language-specific Location server range. The runner verifies
   availability with an OS bind, passes that port explicitly to Docker, verifies that the inspected
-  port equals the selected value, and delivers it to the application configuration. The Redis key
-  prefix is also unique per run.
-- Even if a different sample/e2e is using Redis on the same host, that endpoint isn't borrowed. A
-  new Docker Redis container must be created with the language-specific Redis port assigned to that
-  run, to prevent test interference.
-- Since Redis container creation can take a while, a short timeout is set on the Docker command
-  itself, and actual Redis readiness is confirmed with a separate port/readiness wait function. A
-  Docker command not responding and Redis not yet being ready aren't hidden behind the same sleep.
-- If the Redis helper fails, the individual runner must also fail immediately. A shell runner
+  port equals the selected value, and delivers it to the application configuration. The namespace
+  is also unique per run.
+- Even if a different sample/e2e is using a Location server on the same host, that endpoint isn't borrowed. A
+  new container must be created with a port selected from that language's Location server range,
+  to prevent test interference.
+- Since container creation can take a while, a short timeout is set on the Docker command
+  itself, and Location server readiness is confirmed with a separate wait function. When the server
+  can accept requests, it writes one JSON line with its version and listen address to stdout, and the
+  wait function waits for this line. A Docker command not responding and the server not yet being
+  ready aren't hidden behind the same sleep.
+- If the Location server helper fails, the individual runner must also fail immediately. A shell runner
   doesn't receive the container id by reading a process-substitution result like
-  `read ... < <(redis_start_function)`. This approach can let `read` itself succeed even if the
-  helper failed, leading to the wrong outcome of starting the server without Redis. The helper is
+  `read ... < <(location_start_function)`. This approach can let `read` itself succeed even if the
+  helper failed, leading to the wrong outcome of starting a role server without the Location server. The helper is
   provided as a function that assigns a value to the caller's variable, like
-  `zlink_redis_start_scoped_assign`, so a helper failure directly becomes a runner failure.
+  `zlink_location_start_scoped_assign`, so a helper failure directly becomes a runner failure.
 - The integrated sample runner doesn't retry an individual sample failure indiscriminately. It may
   rerun the whole sample a small, bounded number of times only when retained output clearly identifies
   a transient bind conflict. Any other error, or a failure with an uncertain cause, is returned

@@ -9,7 +9,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.InstanceActivationObserverBackend;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -136,7 +135,6 @@ final class InstanceSpotPlacementDeadlineTest {
         Fixture() throws Exception {
             var options = new DefaultZLinkFrameworkOptions();
             options.addLocationStore(new ZLinkInMemoryLocationStore());
-            options.addRelocationStore(new InMemoryRelocationStore());
             options.addRouteMesh(MESH)
                     .listen("inproc://placement-deadline-" + UUID.randomUUID())
                     .setDefaultRequestTimeout(TIMEOUT)

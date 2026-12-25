@@ -222,7 +222,7 @@ Bytes that remain in storage outlive the process and need format identification 
 - **Only `authority-payload-v1` (`ZLAU`) uses an envelope.** It is a 4-byte magic, a 1-byte formatVersion, 2-byte flags (big-endian), a 4-byte body length (big-endian), the
   body, and a 4-byte CRC-32C (Castagnoli) (big-endian) covering from the magic through the body. No flag bit is defined, so nonzero flags are rejected. It is the `payload` of a Location Store authority record, so it lives as long as
   the object. It keeps formatVersion `1` and its current body layout; its format is owned by the authority record `payload` in
-  [Location runtime §3.4](../05-location-relocation/01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-redis-record) and the shared golden.
+  [Location runtime §3.4](../05-location-relocation/01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-record) and the shared golden.
 - **An application payload carried by a Store value lives inside the body.** A Store value is not a wire record and has no payload after a head, so the
   `payload` bytes field of the `creation-operation-terminal-v2` body carries the payload, and the same body's `payload_descriptor` carries the packet name and content type.
 - **`creation-operation-terminal-v2` is the protobuf message bytes as is, with no envelope.** An old v1 value starts with the version byte `1`,
