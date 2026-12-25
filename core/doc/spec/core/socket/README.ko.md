@@ -1089,6 +1089,14 @@ ROUTER와 STREAM은 routing map을 사용해 대상을 찾는다. STREAM에서�
 현재 연결된 pipe의 source routing id snapshot에서 일치하는 peer를 찾는다.
 동일한 routing id가 둘 이상이면 대상을 확정할 수 없으므로 실패한다.
 
+이 함수는 지금 이어진 연결만 끝낸다. `zlink_connect()`로 만든 연결 등록, 자동 재연결 intent와
+[연결 상태 행](#zlink_socket_connection_attempts_snapshot)은 남으므로 Core가 같은 주소로 다시 연결한다. 등록까지 없애려면
+`zlink_disconnect(endpoint)`를 호출한다. `zlink_bind()`로 받아들인 연결에는 local 연결 등록이 없으며, 다시
+이어질지는 상대의 연결 등록이 정한다.
+
+연결이 실제로 끝나는 때는 transport에 따라 다르다. TCP에서는 이미 받아들인 출력을 transport에 넘긴 뒤에
+끝나므로, 상대가 읽지 않으면 그만큼 늦어진다. inproc에서는 바로 끝나며 상대가 아직 받지 않은 record는 버려진다.
+
 **반환값:** 성공 시 `ZLINK_CONNECT_OK`. 대상 없음은
 `ZLINK_CONNECT_NOT_FOUND`, 중복 routing id는 `ZLINK_CONNECT_CONFLICT`,
 lifecycle 소유권 충돌은 `ZLINK_CONNECT_BUSY`다. `zlink_errno()`는
@@ -1199,7 +1207,7 @@ STREAM은 물리 연결 종료 시 RID가 끝나므로 [STREAM routed send](08-s
 reservation을 반환한다. 끝나지 않은 대기 토큰의 수는 위의 completion reservation 상한이 제한한다.
 
 PAIR·DEALER·ROUTER의 대기 토큰은 위의 자원 회복 WRITABLE record 외에 다음으로 종료된다. (a) target의 명시적
-제거(`zlink_disconnect_rid`, 해당 RID의 endpoint termination)로 `send_result == ZLINK_SEND_NOT_FOUND`,
+제거(ROUTER는 `zlink_disconnect_rid`나 해당 RID의 endpoint termination, DEALER는 아래 규칙)로 `send_result == ZLINK_SEND_NOT_FOUND`,
 `send_terminal_errno == ENOENT`인 WRITABLE record. (b) socket close·context termination — Core가
 token을 내부에서 정리하고
 record를 전달하지 않는다. Peer weight가
@@ -1209,6 +1217,11 @@ record를 전달하지 않는다. Peer weight가
 `ZLINK_SUBMIT_TERMINATED`+`ESHUTDOWN`으로 동기 종료한다. Admission 전 allocation failure는
 `ZLINK_SUBMIT_OUT_OF_MEMORY`+`ENOMEM`, 다른 runtime failure는
 `ZLINK_SUBMIT_INTERNAL_ERROR`+`EIO`다. 모두 ID `0`, completion 없음이며 모든 입력 슬롯을 소비한다.
+
+DEALER의 target은 candidate peer 집합 전체다. 연결된 peer와 `zlink_connect()`로 등록된 주소가 candidate이며, 재연결
+중인 주소도 든다. 그래서 연결 등록이 있는 peer를 `zlink_disconnect_rid()`로 끊어도 그 주소는 candidate로 남는다.
+명시적 제거 뒤에도 candidate가 하나라도 남으면 대기 토큰과 `NONE` wait는 끝나지 않는다. 명시적 제거로 candidate가
+하나도 남지 않으면 대기 토큰과 `NONE` wait는 바로 위의 target 제거 결과로 끝난다.
 
 ID `0`으로 admission된 뒤에는 payload가 기존 transport 전달 계약으로 넘어간다.
 Core는 application record의 별도 복사본, delivery ACK나 deduplication sequence를 만들지 않으며,
@@ -1351,7 +1364,7 @@ RID다. Reconnect 뒤 physical connection identity로 바뀌지 않으며 후속
 |---|---|---|
 | target write credit 회복 또는 유효 reply | `ZLINK_SEND_ADMITTED`, errno 0 | `ZLINK_REQUEST_OK` 또는 wire error-reply mapping |
 | Request reply timeout | 해당 없음 | `ZLINK_REQUEST_TIMED_OUT` |
-| endpoint 또는 logical RID 명시적 제거 | `ZLINK_SEND_NOT_FOUND`, `ENOENT` | `ZLINK_REQUEST_NOT_FOUND` |
+| endpoint 또는 logical RID 명시적 제거 | `ZLINK_SEND_NOT_FOUND`, `ENOENT`. DEALER는 candidate가 하나도 남지 않을 때만 | `ZLINK_REQUEST_NOT_FOUND` |
 | 영구적인 peer-type 거절 | 해당 없음; 대기 토큰은 공통 종료 규칙을 따른다 | `ZLINK_REQUEST_REJECTED` |
 | malformed protocol | 해당 없음; 대기 토큰은 공통 종료 규칙을 따른다 | `ZLINK_REQUEST_PROTOCOL_ERROR` |
 | accepted 뒤 allocation·runtime failure | 해당 없음; Core가 payload를 보관하지 않음 | `ZLINK_REQUEST_INTERNAL_ERROR` |
@@ -1514,6 +1527,9 @@ reconnect, TCP keepalive, kernel buffer, TOS, handshake interval과 TLS field는
 - TLS setter는 TLS를 지원하는 raw socket에서만 성공하고, 지원하지 않는 type과 다른 핸들은 `ZLINK_CONFIG_NOT_SUPPORTED`와 `ENOTSUP`이다.
 - `zlink_bind`는 사용 중인 주소에 `EADDRINUSE`, 없는 interface에 `EADDRNOTAVAIL`, 지원하지 않는 transport에 `EPROTONOSUPPORT`이며, TCP port 0으로 bind하면 `ZLINK_OPT_LAST_ENDPOINT`로 실제 endpoint를 조회할 수 있다.
 - `zlink_disconnect_rid`는 대상 없음에 `ZLINK_CONNECT_NOT_FOUND`, 중복 routing id에 `ZLINK_CONNECT_CONFLICT`, lifecycle 소유권 충돌에 `ZLINK_CONNECT_BUSY`다.
+- `zlink_connect()`로 연결한 DEALER가 `zlink_disconnect_rid()`로 상대를 끊으면 연결 상태 행이 남고, 다시 연결된 뒤 새 보내기가 도착한다.
+- 등록한 주소가 하나인 DEALER에서 `zlink_disconnect_rid()`는 대기 토큰과 `NONE` wait를 끝내지 않는다. `zlink_disconnect()`는 대기 토큰에 `ZLINK_SEND_NOT_FOUND`+`ENOENT` WRITABLE record 하나를 만들고 `NONE` wait를 `ZLINK_SUBMIT_NOT_FOUND`+`ENOENT`로 끝낸다. SEND와 REQUEST가 같다.
+- 등록한 주소가 둘인 DEALER에서 하나를 `zlink_disconnect()`로 끊으면, 남은 주소가 재연결 중이어도 대기 토큰과 `NONE` wait는 끝나지 않는다.
 
 - `zlink_unbind` 또는 bind한 socket의 `zlink_close`가 반환한 직후 같은 주소로 `zlink_bind`하면
   지원하는 각 transport에서 성공하고, 그 뒤 도착한 connect는 새 listener에만 도달한다.
