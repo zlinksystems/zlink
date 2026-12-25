@@ -322,6 +322,21 @@ bool zlink::pipe_t::take_hwm_credit_recovery ()
     return recovery;
 }
 
+bool zlink::pipe_t::withdraw_record_credit_wait ()
+{
+    scoped_lock_t lock (_out_sync);
+    if (_state != active || _transport_pair_write_held
+        || _out_active.load (std::memory_order_acquire)
+        || _byte_credit_wait.record_bytes == 0)
+        return false;
+    // Another submit may still wait on this pipe. The ordinary HWM wait takes
+    // over its wake when the pipe has no room for any record.
+    if (!hwm_credit_ready_unlocked (NULL))
+        return false;
+    clear_hwm_credit_wait_unlocked ();
+    return !remote_flow_blocked_unlocked ();
+}
+
 bool zlink::pipe_t::take_request_correlation_recovery ()
 {
     return _request_correlation_recovery.exchange (

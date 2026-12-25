@@ -597,7 +597,8 @@ bool zlink::pipe_t::check_hwm () const
            && check_hwm_unlocked ();
 }
 
-zlink::pipe_message_admission_t zlink::pipe_t::check_publish_record_hwm ()
+zlink::pipe_message_admission_t
+zlink::pipe_t::check_publish_record_hwm (bool *wait_ended_out_)
 {
     if (_state != active)
         return pipe_message_admission_inactive;
@@ -617,6 +618,7 @@ zlink::pipe_message_admission_t zlink::pipe_t::check_publish_record_hwm ()
         if (!credit_wait_ready_unlocked ())
             return pipe_message_admission_hwm_full;
         clear_hwm_credit_wait_unlocked ();
+        *wait_ended_out_ = true;
     }
     if (!check_hwm_with_peer_snapshot_unlocked ()) {
         arm_hwm_credit_wait_unlocked ();

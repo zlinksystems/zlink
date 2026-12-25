@@ -549,6 +549,13 @@ class socket_base_t : public own_t,
     // request-reply submitter. The waiter check keeps ordinary transitions
     // out of the condition-variable mutex.
     void notify_submit_progress ();
+    // A blocking submit gave up on room in this pipe. Ends the credit wait of
+    // its record, so that records which fit are admitted again. The caller
+    // holds the socket turn.
+    void withdraw_record_credit_wait (pipe_t *pipe_);
+    // The same for the pipes of one send target. Takes the socket turn and
+    // keeps errno.
+    void withdraw_record_credit_waits (const routed_send_target_key_t &target_);
     int close ();
     int close (int handoff_timeout_ms_);
     // Reserve close before the public wrapper tears down request state.

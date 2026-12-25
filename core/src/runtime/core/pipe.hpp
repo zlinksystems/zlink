@@ -419,6 +419,10 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  recovery flag, so the pipe republishes that distinct cause.
     bool take_hwm_credit_recovery ();
     bool take_request_correlation_recovery ();
+    //  Ends the credit wait of a record whose submit gave up, so that it no
+    //  longer holds back smaller records. Returns true when the pipe became
+    //  writable and the caller has to publish that.
+    bool withdraw_record_credit_wait ();
 
     // Paired transports expose the Application route before both physical
     // lanes finish their handshake so a blocking send can wait on EAGAIN.
@@ -616,8 +620,10 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Returns true if HWM is not reached
     bool check_hwm () const;
-    //  Checks whether the pipe is full before a publish record starts.
-    pipe_message_admission_t check_publish_record_hwm ();
+    //  Checks whether the pipe is full before a publish record starts. Sets
+    //  *wait_ended_out_ when the pipe leaves a credit wait here. Its reader
+    //  then sends no wake, so the caller has to wake the other publishers.
+    pipe_message_admission_t check_publish_record_hwm (bool *wait_ended_out_);
 
     // Initialized by session_base before the socket-side pipe is published.
     std::shared_ptr<stream_unreliable_outbox_t> engine_unreliable_outbox;

@@ -689,6 +689,38 @@ void zlink::socket_base_t::fail_blocking_send_waits_for_logical_endpoint (
         notify_submit_progress ();
 }
 
+void zlink::socket_base_t::withdraw_record_credit_wait (pipe_t *pipe_)
+{
+    if (pipe_->withdraw_record_credit_wait ())
+        write_activated (pipe_);
+}
+
+void zlink::socket_base_t::withdraw_record_credit_waits (const routed_send_target_key_t &target_)
+{
+    const int saved_errno = errno;
+    socket_public_send_scope_t turn (lifecycle_coordinator (), true,
+                                     socket_send_admission_complete);
+    if (turn.acquired ()) {
+        std::vector<pipe_t *> pipes;
+        snapshot_attached_pipes (&pipes);
+        for (size_t i = 0; i != pipes.size (); ++i) {
+            pipe_t *const pipe = pipes[i];
+            if (!pipe || pipe->get_transport_lane () != transport_lane_application)
+                continue;
+            const blob_t &rid = pipe->get_routing_id ();
+            const bool matches =
+              !target_.logical_endpoint.empty ()
+                ? pipe->get_endpoint_pair ().identifier () == target_.logical_endpoint
+                : target_.peer_rid.empty ()
+                    || (rid.size () == target_.peer_rid.size ()
+                        && memcmp (rid.data (), target_.peer_rid.data (), rid.size ()) == 0);
+            if (matches)
+                withdraw_record_credit_wait (pipe);
+        }
+    }
+    errno = saved_errno;
+}
+
 // Close / context termination wakes synchronous SEND waiters.
 void zlink::socket_base_t::fail_all_blocking_send_waits (int terminal_errno_)
 {

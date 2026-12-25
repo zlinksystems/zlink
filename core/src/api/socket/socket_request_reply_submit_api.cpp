@@ -541,6 +541,13 @@ int send_public_router_reply_with_wait (
         const std::chrono::steady_clock::time_point now =
           std::chrono::steady_clock::now ();
         if (!infinite && (timeout_ms_ == 0 || now >= deadline)) {
+            // Without a wait (SNDTIMEO 0) the caller waits for POLLOUT instead.
+            zlink::pipe_t *const abandoned =
+              timeout_ms_ != 0 ? reqrep::retain_reply_transport_pipe (target_) : NULL;
+            if (abandoned) {
+                socket_->withdraw_record_credit_wait (abandoned);
+                abandoned->release_lifetime_ref ();
+            }
             errno = EAGAIN;
             return -1;
         }

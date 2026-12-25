@@ -567,8 +567,12 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
             }
             continue;
         }
-        if (wait_.wait_for_progress (observed_progress) != 0)
+        if (wait_.wait_for_progress (observed_progress) != 0) {
+            // Without a wait (SNDTIMEO 0) the caller waits for POLLOUT instead.
+            if (errno == EAGAIN && wait_.timeout.deadline_ms != 0)
+                withdraw_record_credit_waits (target ? *target : empty_routed_send_target);
             return -1;
+        }
     }
 }
 
@@ -929,7 +933,9 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
         }
 
         if (timeout_.refresh_timeout () == 0) {
+            physical_scope.reset ();
             errno = EAGAIN;
+            withdraw_record_credit_waits (target_);
             return -1;
         }
         // Every attempt is admitted on its own, so close stays admissible
@@ -942,6 +948,7 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
         if (timeout_.timeout_ms > 0
             && timeout_.refresh_timeout () == 0) {
             errno = EAGAIN;
+            withdraw_record_credit_waits (target_);
             return -1;
         }
     }

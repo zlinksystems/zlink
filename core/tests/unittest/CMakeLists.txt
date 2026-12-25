@@ -31,6 +31,7 @@ set(unittests
     unittest_submit_retry
     unittest_router_message_envelope
     unittest_complete_record_admission
+    unittest_send_credit_wait
     unittest_router_pipe_contract
     unittest_router_probe_progress
     unittest_router_probe_real_listener
