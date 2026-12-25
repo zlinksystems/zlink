@@ -2166,7 +2166,6 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
               pair_id, pair_generation);
         }
     }
-    monitor_runtime ().wait_worker_capacity ();
 
     const std::string &identifier = pipe_->get_endpoint_pair ().identifier ();
     if (!identifier.empty ()) {

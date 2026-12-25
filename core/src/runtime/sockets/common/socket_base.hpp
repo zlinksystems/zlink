@@ -737,7 +737,6 @@ class socket_base_t : public own_t,
 
     int monitor (const char *endpoint_,
                  uint64_t events_,
-                 int event_version_,
                  int type_,
                  uint64_t monitor_hwm_bytes_);
 
@@ -1329,8 +1328,7 @@ class socket_base_t : public own_t,
                  uint64_t transport_pair_id_ = 0,
                  uint64_t transport_pair_generation_ = 0);
     //  Queues the event of a state change. The caller holds monitor.sync since
-    //  before that change, so the queue keeps the order of the changes. After
-    //  releasing the lock, the caller runs wait_worker_capacity().
+    //  before that change, so the queue keeps the order of the changes.
     void commit_monitor_event_locked (
       const endpoint_uri_pair_t &endpoint_uri_pair_,
       const unsigned char *routing_id_,

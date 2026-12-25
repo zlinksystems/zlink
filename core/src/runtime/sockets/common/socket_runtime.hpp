@@ -288,7 +288,6 @@ struct socket_monitor_runtime_t
         socket (NULL),
         events (0),
         events_atomic (0),
-        lossy (true),
         queue_hwm_bytes (0),
         queue_accounted_bytes (0),
         event_accounted_bytes (0),
@@ -325,29 +324,19 @@ struct socket_monitor_runtime_t
     bool copy_worker_event (socket_monitor_event_record_t *out_);
     void retry_worker_events (control_runtime_t *runtime_);
     void complete_worker_event ();
-    //  Never waits. A full lossy queue drops the record. A reliable queue
-    //  keeps it, and its producer then waits in wait_worker_capacity().
     void enqueue_worker_event (const socket_monitor_event_record_t &record_,
                                control_runtime_t *runtime_);
-    //  Holds the producer of a reliable monitor until the queue is back within
-    //  its byte budget or the monitor stops. Never call it with sync held:
-    //  stopping the monitor needs that lock.
-    void wait_worker_capacity ();
     uint64_t retire_task ();
     void stop_task ();
 
     void *socket;
     int64_t events;
     std::atomic<int64_t> events_atomic;
-    // Published by monitor configuration; the worker and queue owner read it
-    // without holding monitor.sync.
-    std::atomic<bool> lossy;
     // Serializes public monitor replacement without extending the event-state
     // lock across context/socket creation or async mailbox ownership changes.
     recursive_mutex_t operation_sync;
     mutable recursive_mutex_t sync;
     mutex_t queue_sync;
-    condition_variable_t queue_cv;
     std::deque<socket_monitor_event_record_t> queue;
     uint64_t queue_hwm_bytes;
     uint64_t queue_accounted_bytes;

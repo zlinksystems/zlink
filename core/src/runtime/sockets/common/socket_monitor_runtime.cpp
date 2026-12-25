@@ -210,7 +210,6 @@ void zlink::socket_monitor_runtime_t::complete_worker_event ()
     zlink_assert (queue_accounted_bytes >= event_accounted_bytes);
     queue.pop_front ();
     queue_accounted_bytes -= event_accounted_bytes;
-    queue_cv.broadcast ();
 }
 
 void zlink::socket_monitor_runtime_t::enqueue_worker_event (
@@ -227,23 +226,11 @@ void zlink::socket_monitor_runtime_t::enqueue_worker_event (
                               || (event_accounted_bytes <= queue_hwm_bytes
                                   && queue_accounted_bytes
                                        <= queue_hwm_bytes - event_accounted_bytes);
-    if (queue_stop || (!has_capacity && lossy.load (std::memory_order_acquire)))
+    if (queue_stop || !has_capacity)
         return;
     queue.push_back (record_);
     queue_accounted_bytes += event_accounted_bytes;
     schedule_worker_task_locked (runtime_, 0);
-}
-
-void zlink::socket_monitor_runtime_t::wait_worker_capacity ()
-{
-    if (lossy.load (std::memory_order_acquire))
-        return;
-
-    scoped_lock_t lock (queue_sync);
-    //  A single record may exceed the budget by itself.
-    while (!queue_stop && !lossy.load (std::memory_order_acquire)
-           && queue.size () > 1 && queue_accounted_bytes > queue_hwm_bytes)
-        (void) queue_cv.wait (&queue_sync, -1);
 }
 
 uint64_t zlink::socket_monitor_runtime_t::retire_task ()
@@ -254,7 +241,6 @@ uint64_t zlink::socket_monitor_runtime_t::retire_task ()
     queue_stop = true;
     const uint64_t retired = task_id;
     task_id = 0;
-    queue_cv.broadcast ();
     return retired;
 }
 

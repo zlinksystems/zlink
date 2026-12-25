@@ -7,6 +7,8 @@
 #include "sockets/pair/pair.hpp"
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <condition_variable>
 #include <mutex>
 #include <new>
@@ -591,99 +593,49 @@ void test_monitor_pipe_release_during_new_connection_keeps_count_order ()
     TEST_ASSERT_TRUE (closed);
 }
 
-namespace
+void test_monitor_full_queue_allows_source_close_and_context_term ()
 {
-// Real connections end while a reliable monitor has no room and no reader, so
-// the I/O thread that reports them waits. Closing must still finish.
-void run_stop_with_full_reliable_monitor (bool shutdown_first_)
-{
-    const std::chrono::seconds deadline (10);
-    const size_t peer_count = 4;
-    monitor_fixture_t fixture (1, ZLINK_EVENT_CONNECTION_READY);
+    monitor_fixture_t fixture (1);
     TEST_ASSERT_TRUE (fixture.configured);
-    zlink::socket_monitor_runtime_t &worker = fixture.core->test_monitor_worker ();
-    char endpoint[MAX_SOCKET_STRING];
-    bind_loopback_ipv4 (fixture.source, endpoint, sizeof (endpoint));
-
-    void *peer_context = zlink_ctx_new ();
-    TEST_ASSERT_NOT_NULL (peer_context);
-    std::vector<void *> peers;
-    const int zero = 0;
-    for (size_t i = 0; i != peer_count; ++i) {
-        void *peer = zlink_socket (peer_context, ZLINK_SOCKET_DEALER);
-        TEST_ASSERT_NOT_NULL (peer);
-        TEST_ASSERT_SUCCESS_ERRNO (
-          zlink_set_option (peer, ZLINK_OPT_LINGER, &zero, sizeof (zero)));
-        TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (peer, endpoint));
-        uint64_t count = 0;
-        TEST_ASSERT_TRUE (fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &count));
-        TEST_ASSERT_EQUAL_UINT64 (i + 1, count);
-        peers.push_back (peer);
-    }
-
-    worker.lossy.store (false, std::memory_order_release);
-    for (size_t i = 0; i != peers.size (); ++i)
-        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (peers[i]));
-    // The monitor socket takes one event and the queue budget one more. The
-    // third report has to wait.
-    const auto full_by = std::chrono::steady_clock::now () + deadline;
-    while (fixture.core->test_monitor_ready_count () > peer_count - 3
-           && std::chrono::steady_clock::now () < full_by)
-        std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    const uint32_t remaining = fixture.core->test_monitor_ready_count ();
-    bool full = false;
+    const char *endpoint = "tcp://127.0.0.1:*";
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (fixture.source, endpoint));
+    zlink_pollitem_t readable = {fixture.monitor, 0, ZLINK_POLLIN, 0};
+    TEST_ASSERT_TRUE (zlink_poll (&readable, 1, 1000, NULL) > 0);
+    TEST_ASSERT_TRUE (fixture.barrier ());
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (fixture.source, endpoint));
+    TEST_ASSERT_TRUE (fixture.barrier ());
+    size_t pending;
     {
+        zlink::socket_monitor_runtime_t &worker = fixture.core->test_monitor_worker ();
         zlink::scoped_lock_t lock (worker.queue_sync);
-        full = worker.queue_accounted_bytes >= worker.queue_hwm_bytes;
+        pending = worker.queue.size ();
     }
-    const bool lock_is_free = monitor_lock_is_free (worker);
+    TEST_ASSERT_EQUAL_UINT (1, pending);
 
     std::mutex mutex;
     std::condition_variable changed;
     bool finished = false;
-    bool closed = false;
-    int shutdown_result = 0;
-    std::thread closer ([&] {
-        if (shutdown_first_)
-            shutdown_result = zlink_ctx_shutdown (fixture.context);
-        zlink_close (fixture.source);
-        fixture.source = NULL;
-        const bool result = fixture.close ();
-        std::lock_guard<std::mutex> lock (mutex);
-        closed = result;
-        finished = true;
-        changed.notify_all ();
-    });
-    bool finished_in_time;
-    {
+    std::thread watchdog ([&] {
         std::unique_lock<std::mutex> lock (mutex);
-        finished_in_time = changed.wait_for (lock, deadline, [&] { return finished; });
+        if (!changed.wait_for (lock, std::chrono::seconds (4), [&] { return finished; })) {
+            std::fprintf (stderr, "Full monitor queue blocked bind, socket close or context termination\n");
+            std::fflush (stderr);
+            std::abort ();
+        }
+    });
+    const int bound = zlink_bind (fixture.source, endpoint);
+    const int result = zlink_close (fixture.source);
+    fixture.source = NULL;
+    const bool closed = fixture.close ();
+    {
+        std::lock_guard<std::mutex> lock (mutex);
+        finished = true;
+        changed.notify_one ();
     }
-    if (!finished_in_time) {
-        // Let the waiting producer go, so that the failure can be reported.
-        zlink::scoped_lock_t lock (worker.queue_sync);
-        worker.lossy.store (true, std::memory_order_release);
-        worker.queue_cv.broadcast ();
-    }
-    closer.join ();
-    const int peer_context_closed = zlink_ctx_term (peer_context);
-    TEST_ASSERT_LESS_OR_EQUAL_UINT32 (peer_count - 3, remaining);
-    TEST_ASSERT_TRUE (full);
-    TEST_ASSERT_TRUE_MESSAGE (lock_is_free, "a waiting producer kept monitor.sync");
-    TEST_ASSERT_TRUE_MESSAGE (finished_in_time, "closing waited for a full monitor queue");
-    TEST_ASSERT_EQUAL_INT (0, shutdown_result);
+    watchdog.join ();
+    TEST_ASSERT_EQUAL_INT (0, bound);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, result);
     TEST_ASSERT_TRUE (closed);
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, peer_context_closed);
-}
-}
-
-void test_monitor_full_reliable_queue_does_not_block_source_close ()
-{
-    run_stop_with_full_reliable_monitor (false);
-}
-void test_monitor_full_reliable_queue_does_not_block_context_shutdown ()
-{
-    run_stop_with_full_reliable_monitor (true);
 }
 
 int main ()
@@ -711,8 +663,7 @@ int main ()
     RUN_MONITOR_CASE (test_monitor_simultaneous_disconnects_end_with_ready_count_zero);
     RUN_MONITOR_CASE (test_monitor_disconnect_during_new_connection_keeps_count_order);
     RUN_MONITOR_CASE (test_monitor_pipe_release_during_new_connection_keeps_count_order);
-    RUN_MONITOR_CASE (test_monitor_full_reliable_queue_does_not_block_source_close);
-    RUN_MONITOR_CASE (test_monitor_full_reliable_queue_does_not_block_context_shutdown);
+    RUN_MONITOR_CASE (test_monitor_full_queue_allows_source_close_and_context_term);
     const int result = UNITY_END ();
     return executed != 0 ? result : 2;
 }

@@ -280,7 +280,6 @@ void zlink::socket_base_t::snapshot_attached_pipes (std::vector<pipe_t *> *out_)
 
 int zlink::socket_base_t::monitor (const char *endpoint_,
                                    uint64_t events_,
-                                   int event_version_,
                                    int type_,
                                    uint64_t monitor_hwm_bytes_)
 {
@@ -345,8 +344,7 @@ int zlink::socket_base_t::monitor (const char *endpoint_,
         return -1;
     }
 
-    // The monitor worker retries non-lossy deliveries in user space. Keep the
-    // underlying PAIR socket non-blocking so shutdown can stop the worker even
+    // Keep the underlying PAIR socket non-blocking so shutdown can stop the worker even
     // if the peer disappears mid-send.
     const int sndtimeo = 0;
     rc = monitor_socket->setsockopt (ZLINK_INTERNAL_OPT_SNDTIMEO, &sndtimeo,
@@ -398,7 +396,6 @@ int zlink::socket_base_t::monitor (const char *endpoint_,
             publish_errno = ETERM;
         else if (monitor.socket == NULL) {
             monitor.events = events_;
-            monitor.lossy.store (event_version_ <= 3, std::memory_order_release);
             monitor.socket = static_cast<void *> (monitor_socket);
             // Publish the worker-visible socket before adding the task. The
             // control-runtime mutex then carries that initialization to the
@@ -416,7 +413,6 @@ int zlink::socket_base_t::monitor (const char *endpoint_,
                 publish_errno = errno != 0 ? errno : EFAULT;
                 monitor.socket = NULL;
                 monitor.events = 0;
-                monitor.lossy.store (true, std::memory_order_release);
             }
         }
     }
@@ -532,7 +528,6 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
           ZLINK_EVENT_CONNECTION_READY, 0, transport_lane_application,
           transport_pair_id_, transport_pair_generation_);
     }
-    monitor.wait_worker_capacity ();
 }
 
 void zlink::socket_base_t::event_handshake_failed_no_detail (
@@ -576,7 +571,6 @@ void zlink::socket_base_t::event_connection_ready_changed (
           socket_monitor_internal_connection_ready_edge, transport_lane_,
           transport_pair_id_, transport_pair_generation_);
     }
-    monitor_runtime ().wait_worker_capacity ();
 }
 
 void zlink::socket_base_t::event_transport_pair_lane_ready (
@@ -737,7 +731,6 @@ void zlink::socket_base_t::event (const endpoint_uri_pair_t &endpoint_uri_pair_,
           values_count_, type_, internal_flags_, transport_lane_,
           transport_pair_id_, transport_pair_generation_);
     }
-    monitor_runtime ().wait_worker_capacity ();
 }
 
 void zlink::socket_base_t::commit_monitor_event_locked (
@@ -862,9 +855,7 @@ bool zlink::socket_base_t::dispatch_monitor_event (void *monitor_socket_,
         return false;
     }
     memcpy (zlink_msg_data (msg.get ()), &wire_event, sizeof (wire_event));
-    const int send_flags =
-      monitor_runtime ().lossy.load (std::memory_order_acquire) ? ZLINK_DONTWAIT : 0;
-    return zlink::send_msg_internal (monitor_socket_, msg.get (), send_flags) != -1;
+    return zlink::send_msg_internal (monitor_socket_, msg.get (), ZLINK_DONTWAIT) != -1;
 }
 
 void zlink::socket_base_t::stop_monitor (bool send_monitor_stopped_event_)
@@ -925,7 +916,6 @@ zlink::socket_base_t::detach_monitor_socket (bool send_monitor_stopped_event_)
         monitor.stop_task ();
         monitor.socket = NULL;
         monitor.events = 0;
-        monitor.lossy.store (true, std::memory_order_release);
         release_async_owner =
           monitor.owns_async_command_processing.load (
             std::memory_order_acquire);
