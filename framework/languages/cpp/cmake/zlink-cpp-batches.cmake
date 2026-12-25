@@ -2,8 +2,8 @@
 # read mostly the same headers. With ZLINK_FRAMEWORK_CPP_BATCH_KB they compile together, in batches of up
 # to that many KB: the time and the memory of a compile follow the size of its sources, not their number.
 #
-# File-local names of the sources in a batch must differ. A clash is a compile error: rename one, or add
-# its source to the list below.
+# File-local names of the sources in a batch must differ. A clash can fail to compile: rename one, or add
+# its source to the list below. The sizes are read when CMake configures.
 
 # These compile alone: a file-local name of theirs is also one of another source. Of the two
 # spot_handler_same_name sources that is what the test is about.
