@@ -369,11 +369,11 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                     catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested)
                     {
                         return committedUnitCount == 0
-                            ? await RollBackBlockedRetireAsync(
-                                    ZLinkFrameworkRelocationReason.DeadlineExceeded,
-                                    relocationFence
-                                )
-                                .ConfigureAwait(false)
+                                ? await RollBackBlockedRetireAsync(
+                                        ZLinkFrameworkRelocationReason.DeadlineExceeded,
+                                        relocationFence
+                                    )
+                                    .ConfigureAwait(false)
                             : !workloads.HasUnknownCommit && workloads.SourceTerminalized
                                 ? await RestorePartialRelocationAsync(
                                         relocationFence,
@@ -381,7 +381,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                                         ZLinkFrameworkRelocationReason.DeadlineExceeded
                                     )
                                     .ConfigureAwait(false)
-                                : Result(ZLinkDrainForceReason.DeadlineExceeded);
+                            : Result(ZLinkDrainForceReason.DeadlineExceeded);
                     }
                 }
 
@@ -654,10 +654,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             }
         }
 
-        return ZLinkDrainExecutionResult.Blocked(
-            reason,
-            committedUnitCount
-        );
+        return ZLinkDrainExecutionResult.Blocked(reason, committedUnitCount);
 
         bool ShutdownRequested() => ShutdownDeadline is not null;
     }

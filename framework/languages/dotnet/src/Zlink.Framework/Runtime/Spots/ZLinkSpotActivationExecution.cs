@@ -1135,9 +1135,7 @@ internal abstract partial class ZLinkSpotActivation
             ? (SpotId, (string)completion.AsyncState!, completion)
             : null;
 
-    internal ZLinkRelocationDecision GetRelocationDecision(
-        ZLinkAuthoritySnapshot? authority = null
-    )
+    internal ZLinkRelocationDecision GetRelocationDecision(ZLinkAuthoritySnapshot? authority = null)
     {
         if (
             IsDisposed

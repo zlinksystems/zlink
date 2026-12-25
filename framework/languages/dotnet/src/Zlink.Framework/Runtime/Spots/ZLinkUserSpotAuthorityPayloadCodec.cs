@@ -78,10 +78,7 @@ internal static class ZLinkUserSpotAuthorityPayloadCodec
     internal static bool IsSpotClosing(ZLinkAuthoritySnapshot snapshot) =>
         ZLinkUserSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var user)
             && user.State == ZLinkUserSpotAuthorityState.Closing
-        || ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
-            snapshot.Payload.Span,
-            out var instance
-        )
+        || ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var instance)
             && instance.State == ZLinkInstanceSpotAuthorityState.Closing;
 
     internal static bool TryDecode(

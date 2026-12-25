@@ -194,9 +194,7 @@ internal sealed class ZLinkSpotRetireScheduler(
     {
         foreach (var unit in units)
         {
-            if (
-                TryCreateInventory(unit.Activation, unit.Instance) is not { } inventory
-            )
+            if (TryCreateInventory(unit.Activation, unit.Instance) is not { } inventory)
                 continue;
             if (
                 inventory.RequiredCapabilities.Any(static capability =>

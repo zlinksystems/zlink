@@ -330,7 +330,8 @@ internal sealed class ZLinkSpotNodeCatalog(
         return new ZLinkSpotDrainResult(
             results.All(static result =>
                 result.Outcome
-                    is ZLinkRelocationUnitOutcome.Completed or ZLinkRelocationUnitOutcome.Skipped
+                    is ZLinkRelocationUnitOutcome.Completed
+                        or ZLinkRelocationUnitOutcome.Skipped
             ),
             committedUnitCount,
             terminal.TerminalReason,

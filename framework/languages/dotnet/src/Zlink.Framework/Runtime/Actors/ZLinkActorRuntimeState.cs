@@ -1936,7 +1936,10 @@ internal sealed class ZLinkActorRuntimeState(
                         EnsureReusable();
                         var pendingRequests = _dispatchMailbox.PendingRequestCount;
                         Handoff.BeginCapture();
-                        return (PendingRequests: (int?)pendingRequests, PendingClosing: (Task?)null);
+                        return (
+                            PendingRequests: (int?)pendingRequests,
+                            PendingClosing: (Task?)null
+                        );
                     },
                     cancellationToken
                 )

@@ -114,9 +114,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             );
 
         if (
-            await actorState
-                .WaitForRelocationDecisionAsync(cancellationToken)
-                .ConfigureAwait(false) == ZLinkRelocationEligibility.Skip
+            await actorState.WaitForRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+            == ZLinkRelocationEligibility.Skip
         )
             return ZLinkStandaloneActorRelocationResult.Skipped;
         var authorityStore =

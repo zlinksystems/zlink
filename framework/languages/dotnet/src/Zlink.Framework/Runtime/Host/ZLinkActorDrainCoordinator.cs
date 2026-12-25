@@ -23,8 +23,9 @@ internal sealed class ZLinkActorDrainCoordinator(
         var active = new List<ZLinkActorRuntimeState>(states.Length);
         foreach (var state in states)
             if (
-                (await state.GetRelocationDecisionAsync(cancellationToken).ConfigureAwait(false))
-                    .Eligibility != ZLinkRelocationEligibility.Skip
+                (
+                    await state.GetRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+                ).Eligibility != ZLinkRelocationEligibility.Skip
             )
                 active.Add(state);
         if (active.Count == 0)
@@ -82,8 +83,9 @@ internal sealed class ZLinkActorDrainCoordinator(
         var activeStates = new List<ZLinkActorRuntimeState>(allStates.Length);
         foreach (var state in allStates)
             if (
-                (await state.GetRelocationDecisionAsync(cancellationToken).ConfigureAwait(false))
-                    .Eligibility != ZLinkRelocationEligibility.Skip
+                (
+                    await state.GetRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+                ).Eligibility != ZLinkRelocationEligibility.Skip
             )
                 activeStates.Add(state);
         if (activeStates.Count == 0)

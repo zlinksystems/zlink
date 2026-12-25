@@ -1480,9 +1480,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                     return null;
                 continue;
             }
-            if (
-                _activation?.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip
-            )
+            if (_activation?.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip)
                 return null;
             throw new InvalidOperationException(
                 "SPOT execution lanes are already sealed for relocation."

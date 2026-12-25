@@ -125,10 +125,7 @@ public sealed class RelocationClosingRaceTests
         Assert.Equal(ZLinkFrameworkRuntimeState.Relocated, source.State);
         Assert.Equal(0, source.Probe.CaptureCount(targetObject.Id));
         Assert.Equal(0, target.Probe.RestoreCount(targetObject.Id));
-        Assert.Equal(
-            target.NodeRid,
-            (await ReadActorAuthorityAsync(rawStore, actorId))?.NodeRid
-        );
+        Assert.Equal(target.NodeRid, (await ReadActorAuthorityAsync(rawStore, actorId))?.NodeRid);
         var spotAuthority = await ReadSpotAuthorityAsync(rawStore, targetObject.Id);
         Assert.True(spotAuthority is null || spotAuthority.Value.NodeRid != target.NodeRid);
     }
@@ -171,10 +168,7 @@ public sealed class RelocationClosingRaceTests
             $"Expected Relocated/None, got {result.Outcome}/{result.Reason} (state={source.State})."
         );
         Assert.Equal(ZLinkFrameworkRuntimeState.Relocated, source.State);
-        Assert.Equal(
-            target.NodeRid,
-            (await ReadActorAuthorityAsync(rawStore, actorId))?.NodeRid
-        );
+        Assert.Equal(target.NodeRid, (await ReadActorAuthorityAsync(rawStore, actorId))?.NodeRid);
         Assert.Equal(
             target.NodeRid,
             (await ReadSpotAuthorityAsync(rawStore, keptSpot.SpotId))?.NodeRid
@@ -243,17 +237,23 @@ public sealed class RelocationClosingRaceTests
         var meshName = $"closing-race-{Guid.NewGuid():N}";
         using var metrics = new RelocationMetricCounter(meshName);
 
-        await using var source = await RaceHost.StartAsync("source", rawStore, roots, meshName: meshName);
+        await using var source = await RaceHost.StartAsync(
+            "source",
+            rawStore,
+            roots,
+            meshName: meshName
+        );
         var companion = await source.CreateObjectAsync(kind);
         var targetObject = await source.CreateObjectAsync(kind);
-        await using var target = await RaceHost.StartAsync("target", rawStore, roots, meshName: meshName);
+        await using var target = await RaceHost.StartAsync(
+            "target",
+            rawStore,
+            roots,
+            meshName: meshName
+        );
         await WaitForPeersAsync(source, target);
 
-        source.Store.HoldClosingWrite(
-            targetObject.AuthorityKey,
-            closingStarted,
-            releaseClosing
-        );
+        source.Store.HoldClosingWrite(targetObject.AuthorityKey, closingStarted, releaseClosing);
 
         var closeTask = targetObject.CloseAsync();
         await closingStarted.Task.WaitAsync(Wait);
@@ -308,7 +308,10 @@ public sealed class RelocationClosingRaceTests
             targetObject.AuthorityKey,
             closingStarted,
             releaseClosing,
-            new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "closing write rejected")
+            new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                "closing write rejected"
+            )
         );
 
         var closeTask = targetObject.CloseAsync();
@@ -359,10 +362,7 @@ public sealed class RelocationClosingRaceTests
         await using var target = await RaceHost.StartAsync("target", rawStore, roots);
         await WaitForPeersAsync(source, target);
 
-        source.Store.DropClosingWriteResponse(
-            targetObject.AuthorityKey,
-            readBackObserved
-        );
+        source.Store.DropClosingWriteResponse(targetObject.AuthorityKey, readBackObserved);
 
         var closeTask = targetObject.CloseAsync();
         Assert.True(await closeTask.WaitAsync(Wait));
@@ -486,20 +486,14 @@ public sealed class RelocationClosingRaceTests
         await using var target = await RaceHost.StartAsync("target", rawStore, roots);
         await WaitForPeersAsync(source, target);
 
-        source.Store.HoldClosingWrite(
-            targetObject.AuthorityKey,
-            closingStarted,
-            releaseClosing
-        );
+        source.Store.HoldClosingWrite(targetObject.AuthorityKey, closingStarted, releaseClosing);
 
         var closeTask = targetObject.CloseAsync();
         await closingStarted.Task.WaitAsync(Wait);
 
         try
         {
-            var result = await source
-                .RelocateAsync(TimeSpan.FromMilliseconds(250))
-                .WaitAsync(Wait);
+            var result = await source.RelocateAsync(TimeSpan.FromMilliseconds(250)).WaitAsync(Wait);
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
             Assert.Equal(ZLinkFrameworkRelocationReason.DeadlineExceeded, result.Reason);
             Assert.Equal(0, source.Probe.CaptureCount(targetObject.Id));
@@ -610,7 +604,10 @@ public sealed class RelocationClosingRaceTests
                 && result.Reason == ZLinkFrameworkRelocationReason.None,
             $"Expected Relocated/None, got {result.Outcome}/{result.Reason} (state={source.State})."
         );
-        Assert.Equal(target.NodeRid, (await ReadSpotAuthorityAsync(rawStore, spotRef.SpotId))?.NodeRid);
+        Assert.Equal(
+            target.NodeRid,
+            (await ReadSpotAuthorityAsync(rawStore, spotRef.SpotId))?.NodeRid
+        );
         Assert.Equal(target.NodeRid, (await ReadActorAuthorityAsync(rawStore, actorId))?.NodeRid);
     }
 
@@ -949,12 +946,7 @@ public sealed class RelocationClosingRaceTests
         );
         if (read is not ZLinkAuthorityReadResult.Found found)
             return null;
-        if (
-            ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
-                found.Snapshot.Payload.Span,
-                out var user
-            )
-        )
+        if (ZLinkUserSpotAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var user))
             return (user.NodeRid, user.State == ZLinkUserSpotAuthorityState.Closing);
         if (
             ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
@@ -986,9 +978,7 @@ public sealed class RelocationClosingRaceTests
             {
                 if (
                     instrument.Meter.Name == ZLinkMeters.Framework
-                    && instrument.Name
-                        is "zlink.relocation.started"
-                            or "zlink.relocation.completed"
+                    && instrument.Name is "zlink.relocation.started" or "zlink.relocation.completed"
                 )
                     listener.EnableMeasurementEvents(instrument);
             };
@@ -999,7 +989,11 @@ public sealed class RelocationClosingRaceTests
                     {
                         if (
                             tag.Key == "mesh_name"
-                            && string.Equals(tag.Value?.ToString(), _meshName, StringComparison.Ordinal)
+                            && string.Equals(
+                                tag.Value?.ToString(),
+                                _meshName,
+                                StringComparison.Ordinal
+                            )
                         )
                         {
                             if (instrument.Name == "zlink.relocation.started")
@@ -1334,7 +1328,10 @@ public sealed class RelocationClosingRaceTests
             _releaseScan = null;
         }
 
-        internal void HoldNextScan(TaskCompletionSource scanStarted, TaskCompletionSource releaseScan)
+        internal void HoldNextScan(
+            TaskCompletionSource scanStarted,
+            TaskCompletionSource releaseScan
+        )
         {
             _scanStarted = scanStarted;
             _releaseScan = releaseScan;
@@ -1419,7 +1416,9 @@ public sealed class RelocationClosingRaceTests
         {
             if (
                 _closingKey is { } closingKey
-                && request.Mutations.OfType<ZLinkStoreMutation.Put>().FirstOrDefault(put => put.Key == closingKey)
+                && request
+                    .Mutations.OfType<ZLinkStoreMutation.Put>()
+                    .FirstOrDefault(put => put.Key == closingKey)
                     is { } put
                 && IsClosingAuthorityPut(put.Bytes)
             )
@@ -1509,12 +1508,15 @@ public sealed class RelocationClosingRaceTests
     {
         private readonly ConcurrentDictionary<string, int> _captures = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, int> _restores = new(StringComparer.Ordinal);
-        private readonly ConcurrentDictionary<string, int> _closingCallbacks = new(StringComparer.Ordinal);
-        private readonly ConcurrentDictionary<string, TaskCompletionSource> _joinCompleted = new(StringComparer.Ordinal);
-        private readonly ConcurrentDictionary<
-            string,
-            TaskCompletionSource
-        > _captureSignals = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, int> _closingCallbacks = new(
+            StringComparer.Ordinal
+        );
+        private readonly ConcurrentDictionary<string, TaskCompletionSource> _joinCompleted = new(
+            StringComparer.Ordinal
+        );
+        private readonly ConcurrentDictionary<string, TaskCompletionSource> _captureSignals = new(
+            StringComparer.Ordinal
+        );
         private readonly ConcurrentDictionary<
             string,
             (TaskCompletionSource Entered, TaskCompletionSource Release, Exception? Failure)
@@ -1527,10 +1529,8 @@ public sealed class RelocationClosingRaceTests
             string,
             TaskCompletionSource<Task<bool>>
         > _instanceCloses = new(StringComparer.Ordinal);
-        private readonly ConcurrentDictionary<
-            string,
-            IZLinkInstanceSpotContext
-        > _instanceContexts = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, IZLinkInstanceSpotContext> _instanceContexts =
+            new(StringComparer.Ordinal);
 
         internal void HoldCapture(
             string id,
