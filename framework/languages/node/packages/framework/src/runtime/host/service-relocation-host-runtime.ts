@@ -1990,10 +1990,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if ((await this.ensureSpotActivationRelocatable(meshName, activation, signal)) === 'skipped') {
       return 'skipped';
     }
-    let enteredCore = false;
+    const entry = { enteredCore: false };
     try {
       return await activation.serial.executeControlLifecycleOperation(() => {
-        enteredCore = true;
+        entry.enteredCore = true;
         return this.relocateSpotAggregateCore(
           meshName,
           activation,
@@ -2005,7 +2005,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         );
       });
     } catch (error) {
-      if (!enteredCore && this.isCapturedSpotClosingOrClosed(meshName, activation)) {
+      if (!entry.enteredCore && this.isCapturedSpotClosingOrClosed(meshName, activation)) {
         return 'skipped';
       }
       throw error;
@@ -2581,10 +2581,10 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     if ((await this.ensureSpotActivationRelocatable(meshName, activation, signal)) === 'skipped') {
       return 'skipped';
     }
-    let enteredCore = false;
+    const entry = { enteredCore: false };
     try {
       return await activation.serial.executeControlLifecycleOperation(() => {
-        enteredCore = true;
+        entry.enteredCore = true;
         return this.relocatePerActorSpotShellCore(
           meshName,
           activation,
@@ -2594,7 +2594,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
         );
       });
     } catch (error) {
-      if (!enteredCore && this.isCapturedSpotClosingOrClosed(meshName, activation)) {
+      if (!entry.enteredCore && this.isCapturedSpotClosingOrClosed(meshName, activation)) {
         return 'skipped';
       }
       throw error;
