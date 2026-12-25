@@ -339,7 +339,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
             java.util.function.BooleanSupplier committed) {
         onCloseSubmittedForTest.run();
         CompletionStage<Void> close =
-                dispatchQueue.enqueueLifecycleTransition(
+                dispatchQueue.enqueueCloseTransition(
                         () -> runLifecycleExecution(operation),
                         dispatch,
                         committed,

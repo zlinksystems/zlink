@@ -42,6 +42,12 @@ std::string inventory_prefix_for (std::string_view suffix)
 class observed_inventory_store_t final : public location_store_t
 {
   public:
+    // The tests observe inventory batches, so the format is prepared before they look.
+    observed_inventory_store_t ()
+    {
+        provider_location_repository_t (inner).ensure_store_format ({}).result ().value ();
+    }
+
     task_t<store_read_result_t> read (store_key_t key) override
     {
         ++active_reads;

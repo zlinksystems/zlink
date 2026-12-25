@@ -1091,8 +1091,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     )
                     .ConfigureAwait(false);
             }
-            catch (ZLinkFrameworkException failure)
-                when (failure.Kind == ZLinkFrameworkErrorKind.Unavailable)
+            catch (Exception failure)
+                when (ZLinkLocationStoreFailure.IsIndeterminate(failure, CancellationToken.None))
             {
                 var read = await runtime.Store.ReadAuthorityAsync(key).ConfigureAwait(false);
                 if (

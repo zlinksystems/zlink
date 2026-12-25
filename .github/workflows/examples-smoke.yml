@@ -236,6 +236,34 @@ jobs:
           scripts/tutorial/check_jvm_packages.sh
           .artifacts/examples/
 
+      # A run that checks unpublished packages can come before the Location server image is published.
+      # The consumer jobs then load the image from here; otherwise they pull it as users do.
+      - name: Look for an unpublished Location server image
+        id: location-image
+        if: inputs.packages_artifact != ''
+        shell: bash
+        run: |
+          image="$(bash scripts/location-server/image-name.sh)"
+          if grep -rqxF --include=location-server-image.txt "${image}" .artifacts/examples; then
+            status=0
+            bash scripts/location-server/image-digest.sh "${image}" || status=$?
+            case "${status}" in
+              0) ;;
+              1|3) echo "build=true" >> "$GITHUB_OUTPUT" ;;
+              *) exit "${status}" ;;
+            esac
+          fi
+
+      - uses: actions/setup-go@v6
+        if: steps.location-image.outputs.build == 'true'
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: framework/location-server/go.sum
+
+      - name: Build the unpublished Location server image
+        if: steps.location-image.outputs.build == 'true'
+        run: bash scripts/location-server/image-archive.sh .artifacts/examples/location-server-image.tar.gz
+
       # upload-artifact stores no file modes, and the READMEs run `./run_sample.sh`
       # and `./gradlew` directly — exactly what a reader's `git clone` gets, since
       # git keeps the 755 the export set. A tar carries the modes across.

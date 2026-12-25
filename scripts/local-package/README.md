@@ -71,6 +71,9 @@ pin equals the binding that Framework release requires is checked by
 `scripts/templates/check-template-bindings.py` against the `framework-<language>/v<version>` tag.
 A missing tag fails the check, so it needs `git fetch --tags`.
 
+Do not edit the Location server image version in this file. `framework/location-server/VERSION` owns it, and
+`--sync-versions` writes it to `ZLINK_TEMPLATE_LOCATION_SERVER_VERSION` and to the samples' `location-server-image.txt`.
+
 ## Full build
 
 ```bash

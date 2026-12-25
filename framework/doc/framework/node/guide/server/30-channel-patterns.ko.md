@@ -356,7 +356,8 @@ handler가 함께 받는 publish context에는 도착한 topic도 들어 있으�
 ### 6.1 Location Store — 누가 어디 있는지 적어 두는 곳
 
 앞의 표에 계속 나오는 **Location Store**는 Framework 밖에 두는 저장소다. 시스템의 구성 요소
-하나이며, 실행 중인 process들이 서로를 찾는 데 사용한다. 튜토리얼과 샘플은 Redis를 사용한다.
+하나이며, 실행 중인 process들이 서로를 찾는 데 사용한다. ZLink가 제공하는 Location 서버를 권장하며, 직접 구현한 저장소를 등록할
+수도 있다.
 
 <iframe class="zlink-diagram" src="/common/diagrams/30-location-store.html" title="Location Store — 누가 어디 있는지 적어 두는 곳" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/30-location-store.html" target="_blank">↗ 크게 보기</a></p>
@@ -385,22 +386,14 @@ Store에서 읽어 결정하기 때문이다. channel 메시징만 사용하고 
 등록 코드는 [Location](25-location.ko.md#store-setup)에, 운영 조회는
 [운영과 lifecycle](12-operations.ko.md#6-location-readiness와-운영-조회)에 있다.
 
-**Location Store와 Relocation Store는 맡는 기록이 다르다.** Location Store는 작은 위치 기록의 원자적 변경을 맡고, Relocation Store는
-옮기고 난 뒤에 남는 기록 — Instance Spot을 처음 깨운 기록과 이동 뒤에 완료되는 요청의 종결
-기록 — 을 담는다. 옮겨 가는 상태와 queue와 timer 자체는 Store를 거치지 않는다 —
+**Store는 하나이고 정확히 한 번 등록한다.** Object 역할이 client나 server인 MeshNode에는 필수다. 필요한데 빠뜨리거나 둘 이상
+등록하면 socket을 열기 전에 설정 오류로 끝난다. Store가 없을 때 Framework가 process 안에 대체 Store를 만들어 주지 않는다 —
+**단일 node로 조용히 동작하지 않고 실패한다.**
+
+옮기기 전에 받아 둔 요청이 이동 뒤에 끝나면, 그 답을 전하는 데 필요한 기록도 이 Store에 둔다. 옮겨 가는 상태와 queue와 timer 자체는 Store를 거치지 않는다 —
 [Relocation](37-relocation.ko.md#1-옮겨도-그대로-남는-것)이 그 경로를 다룬다.
 
-| Store | 언제 필요한가 |
-| --- | --- |
-| Location Store | object 역할이 client나 server인 MeshNode에 **필수**. 없으면 socket을 열기 전에 설정 오류로 끝난다 |
-| Relocation Store | 이동 정책을 가진 factory나 Instance Spot factory가 **하나라도 있으면 필수**. 전부 이동을 끄고 Instance Spot factory도 없을 때만 없어도 된다 |
-
-**각각 정확히 한 번 등록한다.** 둘을 하나의 등록 호출로 묶는 표면은 없고, 필요한데 빠뜨리거나
-둘 이상 등록하면 socket을 열기 전에 설정 오류다. Store가 없을 때 Framework가 process 안에 대체
-Store를 만들어 주지 않는다 — **단일 node로 조용히 동작하지 않고 실패한다.**
-
-[Store plugin 설정](25-location.ko.md#store-setup)에서 Redis 또는 Redis with etcd를 선택한다. Redis 구성은 두 Store를 같은 server에 두고 서로 다른 key prefix를 사용한다. Store를 등록한 뒤
-application이 provider 동작을 직접 호출하거나 정리하지 않는다 — Framework가 Store의 수명과 호출
+Store를 등록한 뒤 application이 provider 동작을 직접 호출하거나 정리하지 않는다 — Framework가 Store의 수명과 호출
 순서를 관리한다.
 
 ### 6.2 owner lease — 소유권이 살아 있다는 표시

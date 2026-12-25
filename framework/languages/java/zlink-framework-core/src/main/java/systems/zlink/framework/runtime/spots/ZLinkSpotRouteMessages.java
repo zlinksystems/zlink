@@ -6,11 +6,14 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -54,18 +57,23 @@ final class ZLinkSpotRouteMessages {
                         contentType,
                         null,
                         metadata,
-                        flowState),
+                        flowState,
+                        null),
                 payload);
     }
 
-    /** Request envelope (kind 1) with a generated correlation id. */
+    /**
+     * Request envelope (kind 1) with a generated correlation id and the deadline by which the
+     * caller stops waiting (06-spot-address-messaging §5).
+     */
     List<Message> encodeRequest(
             String channelName,
             Optional<String> packetName,
             Message payload,
             String contentType,
             Map<String, String> metadata,
-            ZLinkFlowContext.State flowState) {
+            ZLinkFlowContext.State flowState,
+            Duration remaining) {
         return encode(
                 ZLinkChannelEnvelope.KIND_REQUEST,
                 channelName,
@@ -74,7 +82,8 @@ final class ZLinkSpotRouteMessages {
                 contentType,
                 null,
                 metadata,
-                flowState);
+                flowState,
+                ZLinkRequestDeadline.after(remaining));
     }
 
     /** Publish envelope (kind 4) with the topic carried in the header. */
@@ -94,7 +103,8 @@ final class ZLinkSpotRouteMessages {
                 contentType,
                 topic,
                 metadata,
-                flowState);
+                flowState,
+                null);
     }
 
     private List<Message> encode(
@@ -105,12 +115,21 @@ final class ZLinkSpotRouteMessages {
             String contentType,
             String topic,
             Map<String, String> metadata,
-            ZLinkFlowContext.State flowState) {
+            ZLinkFlowContext.State flowState,
+            String deadline) {
         if (packetName.isEmpty()) {
             return List.of(payload);
         }
         return ZLinkChannelEnvelope.encode(
-                header(kind, channelName, packetName, contentType, topic, metadata, flowState),
+                header(
+                        kind,
+                        channelName,
+                        packetName,
+                        contentType,
+                        topic,
+                        metadata,
+                        flowState,
+                        deadline),
                 payload);
     }
 
@@ -121,7 +140,8 @@ final class ZLinkSpotRouteMessages {
             String contentType,
             String topic,
             Map<String, String> metadata,
-            ZLinkFlowContext.State flowState) {
+            ZLinkFlowContext.State flowState,
+            String deadline) {
         return ZLinkChannelEnvelope.create(
                 kind,
                 channelName,
@@ -129,7 +149,9 @@ final class ZLinkSpotRouteMessages {
                 contentType,
                 topic,
                 metadata,
-                flowState);
+                flowState,
+                kind == ZLinkChannelEnvelope.KIND_REQUEST ? ZLinkServiceOperationIds.next() : null,
+                deadline);
     }
 
     static Message encodeReplyHeader(ZLinkChannelEnvelope.Header request) {

@@ -252,6 +252,7 @@ final class ZLinkRelocationReplyRowRenewalTest {
         options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setOwnerLeaseTtl(Duration.ofMinutes(2));
         options.configureLocations().setOwnerLeaseRenewInterval(Duration.ofMinutes(1));
+        options.configureLocations().setOwnerIsolationTimeout(Duration.ofMinutes(5));
         var mesh = options.addRouteMesh("reply-retention").listen("inproc://reply-retention");
         mesh.channelName("reply-retention").server();
         mesh.objects()

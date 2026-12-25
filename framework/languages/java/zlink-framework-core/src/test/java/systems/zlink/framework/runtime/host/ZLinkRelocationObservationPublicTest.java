@@ -24,6 +24,11 @@ import systems.zlink.framework.monitoring.*;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -52,6 +57,7 @@ import systems.zlink.framework.streams.ZLinkSessionContext;
 import systems.zlink.framework.streams.ZLinkStreamError;
 
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.Socket;
 import java.net.URI;
@@ -62,6 +68,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -123,7 +130,6 @@ final class ZLinkRelocationObservationPublicTest {
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             var gatewayOptions = new DefaultZLinkFrameworkOptions();
             gatewayOptions.addLocationStore(locations);
-            gatewayOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             gatewayOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
             var gatewayMesh =
                     gatewayOptions
@@ -232,10 +238,22 @@ final class ZLinkRelocationObservationPublicTest {
         var locations = new ReplyTerminalGate();
         var captured = new CompletableFuture<Void>();
         var releaseCapture = new CompletableFuture<Void>();
+        var observeActorQueue = new AtomicBoolean(false);
+        var sourceQueued = new CompletableFuture<Void>();
         var actorId = "relocating-request-actor";
         joined = new CompletableFuture<>();
         try (var source =
-                ZLinkFrameworkRuntimeTestAccess.start(options("reply-source", locations, null))) {
+                ZLinkFrameworkRuntimeTestAccess.startHost(
+                        options("reply-source", locations, null),
+                        ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
+                                new ZLinkJavaBackendAdapterFactory(),
+                                node ->
+                                        decorateActorQueueObservation(
+                                                node,
+                                                "reply-room",
+                                                actorId,
+                                                observeActorQueue,
+                                                sourceQueued)))) {
             awaitReady(source);
             await(source.spotManager().getOrCreate("reply-room", "room").submit());
             await(source.actorManager().create(actorId, "player").submit());
@@ -299,13 +317,14 @@ final class ZLinkRelocationObservationPublicTest {
                         var first = source.relocate(relocationOptions());
                         try {
                             await(captured);
+                            observeActorQueue.set(true);
                             var reply =
                                     (remoteRequester ? destination : source)
                                             .actorClient()
                                             .requestToActor(actorId, new Join("reply-join-only"))
                                             .timeout(WAIT)
                                             .submit(String.class);
-                            await(reply.admitted());
+                            await(sourceQueued);
                             releaseCapture.complete(null);
                             assertEquals(
                                     ZLinkFrameworkRelocationOutcome.RELOCATED,
@@ -334,6 +353,106 @@ final class ZLinkRelocationObservationPublicTest {
                     }
                 }
             }
+        }
+    }
+
+    private static ZLinkInternalMeshNode decorateActorQueueObservation(
+            ZLinkInternalMeshNode node,
+            String spotId,
+            String actorId,
+            AtomicBoolean observe,
+            CompletableFuture<Void> sourceQueued) {
+        var spotNodeProxy =
+                (ZLinkInternalSpotNode)
+                        Proxy.newProxyInstance(
+                                ZLinkInternalSpotNode.class.getClassLoader(),
+                                new Class<?>[] {ZLinkInternalSpotNode.class},
+                                (proxy, method, arguments) -> {
+                                    Object result =
+                                            invokeTarget(node.spotNode(), method, arguments);
+                                    if (method.getName().equals("createSpot")
+                                            && arguments != null
+                                            && arguments.length > 0
+                                            && spotId.equals(arguments[0])
+                                            && result instanceof ZLinkBackendSpot spot) {
+                                        return Proxy.newProxyInstance(
+                                                ZLinkBackendSpot.class.getClassLoader(),
+                                                new Class<?>[] {ZLinkBackendSpot.class},
+                                                (spotProxy, spotMethod, spotArgs) -> {
+                                                    if (spotMethod
+                                                                    .getName()
+                                                                    .equals("onDispatchEvent")
+                                                            && spotArgs != null
+                                                            && spotArgs.length == 1
+                                                            && spotArgs[0]
+                                                                    instanceof
+                                                                    ZLinkInternalAsyncSpotDispatchHandler
+                                                                            handler) {
+                                                        spotArgs[0] =
+                                                                wrapActorDispatchHandler(
+                                                                        handler,
+                                                                        actorId,
+                                                                        observe,
+                                                                        sourceQueued);
+                                                    }
+                                                    return invokeTarget(spot, spotMethod, spotArgs);
+                                                });
+                                    }
+                                    return result;
+                                });
+        return (ZLinkInternalMeshNode)
+                Proxy.newProxyInstance(
+                        ZLinkInternalMeshNode.class.getClassLoader(),
+                        new Class<?>[] {ZLinkInternalMeshNode.class},
+                        (proxy, method, arguments) -> {
+                            if (method.getName().equals("spotNode")) return spotNodeProxy;
+                            return invokeTarget(node, method, arguments);
+                        });
+    }
+
+    private static ZLinkInternalAsyncSpotDispatchHandler wrapActorDispatchHandler(
+            ZLinkInternalAsyncSpotDispatchHandler original,
+            String actorId,
+            AtomicBoolean observe,
+            CompletableFuture<Void> sourceQueued) {
+        return (ZLinkInternalAsyncSpotDispatchHandler)
+                Proxy.newProxyInstance(
+                        ZLinkInternalAsyncSpotDispatchHandler.class.getClassLoader(),
+                        new Class<?>[] {ZLinkInternalAsyncSpotDispatchHandler.class},
+                        (proxy, method, arguments) -> {
+                            if (method.getName().equals("handleActor")
+                                    && observe.get()
+                                    && arguments != null
+                                    && arguments.length == 2
+                                    && arguments[0] instanceof List<?> messages
+                                    && !messages.isEmpty()
+                                    && messages.getFirst()
+                                            instanceof ZLinkBackendActorReceived firstMessage
+                                    && actorId.equals(firstMessage.actor().actorId())) {
+                                @SuppressWarnings("unchecked")
+                                var forwarded = (CompletableFuture<Void>) arguments[1];
+                                var queued = new CompletableFuture<Void>();
+                                queued.whenComplete(
+                                        (ignored, failure) -> {
+                                            if (forwarded != null) {
+                                                if (failure == null) forwarded.complete(null);
+                                                else forwarded.completeExceptionally(failure);
+                                            }
+                                            if (failure == null) sourceQueued.complete(null);
+                                            else sourceQueued.completeExceptionally(failure);
+                                        });
+                                arguments[1] = queued;
+                            }
+                            return invokeTarget(original, method, arguments);
+                        });
+    }
+
+    private static Object invokeTarget(Object target, Method method, Object[] arguments)
+            throws Throwable {
+        try {
+            return method.invoke(target, arguments);
+        } catch (InvocationTargetException failure) {
+            throw failure.getCause();
         }
     }
 
@@ -1115,7 +1234,8 @@ final class ZLinkRelocationObservationPublicTest {
                                                 registrations,
                                                 () ->
                                                         fail(
-                                                                "the legacy object must block before target lookup"))
+                                                                "the legacy object must block before placement closes"),
+                                                new CompletableFuture<>())
                                         .toCompletableFuture()
                                         .join());
         return assertInstanceOf(RelocationBlockedException.class, failure.getCause()).reason();
@@ -1298,7 +1418,6 @@ final class ZLinkRelocationObservationPublicTest {
             Consumer<ZLinkMeshObjectServerBuilder> factories) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         options.configureLocations().setMessageFollowDuration(Duration.ofSeconds(5));

@@ -188,8 +188,6 @@ void zlink::ctx_t::terminate ()
     //  monitor and socket shutdown sequence.
     stop_auto_hwm_recalc_task ();
     _slot_sync.lock ();
-    flush_pending_inproc_locked ();
-
     if (begin_shutdown_locked (true)) {
         _slot_sync.unlock ();
         wait_for_reaper_done ();
@@ -371,24 +369,17 @@ bool zlink::ctx_t::pend_connection (const std::string &addr_,
     return _inproc_registry.pend_connection (addr_, endpoint_, pipes_);
 }
 
-void zlink::ctx_t::connect_pending (const char *addr_, zlink::socket_base_t *bind_socket_)
+void zlink::ctx_t::connect_pending (const char *addr_,
+                                    zlink::socket_base_t *bind_socket_,
+                                    std::vector<socket_base_t *> *progress_peers_)
 {
-    _inproc_registry.connect_pending (addr_, bind_socket_);
+    _inproc_registry.connect_pending (addr_, bind_socket_, progress_peers_);
 }
 
-int zlink::ctx_t::materialize_pending_inproc (const std::string &addr_,
-                                              socket_base_t *connect_socket_)
+void zlink::ctx_t::release_pending_inproc (const std::string &addr_,
+                                           socket_base_t *connect_socket_)
 {
-    if (!_inproc_registry.has_pending_for_socket (addr_, connect_socket_))
-        return 0;
-
-    socket_base_t *bind_socket = create_socket (ZLINK_CORE_SOCKET_PAIR);
-    if (!bind_socket)
-        return -1;
-
-    (void) _inproc_registry.materialize_pending (addr_, connect_socket_, bind_socket);
-    bind_socket->close ();
-    return 0;
+    _inproc_registry.release_pending (addr_, connect_socket_);
 }
 
 //  The last used socket ID, or 0 if no socket was used so far. Note that this

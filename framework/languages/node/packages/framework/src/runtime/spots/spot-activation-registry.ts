@@ -65,6 +65,12 @@ export class ZLinkSpotActivationRegistry {
     return this.staged.has(key) || this.pending.has(key) ? undefined : this.activations.get(key);
   }
 
+  /** Includes a Spot whose move is committed and that is not published here yet. */
+  resolveRelocated(meshName: string, spotId: RoutingId): ZLinkSpotActivation | undefined {
+    const key = spotActivationKey(meshName, spotId);
+    return this.pending.has(key) ? undefined : this.activations.get(key);
+  }
+
   resolveUnique(spotId: RoutingId): ZLinkSpotActivation | undefined {
     const matches = [...this.activations.values()].filter(
       (activation) =>

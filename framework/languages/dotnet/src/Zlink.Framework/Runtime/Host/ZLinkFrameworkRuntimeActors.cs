@@ -258,6 +258,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             while (true)
             {
+                var workChanged = RelocationWorkChanged;
                 //  Spec 28: relocation seals new admission while an already
                 //  accepted application turn may finish at its Spot boundary.
                 //  Waiting for the host-wide operation count here would make an
@@ -338,12 +339,15 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (targetBlocker != ZLinkFrameworkRelocationReason.TargetUnavailable)
                     return targetBlocker;
                 preflightStage = "target_wait";
+                if (workChanged.IsCompleted)
+                    continue;
                 if (!HasExactAutomaticRouteMeshPeerReadiness())
                 {
                     if (
                         await WaitForTargetAvailabilityAsync(
                                 Registration.Locations.Options.PollingInterval,
-                                cancellationToken
+                                cancellationToken,
+                                workChanged
                             )
                             .ConfigureAwait(false) is
                         { } unavailable
@@ -355,7 +359,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (
                     await WaitForTargetAvailabilityAsync(
                             Registration.Locations.Options.PollingInterval,
-                            cancellationToken
+                            cancellationToken,
+                            workChanged
                         )
                         .ConfigureAwait(false) is
                     { } unavailableAfterReadiness
@@ -378,18 +383,31 @@ internal sealed partial class ZLinkFrameworkRuntime
     // cancelled the shared relocation operation.
     internal static async ValueTask<ZLinkFrameworkRelocationReason?> WaitForTargetAvailabilityAsync(
         TimeSpan pollingInterval,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Task? wake = null
     )
     {
-        try
+        if (wake is null)
         {
-            await Task.Delay(pollingInterval, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(pollingInterval, cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return ZLinkFrameworkRelocationReason.TargetUnavailable;
+            }
+        }
+        if (wake.IsCompleted)
             return null;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return ZLinkFrameworkRelocationReason.TargetUnavailable;
-        }
+        var delay = Task.Delay(pollingInterval, cancellationToken);
+        await Task.WhenAny(delay, wake).ConfigureAwait(false);
+        if (wake.IsCompleted)
+            return null;
+        return cancellationToken.IsCancellationRequested
+            ? ZLinkFrameworkRelocationReason.TargetUnavailable
+            : null;
     }
 
     internal async ValueTask<bool> PublishRetiringAsync(CancellationToken cancellationToken)
@@ -3261,7 +3279,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                         return false;
                     if (!string.IsNullOrEmpty(rejectionMessage))
                     {
-                        reply(RequestResult.Rejected, 0, rejectionMessage);
+                        reply(
+                            RequestResult.Rejected,
+                            (uint)Pb.FrameworkErrorCode.RequestRejected,
+                            rejectionMessage
+                        );
                         return true;
                     }
                     bindingCommitted.TrySetResult(ReplaceBinding());

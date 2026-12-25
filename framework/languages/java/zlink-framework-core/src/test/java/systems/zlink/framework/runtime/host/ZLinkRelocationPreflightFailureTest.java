@@ -80,7 +80,6 @@ final class ZLinkRelocationPreflightFailureTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.addRelocationStore(new InMemoryRelocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addRouteMesh("preflight")
                 .listen("inproc://preflight-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from("preflight-source"))

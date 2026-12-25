@@ -5756,7 +5756,7 @@
         <ul>
           <li>&bull; Play/Program; Play/Domain → Board, Match, TurnPolicy; Play/Application → JoinGame, PlaceMark, LeaveGame, MilestonePublisher.</li>
           <li>&bull; Play/Infrastructure → StreamSession, EntrySpot, PlayerActorRelocationAdapter, RoomSpot, MulticastHandlers, StoreProviders, HandlerRegistration.</li>
-          <li>&bull; Domain computes board and winner and doesn&#39;t reference ZLink types, the stream connector, or a Redis client; Infrastructure wires stream, actor, Spot, both Stores, and Logical Multicast.</li>
+          <li>&bull; Domain computes board and winner and doesn&#39;t reference ZLink types, the stream connector, or the Location Store provider; Infrastructure wires stream, actor, Spot, the Location Store, and Logical Multicast.</li>
         </ul>
       </div>
     </div>

@@ -70,13 +70,15 @@ topology는 Node direct와 Channel operation만 사용할 수 있다.
 node의 capacity를 함께 예약하여 이 권한을 하나로 확정한다. 이 기록을 placement
 reservation이라 한다.
 
-Actor와 User Spot을 manager로 만들 때와 [Instance Spot](../00-foundation/02-glossary.ko.md#entry-spot-user-spot과-instance-spot)의 첫 message로 생성할 때는
-reservation을 요청하는 위치가 다르다.
+**세 종류 모두 선택된 target이 자신을 owner로 reservation을 요청한다.** Source는 target을 고르고 필요한 것을 보낼 뿐
+자리를 예약하지 않는다. 까닭과 정확한 조건은
+[Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다)이 정한다.
+Source가 target에 보내는 것은 생성 방식마다 다르다.
 
-| 생성 방식 | Reservation을 요청하는 주체와 시점 |
+| 생성 방식 | Source가 target에 보내는 것 |
 |---|---|
-| Actor·User Spot manager create | Coordinator가 target transport로 요청을 보내기 전에 reservation을 요청한다. |
-| [Spot direct](../00-foundation/02-glossary.ko.md#spot-direct)(Spot을 식별하는 전역 논리 주소인 global [Spot ID](../00-foundation/02-glossary.ko.md#spot-id) 하나를 지정해 그 Spot에 send/request를 보내는 방식)로 만드는 Instance Spot [cold activation](../00-foundation/02-glossary.ko.md#cold-activation) | Source가 최초 message와 생성 정보를 target에 먼저 보낸다. Target에 현재 사용할 수 있는 Spot이 없으면 target이 자신에게 이 Spot을 만들어도 되는지 Location Store에 요청한다. |
+| Actor·User Spot manager create | 생성 요청이다. User Spot은 command 47, Actor는 command 49에 싣는다. |
+| [Spot direct](../00-foundation/02-glossary.ko.md#spot-direct)(Spot을 식별하는 전역 논리 주소인 global [Spot ID](../00-foundation/02-glossary.ko.md#spot-id) 하나를 지정해 그 Spot에 send/request를 보내는 방식)로 만드는 Instance Spot [cold activation](../00-foundation/02-glossary.ko.md#cold-activation) | 최초 message와 생성 정보다. Target은 현재 사용할 수 있는 Spot이 없을 때만 reservation을 요청한다. |
 
 두 방식의 공통 결과는 같다. Location Store가 한 target에만 생성 권한을 주고, 다른
 target은 별도 [factory](../00-foundation/02-glossary.ko.md#factory)를 시작하지 않는다.
@@ -84,22 +86,20 @@ target은 별도 [factory](../00-foundation/02-glossary.ko.md#factory)를 시작
 Object factory를 등록하고 같은 type인지 비교할 때 사용하는 변경되지 않는 이름을
 stable type이라 한다.
 
-Remote User Spot manager create는 reservation 뒤 그 target에 별도 terminal service operation을 보낸다.
-이 operation은 source와 target node lifecycle, global Spot key·[stable type](../00-foundation/02-glossary.ko.md#stable-type),
-provider가 발급한 reservation,
-`StoreVersion`과 deadline을 고정한다. Target은 `Reserved` allocation의 `pendingCreation`을 Location Store에서
-Store에서 직접 읽은 뒤 factory·initialize·Commit을 실행한다. Location row polling이나 application control packet은
-terminal result가 아니다.
+Remote Actor·User Spot manager create는 target에 별도 terminal service operation을 보낸다. 이 operation은 source와 target의
+node lifecycle, global key·[stable type](../00-foundation/02-glossary.ko.md#stable-type), 생성 요청과 deadline을 고정한다. Target은
+reservation, factory·initialize와 Commit을 차례로 실행한다. Location row polling이나 application control packet은 terminal
+result가 아니다.
 
 Remote User Spot close도 종료 대상 `SpotRef`, owner generation·`StoreVersion`과 target lifecycle을 가진 별도
 terminal service operation이다. Target은 active Actor membership과 relocation 상태를 admission 전에
 확인한다.
 
 1. 같은 ID의 record가 남아 있으면 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 판정을 먼저 따른다. 아래는
-   `Missing`에서 시작하는 절차다. Runtime이 global key, stable type, optional Mesh·placement와 durable creation input을 고정하고 role, type
+   `Missing`에서 시작하는 절차다. Runtime이 global key, stable type, optional Mesh·placement와 creation input을 고정하고 role, type
    capability와 typed population capacity를 만족하는 positive node-wide weight 후보를 선택한다.
-2. Actor·User Spot manager create는 coordinator가 `Reserve`를 호출한다. Instance Spot은 source가 first-message
-   activation envelope를 후보 target에 먼저 제출하고 target activation registry가 `Reserve`를 호출한다.
+2. Source가 후보 target에 Actor·User Spot의 생성 요청이나 Instance Spot의 first-message activation envelope를 제출하고,
+   target이 `Reserve`를 호출한다. Target이 만들지 못하면 그 답에 따라 source가 다음 후보를 고르거나 현재 record를 다시 읽는다.
 3. Store `Reserve`는 object 상태를 `Missing`에서 `Creating`으로 바꾸고 target에서
    해당 object를 만드는 데 필요한 allocation과 typed capacity bundle을 같은
    transaction에서 `Reserved`로 고정한다. Authority의 상태 변경을
@@ -116,8 +116,9 @@ terminal service operation이다. Target은 active Actor membership과 relocatio
 6. 생성 callback이 거절하면 같은 terminal `Commit`이 Ready와 active capacity를
    만들지 않고 Creating authority와 reserved allocation·typed capacity bundle을 정리하면서 `Rejected`
    result를 publish한다.
-7. Callback exception이나 timeout에서는 그 target의 `Abort`가 Creating authority와 `Reserved`
-   allocation·typed capacity bundle을 정리하고 `Failed` failure를 publish한다. Node 종료로 남은
+7. Callback exception에서는 그 target이 Creating authority와 `Reserved` allocation·typed capacity bundle을 정리하면서
+   `Failed` failure를 publish한다. Deadline이나 종료로 callback이 취소되면 `Abort`로 같은 것을 정리하고 terminal record는
+   만들지 않는다. Node 종료로 남은
    reservation은 recovery cleanup의 `Abort`가 정리하며 terminal record는 만들지 않는다(아래
    terminal record 문단).
 
@@ -129,10 +130,8 @@ target descriptor, typed capacity bundle, 현재 owner lease와 `StoreVersion`�
 인계와 취소 여부를 결정한다. Actor와 Spot은 이 공통 reservation operation을 함께
 사용한다.
 
-Encoded creation request는 최대 1 MiB다. Framework는 reservation 전에 변경할 수
-없는 content reference와 hash를 creation intent에 기록하고, object가 Ready가 되거나
-실패한 생성을 정리할 때까지 유지한다. 생성 권한을 얻은 target만 이 request를
-factory에 전달한다. Factory와 initialize는 `(logical key, ObjectGeneration,
+Encoded creation request는 최대 1 MiB다. Source가 target에 보내며 Location Store에 저장하지 않는다. 생성 권한을 얻은
+target만 이 request를 factory에 전달한다. Factory와 initialize는 `(logical key, ObjectGeneration,
 attempt)` 기준으로 한 번 이상 실행될 수 있으므로 같은 입력의 재실행을 안전하게
 처리해야 한다.
 
@@ -157,7 +156,7 @@ attempt를 정리하거나 이어간다. `Missing`, `Creating`과 Store failure�
 cache에 저장하지 않는다.
 
 동일한 ActorId에 여러 process가 동시에 `GetOrCreate`를 호출하면 Location Store의
-reservation CAS winner만 factory와 `OnCreateActor`를 실행한다. 같은 Actor가
+`Reserve`에 성공한 target만 factory와 `OnCreateActor`를 실행한다. 같은 Actor가
 Creating이면 다른 caller는 새 reservation을 만들지 않고 authority 변경을 기다린다.
 
 ```text
@@ -177,7 +176,7 @@ Created terminal publish는 Ready authority와 active capacity 전환을 함께 
 Rejected terminal publish는 Ready authority와 active capacity를 만들지 않고 Creating
 authority와 reserved capacity를 정리한다. Terminal record는 source Node
 RID·lifecycle generation·`OperationId`가 모두 일치해야 식별하며 같은 operation이 다시 도착했을 때에만
-사용한다. Request correlation과 reply route가 없는 `creation-operation-terminal-v1` semantic
+사용한다. Request correlation과 reply route가 없는 `creation-operation-terminal-v2` semantic
 envelope와 SHA-256을 original deadline 뒤 5분까지 보존한다. 같은 operation이 다시 도착하면 Framework는
 그 request의 correlation과 reply route로 새 command reply를 encode한다. Sender는 이 operation을 다시 보내지
 않는다([Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)).
@@ -345,7 +344,7 @@ Session owner에 target route 적용과 seal 해제를 one-way로 알린다.
 | Actor generation이 현재 값과 다르다. | `InvalidOperation` |
 | Owner 또는 membership fence가 다르거나 Actor가 이동 중이다. [Location runtime §8.1](../05-location-relocation/01-location-runtime.ko.md#81-같은-이동과-target-요청을-구분하는-값)의 `SpotWide` aggregate 제약으로 대상 User Spot의 membership 변경이 거부된 경우도 포함한다. | `Unavailable` |
 | Runtime shutdown이 먼저 시작되어 relay-ready accepted 전에 중단한다. | `ShuttingDown` |
-| Target User Spot이 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)로 폐기되어 relay-ready accepted 전에 중단한다([Relocation flow §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)). | `Unavailable` |
+| Target User Spot이 [Location runtime §5.1](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다)로 폐기되어 relay-ready accepted 전에 중단한다([Relocation flow §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)). | `Unavailable` |
 
 `Accepted`는 위치와 membership 변경이 commit되었다는 뜻이다. Completion callback 실행까지
 끝났다는 뜻은 아니다. Framework는 lifecycle callback과 source membership cleanup을 처리한
@@ -837,8 +836,8 @@ unavailable 상태가 된다. 자동 target replacement와 process 재시작 뒤
 같은 process 안의 재시도 때문에 factory, `Restore`와 lifecycle callback은 두 번 이상 호출될
 수 있다. Callback은 같은 object generation과 입력을 다시 받아도 수렴해야 하며 exactly-once
 external side effect를 가정하면 안 된다. Process pause 뒤 재개한 이전 owner는 stale
-[AuthorityOwnerGeneration](../00-foundation/02-glossary.ko.md#authorityownergeneration), owner lease와 local
-admission deadline 때문에 message, timer, phase update와 cleanup을 수행하지 못한다.
+[AuthorityOwnerGeneration](../00-foundation/02-glossary.ko.md#authorityownergeneration), owner lease와
+[실행권 판정](../05-location-relocation/01-location-runtime.ko.md#51-실행권을-판정하고-다시-참여한다) 때문에 새 message, timer, phase update와 cleanup을 수행하지 못한다.
 
 ## 9. Message Follow
 
@@ -870,8 +869,8 @@ Session owner 쪽 검증·처리 절차를 소유한다 — 이 문서는 그 �
 
 - Object role이 Store 없이 시작하지 않고 hidden local manager를 만들지 않는다.
 - Creation reservation이 global key authority와 pending capacity를 atomic하게 고정한다.
-- 동시에 같은 Actor 생성을 요청해도 reservation CAS winner만 factory와 creation
-  callback을 실행하며 loser는 authority 변경을 기다린다.
+- 동시에 같은 Actor 생성을 요청해도 `Reserve`에 성공한 target만 factory와 creation
+  callback을 실행하며, 나머지 요청은 authority 변경을 기다린다.
 - 서로 다른 operation은 Ready 뒤 `Existing`을 받고 cleanup 뒤 새 reservation을
   경쟁하며, 같은 source lifecycle·`OperationId`의 재전송만 terminal을 다시 적용한다.
 - `Rejected`와 `Failed`가 Ready authority와 active capacity를 만들지 않고 pending

@@ -761,7 +761,6 @@ function committedInstanceSendScenario(scenario) {
     if (validResult === 'application' || validResult === 'infrastructure')
       await wait(delivered.promise);
     if (stagedSerial !== undefined) await wait(stagedSerial.whenIdle());
-    await wait(current.node.waitForInstanceApplicationQuiescence(spotId));
     await wait(telemetry.observed());
     assert.deepEqual(
       { previous: handled.previous, target: handled.target, drops: validDrops },

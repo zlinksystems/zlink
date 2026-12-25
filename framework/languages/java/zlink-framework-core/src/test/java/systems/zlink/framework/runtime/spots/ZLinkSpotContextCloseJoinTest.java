@@ -37,7 +37,6 @@ import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.testsupport.ZLinkTestRepeat.RepeatTest;
 
-import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -237,7 +236,6 @@ final class ZLinkSpotContextCloseJoinTest {
 
     private static ZLinkFrameworkRuntime start(String spotId, CloseStore store) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(store);
         options.addRouteMesh(MESH)
                 .listen("inproc://" + spotId)

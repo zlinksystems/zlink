@@ -206,6 +206,8 @@ internal sealed class PressureContext(IZLinkBackendRuntimeContext inner)
     public void ConfigureApplicationJobQueue(ZLinkApplicationJobQueue queue) =>
         inner.ConfigureApplicationJobQueue(queue);
 
+    public void Shutdown() => inner.Shutdown();
+
     public IPubSocket CreatePublisherSocket() => inner.CreatePublisherSocket();
 
     public ISubSocket CreateSubscriberSocket() => inner.CreateSubscriberSocket();

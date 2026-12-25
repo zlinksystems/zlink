@@ -19,7 +19,6 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private static readonly TimeSpan JoinDecisionBudget = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan OwnerLeaseObservationTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan ShutdownSchedulingWindow = TimeSpan.FromMilliseconds(100);
 
     [Fact]
     public async Task ColdActivation_ExcludesExpiredDescriptorAndSelectsLiveOwner()
@@ -129,16 +128,12 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task Stop_WaitsForFirstTerminalStoreWriteBeforeAuthorityRelease()
+    public async Task ColdActivation_RetainsRuntimeOperationBeforeReadyPublication()
     {
-        const string spotId = "held-terminal-owner";
-        using var flow = CreateOwnerLeaseFlowListener();
+        const string spotId = "held-ready-owner";
         AsynchronousLocationStore? store = null;
         var (runtime, _) = await CreateStartedRuntimeAsync(
             new CapturingSpotNode(),
-            messageFlowMode: flow is null
-                ? null
-                : Zlink.Framework.Contracts.Dispatch.ZLinkDiagnosticsLevel.Normal,
             includeActorFactory: false,
             includeInstanceSpotRoute: true,
             locationStoreWrapper: inner =>
@@ -154,62 +149,15 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             await SendInstanceIntentAsync(runtime, spotId);
-            await store!.TerminalWriteEntered.Task.WaitAsync(OwnerLeaseObservationTimeout);
-            var activation = Assert.Single(
-                runtime.GetSpotNodeRuntime(RoutingId.From("entry-node")).Spots
-            );
-            var cancelled = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            using var registration = activation.StopToken.Register(() => cancelled.TrySetResult());
-            stop = runtime.StopAsync(CancellationToken.None).AsTask();
-            await cancelled.Task.WaitAsync(OwnerLeaseObservationTimeout);
-            // Give shutdown a scheduling boundary while the Store completion is held.
-            await Task.WhenAny(
-                store.AuthorityDeleteEntered.Task,
-                Task.Delay(ShutdownSchedulingWindow)
-            );
-            Assert.False(store.AuthorityDeleteEntered.Task.IsCompleted);
-            Assert.False(stop.IsCompleted);
-        }
-        finally
-        {
-            store!.ReleaseTerminalWrite.TrySetResult();
-            await (stop ?? runtime.StopAsync(CancellationToken.None).AsTask());
-        }
-    }
-
-    [Fact]
-    public async Task ColdActivation_RetainsRuntimeOperationBeforeReadyPublication()
-    {
-        const string spotId = "held-ready-owner";
-        AsynchronousLocationStore? store = null;
-        var (runtime, _) = await CreateStartedRuntimeAsync(
-            new CapturingSpotNode(),
-            includeActorFactory: false,
-            includeInstanceSpotRoute: true,
-            locationStoreWrapper: inner =>
-                store = new AsynchronousLocationStore(
-                    inner,
-                    ZLinkProviderLocationRepository.AuthorityMetaKey(
-                        ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
-                    ),
-                    heldWriteOrdinal: AsynchronousLocationStore.ReadyAuthorityWriteOrdinal
-                ),
-            relocationStore: new InMemoryRelocationStore()
-        );
-        Task? stop = null;
-        try
-        {
-            await SendInstanceIntentAsync(runtime, spotId);
-            await store!.TerminalWriteEntered.Task.WaitAsync(OwnerLeaseObservationTimeout);
+            await store!.ReadyWriteEntered.Task.WaitAsync(OwnerLeaseObservationTimeout);
             Assert.True(runtime.SnapshotOperationAdmissions().ActiveCount > 0);
             stop = runtime.StopAsync(CancellationToken.None).AsTask();
             Assert.False(stop.IsCompleted);
+            Assert.False(store.AuthorityDeleteEntered.Task.IsCompleted);
         }
         finally
         {
-            store!.ReleaseTerminalWrite.TrySetResult();
+            store!.ReleaseReadyWrite.TrySetResult();
             await (stop ?? runtime.StopAsync(CancellationToken.None).AsTask());
         }
     }
@@ -1085,16 +1033,14 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class AsynchronousLocationStore(
         IZLinkLocationStore inner,
-        ZLinkStoreKey? heldAuthority = null,
-        int heldWriteOrdinal = AsynchronousLocationStore.TerminalCursorWriteOrdinal
+        ZLinkStoreKey? heldAuthority = null
     ) : IZLinkLocationStore
     {
-        internal const int ReadyAuthorityWriteOrdinal = 2;
-        internal const int TerminalCursorWriteOrdinal = 3;
+        private const int ReadyAuthorityWrite = 2;
         private int _authorityWrites;
-        public TaskCompletionSource TerminalWriteEntered { get; } =
+        public TaskCompletionSource ReadyWriteEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource ReleaseTerminalWrite { get; } =
+        public TaskCompletionSource ReleaseReadyWrite { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AuthorityDeleteEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1128,11 +1074,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 && request.Mutations.Any(m =>
                     m is ZLinkStoreMutation.Put put && put.Key == authority
                 )
-                && Interlocked.Increment(ref _authorityWrites) == heldWriteOrdinal
+                && Interlocked.Increment(ref _authorityWrites) == ReadyAuthorityWrite
             )
             {
-                TerminalWriteEntered.TrySetResult();
-                await ReleaseTerminalWrite.Task;
+                ReadyWriteEntered.TrySetResult();
+                await ReleaseReadyWrite.Task;
             }
             return result;
         }

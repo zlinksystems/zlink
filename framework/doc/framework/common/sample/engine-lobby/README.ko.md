@@ -13,7 +13,7 @@ Engine Lobby는 게임 엔진에서 사용하는 가장 작은 실시간 lobby �
 Client는 server에 연결해 왕복 상태를 확인하고, 이름으로 참가한 뒤 chat을 보낸다. Server는 연결마다
 Actor를 만들고 session에 bind하며, lobby에 현재 연결된 모든 Actor에게 chat 알림을 보낸다.
 
-시작 시 전용 Redis Location Store와 .NET server가 준비되어 있다고 가정한다. 정상 흐름은 두
+시작 시 전용 Location 서버와 .NET server가 준비되어 있다고 가정한다. 정상 흐름은 두
 client가 참가하고 한 client의 chat을 두 client가 같은 값으로 받으면 끝난다. 인증, lobby 선택,
 history 저장, moderation, reconnect 뒤 상태 복원과 UI 디자인은 이 흐름을 확인하는 데 필요하지 않아
 다루지 않는다.
@@ -40,7 +40,7 @@ history 저장, moderation, reconnect 뒤 상태 복원과 UI 디자인은 이 �
 - Server readiness는 HTTP endpoint로 확인하며 runner는 고정 sleep으로 준비 상태를 추정하지 않는다.
 - Client self-check는 reply와 push payload를 직접 비교한다. 특정 server log 문구를 성공 조건으로
   사용하지 않는다.
-- Runner는 실행마다 전용 Redis container, key prefix와 .NET sample port 범위의 listener를 준비하고
+- Runner는 실행마다 전용 Location 서버 container, namespace와 .NET sample port 범위의 listener를 준비하고
   자신이 만든 process와 container만 정리한다.
 
 ## 3. 시스템 구성과 topology
@@ -49,16 +49,16 @@ history 저장, moderation, reconnect 뒤 상태 복원과 UI 디자인은 이 �
 flowchart LR
     U1["Engine client A"] -->|"STREAM"| S[".NET Engine Lobby server"]
     U2["Engine client B"] -->|"STREAM"| S
-    S -->|"Location and node descriptors"| R[("Redis Location Store")]
+    S -->|"Location and node descriptors"| R[("Location Store")]
 ```
 
 하나의 .NET process가 STREAM listener, RouteMesh Object Server, Entry Spot과 참가자 Actor를 함께
 실행한다. 이 배치는 sample을 작게 유지하기 위한 선택이며 역할의 책임을 합치지는 않는다.
 
-STREAM session handler만 사용한다면 Redis가 필요하지 않다. 이 sample은 Actor를 만들어 session에
+STREAM session handler만 사용한다면 Location Store가 필요하지 않다. 이 sample은 Actor를 만들어 session에
 bind하고 Entry Spot에서 실행하므로 Object Server role을 사용한다. Object `Client`와 `Server` role은
-Location Store가 필요하다는 MeshNode 계약에 따라 Redis를 사용한다. Redis는 chat이나 참가자 이름을
-저장하지 않고 object 위치와 node descriptor만 소유한다.
+Location Store가 필요하다는 MeshNode 계약에 따라 Location 서버를 사용한다. Location Store는 chat이나 참가자
+이름을 저장하지 않고 object 위치와 node descriptor만 소유한다.
 
 ## 4. 역할과 책임
 
@@ -68,7 +68,7 @@ Location Store가 필요하다는 MeshNode 계약에 따라 Redis를 사용한�
 | STREAM session | connection lifecycle과 session packet dispatch, Actor 생성·binding | session ID와 현재 bound Actor reference |
 | Lobby Entry Spot | 해당 node lobby의 현재 연결 참가자를 모아 chat 대상을 선택 | 현재 알림을 받을 수 있는 Actor 집합 |
 | Participant Actor | 참가자 이름을 보관하고 `ChatMsg`를 처리 | Actor ID와 참가자 이름 |
-| Redis Location Store | Object Server descriptor와 Actor 위치를 공유 | Framework object location record |
+| Location Store | Object Server descriptor와 Actor 위치를 공유 | Framework object location record |
 
 참가자 이름의 단일 소유자는 Participant Actor다. Entry Spot의 참가자 집합은 push 대상의 현재
 snapshot이며 이름의 두 번째 사본이 아니다. Session은 이름이나 lobby membership을 따로 보관하지
@@ -150,8 +150,9 @@ sequenceDiagram
   만들지 않는다. Client는 다시 연결해 `JoinReq`부터 시작한다.
 - Push 중 client가 끊기면 그 client는 현재 참가자 집합에서 제거된다. 이미 다른 client에 완료한
   push를 되돌리거나 application retry로 중복 전송하지 않는다.
-- Redis를 준비하지 못하거나 Object Server가 Location Store에 등록되지 못하면 server startup이
-  실패한다. Runner는 host Redis로 fallback하지 않는다.
+- Location 서버를 준비하지 못하면 runner는 server를 시작하지 않고 실패한다. Object Server가 Location Store에
+  등록되지 못하는 동안에는 HTTP readiness가 성공하지 않으므로 runner의 bounded wait가 실패로 끝난다. Runner는
+  host에서 실행 중인 Location 서버로 fallback하지 않는다.
 
 ## 8. 구현 구조
 
@@ -188,14 +189,14 @@ Self-check client 두 개는 다음 순서를 직접 검증한다.
 ## 10. Smoke 실행
 
 Linux lane은 install, build, run, verify, stop을 실행한다. Windows lane은 install과 build만
-확인하며 Redis 기반 run/verify는 Linux lane이 소유한다. Server runner는 다음 작업을 소유한다.
+확인하며 Location 서버를 사용하는 run/verify는 Linux lane이 소유한다. Server runner는 다음 작업을 소유한다.
 
 1. .NET sample을 build한다.
-2. 실행 전용 Docker Redis container와 key prefix를 만든다.
+2. 실행 전용 Location 서버 container와 namespace를 만든다.
 3. 사용 가능한 RouteMesh, STREAM과 HTTP readiness port를 배정해 typed server 설정 파일을 쓴다.
 4. Server를 시작하고 HTTP readiness가 성공할 때까지 bounded wait한다.
 5. 두 connector를 사용하는 C# probe를 실행한다.
-6. 성공과 실패 모두에서 자신이 시작한 server PID와 Redis container ID만 정리한다.
+6. 성공과 실패 모두에서 자신이 시작한 server PID와 Location 서버 container ID만 정리한다.
 
 각 engine client의 build는 그 engine 설치와 license가 있는 runner에서 §8 표의 build 대상으로 별도로
 검증한다. 일반 server smoke는 engine 설치가 없어도 같은 connector contract를 C# probe로
@@ -206,7 +207,7 @@ Linux lane은 install, build, run, verify, stop을 실행한다. Windows lane은
 - 공통 message 이름, field, 정상·실패 흐름과 상태 소유자가 한국어·영어 문서에서 같다.
 - .NET server가 public package만 사용해 build되고 전용 runner의 client self-check를 통과한다.
 - Linux lane은 install, build, run, verify, stop을 실행한다. Windows lane은 install과 build만
-  확인하며 Redis 기반 run/verify는 Linux lane이 소유한다.
+  확인하며 Location 서버를 사용하는 run/verify는 Linux lane이 소유한다.
 - [구현 구조](#8-구현-구조) 표의 각 engine client가 표의 build 대상으로 compile되고, 표의 connector와 pump 위치로
   connect와 pump를 하고 그 행의 client 흐름을 같은 packet contract로 수행한다. Unity는
   native와 WebGL target을 같은 `ZLinkClient` source로 각각 compile한다.

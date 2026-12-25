@@ -21,6 +21,11 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -57,6 +62,73 @@ final class ZLinkSpotRouteMessagesTest {
         }
     }
 
+    /** 06-spot-address-messaging §5: the target ends the message at the deadline of its request. */
+    @Test
+    void requestEnvelopeCarriesItsDeadline() {
+        try (Message payload = message("payload")) {
+            var before = Instant.now();
+            List<Message> parts =
+                    messages.encodeRequest(
+                            "",
+                            Optional.of("packet"),
+                            payload,
+                            ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                            Map.of(),
+                            null,
+                            Duration.ofMinutes(5));
+            try {
+                var deadline =
+                        Instant.parse(
+                                ZLinkChannelEnvelope.decodeHeader(parts.get(0), false).deadline());
+                assertFalse(deadline.isBefore(before.plusSeconds(299)), deadline.toString());
+                assertFalse(deadline.isAfter(Instant.now().plusSeconds(300)), deadline.toString());
+                var remaining = ZLinkChannelEnvelope.remainingTime(parts).orElseThrow();
+                assertTrue(remaining.compareTo(Duration.ofMinutes(5)) <= 0, remaining.toString());
+                assertTrue(remaining.compareTo(Duration.ofMinutes(4)) > 0, remaining.toString());
+            } finally {
+                parts.get(0).close();
+            }
+        }
+    }
+
+    @Test
+    void deadlineIsReadWithAnyOffsetAndFraction() {
+        var end = Instant.now().plusSeconds(300);
+        for (var offset : List.of(ZoneOffset.UTC, ZoneOffset.ofHours(9)))
+            for (var pattern :
+                    List.of("yyyy-MM-dd'T'HH:mm:ssxxx", "yyyy-MM-dd'T'HH:mm:ss.SSSSSSSxxx"))
+                assertTrue(
+                        remainingTime(
+                                        DateTimeFormatter.ofPattern(pattern)
+                                                .format(end.atOffset(offset)))
+                                .isPresent());
+        assertTrue(remainingTime(end.toString()).isPresent());
+        // 03-client-server-channel §5.4: these count as no deadline.
+        for (var deadline : Arrays.asList(null, "soon", Instant.now().minusSeconds(1).toString()))
+            assertTrue(remainingTime(deadline).isEmpty(), deadline);
+    }
+
+    private static Optional<Duration> remainingTime(String deadline) {
+        var header =
+                new ZLinkChannelEnvelope.Header(
+                        ZLinkChannelEnvelope.KIND_REQUEST,
+                        "",
+                        "packet",
+                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                        "1",
+                        deadline,
+                        null,
+                        null,
+                        null,
+                        null,
+                        Map.of(),
+                        null,
+                        null);
+        try (Message head = ZLinkChannelEnvelope.encodeHeader(header)) {
+            return ZLinkChannelEnvelope.remainingTime(List.of(head));
+        }
+    }
+
     @Test
     void requestEnvelopeCarriesGeneratedCorrelationId() {
         try (Message payload = message("payload")) {
@@ -67,7 +139,8 @@ final class ZLinkSpotRouteMessagesTest {
                             payload,
                             ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
                             Map.of(),
-                            null);
+                            null,
+                            Duration.ofSeconds(5));
             try {
                 ZLinkChannelEnvelope.Header header =
                         ZLinkChannelEnvelope.decodeHeader(parts.get(0), true);
@@ -131,7 +204,8 @@ final class ZLinkSpotRouteMessagesTest {
                             payload,
                             ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
                             Map.of(),
-                            null);
+                            null,
+                            Duration.ofSeconds(5));
             ZLinkChannelEnvelope.Header requestHeader =
                     ZLinkChannelEnvelope.decodeHeader(request.get(0), false);
             List<Message> reply =

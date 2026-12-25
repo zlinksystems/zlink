@@ -187,7 +187,6 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRelocationStore(new InMemoryRelocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addRouteMesh(MESH)
                 .listen("inproc://deadline-" + UUID.randomUUID())
                 .setRoutingId(RoutingId.from(TARGET))

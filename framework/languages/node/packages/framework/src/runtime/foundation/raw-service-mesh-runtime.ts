@@ -466,6 +466,7 @@ export class RawServiceMeshRuntime {
       this.endpointOnlyPeers.delete(endpoint);
       this.topology.forgetEndedAdmissionsAtEndpoint(endpoint, intentRid, intentLifecycle);
       const removed = new Set<string>();
+      const readmit: string[] = [];
       for (const [nodeRoutingId, expected] of this.expectedPeers) {
         if (
           expected.endpoint === endpoint &&
@@ -480,6 +481,9 @@ export class RawServiceMeshRuntime {
           peer.descriptor.advertisedEndpoint === endpoint &&
           matchesIntent(peer.descriptor.nodeRoutingId, peer.descriptor.lifecycleGeneration)
         ) {
+          // Read before the removal: a HELLO still awaiting ADMIT keeps its exchange and cadence.
+          if (this.topology.hasRemoteAdmit(peer.descriptor.nodeRoutingId))
+            readmit.push(peer.descriptor.nodeRoutingId);
           this.removePeer(peer);
           removed.add(peer.descriptor.nodeRoutingId);
         }
@@ -495,6 +499,9 @@ export class RawServiceMeshRuntime {
         removed.add(intentRid);
       }
       for (const nodeRoutingId of removed) this.notifyPeerConnectionIntentRemoved(nodeRoutingId);
+      // The peer's own connection can keep the selected route. Admission on that
+      // route starts again here, not at the next management deadline (MeshNode §7.1).
+      for (const nodeRoutingId of readmit) this.announcePeer(nodeRoutingId);
     }
   }
 
@@ -819,7 +826,8 @@ export class RawServiceMeshRuntime {
       channelName,
       onAdmitted,
       observer,
-      operationKind
+      operationKind,
+      requestOperation
     );
   }
 
@@ -1381,6 +1389,7 @@ export class RawServiceMeshRuntime {
         const peerAdmitted =
           this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) !==
           undefined;
+        if (!peerAdmitted && isConnectProbe(received)) return 'dropped';
         const wire = error instanceof ServiceWireParseError ? undefined : error.record;
         return this.reportProtocolError(received, wire, peerAdmitted);
       }
@@ -2506,4 +2515,16 @@ function logicalReply(reply: NonNullable<ZLinkRawReceivedRecord['reply']>): type
 function replyFields(parts: readonly Buffer[]): readonly Buffer[] {
   const { head, payload } = decodeServiceWireEnvelope(parts);
   return [head, payload];
+}
+
+/**
+ * The empty raw message that a peer ROUTER with the probe option sends when it connects
+ * (Core ROUTER, `ZLINK_ROUTER_OPT_PROBE`). It carries no service record.
+ */
+function isConnectProbe(received: ZLinkRawReceivedRecord): boolean {
+  return (
+    received.requestSeq === undefined &&
+    received.parts.length === 1 &&
+    received.parts[0]!.byteLength === 0
+  );
 }

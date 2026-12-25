@@ -536,7 +536,6 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
             ZLinkInMemoryLocationStore locations,
             InMemoryRelocationStore relocations) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
         options.addRelocationStore(relocations);
         options.registration().locations().options().setRouteCacheMaxAge(Duration.ZERO);

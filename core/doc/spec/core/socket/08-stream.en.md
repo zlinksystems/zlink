@@ -369,9 +369,16 @@ invalid argument. [Socket Common](README.en.md) owns the contract for
 `zlink_disconnect_rid()` itself; [§10 Internals](#10-internals) explains how
 the ID is found internally.
 
-The disconnect request is placed after the send frames that connection has already accepted. Core writes those frames
-before the disconnect and doesn't drop them because of the request. A successful return doesn't mean the peer has
+The disconnect request is placed after the send frames that connection has already accepted. Core doesn't
+drop a frame in the send queue because of the request. A successful return doesn't mean the peer has
 received them.
+
+When the queue is empty, Core reads the socket's `ZLINK_OPT_LINGER` and uses it for what is left. With `0` it
+can drop a last write that isn't finished and close at once. Otherwise it completes the last write, ends
+its sending side, and waits for the peer to close, for the shorter of this value and one second; with `-1`
+it is one second. Unlike `zlink_close`, no linger period started earlier, so the whole value that was read
+counts. Changing the socket's linger after the wait has started doesn't change that wait. The call doesn't
+wait for this.
 
 ## 10. Internals
 

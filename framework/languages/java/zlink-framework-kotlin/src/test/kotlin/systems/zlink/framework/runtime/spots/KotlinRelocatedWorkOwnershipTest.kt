@@ -129,7 +129,6 @@ class KotlinRelocatedWorkOwnershipTest {
         val options = DefaultZLinkFrameworkOptions()
         options.addLocationStore(locations)
         options.addRelocationStore(relocations)
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
         val mesh = options.addRouteMesh(MESH)
         mesh.listen("tcp://127.0.0.1:0").setRoutingIdPrefix(name)
         if (peer != null) mesh.peerConnections().connect(peer)

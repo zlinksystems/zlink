@@ -3,6 +3,10 @@ import {
   lz4PickleUncompressed as pickleUncompressed,
   lz4UnpicklePayload as unpicklePayload
 } from './lz4-pickle';
+import { PlatformTextDecoder } from './internal/utf8';
+
+/** @internal The UTF-8 decoder shared by the connector and the public codecs. */
+export { PlatformTextDecoder } from './internal/utf8';
 
 export interface ZLinkStreamWireFrame {
   readonly header: Uint8Array;
@@ -50,8 +54,8 @@ export type ZlinkStreamCloseReason = keyof typeof ZlinkStreamCloseReasonCode;
 const unicodeWhiteSpaceOnly = /^\p{White_Space}*$/u;
 const utf8Encoder = new TextEncoder();
 // Each non-streaming decode resets its state, including after invalid input.
-const utf8Decoder = new TextDecoder();
-const controlTextDecoder = new TextDecoder('utf-8', { fatal: true });
+const utf8Decoder = new PlatformTextDecoder();
+const controlTextDecoder = new PlatformTextDecoder('utf-8', { fatal: true });
 
 const validMessageKinds = new Set(
   Object.values(ZlinkStreamMessageKind).filter((value) => typeof value === 'number')

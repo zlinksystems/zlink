@@ -1212,32 +1212,34 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
             var plan =
                     new ZLinkUserSpotRetireRuntime.RelocationPlan<>(
                             List.of(), List.of(), List.of(SPOT_ID));
-            ZLinkUserSpotRetireRuntime.executePlan(
-                            plan,
-                            spotId -> builder.preflight(unit, rollingToVersionOne(), NEVER),
-                            ignored -> CompletableFuture.completedFuture(null),
-                            () -> {},
-                            () -> false,
-                            spotId -> {
-                                var next =
-                                        builder.prepare(
-                                                        unit,
-                                                        rollingToVersionOne(),
-                                                        NEVER,
-                                                        new CompletableFuture<>())
-                                                .toCompletableFuture();
-                                context.enqueueDispatch(
-                                        () -> {
-                                            context.relocationReady().defer();
-                                            return CompletableFuture.completedFuture(null);
-                                        });
-                                return next.thenApply(
-                                        value -> {
-                                            prepared.set(value.orElseThrow());
-                                            return null;
-                                        });
-                            },
-                            ignored -> CompletableFuture.completedFuture(null))
+            builder.preflight(unit, rollingToVersionOne(), NEVER)
+                    .thenCompose(
+                            passed ->
+                                    ZLinkUserSpotRetireRuntime.executePlan(
+                                            plan,
+                                            () -> false,
+                                            spotId -> {
+                                                var next =
+                                                        builder.prepare(
+                                                                        unit,
+                                                                        rollingToVersionOne(),
+                                                                        NEVER,
+                                                                        new CompletableFuture<>())
+                                                                .toCompletableFuture();
+                                                context.enqueueDispatch(
+                                                        () -> {
+                                                            context.relocationReady().defer();
+                                                            return CompletableFuture
+                                                                    .completedFuture(null);
+                                                        });
+                                                return next.thenApply(
+                                                        value -> {
+                                                            prepared.set(value.orElseThrow());
+                                                            return true;
+                                                        });
+                                            },
+                                            ignored -> CompletableFuture.completedFuture(true),
+                                            () -> CompletableFuture.completedFuture(null)))
                     .toCompletableFuture()
                     .get(30, TimeUnit.SECONDS);
             assertNotNull(prepared.get());

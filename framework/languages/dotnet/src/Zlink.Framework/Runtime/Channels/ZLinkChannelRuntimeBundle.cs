@@ -1,5 +1,6 @@
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Messaging;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Channels;
@@ -47,8 +48,15 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
 
     internal ZLinkFanoutPublisherIdentity? FanoutPublisher { get; }
 
-    // Every reply of a ClientServer server passes this gate, and it owns their deadline.
+    // Every reply of a ClientServer server and every application publish passes this gate, and the
+    // socket closes after they leave it. The gate also owns the deadline of the replies.
     internal ZLinkChannelReplyGate ReplyGate { get; } = new();
+
+    internal void SubmitPublish<T>(Action<T> submit, T request)
+    {
+        if (!ReplyGate.TryInvoke(submit, request))
+            throw ZLinkRequestFailureMapper.CreateShutdownRequestException("Fanout publish");
+    }
 
     public ValueTask DisposeAsync() =>
         new(ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, DisposeCoreAsync));
@@ -89,6 +97,7 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
     // it leaves before the socket closes.
     private async ValueTask CloseSocketAsync()
     {
+        await ReplyGate.CloseAsync().ConfigureAwait(false);
         // Core treats a negative linger as unbounded; an expired deadline lingers 0.
         if (ReplyGate.Remaining is { } remaining)
             ((IRouterSocket)Socket).Options.Linger = remaining;

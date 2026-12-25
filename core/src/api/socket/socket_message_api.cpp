@@ -71,23 +71,80 @@ void close_buffered_recv_parts (
     parts_->clear ();
 }
 
-void discard_subscribe_payload_tail (zlink::socket_base_t *socket_)
+// Closes the topic and reports errno_, which is 0 for a publication that was
+// delivered or held.
+int end_publication (zlink::msg_t *topic_, int errno_)
 {
-    while (socket_) {
-        zlink::msg_t part;
-        const int init_rc = part.init ();
-        errno_assert (init_rc == 0);
-        if (socket_->recv (&part, ZLINK_DONTWAIT) != 0) {
-            const int close_rc = part.close ();
-            errno_assert (close_rc == 0);
-            return;
-        }
-        const bool more = (part.flags () & zlink::msg_t::more) != 0;
-        const int close_rc = part.close ();
-        errno_assert (close_rc == 0);
-        if (!more)
-            return;
+    const int close_rc = topic_->close ();
+    errno_assert (close_rc == 0);
+    errno = errno_;
+    return errno_ == 0 ? 0 : -1;
+}
+
+// Receives one publication inside a single receive turn. When the caller's
+// topic buffer and slots can hold it, it goes straight to them and the topic
+// length and part count are written. Otherwise those stay untouched, the
+// publication goes to held_topic_ and held_parts_ and *held_out_ is set: the
+// caller stages it for the retry. A failed receive leaves nothing of the
+// publication queued.
+int recv_publication (
+  zlink::socket_base_t *socket_, int flags_, char *topic_id_buf_,
+  size_t topic_id_capacity_, size_t *topic_id_len_out_, zlink_msg_t *parts_out_,
+  size_t parts_capacity_, size_t *part_count_out_, std::string *held_topic_,
+  zlink::part_helper_internal::recv_part_buffer_t *held_parts_, bool *held_out_)
+{
+    *held_out_ = false;
+    zlink::msg_t topic;
+    const int init_rc = topic.init ();
+    errno_assert (init_rc == 0);
+    // Keeps the turn that received the topic until the last payload part.
+    zlink::socket_receive_record_scope_t record_scope;
+    if (socket_->recv_pipe (&topic, NULL, flags_, false, &record_scope) != 0)
+        return end_publication (&topic, errno);
+    // A publication is a topic followed by at least one payload part.
+    if ((topic.flags () & zlink::msg_t::more) == 0)
+        return end_publication (&topic, EPROTO);
+
+    size_t payload_count = 0;
+    if (socket_->inspect_record_tail (&payload_count, record_scope) != 0) {
+        const int inspect_errno = errno;
+        // Only a malformed publication ends its connection. Otherwise its
+        // source is gone and took the payload with it.
+        if (inspect_errno == EPROTO)
+            socket_->reject_record_tail (payload_count, record_scope);
+        return end_publication (&topic, inspect_errno);
     }
+
+    const size_t topic_size = topic.size ();
+    if (payload_count <= parts_capacity_ && topic_size <= topic_id_capacity_) {
+        socket_->recv_record_tail (reinterpret_cast<zlink::msg_t *> (parts_out_),
+                                   payload_count, record_scope);
+        if (topic_size != 0)
+            memcpy (topic_id_buf_, topic.data (), topic_size);
+        *topic_id_len_out_ = topic_size;
+        *part_count_out_ = payload_count;
+        return end_publication (&topic, 0);
+    }
+
+    try {
+        held_topic_->assign (static_cast<const char *> (topic.data ()),
+                             topic_size);
+        held_parts_->resize (payload_count);
+        *held_out_ = true;
+    }
+    catch (const std::bad_alloc &) {
+    }
+    catch (const std::length_error &) {
+    }
+    // Nothing above consumed a payload part, so the publication is either held
+    // whole or dropped whole.
+    socket_->recv_record_tail (
+      *held_out_ ? reinterpret_cast<zlink::msg_t *> (held_parts_->data ())
+                 : NULL,
+      payload_count, record_scope);
+    if (!*held_out_)
+        return end_publication (&topic, ENOMEM);
+    return end_publication (&topic, 0);
 }
 
 class public_part_delivery_hold_owner_t
@@ -311,138 +368,30 @@ static zlink_recv_result_t subscribe_recv (void *subject_,
         return zlink::recv_result_internal::from_errno (errno);
     }
 
-    // Receiving the publication may wait; staging and taking it never do.
-    // Admission is taken after the receive and before any part-helper state
+    // A publication that fits the caller's outputs is delivered inside the
+    // receive turn that took its topic. One that does not is staged for the
+    // retry. Receiving may wait; staging and taking a staged publication never
+    // do, and take admission after the receive and before any part-helper state
     // access, so an accepted close reports ESHUTDOWN.
     std::optional<zlink::socket_public_api_scope_t> admission;
     std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state;
     const bool sequence_active = handle.socket->part_helper_recv_ready ();
 
     if (!sequence_active) {
-        zlink_msg_t topic_frame;
-        zlink_msg_init (&topic_frame);
-        if (handle.socket->recv (reinterpret_cast<zlink::msg_t *> (&topic_frame), flags_) != 0) {
-            zlink_msg_close (&topic_frame);
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-
-        const bool topic_has_more =
-          (reinterpret_cast<const zlink::msg_t *> (&topic_frame)->flags () & zlink::msg_t::more)
-          != 0;
         std::string topic_id;
-        try {
-            topic_id.assign (
-              static_cast<const char *> (zlink_msg_data (&topic_frame)),
-              zlink_msg_size (&topic_frame));
-        }
-        catch (const std::bad_alloc &) {
-            zlink_msg_close (&topic_frame);
-            if (topic_has_more)
-                discard_subscribe_payload_tail (handle.socket);
-            errno = ENOMEM;
+        zlink::part_helper_internal::recv_part_buffer_t buffered_parts;
+        bool held = false;
+        if (recv_publication (handle.socket, static_cast<int> (flags_),
+                              topic_id_buf_, topic_id_capacity_,
+                              topic_id_len_out_, part_out_, parts_capacity_,
+                              part_count_out_, &topic_id, &buffered_parts, &held)
+            != 0)
             return zlink::recv_result_internal::from_errno (errno);
-        }
-        catch (const std::length_error &) {
-            zlink_msg_close (&topic_frame);
-            if (topic_has_more)
-                discard_subscribe_payload_tail (handle.socket);
-            errno = ENOMEM;
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-        zlink_msg_close (&topic_frame);
-
-        if (!topic_has_more) {
-            errno = EPROTO;
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-
-        zlink_msg_t first_payload;
-        zlink_msg_init (&first_payload);
-        if (handle.socket->recv (
-              reinterpret_cast<zlink::msg_t *> (&first_payload), flags_)
-            != 0) {
-            zlink_msg_close (&first_payload);
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-
-        const bool first_payload_has_more =
-          (reinterpret_cast<const zlink::msg_t *> (&first_payload)->flags ()
-           & zlink::msg_t::more)
-          != 0;
-        if (!first_payload_has_more && topic_id_capacity_ >= topic_id.size ()
-            && parts_capacity_ >= 1) {
-            // A terminal payload has no continuation state to own. Return it
-            // directly and reserve the buffered sequence machinery for actual
-            // multipart subscriptions.
-            *topic_id_len_out_ = topic_id.size ();
-            if (!topic_id.empty ())
-                memcpy (topic_id_buf_, topic_id.data (), topic_id.size ());
-            const int transfer_rc = zlink_msg_adopt (part_out_, &first_payload);
-            if (transfer_rc != 0) {
-                zlink_msg_close (&first_payload);
-                errno = EFAULT;
-                return zlink::recv_result_internal::from_errno (errno);
-            }
+        if (!held) {
             if (source_rid_out_)
                 *source_rid_out_ = NULL;
-            *part_count_out_ = 1;
             errno = 0;
             return ZLINK_RECV_OK;
-        }
-
-        zlink::part_helper_internal::recv_part_buffer_t buffered_parts;
-        try {
-            buffered_parts.resize (1);
-        }
-        catch (const std::bad_alloc &) {
-            zlink_msg_close (&first_payload);
-            if (first_payload_has_more)
-                discard_subscribe_payload_tail (handle.socket);
-            errno = ENOMEM;
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-        catch (const std::length_error &) {
-            zlink_msg_close (&first_payload);
-            if (first_payload_has_more)
-                discard_subscribe_payload_tail (handle.socket);
-            errno = ENOMEM;
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-        zlink_msg_init (&buffered_parts[0]);
-        if (zlink_msg_move (&buffered_parts[0], &first_payload) != 0) {
-            zlink_msg_close (&first_payload);
-            zlink_msg_close (&buffered_parts[0]);
-            errno = EFAULT;
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-        bool payload_has_more = first_payload_has_more;
-        while (payload_has_more) {
-            try {
-                buffered_parts.resize (buffered_parts.size () + 1);
-            }
-            catch (const std::bad_alloc &) {
-                close_buffered_recv_parts (&buffered_parts);
-                discard_subscribe_payload_tail (handle.socket);
-                errno = ENOMEM;
-                return zlink::recv_result_internal::from_errno (errno);
-            }
-            catch (const std::length_error &) {
-                close_buffered_recv_parts (&buffered_parts);
-                discard_subscribe_payload_tail (handle.socket);
-                errno = ENOMEM;
-                return zlink::recv_result_internal::from_errno (errno);
-            }
-            zlink_msg_t &slot = buffered_parts.back ();
-            zlink_msg_init (&slot);
-            if (handle.socket->recv (reinterpret_cast<zlink::msg_t *> (&slot), flags_) != 0) {
-                const int saved_errno = errno;
-                close_buffered_recv_parts (&buffered_parts);
-                errno = saved_errno;
-                return zlink::recv_result_internal::from_errno (errno);
-            }
-
-            payload_has_more =
-              (reinterpret_cast<const zlink::msg_t *> (&slot)->flags () & zlink::msg_t::more) != 0;
         }
 
         if (handle.socket->begin_public_api_scope (&admission))

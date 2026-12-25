@@ -226,7 +226,10 @@ public sealed class StoreRecordGoldenTests
         var store = new ZLinkInMemoryProviderLocationStore(time);
         var repository = new ZLinkProviderLocationRepository(store, time)
         {
-            CloseIsolatedExecutionsAsync = (_, _) => ValueTask.CompletedTask,
+            CloseIsolatedExecutionsAsync = (_, _) =>
+                ValueTask.FromResult<IReadOnlySet<ZLinkAuthorityKey>>(
+                    new HashSet<ZLinkAuthorityKey>()
+                ),
         };
         var authority = ZLinkAuthorityKeyCodec.EncodeActor("user:42");
         var rawKey = ZLinkProviderLocationRepository.AuthorityMetaKey(authority);

@@ -23,6 +23,11 @@ import java.io.IOException;
  * apart.
  */
 public final class ZLinkOwnerLeaseRecordCodec {
+    private static final String RECORD = "owner-lease";
+
+    /** Every owner lease key starts with it. */
+    static final String PREFIX = RECORD + "\0";
+
     private static final int RECORD_VERSION = 1;
     private static final String FIELD_RECORD_VERSION = "recordVersion";
     private static final String FIELD_OWNER_ID = "ownerId";
@@ -32,7 +37,7 @@ public final class ZLinkOwnerLeaseRecordCodec {
     private ZLinkOwnerLeaseRecordCodec() {}
 
     public static ZLinkStoreKey key(String ownerId) {
-        return ZLinkOpaqueRecordKey.of("owner-lease", ownerId);
+        return ZLinkOpaqueRecordKey.of(RECORD, ownerId);
     }
 
     static byte[] encode(String ownerId, long leaseGeneration) {

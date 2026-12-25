@@ -748,7 +748,6 @@ final class ZLinkRelocatedWorkOwnershipTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingIdPrefix(rid);
         if (peer != null) node.peerConnections().connect(peer);
         var objects = node.objects().server();

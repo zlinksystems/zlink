@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Aggregate e2e runner template.
-# It only stops the current config process and delegates Redis cleanup to it.
+# It only stops the current config process and delegates Location server cleanup to it.
 # It does not acquire the language-wide lock; each config runner acquires that
 # lock, so recursive and aggregate runs remain reentrant and sequential.
 # Expected layout:
-#   e2e/redis-common.sh
+#   e2e/location-common.sh
 #   e2e/run_e2e_all.sh
 #   e2e/<Config>/run_e2e.sh
 

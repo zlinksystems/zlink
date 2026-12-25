@@ -3,6 +3,10 @@ import type {
   ZlinkStreamPayloadCodec
 } from '@zlink-systems/stream-connector';
 import { ZlinkStreamCodec, ZlinkStreamContentType } from '@zlink-systems/stream-wire';
+import {
+  protobufMessageTypes,
+  rejectProtobufInside
+} from '@zlink-systems/stream-wire/internal/json';
 
 export const ZLINK_PROTOBUF_CONTENT_TYPE = ZlinkStreamContentType.Protobuf;
 export const zlinkStreamProtobufCodecName = 'protobuf';
@@ -73,6 +77,8 @@ export function toProto<T>(
   type: ProtobufType<T>,
   messageType?: Function
 ): ZlinkStreamEncodedPayload {
+  // The type drops the fields it does not declare, so a message there is lost (framework API §12).
+  if (!isMessageItself(value, type)) rejectProtobufInside(value, 'Protobuf Stream codec');
   return {
     codec: ZlinkStreamCodec.Protobuf,
     payload: type.encode(value).finish(),
@@ -83,6 +89,11 @@ export function toProto<T>(
 export function fromProto<T>(payload: ZlinkStreamEncodedPayload, type: ProtobufType<T>): T {
   ensureProtobuf(payload);
   return type.decode(payload.payload);
+}
+
+function isMessageItself(value: unknown, type: unknown): boolean {
+  const constructor = (value as { constructor?: unknown } | null | undefined)?.constructor;
+  return constructor === type || protobufMessageTypes.ofValue(value) !== undefined;
 }
 
 function ensureProtobuf(payload: ZlinkStreamEncodedPayload): void {

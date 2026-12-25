@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -68,16 +68,23 @@ fn main() {
         .collect::<Vec<_>>()
         .join(".");
     if target_os == "windows" {
-        let runtime = native_dir.join("zlink.dll");
-        let import_library = native_dir.join("zlink.lib");
-        if !runtime.is_file() || !import_library.is_file() {
-            panic!(
-                "Rust Windows native payload must contain zlink.dll and zlink.lib: {}",
-                native_dir.display()
-            );
+        let (runtime_dir, import_library_dir) =
+            windows_native_dirs(&native_dir).unwrap_or_else(|| {
+                panic!(
+                    "Rust Windows native payload must contain zlink.dll and zlink.lib, or bin/zlink.dll and lib/zlink.lib: {}",
+                    native_dir.display()
+                )
+            });
+        for file in [
+            runtime_dir.join("zlink.dll"),
+            import_library_dir.join("zlink.lib"),
+        ] {
+            println!("cargo:rerun-if-changed={}", file.display());
         }
-        println!("cargo:rerun-if-changed={}", runtime.display());
-        println!("cargo:rerun-if-changed={}", import_library.display());
+        println!(
+            "cargo:rustc-link-search=native={}",
+            import_library_dir.display()
+        );
     } else {
         let versioned_runtime = native_dir.join(format!("libzlink.so.{core_version}"));
         let runtime = native_dir.join("libzlink.so");
@@ -96,11 +103,21 @@ fn main() {
         if versioned_runtime.is_file() {
             println!("cargo:rerun-if-changed={}", versioned_runtime.display());
         }
-    }
-    println!("cargo:rustc-link-search=native={}", native_dir.display());
-    println!("cargo:rustc-link-lib=dylib=zlink");
-
-    if target_os != "windows" {
+        println!("cargo:rustc-link-search=native={}", native_dir.display());
         println!("cargo:rustc-link-arg=-Wl,-rpath,{}", native_dir.display());
     }
+    println!("cargo:rustc-link-lib=dylib=zlink");
+}
+
+/// The directories of `zlink.dll` and `zlink.lib`: `native_dir` itself, or `bin` and `lib` of a
+/// Core package.
+pub(crate) fn windows_native_dirs(native_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    [
+        (native_dir.to_path_buf(), native_dir.to_path_buf()),
+        (native_dir.join("bin"), native_dir.join("lib")),
+    ]
+    .into_iter()
+    .find(|(runtime_dir, import_library_dir)| {
+        runtime_dir.join("zlink.dll").is_file() && import_library_dir.join("zlink.lib").is_file()
+    })
 }

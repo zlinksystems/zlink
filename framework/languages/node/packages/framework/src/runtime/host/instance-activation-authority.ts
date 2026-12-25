@@ -1,14 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
 } from '../framework-errors-internal';
-import { createHash } from 'node:crypto';
-import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
-import type {
-  ZLinkLocationOwnerToken,
-  ZLinkBlobReference,
-  ZLinkRelocationStore
-} from '../../contracts/Locations';
+import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
 import type {
   ZLinkAuthorityKey,
   ZLinkAuthoritySnapshot
@@ -29,40 +24,34 @@ import {
   type ServiceAsyncInstanceActivationAuthority,
   type ServiceInstanceActivationReservation,
   type ServiceInstanceAuthorityRead,
-  type ServiceInstanceAuthorityReserve,
-  type ServicePendingInstanceActivation
+  type ServiceInstanceAuthorityReserve
 } from '../foundation/service-stateful-runtime';
 import type { ServiceSpotState } from '../foundation/service-stateful-registry';
 import type {
   ServiceInstanceActivationTarget,
   ServiceInstanceRouteFence
 } from '../foundation/service-stateful-wire-codec';
+import { macrotaskBoundary } from '../abort';
 import { routingIdsEqual } from '../routing-id';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
-import type { ZLinkLocationLifecycle } from '../locations/lifecycle';
-import { putNewRelocationBlob, relocationBlobReference } from '../locations/relocation-blob';
-
-import {
-  encodeInstanceActivationRecoveryEnvelope,
-  decodeInstanceActivationRecoveryEnvelope,
-  type ServiceInstanceActivationRecoveryEnvelope
-} from '../foundation/service-instance-activation-recovery-codec';
-import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
-
-const CREATION_REQUEST_RETENTION_MS = 24 * 60 * 60 * 1_000;
+import { isIndeterminateLocationStoreFailure } from '../locations/location-store-failure';
 
 interface PendingReservation {
-  readonly reservationId: string;
   readonly creating: ZLinkAuthoritySnapshot;
   readonly owner: ZLinkLocationOwnerToken;
-  readonly requestReference: ZLinkBlobReference;
-  readonly requestSha256: Buffer;
-  readonly requestEncodedSize: number;
+}
+
+/** A submitted reservation, or its deletion, whose result this process does not know. */
+interface UnsettledReservation {
+  readonly target: ServiceInstanceActivationTarget;
+  readonly owner: ZLinkLocationOwnerToken;
+  readonly deadlineUnixMs: bigint;
+  /** The Store may still apply the reservation, so a missing record does not settle it. */
+  readonly mayArrive: boolean;
 }
 
 export interface ZLinkInstanceActivationAuthorityOptions {
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
-  readonly relocationStore?: ZLinkRelocationStore;
   readonly meshName: string;
   readonly owner: () => ZLinkLocationOwnerToken | undefined;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
@@ -71,47 +60,18 @@ export interface ZLinkInstanceActivationAuthorityOptions {
     route: ServiceInstanceRouteFence,
     authority: ZLinkAuthoritySnapshot
   ) => void;
-  readonly writeAuthority?: ZLinkLocationLifecycle['writeAuthority'];
-}
-
-/**
- * Location runtime §6.1: deletes the first message that a released Instance Spot record kept, once
- * the Store says that this incarnation is gone. Nobody waits for it, because a request and the
- * lease renewal start it: a message that stays ends with its retention.
- */
-export function deleteReleasedMessage(
-  store: Pick<ZLinkAuthorityStore, 'readAuthority'>,
-  relocationStore: ZLinkRelocationStore | undefined,
-  key: ZLinkAuthorityKey,
-  released: ZLinkAuthoritySnapshot
-): void {
-  const reference = storedMessageReference(released);
-  if (reference === undefined || relocationStore === undefined) return;
-  void (async () => {
-    const current = await store.readAuthority(key);
-    if (current.kind === 'snapshot' && current.objectGeneration === released.objectGeneration)
-      return;
-    await relocationStore.delete(relocationBlobReference(reference));
-  })().catch(() => undefined);
-}
-
-function storedMessageReference(authority: ZLinkAuthoritySnapshot): string | undefined {
-  if (authority.allocation.objectKind !== 'instance_spot') return undefined;
-  return (
-    authority.pendingCreation?.requestContentReference ??
-    decodeServiceInstanceAuthorityPayload(authority.payload)?.activationRecovery?.reference
-  );
 }
 
 export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceActivationAuthority {
   private readonly pending = new Map<string, PendingReservation>();
+  private readonly unsettled = new Map<string, UnsettledReservation>();
+  private settling = false;
 
   constructor(private readonly options: ZLinkInstanceActivationAuthorityOptions) {}
 
   async read(
     target: ServiceInstanceActivationTarget,
     instanceIntent?: true,
-    activation?: ServiceInstanceActivationRecoveryEnvelope,
     acceptsLocal?: (route: ServiceInstanceRouteFence) => boolean
   ): Promise<ServiceInstanceAuthorityRead> {
     const key = authorityKey(target.targetSpotId);
@@ -120,52 +80,16 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     const ready = readInstanceAuthorityPayload(current);
     const resolved = readyRead(current, target, ready);
     const owner = this.options.owner();
-    // §6.1: a record of an ended token is released. No message joins its activation, and nobody
-    // handles the message that it stored.
-    const ownsRecord =
+    // §6.1: a record of an ended token is released. No message joins its activation.
+    if (
       owner !== undefined &&
       current.ownerId === owner.ownerId &&
-      current.ownerLeaseGeneration === owner.leaseGeneration;
-    if (
-      ownsRecord &&
+      current.ownerLeaseGeneration === owner.leaseGeneration &&
       ready?.state === 'ready' &&
       resolved.kind === 'ready' &&
       acceptsLocal?.(resolved.route) === true
     ) {
       return resolved;
-    }
-    if (
-      ownsRecord &&
-      activation !== undefined &&
-      current.allocation.objectKind === 'instance_spot' &&
-      routingIdsEqual(current.allocation.descriptor.rid, target.targetNodeRid) &&
-      current.allocation.descriptorLifecycleGeneration === target.targetNodeGeneration
-    ) {
-      const reference = storedMessageReference(current);
-      if (reference !== undefined) {
-        const root = await this.options.relocationStore?.read(relocationBlobReference(reference));
-        if (root?.kind !== 'found') {
-          throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.DataLost,
-            'Stored Instance activation is missing.'
-          );
-        }
-        const stored = decodeInstanceActivationRecoveryEnvelope(root.bytes);
-        if (
-          stored.operation.high === activation.operation.high &&
-          stored.operation.low === activation.operation.low &&
-          (stored.targetMeshName !== activation.targetMeshName ||
-            stored.target.stableType !== target.stableType ||
-            stored.target.descriptorVersion !== target.descriptorVersion ||
-            stored.deadlineUnixMs !== activation.deadlineUnixMs ||
-            !sameActivationMetadata(stored.metadataFrame, activation.metadataFrame))
-        ) {
-          throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.ProtocolError,
-            'Instance route does not match the stored activation.'
-          );
-        }
-      }
     }
 
     if (
@@ -190,10 +114,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
           intent: { stableType: target.stableType }
         }
       );
-      if (released === true) {
-        deleteReleasedMessage(this.options.store, this.options.relocationStore, key, current);
-        return { kind: 'missing' };
-      }
+      if (released === true) return { kind: 'missing' };
       const refreshed = await this.options.store.readAuthority(key);
       return refreshed.kind === 'snapshot'
         ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed))
@@ -203,395 +124,317 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   }
 
   async reserve(
-    activation: Omit<ServiceInstanceActivationRecoveryEnvelope, 'targetMeshName'>,
-    signal?: AbortSignal
+    target: ServiceInstanceActivationTarget,
+    deadlineUnixMs: bigint
   ): Promise<ServiceInstanceAuthorityReserve> {
-    const target = activation.target;
     const owner = this.requireOwner();
-    const requestBytes = encodeInstanceActivationRecoveryEnvelope({
-      ...activation,
-      targetMeshName: this.options.meshName
-    });
-    if (requestBytes.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
-      throw new RangeError('Encoded Instance activation request exceeds 1 MiB.');
-    }
-    const relocationStore = this.options.relocationStore;
-    if (relocationStore === undefined) {
-      throw new Error('Instance activation requires a Relocation Store.');
-    }
-    const requestHash = createHash('sha256').update(requestBytes).digest();
-    const stored = await putNewRelocationBlob(
-      relocationStore,
-      requestBytes,
-      CREATION_REQUEST_RETENTION_MS,
-      signal
-    );
-    const storedRead = await relocationStore.read(stored.reference, signal);
-    if (
-      stored.reference.value.length === 0 ||
-      stored.expiresAt.getTime() <= stored.storeNow.getTime() ||
-      storedRead.kind !== 'found' ||
-      Buffer.compare(storedRead.bytes, requestBytes) !== 0
-    ) {
-      this.deleteOrphan(stored.reference);
-      throw new Error('Relocation Store returned an invalid creation request receipt.');
-    }
-    // The callback changes it, which control flow analysis does not see.
-    let reserving = false as boolean;
-    let reserved: Awaited<ReturnType<ZLinkObjectCreationStore['reserve']>>;
-    try {
-      reserved = await this.options.store.reserve(
-        {
-          key: { kind: 'instance_spot', globalId: target.targetSpotId },
-          intent: {
-            stableType: target.stableType,
-            requestContentReference: stored.reference.value,
-            requestSha256: requestHash,
-            requestEncodedSize: BigInt(requestBytes.byteLength)
-          },
-          target: {
-            meshName: this.options.meshName,
-            nodeRid: target.targetNodeRid,
-            nodeLifecycleGeneration: target.targetNodeGeneration,
-            owner
-          },
-          creatingPayload: encodeServiceInstanceAuthorityPayload({
-            state: 'coldActivating',
-            stableType: target.stableType,
-            spotId: target.targetSpotId,
-            ownerId: owner.ownerId,
-            ownerLeaseGeneration: owner.leaseGeneration,
-            ownerMeshName: this.options.meshName,
-            ownerNodeRid: target.targetNodeRid,
-            ownerNodeGeneration: target.targetNodeGeneration
-          }),
-          capacity: {
-            actors: 0,
-            spots: 1,
-            spotType: {
-              objectKind: 'instance_spot',
-              stableType: target.stableType,
-              count: 1
-            }
-          },
-          onReserving: () => {
-            reserving = true;
-          }
-        },
-        undefined,
-        activation.deadlineUnixMs
-      );
-    } catch (error) {
-      // §10: once the write was sent, the Store is read again instead of guessing. The reference is
-      // this call's own, so a record that carries it is the reservation of this call. While no
-      // record is there, the write may still arrive: retention owns the message then.
-      const current = reserving
-        ? await this.options.store
-            .readAuthority(authorityKey(target.targetSpotId))
-            .catch(() => undefined)
-        : undefined;
-      const made = current?.kind === 'snapshot' ? current : undefined;
-      const named = made !== undefined && storedMessageReference(made) === stored.reference.value;
-      if (!named || made.pendingCreation === undefined) {
-        if (!reserving || (made !== undefined && !named)) this.deleteOrphan(stored.reference);
-        throw error;
+    // §7.1: made before the first request, so that a record says whose reservation it is even
+    // after the reply was lost. A request that is sent again uses the same value.
+    const reservationId = randomUUID();
+    let attempt = 0;
+    let submittedAttempt = 0;
+    let resultUnknown = false;
+    const request: Parameters<ZLinkObjectCreationStore['reserve']>[0] = {
+      key: { kind: 'instance_spot', globalId: target.targetSpotId },
+      intent: { stableType: target.stableType },
+      target: this.creationTarget(target, owner),
+      creatingPayload: encodeServiceInstanceAuthorityPayload({
+        state: 'coldActivating',
+        stableType: target.stableType,
+        spotId: target.targetSpotId,
+        ownerId: owner.ownerId,
+        ownerLeaseGeneration: owner.leaseGeneration,
+        ownerMeshName: this.options.meshName,
+        ownerNodeRid: target.targetNodeRid,
+        ownerNodeGeneration: target.targetNodeGeneration
+      }),
+      capacity: {
+        actors: 0,
+        spots: 1,
+        spotType: { objectKind: 'instance_spot', stableType: target.stableType, count: 1 }
+      },
+      reservationId,
+      onReserving: () => {
+        submittedAttempt = attempt;
+        this.unsettled.set(reservationId, { target, owner, deadlineUnixMs, mayArrive: true });
       }
-      reserved = {
-        kind: 'reserved',
-        reservationId: made.pendingCreation.reservationId,
-        creating: made
-      };
-    }
-    if (reserved.kind !== 'reserved') {
-      const conflictReason =
-        reserved.kind === 'alreadyExists'
-          ? 'already_exists'
-          : reserved.kind === 'conflict' &&
-              reserved.current.kind === 'snapshot' &&
-              reserved.current.allocation.objectKind === 'instance_spot' &&
-              reserved.current.allocation.stableType === target.stableType &&
-              reserved.current.allocation.state === 'reserved'
-            ? 'activation_in_progress'
-            : reserved.kind;
-      this.options.metrics?.recordInstanceSpotClaimConflict(
-        this.options.meshName,
-        target.stableType,
-        conflictReason
-      );
-      this.deleteOrphan(stored.reference);
-      if (reserved.kind === 'typeMismatch') {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
-          `Instance activation reservation failed: ${reserved.kind}.`
-        );
-      }
-      if (reserved.kind === 'placementCapacityExhausted') {
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
-          `Instance Spot placement capacity is exhausted for '${String(target.targetSpotId)}'.`
-        );
-      }
-      throw new ZLinkFrameworkException(
-        ZLinkFrameworkErrorKind.Unavailable,
-        `Instance activation reservation failed: ${reserved.kind}.`
-      );
-    }
-    const reservation: ServiceInstanceActivationReservation = {
-      attempt: reserved.creating.objectGeneration,
-      authorityOwnerGeneration: reserved.creating.authorityOwnerGeneration,
-      token: reserved.reservationId
     };
-    this.pending.set(reservation.token, {
-      reservationId: reserved.reservationId,
-      creating: reserved.creating,
-      owner,
-      requestReference: stored.reference,
-      requestSha256: requestHash,
-      requestEncodedSize: requestBytes.byteLength
-    });
-    return { kind: 'reserved', reservation };
+    for (;;) {
+      attempt++;
+      let refused: Awaited<ReturnType<ZLinkObjectCreationStore['reserve']>> | undefined;
+      let current: Awaited<ReturnType<ZLinkAuthorityStore['readAuthority']>> | undefined;
+      try {
+        const result = await this.options.store.reserve(request, undefined, deadlineUnixMs);
+        if (result.kind === 'reserved') return this.reserved(owner, result.creating);
+        refused = result;
+        if ('current' in result) current = result.current;
+      } catch (error) {
+        if (submittedAttempt !== attempt || !isIndeterminateLocationStoreFailure(error)) {
+          if (!resultUnknown) this.unsettled.delete(reservationId);
+          throw error;
+        }
+        resultUnknown = true;
+        // §10: the Store is read again instead of guessing.
+        current = await this.options.store
+          .readAuthority(authorityKey(target.targetSpotId))
+          .catch(() => {
+            throw error;
+          });
+      }
+      if (current?.kind === 'snapshot') {
+        if (current.pendingCreation?.reservationId === reservationId) {
+          const reserved = this.reserved(owner, current);
+          if (sameOwner(this.options.owner(), owner)) return reserved;
+          await this.abort(target, reserved.reservation);
+          throw activationReservationFailed('stale');
+        }
+        // Another record of this ID advanced the generation that the submitted write expects.
+        resultUnknown = false;
+        refused ??= { kind: 'conflict', current };
+      }
+      if (refused !== undefined) {
+        if (!resultUnknown) this.unsettled.delete(reservationId);
+        throw this.reservationRefused(target, refused);
+      }
+      await macrotaskBoundary();
+    }
   }
 
-  async resume(
-    target: ServiceInstanceActivationTarget,
-    pending: ServicePendingInstanceActivation
-  ): Promise<ServiceInstanceActivationReservation> {
-    const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
-    const projection = current.kind === 'snapshot' ? current.pendingCreation : undefined;
-    if (
-      current.kind !== 'snapshot' ||
-      current.allocation.state !== 'reserved' ||
-      current.allocation.objectKind !== 'instance_spot' ||
-      current.allocation.stableType !== target.stableType ||
-      current.storeVersion.value !== pending.storeVersion ||
-      current.objectGeneration !== pending.objectGeneration ||
-      current.authorityOwnerGeneration !== pending.authorityOwnerGeneration ||
-      current.ownerId !== pending.ownerId ||
-      current.ownerLeaseGeneration !== pending.ownerLeaseGeneration ||
-      current.allocation.descriptor.meshName !== pending.meshName ||
-      !routingIdsEqual(current.allocation.descriptor.rid, pending.nodeRid) ||
-      current.allocation.descriptorLifecycleGeneration !== pending.nodeGeneration ||
-      projection?.reservationId !== pending.reservationId ||
-      projection.requestContentReference !== pending.requestReference ||
-      projection.requestEncodedSize !== pending.requestEncodedSize ||
-      !Buffer.from(projection.requestSha256).equals(Buffer.from(pending.requestSha256))
-    ) {
-      throw new Error('Pending Instance activation recovery fence is stale.');
-    }
-    const reservation = {
-      attempt: current.objectGeneration,
-      authorityOwnerGeneration: current.authorityOwnerGeneration,
-      token: projection.reservationId
+  private reserved(
+    owner: ZLinkLocationOwnerToken,
+    creating: ZLinkAuthoritySnapshot
+  ): ServiceInstanceAuthorityReserve {
+    const token = creating.pendingCreation!.reservationId;
+    this.unsettled.delete(token);
+    this.pending.set(token, { creating, owner });
+    return {
+      kind: 'reserved',
+      reservation: {
+        attempt: creating.objectGeneration,
+        authorityOwnerGeneration: creating.authorityOwnerGeneration,
+        token
+      }
     };
-    this.pending.set(reservation.token, {
-      reservationId: projection.reservationId,
-      creating: current,
-      owner: {
-        ownerId: current.ownerId,
-        leaseGeneration: current.ownerLeaseGeneration
-      },
-      requestReference: relocationBlobReference(projection.requestContentReference),
-      requestSha256: Buffer.from(projection.requestSha256),
-      requestEncodedSize: Number(projection.requestEncodedSize)
-    });
-    return reservation;
+  }
+
+  private reservationRefused(
+    target: ServiceInstanceActivationTarget,
+    refused: Awaited<ReturnType<ZLinkObjectCreationStore['reserve']>>
+  ): Error {
+    const conflictReason =
+      refused.kind === 'alreadyExists'
+        ? 'already_exists'
+        : refused.kind === 'conflict' &&
+            refused.current.kind === 'snapshot' &&
+            refused.current.allocation.objectKind === 'instance_spot' &&
+            refused.current.allocation.stableType === target.stableType &&
+            refused.current.allocation.state === 'reserved'
+          ? 'activation_in_progress'
+          : refused.kind;
+    this.options.metrics?.recordInstanceSpotClaimConflict(
+      this.options.meshName,
+      target.stableType,
+      conflictReason
+    );
+    if (refused.kind === 'typeMismatch') {
+      return createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
+        `Instance activation reservation failed: ${refused.kind}.`
+      );
+    }
+    if (refused.kind === 'placementCapacityExhausted') {
+      return createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
+        `Instance Spot placement capacity is exhausted for '${String(target.targetSpotId)}'.`
+      );
+    }
+    return activationReservationFailed(refused.kind);
   }
 
   async commit(
     target: ServiceInstanceActivationTarget,
     reservation: ServiceInstanceActivationReservation,
-    spot: ServiceSpotState,
-    deadlineUnixMs?: bigint
+    spot: ServiceSpotState
   ): Promise<{ readonly kind: 'committed' | 'lost'; readonly route: ServiceInstanceRouteFence }> {
-    const pending = this.requirePending(reservation);
-    requireCommitIdentity(target, reservation, pending.creating, spot, this.options.meshName);
-    let result;
+    const { creating, owner } = this.requirePending(reservation);
+    requireCommitIdentity(target, reservation, creating, spot, this.options.meshName);
+    let result: Awaited<ReturnType<ZLinkObjectCreationStore['commit']>>;
     try {
-      result = await this.options.store.commit(
-        {
-          key: { kind: 'instance_spot', globalId: target.targetSpotId },
-          reservationId: pending.reservationId,
-          expectedStoreVersion: pending.creating.storeVersion.value,
-          target: {
-            meshName: this.options.meshName,
-            nodeRid: target.targetNodeRid,
-            nodeLifecycleGeneration: target.targetNodeGeneration,
-            owner: pending.owner
-          },
-          readyPayload: encodeServiceInstanceAuthorityPayload({
-            state: 'ready',
-            stableType: spot.stableType,
-            spotId: spot.ref.spotId,
-            ownerId: pending.owner.ownerId,
-            ownerLeaseGeneration: pending.owner.leaseGeneration,
-            ownerMeshName: this.options.meshName,
-            ownerNodeRid: target.targetNodeRid,
-            ownerNodeGeneration: target.targetNodeGeneration,
-            activationRecovery: {
-              reference: pending.requestReference.value,
-              sha256: pending.requestSha256,
-              encodedSize: pending.requestEncodedSize,
-              inboxSequence: 1n,
-              replayCursor: 0n
-            }
-          })
-        },
-        undefined,
-        deadlineUnixMs
-      );
-    } catch (error) {
-      if (error instanceof ZLinkFrameworkException) throw error;
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.RequestFailed,
-        'Instance Spot Ready commit Store operation failed.',
-        false,
-        error
-      );
-    }
-    if (result.kind === 'committed' || result.kind === 'alreadyCommitted') {
-      this.pending.delete(reservation.token);
-      const route = routeFromSnapshot(result.ready);
-      this.options.onReady?.(target, route, result.ready);
-      return { kind: 'committed', route };
-    }
-    const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
-    if (current.kind === 'snapshot') {
-      const ready = readyRead(current, target, readInstanceAuthorityPayload(current));
-      if (ready.kind === 'ready') {
-        this.pending.delete(reservation.token);
-        return { kind: 'lost', route: ready.route };
-      }
-    }
-    throw new Error(`Instance activation commit failed: ${result.kind}.`);
-  }
-
-  async complete(
-    target: ServiceInstanceActivationTarget,
-    route: ServiceInstanceRouteFence
-  ): Promise<ServiceInstanceRouteFence> {
-    const key = authorityKey(target.targetSpotId);
-    const current = await this.options.store.readAuthority(key);
-    if (current.kind !== 'snapshot') {
-      throw new Error('Instance activation authority disappeared before inbox release.');
-    }
-    const decoded = decodeServiceReadySpotAuthority(current.payload);
-    if (
-      decoded?.kind !== 'instance_spot' ||
-      decoded.spotId !== target.targetSpotId ||
-      decoded.stableType !== target.stableType ||
-      current.allocation.state !== 'active' ||
-      current.objectGeneration !== route.objectGeneration ||
-      current.authorityOwnerGeneration !== route.authorityOwnerGeneration ||
-      current.ownerId !== route.ownerId ||
-      current.ownerLeaseGeneration !== route.leaseGeneration ||
-      current.allocation.descriptorLifecycleGeneration !== route.targetNodeGeneration ||
-      !routingIdsEqual(current.allocation.descriptor.rid, route.targetNodeRid)
-    ) {
-      throw new Error('Instance activation authority changed before inbox release.');
-    }
-    const recovery = decoded.activationRecovery;
-    if (recovery === undefined) return routeFromSnapshot(current, decoded.spotId);
-    let completed = current;
-    if (recovery.replayCursor < recovery.inboxSequence) {
-      const cursorStored = await this.writeOwnedAuthority(key, current.storeVersion, {
-        kind: 'put',
-        generationTransition: 'preserve',
-        payload: encodeServiceInstanceAuthorityPayload({
+      result = await this.options.store.commit({
+        key: { kind: 'instance_spot', globalId: target.targetSpotId },
+        reservationId: reservation.token,
+        expectedStoreVersion: creating.storeVersion.value,
+        target: this.creationTarget(target, owner),
+        readyPayload: encodeServiceInstanceAuthorityPayload({
           state: 'ready',
-          stableType: decoded.stableType,
-          spotId: decoded.spotId,
-          ownerId: decoded.ownerId,
-          ownerLeaseGeneration: decoded.ownerLeaseGeneration,
-          ownerMeshName: decoded.ownerMeshName,
-          ownerNodeRid: decoded.ownerNodeRid,
-          ownerNodeGeneration: decoded.ownerNodeGeneration,
-          activationRecovery: {
-            ...recovery,
-            replayCursor: recovery.inboxSequence
-          }
+          stableType: spot.stableType,
+          spotId: spot.ref.spotId,
+          ownerId: owner.ownerId,
+          ownerLeaseGeneration: owner.leaseGeneration,
+          ownerMeshName: this.options.meshName,
+          ownerNodeRid: target.targetNodeRid,
+          ownerNodeGeneration: target.targetNodeGeneration
         })
       });
-      if (cursorStored.kind !== 'stored') {
-        throw new Error(
-          `Instance activation terminal completion record failed: ${cursorStored.kind}.`
+    } catch (error) {
+      const failure =
+        error instanceof ZLinkFrameworkException
+          ? error
+          : createInternalFrameworkException(
+              ZLinkFrameworkInternalErrorKind.RequestFailed,
+              'Instance Spot Ready commit Store operation failed.',
+              false,
+              error
+            );
+      return this.judgeCommit(target, reservation, failure);
+    }
+    return result.kind === 'committed' || result.kind === 'alreadyCommitted'
+      ? this.committed(target, reservation, result.ready)
+      : this.judgeCommit(
+          target,
+          reservation,
+          new Error(`Instance activation commit failed: ${result.kind}.`)
         );
-      }
-      const { kind: _, ...snapshot } = cursorStored;
-      completed = { kind: 'snapshot', ...snapshot };
-    }
-    const completedPayload = decodeServiceReadySpotAuthority(completed.payload);
-    const completedRecovery = completedPayload?.activationRecovery;
-    if (
-      completedPayload?.kind !== 'instance_spot' ||
-      completedRecovery === undefined ||
-      completedRecovery.replayCursor !== completedRecovery.inboxSequence
-    ) {
-      throw new Error('Instance activation terminal completion was not durably recorded.');
-    }
-    const stored = await this.writeOwnedAuthority(key, completed.storeVersion, {
-      kind: 'put',
-      generationTransition: 'preserve',
-      payload: encodeServiceInstanceAuthorityPayload({
-        state: 'ready',
-        stableType: completedPayload.stableType,
-        spotId: completedPayload.spotId,
-        ownerId: completedPayload.ownerId,
-        ownerLeaseGeneration: completedPayload.ownerLeaseGeneration,
-        ownerMeshName: completedPayload.ownerMeshName,
-        ownerNodeRid: completedPayload.ownerNodeRid,
-        ownerNodeGeneration: completedPayload.ownerNodeGeneration
-      })
-    });
-    if (stored.kind !== 'stored') {
-      throw new Error(`Instance activation inbox release failed: ${stored.kind}.`);
-    }
-    this.deleteOrphan(relocationBlobReference(recovery.reference));
-    return routeFromSnapshot({ ...stored, kind: 'snapshot' });
   }
 
+  /** §10: the record decides a commit without a result. Only it can make this generation Ready. */
+  private async judgeCommit(
+    target: ServiceInstanceActivationTarget,
+    reservation: ServiceInstanceActivationReservation,
+    failure: Error
+  ): ReturnType<ServiceAsyncInstanceActivationAuthority['commit']> {
+    const { creating, owner } = this.requirePending(reservation);
+    const current = await this.options.store
+      .readAuthority(authorityKey(target.targetSpotId))
+      .catch(() => {
+        throw failure;
+      });
+    if (current.kind !== 'snapshot') throw failure;
+    const read = readyRead(current, target, readInstanceAuthorityPayload(current));
+    if (read.kind !== 'ready') throw failure;
+    if (
+      current.objectGeneration === creating.objectGeneration &&
+      current.authorityOwnerGeneration === creating.authorityOwnerGeneration &&
+      current.ownerId === owner.ownerId &&
+      current.ownerLeaseGeneration === owner.leaseGeneration
+    ) {
+      return this.committed(target, reservation, current);
+    }
+    this.pending.delete(reservation.token);
+    return { kind: 'lost', route: read.route };
+  }
+
+  private committed(
+    target: ServiceInstanceActivationTarget,
+    reservation: ServiceInstanceActivationReservation,
+    ready: ZLinkAuthoritySnapshot
+  ): { readonly kind: 'committed'; readonly route: ServiceInstanceRouteFence } {
+    this.pending.delete(reservation.token);
+    const route = routeFromSnapshot(ready);
+    this.options.onReady?.(target, route, ready);
+    return { kind: 'committed', route };
+  }
+
+  /** Ends the reservation. A lease renewal reads it again unless this call deleted it. */
   async abort(
     target: ServiceInstanceActivationTarget,
     reservation: ServiceInstanceActivationReservation
   ): Promise<void> {
     const pending = this.pending.get(reservation.token);
     if (pending === undefined) return;
-    const result = await this.options.store.abort({
-      key: { kind: 'instance_spot', globalId: target.targetSpotId },
-      reservationId: pending.reservationId,
-      expectedStoreVersion: pending.creating.storeVersion.value,
-      target: {
-        meshName: this.options.meshName,
-        nodeRid: target.targetNodeRid,
-        nodeLifecycleGeneration: target.targetNodeGeneration,
-        owner: pending.owner
-      }
-    });
-    if (result.kind === 'aborted' || result.kind === 'alreadyAborted') {
-      this.pending.delete(reservation.token);
-      this.deleteOrphan(pending.requestReference);
-    } else {
-      throw new Error(`Instance activation abort failed: ${result.kind}.`);
+    this.pending.delete(reservation.token);
+    const deleted = await this.deleteReservation(
+      target,
+      pending.owner,
+      reservation.token,
+      pending.creating.storeVersion.value
+    ).catch(() => false);
+    if (!deleted) {
+      this.unsettled.set(reservation.token, {
+        target,
+        owner: pending.owner,
+        deadlineUnixMs: 0n,
+        mayArrive: false
+      });
     }
   }
 
-  private writeOwnedAuthority(
-    ...write: Parameters<ZLinkAuthorityStore['compareExchangeAuthority']>
-  ): ReturnType<ZLinkAuthorityStore['compareExchangeAuthority']> {
-    return (
-      this.options.writeAuthority?.(...write) ??
-      this.options.store.compareExchangeAuthority(...write)
-    );
+  /**
+   * §7.1: a write that was submitted before the operation deadline can be applied after it. Each
+   * owner lease renewal reads those records again and deletes the reservations of this process.
+   */
+  settleReservations(): Promise<void> | undefined {
+    if (this.unsettled.size === 0 || this.settling) return undefined;
+    this.settling = true;
+    return this.deleteUnsettledReservations().finally(() => {
+      this.settling = false;
+    });
+  }
+
+  private async deleteUnsettledReservations(): Promise<void> {
+    let unreadable: unknown;
+    for (const [reservationId, entry] of [...this.unsettled]) {
+      // Its own request still judges it.
+      if (entry.deadlineUnixMs > BigInt(Date.now())) continue;
+      try {
+        if (
+          !sameOwner(this.options.owner(), entry.owner) ||
+          (await this.deleteUnsettledReservation(reservationId, entry))
+        ) {
+          this.unsettled.delete(reservationId);
+        }
+      } catch (error) {
+        // An unreadable record concerns only its own ID, so the other reservations still end.
+        if (!isDataLost(error)) throw error;
+        unreadable ??= error;
+      }
+    }
+    if (unreadable !== undefined) throw unreadable;
+  }
+
+  /** Returns whether no submitted write can leave this reservation in the Store any more. */
+  private async deleteUnsettledReservation(
+    reservationId: string,
+    { target, owner, mayArrive }: UnsettledReservation
+  ): Promise<boolean> {
+    const current = await this.options.store.readAuthority(authorityKey(target.targetSpotId));
+    if (current.kind !== 'snapshot') return !mayArrive;
+    // Another record of this ID advanced the generation that the submitted write expects.
+    if (current.pendingCreation?.reservationId !== reservationId) return true;
+    return this.deleteReservation(target, owner, reservationId, current.storeVersion.value);
+  }
+
+  private async deleteReservation(
+    target: ServiceInstanceActivationTarget,
+    owner: ZLinkLocationOwnerToken,
+    reservationId: string,
+    expectedStoreVersion: string
+  ): Promise<boolean> {
+    const result = await this.options.store.abort({
+      key: { kind: 'instance_spot', globalId: target.targetSpotId },
+      reservationId,
+      expectedStoreVersion,
+      target: this.creationTarget(target, owner)
+    });
+    return result.kind !== 'stale';
+  }
+
+  private creationTarget(
+    target: ServiceInstanceActivationTarget,
+    owner: ZLinkLocationOwnerToken
+  ): Parameters<ZLinkObjectCreationStore['reserve']>[0]['target'] {
+    return {
+      meshName: this.options.meshName,
+      nodeRid: target.targetNodeRid,
+      nodeLifecycleGeneration: target.targetNodeGeneration,
+      owner
+    };
   }
 
   private requireOwner(): ZLinkLocationOwnerToken {
     const owner = this.options.owner();
     if (owner === undefined) throw new Error('Location owner lease is not ready.');
     return owner;
-  }
-
-  /** No authority names this message. Nobody waits for its deletion: what stays ends with retention. */
-  private deleteOrphan(reference: ZLinkBlobReference): void {
-    void (async () => this.options.relocationStore?.delete(reference))().catch(() => undefined);
   }
 
   private requirePending(reservation: ServiceInstanceActivationReservation): PendingReservation {
@@ -601,6 +444,12 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     }
     return pending;
   }
+}
+
+function isDataLost(error: unknown): boolean {
+  return (
+    error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost
+  );
 }
 
 function readInstanceAuthorityPayload(
@@ -707,15 +556,16 @@ function authorityKey(spotId: string): ZLinkAuthorityKey {
   return encodeAuthorityKey('instance_spot', spotId);
 }
 
-function sameActivationMetadata(
-  left: ServiceMetadataWire | undefined,
-  right: ServiceMetadataWire | undefined
+function sameOwner(
+  left: ZLinkLocationOwnerToken | undefined,
+  right: ZLinkLocationOwnerToken
 ): boolean {
-  const leftItems = left?.items ?? [];
-  const rightItems = right?.items ?? [];
-  const rightValues = new Map(rightItems.map(({ key, value }) => [key, value ?? '']));
-  return (
-    leftItems.length === rightItems.length &&
-    leftItems.every(({ key, value }) => rightValues.get(key) === (value ?? ''))
+  return left?.ownerId === right.ownerId && left.leaseGeneration === right.leaseGeneration;
+}
+
+function activationReservationFailed(reason: string): ZLinkFrameworkException {
+  return new ZLinkFrameworkException(
+    ZLinkFrameworkErrorKind.Unavailable,
+    `Instance activation reservation failed: ${reason}.`
   );
 }

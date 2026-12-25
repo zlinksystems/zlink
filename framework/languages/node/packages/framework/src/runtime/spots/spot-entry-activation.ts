@@ -483,7 +483,8 @@ export class ZLinkEntrySpotActivation {
       dispatchErrors: this.options.dispatchErrors,
       detachedTaskRunner: this.options.detachedTaskRunner
     });
-    dispatch.configureSubscriptions(this.handlers.snapshot());
+    dispatch.configureHandlers(this.handlers.snapshot());
+    dispatch.openSubscriptions();
     dispatch.attach();
     this.actorDispatch = dispatch;
   }

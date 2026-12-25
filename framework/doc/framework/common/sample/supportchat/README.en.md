@@ -86,7 +86,7 @@ authentication/assignment/typing belongs to the §7 sequence diagrams.
 
 | Resource | Responsibility | Preparation |
 |---|---|---|
-| Location Store | Peer discovery and the current Actor/Spot owner | Shared Redis, per run |
+| Location Store | Peer discovery and the current Actor/Spot owner | Location server container, per run |
 | Agent roster directory | Availability and capacity | Support application store |
 | Session binding | The current stream route and binding token | Framework session owner |
 | Conversation state | Domain aggregate | Owned by ConversationSpot |
@@ -109,8 +109,7 @@ separating the actor per room. The Customer doesn't create a separate conversati
 the customer identity actor as the ConversationSpot participant.
 
 Every identity, roster, and conversation Actor factory registered by Support, and the Conversation
-Spot factory, selects `DisableRelocation`. Planned relocation isn't a completion criterion, so no
-Relocation Store is registered.
+Spot factory, selects `DisableRelocation`. Planned relocation isn't a completion criterion.
 
 ## 5. Framework Elements Used And Why
 

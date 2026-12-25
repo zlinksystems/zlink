@@ -137,7 +137,6 @@ final class ZLinkRelocationFailureReasonTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var node =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")

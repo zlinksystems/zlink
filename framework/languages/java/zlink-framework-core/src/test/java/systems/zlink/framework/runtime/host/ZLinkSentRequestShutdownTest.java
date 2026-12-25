@@ -657,7 +657,6 @@ class ZLinkSentRequestShutdownTest {
             ZLinkInMemoryLocationStore locations,
             InMemoryRelocationStore relocations) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         if (rid.equals(SOURCE)) {
             // Only the stopping host reports its drain stages.
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

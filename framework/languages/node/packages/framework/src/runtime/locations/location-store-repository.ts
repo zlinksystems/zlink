@@ -27,6 +27,7 @@ import { selectRelocationRepresentativeAuthorityKey } from './authority-key-code
 import { cleanupDiscardedAuthority } from './discarded-authority-cleanup';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
 import { validateAuthorityMutation } from './in-memory-authority-store';
+import { throwIfOperationExpired } from './location-store-failure';
 import { macrotaskBoundary } from '../abort';
 import type { ZLinkRuntimeMetrics } from '../diagnostics/runtime-metrics';
 import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
@@ -115,7 +116,11 @@ import {
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
-import { describeCreationRequest, matchesCreationRequest } from './creation-request-record';
+import {
+  clonePendingCreation,
+  describeCreationRequest,
+  matchesCreationRequest
+} from './creation-request-record';
 import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent
@@ -2260,7 +2265,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     deadlineUnixMs?: bigint
   ): Promise<ZLinkObjectReserveResult> {
     const encodedAuthorityKey = encodeAuthorityKey(request.key.kind, request.key.globalId);
-    const reservationId = randomUUID();
+    const reservationId = request.reservationId ?? randomUUID();
     const { content, bytes } = describeCreationRequest(request);
     let reclaimVersion: string | undefined;
     let capacityConflict = false;
@@ -2362,6 +2367,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         conditions.push({ kind: 'missing', key: requestKey });
         mutations.push({ kind: 'put', key: requestKey, bytes });
       }
+      // §7.1: the reads above can outlast the deadline, and nothing is submitted after it.
+      throwIfOperationExpired(signal, deadlineUnixMs);
       request.onReserving?.();
       const result = await this.provider.write({ conditions, mutations }, signal);
       if (result.kind === 'conflict') {
@@ -5246,20 +5253,28 @@ function parseAuthorityEnvelope(
   );
   let pendingCreation: StoredAuthoritySnapshot['pendingCreation'];
   if (pending !== null) {
-    // §7 deletes Actor and User Spot request records by reservationId even if their
-    // reference is unreadable. This metadata is never returned to a request reader.
-    const requestContentReference =
-      intent === 'cleanup' && objectKind !== 'instance_spot'
-        ? ''
-        : authorityRecordText(pending.requestContentReference, 'requestContentReference');
-    pendingCreation = {
-      reservationId: authorityRecordText(pending.reservationId, 'reservationId'),
-      requestContentReference,
-      requestSha256: authorityRecordSha256(pending.requestSha256),
-      requestEncodedSize: BigInt(
-        authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
-      )
-    };
+    const reservationId = authorityRecordText(pending.reservationId, 'reservationId');
+    if (objectKind === 'instance_spot') {
+      // §3.4: an Instance Spot reservation names no request.
+      if (intent === 'read' && Object.keys(pending).length !== 1) {
+        throw new TypeError('Location Store Instance Spot reservation must not name a request.');
+      }
+      pendingCreation = { reservationId };
+    } else {
+      pendingCreation = {
+        reservationId,
+        // §7 deletes Actor and User Spot request records by reservationId even if their
+        // reference is unreadable. This metadata is never returned to a request reader.
+        requestContentReference:
+          intent === 'cleanup'
+            ? ''
+            : authorityRecordText(pending.requestContentReference, 'requestContentReference'),
+        requestSha256: authorityRecordSha256(pending.requestSha256),
+        requestEncodedSize: BigInt(
+          authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
+        )
+      };
+    }
   }
   const routingIdHex = authorityRecordText(descriptor.routingIdHex, 'routingIdHex');
   const payloadBase64 = authorityRecordText(value.payload, 'payload');
@@ -5465,10 +5480,7 @@ function authoritySnapshot(
     pendingCreation:
       snapshot.pendingCreation === undefined
         ? undefined
-        : {
-            ...snapshot.pendingCreation,
-            requestSha256: Buffer.from(snapshot.pendingCreation.requestSha256)
-          },
+        : clonePendingCreation(snapshot.pendingCreation),
     storeVersion: { value: storeVersion.value } as ZLinkAuthorityStoreVersion,
     storeNow
   };
@@ -5918,16 +5930,6 @@ function requireOwnerInput(ownerId: string, leaseTtlMs: number): void {
   }
   if (!Number.isSafeInteger(leaseTtlMs) || leaseTtlMs < 1) {
     throw new RangeError('Owner lease TTL must be a positive safe integer.');
-  }
-}
-
-function throwIfOperationExpired(signal?: AbortSignal, deadlineUnixMs?: bigint): void {
-  signal?.throwIfAborted();
-  if (deadlineUnixMs !== undefined && Date.now() >= Number(deadlineUnixMs)) {
-    throw new ZLinkFrameworkException(
-      ZLinkFrameworkErrorKind.DeadlineExceeded,
-      'Operation deadline exceeded.'
-    );
   }
 }
 

@@ -815,6 +815,7 @@ public sealed class SharedAsyncDisposalTests
                 nameof(IZLinkBackendRuntimeContext.GetCoreHwmBudgetSnapshot) => Common
                     .EmptyCoreHwmBudget
                     .Snapshot,
+                nameof(IZLinkBackendRuntimeContext.Shutdown) => null,
                 nameof(IAsyncDisposable.DisposeAsync) => Dispose(),
                 _ => throw new NotSupportedException(targetMethod.Name),
             };

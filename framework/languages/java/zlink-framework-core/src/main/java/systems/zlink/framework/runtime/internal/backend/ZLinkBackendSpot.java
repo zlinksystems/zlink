@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.backend;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
@@ -26,6 +27,17 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
     void setRoutingId(String spotId);
 
     void setSubscription(String channelName, String topic);
+
+    /** Stops matching publishes, also with subscriptions that are registered later. */
+    default void closeSubscriptions() {}
+
+    /** Matches publishes with the registered subscriptions again. */
+    default void openSubscriptions() {}
+
+    /** The relocation record of a publish this Spot has accepted. */
+    default WireRecord acceptedPublishRecord(ZLinkBackendTopicMessage message) {
+        throw new UnsupportedOperationException("Spot publish relocation is unavailable");
+    }
 
     ZLinkBackendTopicMessage subscribe(ZLinkBackendRecvMode mode);
 

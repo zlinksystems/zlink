@@ -194,6 +194,9 @@ bool zlink::socket_lifecycle_coordinator_t::enter_public_send (
     if (multipart_active_out_)
         *multipart_active_out_ = false;
 
+#ifdef ZLINK_BUILD_TESTS
+    socket_public_handle_t::test_point (8);
+#endif
     uint64_t old = public_api_state.load (std::memory_order_acquire);
     while (true) {
         if ((old & public_api_closing_bit) != 0) {

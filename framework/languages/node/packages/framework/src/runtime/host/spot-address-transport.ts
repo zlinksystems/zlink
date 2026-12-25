@@ -27,7 +27,6 @@ import type { ZLinkDispatchErrorReporter } from '../channels';
 import {
   ZLinkChannelMessageKind,
   decodeChannelReply,
-  encodeChannelEnvelopeParts,
   encodeChannelEnvelopePartsAtDeadline,
   type ZLinkChannelEnvelopeCodecRegistry
 } from '../channels/channel-envelope';
@@ -50,6 +49,7 @@ import {
 import type {
   ZLinkSpotAddressCallOptions,
   ZLinkSpotAddressTransport,
+  ZLinkSpotRoutedSendOptions,
   ZLinkSpotRoutedTransport
 } from '../spots/spot-outbound';
 import type {
@@ -133,11 +133,12 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       call = this.reactivationCall(resolution, call);
     if (existing !== undefined) {
       this.validateExisting(existing, call);
+      const routedCall: ZLinkSpotRoutedSendOptions = {
+        instanceSpot: call.instanceSpot,
+        metadata: call.metadata
+      };
       try {
-        const result = await this.options.routed.sendToSpot(existing, message, {
-          instanceSpot: call.instanceSpot,
-          metadata: call.metadata
-        });
+        const result = await this.options.routed.sendToSpot(existing, message, routedCall);
         if (result.status === ZLinkSubmitStatus.Submitted) {
           this.traceInstanceAddress(
             ZLinkMessageFlowOutcome.Sent,
@@ -168,6 +169,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
         }
         return result;
       } catch (error) {
+        if (routedCall.payloadEncodeFailed === true) throw error;
         if (isSpotRouteRefreshError(error)) {
           this.options.resolver()?.invalidate?.(spotId);
         }
@@ -241,7 +243,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       );
       return { status: ZLinkSubmitStatus.RouteNotConnected };
     }
-    const encoded = this.encode(ZLinkChannelMessageKind.Command, selected.meshName, message);
+    const encoded = this.encode(ZLinkChannelMessageKind.Command, selected.target, message);
     const sourceSpotId =
       call.sourceSpot === undefined ? undefined : String(call.sourceSpot.routingId);
     try {
@@ -338,7 +340,7 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
             }
             // §9 keeps admission-before-stale-route handling in this logical request.
             if (call.instanceSpot && isPreAdmissionStaleRoute(error)) continue;
-            if (existing !== undefined) {
+            if (existing !== undefined && requestOperation.payloadEncodeFailed !== true) {
               this.reportInstanceRequestError(
                 spotId,
                 request,
@@ -378,15 +380,6 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     existing: ZLinkSpotRouteTarget,
     deadline: ZLinkSpotAddressDeadline
   ): Promise<TReply> {
-    this.traceInstanceAddress(
-      ZLinkMessageFlowOutcome.Sent,
-      ZLinkDispatchMessageKind.Request,
-      spotId,
-      request,
-      existing.routerChannelId,
-      existing.stableType,
-      existing.targetNodeRid
-    );
     // The address request owns the terminal entry. Observe the wire stage so
     // a pre-admission refusal can reach the authority decision in §9.
     const stage = new Promise<TReply>((resolve, reject) => {
@@ -410,6 +403,19 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       );
       if (result.operation === undefined) void mapZLinkRequestReply(result).then(resolve, reject);
     });
+    // The payload is encoded before requestToSpot returns. One that could not
+    // be encoded never reached the `sent` boundary.
+    if (deadline.operation.payloadEncodeFailed !== true) {
+      this.traceInstanceAddress(
+        ZLinkMessageFlowOutcome.Sent,
+        ZLinkDispatchMessageKind.Request,
+        spotId,
+        request,
+        existing.routerChannelId,
+        existing.stableType,
+        existing.targetNodeRid
+      );
+    }
     const reply = await waitRequestReply(stage, 'Spot request', deadline.operation);
     this.traceInstanceAddress(
       ZLinkMessageFlowOutcome.ReplyReceived,
@@ -486,10 +492,9 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     }
     const deadlineUnixMs = BigInt(deadline.deadlineUnixMs);
     const packetName = resolveFrameworkPacketName(request, undefined, 'Channel');
-    const encoded = this.encodeAtDeadline(
+    const encoded = this.encode(
       ZLinkChannelMessageKind.Request,
-      selected.meshName,
-      packetName,
+      selected.target,
       request,
       deadline.deadlineUnixMs
     );
@@ -792,45 +797,40 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
     }
   }
 
+  /** Encodes the message that creates an Instance Spot. */
   private encode(
     kind: ZLinkChannelMessageKind,
-    meshName: string,
+    target: ServiceInstanceColdActivationTarget,
     payload: unknown,
-    timeoutMs?: number
+    deadlineUnixMs?: number
   ): readonly MessageLike[] {
-    return encodeChannelEnvelopeParts(
-      kind,
-      meshName,
-      undefined,
-      payload,
-      timeoutMs,
-      undefined,
-      this.options.codecs,
-      undefined,
-      true,
-      new Map()
-    );
-  }
-
-  private encodeAtDeadline(
-    kind: ZLinkChannelMessageKind,
-    meshName: string,
-    packetName: string,
-    payload: unknown,
-    deadlineUnixMs: number
-  ): readonly MessageLike[] {
-    return encodeChannelEnvelopePartsAtDeadline(
-      kind,
-      meshName,
-      packetName,
-      payload,
-      deadlineUnixMs,
-      undefined,
-      this.options.codecs,
-      undefined,
-      true,
-      new Map()
-    );
+    try {
+      return encodeChannelEnvelopePartsAtDeadline(
+        kind,
+        target.targetMeshName,
+        undefined,
+        payload,
+        deadlineUnixMs,
+        undefined,
+        this.options.codecs,
+        undefined,
+        true,
+        new Map()
+      );
+    } catch (error) {
+      this.options.dispatchErrors?.reportEncodeFailure(error, payload, undefined, {
+        surface: ZLinkDispatchErrorSurface.InstanceSpot,
+        messageKind:
+          kind === ZLinkChannelMessageKind.Request
+            ? ZLinkDispatchMessageKind.Request
+            : ZLinkDispatchMessageKind.Send,
+        meshName: target.targetMeshName,
+        targetRid: target.targetNodeRid,
+        spotId: target.targetSpotId,
+        instanceSpotType: target.stableType
+      });
+      throw error;
+    }
   }
 }
 

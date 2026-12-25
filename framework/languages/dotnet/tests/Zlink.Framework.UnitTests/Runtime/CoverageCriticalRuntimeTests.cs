@@ -61,7 +61,8 @@ public sealed class CoverageCriticalRuntimeTests
                 capturedFrame = message.ToArray();
                 return true;
             },
-            "send failed"
+            "send failed",
+            new ZLinkMessageFlowTracer(new ZLinkDispatchOptionsModel())
         );
 
         Assert.NotNull(capturedHeader);
@@ -233,6 +234,8 @@ public sealed class CoverageCriticalRuntimeTests
         public IDealerSocket CreateDealerSocket() => throw new NotSupportedException();
 
         public IRouterSocket CreateRouterSocket() => throw new NotSupportedException();
+
+        public void Shutdown() { }
 
         public IPubSocket CreatePublisherSocket() => throw new NotSupportedException();
 

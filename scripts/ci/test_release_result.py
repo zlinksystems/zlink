@@ -276,6 +276,11 @@ class WorkflowTest(unittest.TestCase):
                     self.assertEqual(condition.removeprefix("runner.os == 'Windows' && "),
                                      f"{value} {'==' if published else '!='} 'true'")
 
+    def test_only_the_job_that_publishes_the_location_server_may_write_packages(self):
+        bodies = self.job_bodies("location-server-release")
+        self.assertEqual(["publish"], [job for job, body in bodies.items() if "packages: write" in body])
+        self.assertIn("    if: inputs.publish_registry\n    needs: [resolve, test]\n", bodies["publish"])
+
     def test_a_given_ref_decides_which_examples_run(self):
         # The daily build calls this workflow with a commit, and the event is then "schedule" too.
         text = (WORKFLOWS / "examples-smoke.yml").read_text(encoding="utf-8")

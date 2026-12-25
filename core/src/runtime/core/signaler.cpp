@@ -89,6 +89,23 @@ static int close_wait_ms (int fd_, unsigned int max_ms_ = 2000)
 }
 #endif
 
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_WINDOWS
+namespace
+{
+using winsock_test_hook_t = void (*) (zlink::fd_t);
+std::atomic<winsock_test_hook_t> winsock_before_send_hook (nullptr);
+std::atomic<winsock_test_hook_t> winsock_after_recv_wouldblock_hook (nullptr);
+}
+
+void zlink::signaler_t::test_set_winsock_hooks (
+  void (*before_send_) (fd_t), void (*after_wouldblock_) (fd_t))
+{
+    winsock_before_send_hook.store (before_send_, std::memory_order_release);
+    winsock_after_recv_wouldblock_hook.store (after_wouldblock_,
+                                              std::memory_order_release);
+}
+#endif
+
 zlink::signaler_t::signaler_t () : signaler_t (false)
 {
 }
@@ -206,18 +223,12 @@ void zlink::signaler_t::send ()
         return; // do not send anything in forked child context
     }
 #endif
-#if defined ZLINK_HAVE_WINDOWS
-    //  Both the event and fd-backed implementations represent an edge, not a
-    //  count. Keep exactly one pending native notification so a poller drain
-    //  can never leave unread socket bytes behind after the atomic flag was
-    //  cleared.
-    if (_coalescing
-        && _signaled.exchange (true, std::memory_order_acq_rel))
-        return;
-#else
+    //  Coalescing suppresses redundant native wakeups while a signal is
+    //  already pending. recv_failable() clears _signaled and still drains the
+    //  native channel unconditionally so concurrent send() calls cannot leave
+    //  unread notifications behind.
     if (_coalescing && _signaled.exchange (true, std::memory_order_acq_rel))
         return;
-#endif
 #if defined ZLINK_HAVE_EVENTFD
 #ifdef ZLINK_BUILD_TESTS
     test_poller_phase (poller_test_phase_t::before_eventfd_write, _w);
@@ -239,6 +250,12 @@ void zlink::signaler_t::send ()
         return;
     }
     const char dummy = 0;
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_WINDOWS
+    const winsock_test_hook_t before_send_hook =
+      winsock_before_send_hook.load (std::memory_order_acquire);
+    if (before_send_hook)
+        before_send_hook (_r);
+#endif
     int nbytes;
     do {
         nbytes = ::send (_w, &dummy, sizeof (dummy), 0);
@@ -311,8 +328,6 @@ int zlink::signaler_t::wait (int timeout_) const
         errno = EINTR;
         return -1;
     }
-    if (_signaled.load (std::memory_order_acquire))
-        return 0;
 #endif
 
 #ifdef ZLINK_POLL_BASED_ON_POLL
@@ -502,15 +517,17 @@ int zlink::signaler_t::recv_failable ()
             SetEvent (_event);
         return 0;
     }
-    if (!_signaled.exchange (false, std::memory_order_acq_rel)) {
-        errno = EAGAIN;
-        return -1;
-    }
+    _signaled.exchange (false, std::memory_order_acq_rel);
     const int nbytes = ::recv (_r, reinterpret_cast<char *> (&dummy), sizeof (dummy), 0);
     if (nbytes == SOCKET_ERROR) {
         const int last_error = WSAGetLastError ();
         if (last_error == WSAEWOULDBLOCK) {
-            _signaled.store (true, std::memory_order_release);
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_WINDOWS
+            const winsock_test_hook_t after_wouldblock_hook =
+              winsock_after_recv_wouldblock_hook.load (std::memory_order_acquire);
+            if (after_wouldblock_hook)
+                after_wouldblock_hook (_r);
+#endif
             errno = EAGAIN;
             return -1;
         }

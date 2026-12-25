@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
@@ -4509,13 +4508,7 @@ public sealed partial class LocationRuntimeTests
             kind == ZLinkPlacementObjectKind.Actor
                 ? new ZLinkCapacityVector(1, 0, null)
                 : new ZLinkCapacityVector(0, 1, new ZLinkSpotTypeCapacityDelta(kind, stableType, 1))
-        )
-        {
-            ActivationRecovery =
-                kind == ZLinkPlacementObjectKind.InstanceSpot
-                    ? new($"intent:{key}", SHA256.HashData(encoded), encoded.Length)
-                    : null,
-        };
+        );
     }
 
     private static async ValueTask CommitAuthorityAsync(

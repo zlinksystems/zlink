@@ -11,30 +11,28 @@ set -euo pipefail
 #   - Runner-owned choices (docker image, readiness budget) are runner settings,
 #     not an environment-variable interface for the application.
 #
-# It must not delete same-prefix Redis containers at startup.
+# It must not delete same-prefix Location server containers at startup.
 # Expected layout:
-#   e2e/redis-common.sh
+#   e2e/location-common.sh
 #   e2e/<Config>/run_e2e.sh
 #   e2e/<Config>/config/<role>.json      <- checked-in defaults
 #
 # Runner order (policy section 7):
 #   1. prepare run directory and ports
-#   2. start Redis, resolve the real endpoint
+#   2. start the Location server, resolve the real endpoint
 #   3. generate one config file per role
 #   4. pass the config file path to each role executable
 #   5. wait for readiness, then run the client scenario with CLI options
-#   6. clean up processes, Redis and generated config files
+#   6. clean up processes, the Location server and generated config files
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "${SCRIPT_DIR}/../redis-common.sh"
+source "${SCRIPT_DIR}/../location-common.sh"
 
 # --- runner settings (not application configuration) -------------------------
 LANGUAGE="java"
 CONFIG_NAME="ExampleConfig"
-REDIS_IMAGE="redis:7-alpine"
-REDIS_READINESS_TIMEOUT_SECONDS=60
-REDIS_MIN_PORT=34000
-REDIS_MAX_PORT=34099
+LOCATION_MIN_PORT=34000
+LOCATION_MAX_PORT=34099
 APPLICATION_MIN_PORT=34100
 APPLICATION_MAX_PORT=35999
 
@@ -66,22 +64,22 @@ else
   SCENARIO="${SCENARIO// /,}"
 fi
 
-REDIS_SCOPE="zlink-redis-${LANGUAGE}-e2e"
-REDIS_KEY_PREFIX="${CONFIG_NAME}:${LANGUAGE}:$$:${RANDOM}:"
+LOCATION_SCOPE="zlink-location-${LANGUAGE}-e2e"
+LOCATION_NAMESPACE="${CONFIG_NAME}-${LANGUAGE}-$$-${RANDOM}"
 RUN_DIR="${SCRIPT_DIR}/run/$(date +%Y%m%d-%H%M%S)-$$"
 LOG_DIR="${RUN_DIR}/logs"
 CONF_DIR="${RUN_DIR}/config"
-REDIS_CONTAINER_ID=""
-REDIS_ENDPOINT=""
+LOCATION_CONTAINER_ID=""
+LOCATION_ENDPOINT=""
 
 cleanup() {
   local status="$?"
   set +e
   # Stop only server/client processes started by this script.
   # kill "${SERVER_PID}" >/dev/null 2>&1 || true
-  # Stop only the Redis container started by this script.
-  if [[ -n "${REDIS_CONTAINER_ID}" ]]; then
-    zlink_redis_remove_by_id "${REDIS_CONTAINER_ID}" || true
+  # Stop only the Location server container started by this script.
+  if [[ -n "${LOCATION_CONTAINER_ID}" ]]; then
+    zlink_location_remove_by_id "${LOCATION_CONTAINER_ID}" || true
   fi
   # Remove generated role config files (they may carry secrets).
   rm -rf "${CONF_DIR}"
@@ -101,28 +99,27 @@ echo "log_dir=${LOG_DIR}"
 # PROVIDER_PORT="$(reserve_verified_loopback_port \
 #   "${APPLICATION_MIN_PORT}" "${APPLICATION_MAX_PORT}")"
 
-# 2. Redis
-zlink_redis_start_scoped_assign \
-  REDIS_CONTAINER_ID \
-  redis_host_port \
-  "${REDIS_SCOPE}" \
-  "${REDIS_IMAGE}" \
-  "${REDIS_MIN_PORT}" \
-  "${REDIS_MAX_PORT}"
-REDIS_ENDPOINT="127.0.0.1:${redis_host_port}"
-zlink_redis_wait_ready "${REDIS_CONTAINER_ID}" "${REDIS_READINESS_TIMEOUT_SECONDS}"
+# 2. Location server. The helper returns after the server accepts requests.
+zlink_location_start_scoped_assign \
+  LOCATION_CONTAINER_ID \
+  location_host_port \
+  "${LOCATION_SCOPE}" \
+  "${LOCATION_NAMESPACE}" \
+  "${LOCATION_MIN_PORT}" \
+  "${LOCATION_MAX_PORT}"
+LOCATION_ENDPOINT="http://127.0.0.1:${location_host_port}"
 
 # 3. one config file per role.
 #    The runner does NOT author the config schema. It copies the role's
 #    checked-in config file and substitutes only the values it owns for this run
-#    (ports, the real Redis endpoint, the per-run key prefix, the run directory).
+#    (ports, the real Location server endpoint, the per-run namespace, the run directory).
 #    Defaults and the meaning of each setting stay in the checked-in file and in
 #    the application's Configuration boundary -- never re-implemented in shell.
 #
 #    The checked-in file carries placeholders for exactly those values, e.g.
 #      config/provider.json:
 #        { "endpoints": { "provider": "@PROVIDER_ENDPOINT@" },
-#          "redis": { "endpoint": "@REDIS_ENDPOINT@", "keyPrefix": "@REDIS_KEY_PREFIX@" },
+#          "location": { "endpoint": "@LOCATION_ENDPOINT@", "namespace": "@LOCATION_NAMESPACE@" },
 #          "logging": { "directory": "@LOG_DIR@" } }
 write_role_config() {
   local role="$1"
@@ -132,8 +129,8 @@ write_role_config() {
   [[ -f "${source}" ]] || { echo "missing role config: ${source}" >&2; return 1; }
 
   sed -e "s|@PROVIDER_ENDPOINT@|tcp://127.0.0.1:${PROVIDER_PORT}|g" \
-      -e "s|@REDIS_ENDPOINT@|${REDIS_ENDPOINT}|g" \
-      -e "s|@REDIS_KEY_PREFIX@|${REDIS_KEY_PREFIX}|g" \
+      -e "s|@LOCATION_ENDPOINT@|${LOCATION_ENDPOINT}|g" \
+      -e "s|@LOCATION_NAMESPACE@|${LOCATION_NAMESPACE}|g" \
       -e "s|@LOG_DIR@|${LOG_DIR}|g" \
       "${source}" >"${path}"
   chmod 600 "${path}"

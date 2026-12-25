@@ -21,7 +21,6 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -38,18 +37,15 @@ final class ZLinkRemoteSpotRequestFixture implements AutoCloseable {
             UnaryOperator<ZLinkLocationRepository> requesterStore)
             throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var monotonicNanos = new AtomicLong();
-        var fencingMargin = Duration.ofNanos(1);
-        var repository =
-                new ZLinkProviderLocationRepository(locations, monotonicNanos::get, fencingMargin);
+        var repository = new ZLinkProviderLocationRepository(locations);
         owner = start(locations, ownerStore.apply(repository), RoutingId.from("owner"), true);
         try {
-            awaitServing(owner, monotonicNanos, 3);
+            awaitServing(owner);
             var created =
                     await(owner.spotManager().getOrCreate(SPOT, "echo").inMesh(MESH).submit());
             requester = start(locations, requesterStore.apply(repository), REQUESTER_RID, false);
             try {
-                awaitServing(requester, monotonicNanos, 6);
+                awaitServing(requester);
                 var existing =
                         await(
                                 requester
@@ -86,7 +82,6 @@ final class ZLinkRemoteSpotRequestFixture implements AutoCloseable {
             boolean server) {
         var options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         options.addLocationStore(store);
         var mesh = options.addRouteMesh(MESH).setRoutingId(rid).listen("tcp://127.0.0.1:0");
@@ -109,10 +104,8 @@ final class ZLinkRemoteSpotRequestFixture implements AutoCloseable {
                         .locationStores(ZLinkRegisteredLocationStores.fromUnified(repository)));
     }
 
-    private static void awaitServing(
-            ZLinkFrameworkRuntime runtime, AtomicLong monotonicNanos, long nanos) throws Exception {
+    private static void awaitServing(ZLinkFrameworkRuntime runtime) throws Exception {
         await(ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime));
-        monotonicNanos.set(nanos);
         assertTrue(await(ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(runtime)));
         assertTrue(runtime.isReady());
     }

@@ -486,6 +486,53 @@ jobs:
         working-directory: framework/languages/node
         run: npm run verify:cross-language
 
+  # The connector and the public codecs in a React Native release build: Hermes without a polyfill.
+  # Runs in schedule, manual and release runs, like the hosted Windows and macOS targets.
+  react-native-android:
+    if: ${{ !inputs.skip_tests && !inputs.single_worker && !inputs.queue_checks_only }}
+    name: React Native on Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          package-manager-cache: false
+          node-version: 22
+
+      - name: Prepare the Core release runtime
+        id: core
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/framework-node-core-runtime.sh linux-x64
+
+      - name: Build the checkout Node binding package
+        uses: ./.github/actions/node-binding-package
+        with:
+          core-prefix: ${{ steps.core.outputs.prefix }}
+
+      - name: Build the local-package pin of @zlink-systems/http-client used by the workspace manifest
+        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
+
+      - name: Install and build the Node framework workspace
+        working-directory: framework/languages/node
+        run: |
+          bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
+          bash ../../../scripts/ci/framework-node-install.sh
+          npm run build
+
+      - name: Build the React Native release APK
+        run: bash scripts/ci/framework-node-react-native-build.sh "${RUNNER_TEMP}/react-native" "${RUNNER_TEMP}/react-native.apk"
+
+      - name: Start the Android emulator
+        run: bash scripts/ci/android-emulator-start.sh
+
+      - name: Run the connector in the React Native application
+        run: node framework/languages/node/test/react-native/run-android.js "${RUNNER_TEMP}/react-native.apk"
+
   framework-node-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || (needs.framework-node.result == 'success' && needs.framework-node-cross-language.result == 'success')) }}
     name: node-release-gate

@@ -86,9 +86,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private final ZLinkSessionRelocationPeerClient sessionRoutes;
     private final Duration routeTimeout;
     final SteadyNormalizer normalizer;
-    private final BiFunction<
-                    ZLinkSpotRetireControl.StageRequest, Map<String, Long>, CompletionStage<Void>>
-            boundSessionRestorer;
+    private final Function<ZLinkSpotRetireControl.StageRequest, ZLinkMovingSessions> movingSessions;
     private final ZLinkSpotRuntime sourceReplies;
     private final ZLinkTelemetryOwner.Host telemetryHost;
     private final ZLinkSpotRetireControl.Client relocationClient;
@@ -102,6 +100,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ZLinkSpotRetireControl.Fence, ActorTargetStage> actorStages =
             new ConcurrentHashMap<>();
+    private final ZLinkRelocationOrigins origins = new ZLinkRelocationOrigins();
 
     ZLinkUserSpotRetireTargetEndpoint(
             RoutingId localNodeRid,
@@ -128,7 +127,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 null,
                 null,
                 null,
-                (ignored, generations) -> CompletableFuture.completedFuture(null));
+                ignored -> ZLinkMovingSessions.NONE);
     }
 
     ZLinkUserSpotRetireTargetEndpoint(
@@ -160,7 +159,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 locations,
                 actorStaging,
                 null,
-                (ignored, generations) -> CompletableFuture.completedFuture(null));
+                ignored -> ZLinkMovingSessions.NONE);
     }
 
     ZLinkUserSpotRetireTargetEndpoint(
@@ -178,11 +177,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ZLinkLocationRepository locations,
             ZLinkStandaloneActorRelocationStagingOwner actorStaging,
             ZLinkActorJoinCanonicalAdapter actorJoin,
-            BiFunction<
-                            ZLinkSpotRetireControl.StageRequest,
-                            Map<String, Long>,
-                            CompletionStage<Void>>
-                    boundSessionRestorer) {
+            Function<ZLinkSpotRetireControl.StageRequest, ZLinkMovingSessions> movingSessions) {
         this.localNodeRid = Objects.requireNonNull(localNodeRid, "localNodeRid");
         // localNodeGeneration is a node lifecycle-generation opaque equality
         // token (.NET ulong, spec 01-glossary "Lifecycle generation"): full
@@ -200,8 +195,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
         this.sessionRoutes = sessionRoutes;
         this.routeTimeout = Objects.requireNonNull(routeTimeout, "routeTimeout");
         this.normalizer = Objects.requireNonNull(normalizer, "normalizer");
-        this.boundSessionRestorer =
-                Objects.requireNonNull(boundSessionRestorer, "boundSessionRestorer");
+        this.movingSessions = Objects.requireNonNull(movingSessions, "movingSessions");
         this.sourceReplies = sourceReplies;
         this.telemetryHost = sourceReplies == null ? null : sourceReplies.telemetryHost();
         this.relocationClient = relocationClient;
@@ -412,7 +406,10 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                 "published relocation payload does not match the"
                                                         + " target Spot"));
                             }
+                            origins.remember(request, generations);
                             staging.setCommittedAuthorities(target.staged(), snapshots);
+                            var sessions = movingSessions.apply(request);
+                            staging.setMovingSessions(target.staged(), sessions);
                             Map<String, Long> actorOwnerGenerations = new HashMap<>();
                             for (var participant : request.participants()) {
                                 if (participant.objectKind()
@@ -455,8 +452,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                                 })
                                                         .thenCompose(
                                                                 ignored ->
-                                                                        boundSessionRestorer.apply(
-                                                                                request,
+                                                                        sessions.install(
                                                                                 actorOwnerGenerations))
                                                         .thenCompose(
                                                                 ignored ->
@@ -500,6 +496,22 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 actor ? ZLinkActorAcceptedJournal.decode(frozenRecord).actorId() : request.spotId();
         return staging.stageRelayedRecord(
                 requireStage(request).staged(), objectId, actor, frozenRecord);
+    }
+
+    @Override
+    public void openSubscriptions(ZLinkSpotRetireControl.StageRequest request) {
+        if (!isStandaloneActor(request)) staging.openSubscriptions(requireStage(request).staged());
+    }
+
+    @Override
+    public boolean handlePublish(
+            String spotId, RoutingId publisher, Supplier<WireRecord> acceptedPublishRecord) {
+        for (TargetStage target : stages.values()) {
+            if (target.request().spotId().equals(spotId)) {
+                return staging.acceptPublish(target.staged(), publisher, acceptedPublishRecord);
+            }
+        }
+        return false;
     }
 
     boolean hasTemporarySpotIngress(String spotId) {
@@ -591,7 +603,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 route.targetNodeGeneration(),
                 route.authorityOwnerGeneration(),
                 route.ownerLeaseGeneration(),
-                true);
+                null);
     }
 
     @Override
@@ -640,7 +652,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         route.targetNodeGeneration(),
                         route.authorityOwnerGeneration(),
                         route.ownerLeaseGeneration(),
-                        header.request() && header.messageFollowHopCount() == 0);
+                        null);
         return handleSpotIngress(
                 ingress,
                 source,
@@ -716,9 +728,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         route.targetNodeGeneration(),
                         route.authorityOwnerGeneration(),
                         route.ownerLeaseGeneration(),
-                        header.request()
-                                && header.messageFollowHopCount() == 0
-                                && header.boundSession() == null);
+                        header);
         for (ActorTargetStage target : actorStages.values()) {
             var participant =
                     ingress.participant(
@@ -904,7 +914,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
             long nodeGeneration,
             long authorityGeneration,
             long ownerLeaseGeneration,
-            boolean acceptsCommittedIngress) {
+            ZLinkServiceM6BWireCodec.ActorMessage actorMessage) {
         ZLinkSpotRetireControl.ParticipantFence participant(
                 ZLinkSpotRetireControl.StageRequest stage,
                 ZLinkInternalMeshNode.PeerAuthorityFence source,
@@ -917,9 +927,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         && member.objectId().equals(objectId)
                         && member.objectGeneration() == objectGeneration
                         && (acceptDirect
-                                        && acceptsCommittedIngress
                                         && authorityGeneration
                                                 > member.sourceAuthorityOwnerGeneration()
+                                        && movesBoundSession(stage, source)
                                 || source != null
                                         && authorityGeneration
                                                 == member.sourceAuthorityOwnerGeneration()
@@ -933,6 +943,29 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 }
             }
             return null;
+        }
+
+        /**
+         * The replay does not look at the Session again, so a message with the committed generation
+         * must belong to the binding that moves with its Actor.
+         */
+        private boolean movesBoundSession(
+                ZLinkSpotRetireControl.StageRequest stage,
+                ZLinkInternalMeshNode.PeerAuthorityFence source) {
+            if (actorMessage == null || actorMessage.boundSession() == null) return true;
+            var tail = actorMessage.boundSession();
+            var route =
+                    ZLinkMovingSessions.find(
+                            stage.sessionRoutes(),
+                            objectId,
+                            tail.sourceSessionRid(),
+                            tail.sourceBindingGeneration());
+            // Only the Session owner sends the first hop.
+            return route != null
+                    && (actorMessage.messageFollowHopCount() != 0
+                            || route.sessionOwnerNodeRid().equals(source.sourceNodeRid())
+                                    && route.sessionOwnerNodeGeneration()
+                                            == source.sourceNodeGeneration());
         }
 
         private boolean matchesKind(int objectKind) {
@@ -1092,15 +1125,10 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private static CanonicalReplyPayload canonicalActorReply(
             ZLinkActorAcceptedJournal.Record record, byte[] bytes) {
         var request = record.header();
-        try (var message = Message.from(bytes);
-                var frame =
-                        ActorPacketFrames.encodeRoutedReply(
-                                request,
-                                new systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime
-                                        .LocalActorReply(message, request.codec()))) {
-            return new CanonicalReplyPayload(
-                    request.name(), BINARY_CONTENT_TYPE, frame.toByteArray());
-        }
+        return new CanonicalReplyPayload(
+                request.name(),
+                BINARY_CONTENT_TYPE,
+                ActorPacketFrames.encodeReplayedReply(request, bytes));
     }
 
     private CompletionStage<Void> completeCanonicalReplay(
@@ -1404,6 +1432,26 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         });
     }
 
+    @Override
+    public long currentOwnerGeneration(
+            ZLinkInternalMeshNode.PeerAuthorityFence source,
+            boolean actor,
+            String objectId,
+            long objectGeneration,
+            long ownerGeneration) {
+        return origins.ownerGeneration(source, actor, objectId, objectGeneration, ownerGeneration);
+    }
+
+    @Override
+    public void objectEnded(boolean actor, String objectId, long objectGeneration) {
+        origins.forgetObject(actor, objectId, objectGeneration);
+    }
+
+    @Override
+    public void messageFollowEnded(UUID relocationId) {
+        origins.forgetRelocation(relocationId);
+    }
+
     private void validateTarget(ZLinkSpotRetireControl.StageRequest request) {
         if (!request.targetNodeRid().equals(localNodeRid)
                 || request.targetNodeGeneration() != localNodeGeneration) {
@@ -1465,8 +1513,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 .thenCompose(
                         snapshots -> {
                             Map<String, Long> generations = ownerGenerations(snapshots);
+                            origins.remember(request, generations);
                             actorStaging.setCommittedAuthority(
                                     target.staged(), snapshots.get(participant.authorityKey()));
+                            var sessions = movingSessions.apply(request);
+                            actorStaging.setMovingSessions(target.staged(), sessions);
                             long targetOwnerGeneration =
                                     requireGeneration(generations, participant.authorityKey());
                             var backlog =
@@ -1478,8 +1529,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                     .drainAndPublish(backlog, targetOwnerGeneration)
                                     .thenCompose(
                                             ignored ->
-                                                    boundSessionRestorer.apply(
-                                                            request,
+                                                    sessions.install(
                                                             Map.of(
                                                                     participant.objectId(),
                                                                     targetOwnerGeneration)))
@@ -1504,8 +1554,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 .thenCompose(
                         snapshots -> {
                             Map<String, Long> generations = ownerGenerations(snapshots);
+                            origins.remember(request, generations);
                             actorStaging.setCommittedAuthority(
                                     target.staged(), snapshots.get(participant.authorityKey()));
+                            actorStaging.setMovingSessions(
+                                    target.staged(), movingSessions.apply(target.request()));
                             long targetOwnerGeneration =
                                     requireGeneration(generations, participant.authorityKey());
                             var replay =

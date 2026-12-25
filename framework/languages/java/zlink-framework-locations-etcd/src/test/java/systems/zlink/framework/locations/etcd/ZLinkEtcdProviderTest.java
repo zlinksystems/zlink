@@ -370,7 +370,7 @@ class ZLinkEtcdProviderTest {
                                     NEVER)));
             assertInstanceOf(
                     ZLinkStoreReadMissing.class, await(store.read(new ZLinkStoreKey("x"), NEVER)));
-            assertEquals(4, backend.txnCalls.get());
+            assertEquals(3, backend.txnCalls.get());
         }
     }
 

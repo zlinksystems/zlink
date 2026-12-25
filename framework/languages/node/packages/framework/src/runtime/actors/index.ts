@@ -574,39 +574,44 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   private trackExecution(state: ZLinkActorRuntimeState): void {
     const actor = state.actor;
     if (actor === undefined) return;
+    type CleanupStep = () => Promise<void> | void;
+    const disposeHandlers: CleanupStep = () =>
+      disposeLifecycleHandlers(actor, this.detachedTaskRunner);
+    // A repeated call resumes only the steps that failed.
+    let remaining: CleanupStep[] | undefined;
     this.options.locationLifecycle?.trackExecution(
       actor,
       () => state.isSteadyReady && !this.relocationStaged.has(state.actorId),
       (error) => {
-        if (!state.isSteadyReady) return;
-        const failures: unknown[] = [];
-        for (const cleanup of [
+        const first = remaining === undefined;
+        if (first && !state.isSteadyReady) return;
+        const { actorId, nativeActorRef } = state;
+        const steps = (remaining ??= [
           () => this.options.discardActorActivation?.(actor, error),
-          () => this.discardNativeRelocationSource(state.nativeActorRef)
-        ]) {
+          () => this.discardNativeRelocationSource(nativeActorRef),
+          () => this.options.actorDestroyedCleanup?.(actorId),
+          disposeHandlers
+        ]);
+        const failures: unknown[] = [];
+        const failed: CleanupStep[] = [];
+        const attempt = async (step: CleanupStep) => {
           try {
-            cleanup();
+            await step();
           } catch (error) {
             failures.push(error);
+            failed.push(step);
           }
+        };
+        const cleanup = Promise.all(steps.filter((step) => step !== disposeHandlers).map(attempt));
+        if (first) {
+          state.clearAfterDestroy();
+          if (this.detachActorStateRegistration(state))
+            this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
         }
-        const cleanup = (async () => {
-          try {
-            await this.options.actorDestroyedCleanup?.(state.actorId);
-          } catch (error) {
-            failures.push(error);
-          }
-        })();
-        state.clearAfterDestroy();
-        if (this.detachActorStateRegistration(state))
-          this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
         const disposal = (async () => {
           await cleanup;
-          try {
-            await disposeLifecycleHandlers(actor, this.detachedTaskRunner);
-          } catch (error) {
-            failures.push(error);
-          }
+          if (steps.includes(disposeHandlers)) await attempt(disposeHandlers);
+          remaining = failed;
           if (failures.length > 0)
             throw new AggregateError(failures, 'Actor local disposal failed.');
         })();

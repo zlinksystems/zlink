@@ -192,11 +192,5 @@ public sealed class EntrySpotIdentityStoreTests
             owner,
             new byte[] { 1 },
             new ZLinkCapacityVector(0, 1, new ZLinkSpotTypeCapacityDelta(objectKind, "match", 1))
-        )
-        {
-            ActivationRecovery =
-                objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                    ? new("fixture-recovery", new byte[32], 0)
-                    : null,
-        };
+        );
 }

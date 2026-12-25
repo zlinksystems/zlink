@@ -39,6 +39,7 @@ import {
   ZLinkRouteReceiveLoop,
   ZLinkSubscriberReceiveLoop
 } from './channel-receive-loops';
+import type { ClientServerReplyQueue } from './client-server-reply-queue';
 import { ZLinkChannelDispatchServices } from './channel-dispatch-services';
 import type { ZLinkChannelEnvelopeCodecRegistry } from './channel-envelope';
 import { ZLinkChannelSocketRegistry } from './channel-socket-registry';
@@ -104,6 +105,7 @@ export class ZLinkChannelRuntimeLifecycle {
   private readonly lane = new ZLinkStateLane();
   private readonly receiveRoundRobin = new ZLinkReceiveRoundRobinCoordinator();
   private readonly channelReceiveLoops: ZLinkChannelReceiveLoop[] = [];
+  private readonly clientServerReplies: ClientServerReplyQueue[] = [];
   private readonly subscriberReceiveLoops: ZLinkSubscriberReceiveLoop[] = [];
   readonly manualFanoutSubscribers = new Map<string, ManualFanoutSubscriberState>();
   private readonly manualFanoutSubscriberOwners = new Set<object>();
@@ -423,7 +425,7 @@ export class ZLinkChannelRuntimeLifecycle {
     const loops = await this.lane.run(() => [...this.channelReceiveLoops]);
     if (loops.length === 0) return;
     await startOutsideStateLane(() =>
-      Promise.all(loops.map((loop) => loop.waitForInFlightHandlers(signal)))
+      Promise.all(loops.map((loop) => loop.waitForAcceptedWork(signal)))
     );
   }
 
@@ -432,6 +434,10 @@ export class ZLinkChannelRuntimeLifecycle {
     if (clientServerLocation !== undefined) {
       await startOutsideStateLane(() => clientServerLocation.removeDrainedServers(signal));
     }
+  }
+
+  closeClientServerReplies(): void {
+    for (const replies of this.clientServerReplies) replies.close();
   }
 
   markClientServerStopped(): void {
@@ -449,6 +455,8 @@ export class ZLinkChannelRuntimeLifecycle {
     signal?: AbortSignal,
     listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
   ): Promise<void> {
+    // Without a deadline nothing would end the wait for a Client that does not read.
+    if (signal === undefined) this.closeClientServerReplies();
     const work = await this.lane.run(() => this.beginDisposeCore(signal));
     const transportStopped = await startOutsideStateLane(() =>
       Promise.allSettled([
@@ -458,6 +466,7 @@ export class ZLinkChannelRuntimeLifecycle {
         ...work.manualTransitions
       ])
     );
+    this.closeClientServerReplies();
     const descriptorStopped =
       work.clientServerLocation === undefined
         ? []
@@ -596,8 +605,9 @@ export class ZLinkChannelRuntimeLifecycle {
         rejectionErrorKind: () => this.options.sockets.clientServerServerRejectionKind(),
         peerAddress: (routingId) =>
           this.options.sockets.clientServerPeerAddress(channelName, routingId),
-        beforeReply: () => this.options.sockets.refreshClientServerReplyDrain()
+        replyMemory: this.options.applicationJobQueue
       });
+      this.clientServerReplies.push(dispatcher.replies);
       const spotRouteBridge = this.createSpotRouteBridgeForRouter(channelName, router);
       const loop = new ZLinkChannelReceiveLoop(
         channelName,

@@ -32,6 +32,11 @@
 #include <thread>
 #include <vector>
 
+namespace zlink::framework::runtime
+{
+class serial_execution_queue_t;
+}
+
 namespace zlink::framework::runtime::fanout
 {
 
@@ -80,8 +85,19 @@ class fanout_location_runtime_t final : public fanout_runtime_t
     friend struct fanout_location_runtime_test_access_t;
     struct publisher_entry_t;
     struct subscriber_entry_t;
-    struct subscriber_resource_t;
-    struct resource_snapshot_t;
+    struct subscriber_resource_t
+    {
+        std::string channel_name;
+        std::shared_ptr<raw_fanout_subscriber_t> owner;
+        std::shared_ptr<serial_execution_queue_t> dispatch_queue;
+        std::shared_ptr<std::atomic_size_t> active_dispatches =
+          std::make_shared<std::atomic_size_t> (0);
+    };
+    struct resource_snapshot_t
+    {
+        std::vector<std::shared_ptr<raw_fanout_publisher_t>> publishers;
+        std::vector<subscriber_resource_t> subscribers;
+    };
 
     static bool accepted_callbacks_drained (const resource_snapshot_t &resources);
     void publish_resources_on_lane ();
@@ -105,8 +121,9 @@ class fanout_location_runtime_t final : public fanout_runtime_t
     bool is_observable_channel (std::string_view channel_name) const noexcept;
     static bool snapshot_equivalent (const fanout_channel_snapshot_t &left,
                                      const fanout_channel_snapshot_t &right) noexcept;
-    void pump ();
-    void wait_for_activity (std::chrono::milliseconds timeout) noexcept;
+    void pump (bool had_pollin = false,
+               std::optional<std::chrono::steady_clock::time_point> now_override = std::nullopt);
+    bool wait_for_activity (std::chrono::milliseconds timeout) noexcept;
     void stop_publishers (std::chrono::steady_clock::time_point deadline);
     void stop_subscribers ();
     task_t<void> publish (const std::string &channel_name,
@@ -154,6 +171,7 @@ class fanout_location_runtime_t final : public fanout_runtime_t
     mutable std::map<std::string, fanout_channel_snapshot_t> _last_snapshots;
     mutable std::map<std::string, std::vector<std::weak_ptr<observer_t>>> _observers;
     std::size_t _subscriber_pump_cursor = 0;
+    bool _subscriber_pollin_enabled = true;
     std::stop_source _stop;
     std::thread _thread;
 };

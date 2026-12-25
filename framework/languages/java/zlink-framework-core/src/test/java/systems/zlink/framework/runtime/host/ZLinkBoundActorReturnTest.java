@@ -145,7 +145,6 @@ final class ZLinkBoundActorReturnTest {
                 var gatewayOptions = new DefaultZLinkFrameworkOptions();
                 gatewayOptions.addLocationStore(locations);
                 gatewayOptions.addRelocationStore(relocations);
-                gatewayOptions.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
                 gatewayOptions.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
                 var gatewayMesh =
                         gatewayOptions
@@ -637,7 +636,6 @@ final class ZLinkBoundActorReturnTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         // Longer than the test: only the commit may retire the first stay's record.

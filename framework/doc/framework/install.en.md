@@ -76,6 +76,17 @@ need them.
     The third path builds and installs the GitHub Release source archives in the order
     `core/vX.Y.Z` → `cpp/vX.Y.Z` → `framework-cpp/vA.B.C`.
 
+    **Requirements of the prebuilt archives.** The archive that a GitHub Release has for each
+    platform (`zlink-framework-cpp-X.Y.Z-<platform>.tar.gz`) needs an application toolchain that
+    meets the following. The compiler gives the reason when it does not. An installation built
+    from source has no such requirement.
+
+    | Platform | Requirement |
+    | --- | --- |
+    | Linux | glibc 2.38 or later and the libstdc++ of GCC 13 or later. Ubuntu 24.04 and Debian 13 are the first releases that have both. Clang uses libstdc++ too |
+    | macOS | A deployment target (`CMAKE_OSX_DEPLOYMENT_TARGET`) of 15.0 or later. From 13.3 to below 15.0, the compiler only gives a notice, but the application can be used only on macOS 15.0 or later. The headers need 13.3 or later, so a lower one does not build, also with an installation built from source |
+    | Windows | The `/MD` runtime of MSVC. Build as Release or RelWithDebInfo. For a Debug configuration, set `CMAKE_MSVC_RUNTIME_LIBRARY` to `MultiThreadedDLL`. Leave `_ITERATOR_DEBUG_LEVEL` at its default (0). The static Release runtime (`/MT`) gets a notice and still builds, but `/MD` is recommended. Unpack the archive into a folder with a short path, such as `C:\zlink`: MSVC cannot open a header whose path is longer than 259 characters (`C1083`) |
+
     In an IDE, pick a preset from `CMakePresets.json`: `vs2022` for Visual Studio,
     `windows-ninja`, `linux-ninja` or `macos-ninja` for Rider, VS Code and CLion. A C++20
     compiler is required, and the full procedure for all three paths is covered by the

@@ -1859,6 +1859,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 attempt.request()
                         .thenCompose(
                                 request -> {
+                                    target.openSubscriptions(request);
                                     CompletionStage<Void> chain =
                                             CompletableFuture.completedFuture(null);
                                     for (WireRecord record : verifiedBatch) {
@@ -2058,7 +2059,10 @@ final class ZLinkCanonicalRelocationStateMachine
         if (current == null) {
             retentionScheduler.schedule(
                     Instant.now().plus(transferOptions.messageFollowDuration()),
-                    () -> inStateLane(() -> terminalTargets.remove(fence, terminal)));
+                    () -> {
+                        inStateLane(() -> terminalTargets.remove(fence, terminal));
+                        target.messageFollowEnded(fence.id());
+                    });
         }
         completeTargetTerminal(fence, attempt, null);
     }

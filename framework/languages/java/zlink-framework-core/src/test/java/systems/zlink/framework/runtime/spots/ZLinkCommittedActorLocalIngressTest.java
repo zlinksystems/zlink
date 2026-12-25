@@ -630,7 +630,6 @@ final class ZLinkCommittedActorLocalIngressTest {
             InMemoryRelocationStore relocations,
             String peerEndpoint) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch()
                 .messageFlow(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(locations);

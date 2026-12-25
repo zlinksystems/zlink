@@ -256,7 +256,6 @@ final class ZLinkRouteMeshPeerStateHostTest {
         options.addLocationStore(store);
         options.addRelocationStore(relocationStore);
         options.configureLocations().setPollingInterval(Duration.ofMillis(50));
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
         return options;
     }

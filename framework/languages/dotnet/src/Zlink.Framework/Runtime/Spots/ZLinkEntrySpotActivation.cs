@@ -669,6 +669,14 @@ internal sealed partial class ZLinkEntrySpotActivation
                                 ct
                             )
                             .ConfigureAwait(false);
+                        if (state.DurableCreation)
+                            // A reply that cannot be encoded is a failure of this callback.
+                            state.Response = state.Response with
+                            {
+                                Reply = state.Response.Reply?.Snapshot(
+                                    activation._runtime.Registration.Codecs
+                                ),
+                            };
                     }
                     catch (Exception cause)
                         when (state.DurableCreation && !ct.IsCancellationRequested)

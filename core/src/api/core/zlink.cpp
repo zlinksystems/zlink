@@ -161,7 +161,7 @@ zlink_close_result_t zlink_close (void *s_)
           monitor_snapshot_subject_handle (monitor_state);
         if (monitor_source.socket && monitor_source.socket != handle.socket) {
             monitor_state->snapshot_subject.store (NULL, std::memory_order_release);
-            (void) monitor_source.socket->monitor (NULL, 0, 3,
+            (void) monitor_source.socket->monitor (NULL, 0,
                                                    ZLINK_CORE_SOCKET_PAIR, 0);
         } else {
             clear_raw_monitor_snapshot_subjects (handle.socket);

@@ -21,8 +21,8 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
     private const string ChannelNameText = "work";
 
     // Neither is reached unless the shutdown waits for something that cannot end.
-    private static readonly TimeSpan LongDeadline = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan Guard = TimeSpan.FromSeconds(90);
+    internal static readonly TimeSpan LongDeadline = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan Guard = TimeSpan.FromSeconds(90);
 
     private sealed record WorkRequest(string Step, int NestedTimeoutSeconds = 0);
 
@@ -415,7 +415,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
 
     // A shutdown that ignores the request ends here and fails it. One that waits stays pending,
     // however long this takes.
-    private static Task GiveTimeToEndEarlyAsync(Task shutdown) =>
+    internal static Task GiveTimeToEndEarlyAsync(Task shutdown) =>
         Task.WhenAny(shutdown, Task.Delay(TimeSpan.FromSeconds(1)));
 
     private void Report(string label, long started, ZLinkDrainForceReason? reason) =>
@@ -427,13 +427,13 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
     private static async Task<string> OutcomeAsync(Task<WorkReply> request) =>
         (await FailureKindAsync(request))?.ToString() ?? (await request).Value;
 
-    private static async Task<ZLinkFrameworkErrorKind?> FailureKindAsync(Task request) =>
+    internal static async Task<ZLinkFrameworkErrorKind?> FailureKindAsync(Task request) =>
         (
             await Record.ExceptionAsync(() => request.WaitAsync(Guard)) as ZLinkFrameworkException
         )?.Kind;
 
     // Same steps as the drain coordinator: a shutdown that misses its deadline is forced.
-    private static async Task<ZLinkDrainForceReason?> ShutDownAsync(
+    internal static async Task<ZLinkDrainForceReason?> ShutDownAsync(
         ServiceProvider host,
         TimeSpan deadline
     )
@@ -457,7 +457,7 @@ public sealed class ClientServerSentRequestShutdownTests(ITestOutputHelper outpu
         return reason;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> predicate)
+    internal static async Task WaitUntilAsync(Func<bool> predicate)
     {
         var started = Stopwatch.GetTimestamp();
         while (!predicate())

@@ -533,7 +533,12 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not accept stateful service operations.
     }
 
+    /** Sets how long this node waits for a Store read of a message without a deadline. */
+    default void setDefaultRequestTimeout(Duration timeout) {}
+
     default void confirmLocalOwnerFence(PeerAuthorityFence confirmed) {}
+
+    default void clearLocalOwnerFence() {}
 
     default CompletionStage<Void> refreshLocalAuthorityFence() {
         return CompletableFuture.completedFuture(null);
@@ -769,6 +774,14 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
                 String stableType,
                 ZLinkServiceM6BWireCodec.InstanceRouteFence route,
                 ZLinkBackendSpot backendSpot);
+
+        /**
+         * The failure of a request whose deadline passed, or null. Decides without waiting, because
+         * the messages behind this one wait for it.
+         */
+        default RuntimeException expiryRefusal(boolean request, long deadlineUnixMs) {
+            return null;
+        }
 
         default CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
                 ZLinkInstanceActivationRequest envelope, ZLinkAuthorityReadResult authority) {

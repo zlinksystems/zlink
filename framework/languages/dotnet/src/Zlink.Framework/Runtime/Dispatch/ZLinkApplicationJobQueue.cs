@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -172,7 +173,7 @@ internal enum ZLinkApplicationJobOrigin : byte
 /// The number of queued jobs decides PAUSED and RUNNING; their memory decides
 /// whether to receive (spec 04 §3, §6).
 /// </summary>
-internal sealed class ZLinkApplicationJobQueue : IDisposable
+internal sealed class ZLinkApplicationJobQueue : IDisposable, IZLinkClientServerReplyMemory
 {
     private readonly ZLinkStateLane _lane = new();
     private readonly ILogger<ZLinkApplicationJobQueue>? _logger;
@@ -194,6 +195,9 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
     private ulong _queuedApplicationJobs;
     private ulong _queuedJobsWithoutPause;
     private ulong _jobMemoryBytes;
+    private long _replyMemoryBytes;
+    private int _hasWaiters;
+    private int _replyReleaseScheduled;
     private ulong _peakPermitsInUse;
     private long _localWaiters;
     private bool _localBacklogLogged;
@@ -241,7 +245,53 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
     internal ulong JobMemoryLimitBytes => _jobMemoryLimitBytes;
 
     internal ulong JobMemoryBytes =>
-        AwaitStateLane(_lane.RunAsync(static queue => queue._jobMemoryBytes, this));
+        AwaitStateLane(_lane.RunAsync(static queue => queue.TotalJobMemoryBytesOnLane(), this));
+
+    public void AddReplyMemory(long payloadBytes)
+    {
+        var bytes = checked(
+            (long)ZLinkApplicationJobQueueLease.MemoryBytesForPayload(payloadBytes)
+        );
+        Interlocked.Add(ref _replyMemoryBytes, bytes);
+    }
+
+    public void ReleaseReplyMemory(long payloadBytes)
+    {
+        var bytes = checked(
+            (long)ZLinkApplicationJobQueueLease.MemoryBytesForPayload(payloadBytes)
+        );
+        var after = Interlocked.Add(ref _replyMemoryBytes, -bytes);
+        System.Diagnostics.Debug.Assert(after >= 0, "Waiting reply memory dropped below zero.");
+        if (Volatile.Read(ref _hasWaiters) != 0 && (ulong)Math.Max(0, after) < _jobMemoryLimitBytes)
+            ScheduleReplyMemoryWake();
+    }
+
+    private void ScheduleReplyMemoryWake()
+    {
+        if (Interlocked.CompareExchange(ref _replyReleaseScheduled, 1, 0) != 0)
+            return;
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static queue => queue.DrainReplyMemoryWake(),
+            this,
+            preferLocal: false
+        );
+    }
+
+    private void DrainReplyMemoryWake()
+    {
+        Interlocked.Exchange(ref _replyReleaseScheduled, 0);
+        var released = RunTurn(
+            static queue => queue._disposed ? default : queue.FinishReleaseOnLane(),
+            this
+        );
+        CompleteRelease(released);
+    }
+
+    private ulong TotalJobMemoryBytesOnLane()
+    {
+        var reply = (ulong)Math.Max(0, Volatile.Read(ref _replyMemoryBytes));
+        return reply >= ulong.MaxValue - _jobMemoryBytes ? ulong.MaxValue : _jobMemoryBytes + reply;
+    }
 
     /// <summary>
     /// Waits until the source may receive and reserves permits for up to
@@ -411,6 +461,11 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
             queue._measurementEpoch
         );
         waiter.Node = queue._waiters.AddLast(waiter);
+        // Publish waiter presence before re-checking reply memory so a concurrent
+        // ReleaseReplyMemory cannot miss this waiter.
+        Interlocked.Exchange(ref queue._hasWaiters, 1);
+        if (queue.RoomOnLane(state.Request.Origin, state.Request.Maximum) != 0)
+            queue.ScheduleReplyMemoryWake();
         return new AcquireResult(
             waiter,
             default,
@@ -440,7 +495,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
     // only after its receive.
     private int RoomOnLane(ZLinkApplicationJobOrigin origin, int maximum)
     {
-        if (_jobMemoryBytes >= _jobMemoryLimitBytes)
+        if (TotalJobMemoryBytesOnLane() >= _jobMemoryLimitBytes)
             return 0;
         if (origin != ZLinkApplicationJobOrigin.RemoteWithoutPause)
             return maximum;
@@ -693,6 +748,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         waiter.State = state;
         waiter.Node!.List!.Remove(waiter.Node);
         waiter.Node = null;
+        if (_waiters.Count == 0)
+            Volatile.Write(ref _hasWaiters, 0);
         RecordCompletedWaitUnderLock(waiter);
     }
 
@@ -1264,6 +1321,9 @@ internal sealed class ZLinkApplicationJobQueueLease : IDisposable
 {
     internal const ulong FixedMemoryBytes = 4096;
 
+    internal static ulong MemoryBytesForPayload(long payloadBytes) =>
+        FixedMemoryBytes + 2UL * (ulong)Math.Clamp(payloadBytes, 0, uint.MaxValue);
+
     private readonly ZLinkApplicationJobQueue _owner;
 
     // Every record allocates a lease, so the size, origin and state share 8 bytes.
@@ -1290,7 +1350,7 @@ internal sealed class ZLinkApplicationJobQueueLease : IDisposable
     internal long PayloadBytes => _payloadBytes;
 
     /// <summary>The job memory this record takes while it waits for its handler (spec 04 §3).</summary>
-    internal ulong MemoryBytes => FixedMemoryBytes + 2UL * _payloadBytes;
+    internal ulong MemoryBytes => MemoryBytesForPayload(_payloadBytes);
 
     /// <summary>
     /// Only a turn of the owner's lane writes this. It moves forward only, so a

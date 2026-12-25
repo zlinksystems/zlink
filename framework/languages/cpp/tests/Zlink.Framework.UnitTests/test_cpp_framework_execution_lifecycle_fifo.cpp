@@ -1679,16 +1679,18 @@ bool verify_durable_policy_late_grant (bool transfer)
 {
     namespace fw = zlink::framework;
     namespace rt = fw::runtime;
-    const auto jobs =
-      std::make_shared<rt::application_job_queue_t> (rt::application_job_queue_configuration_t{
-        fw::application_job_queue_profile_t::balanced, 1u, 1, 1});
+    // The held job reaches both limits, and a saved record still never waits.
+    auto configuration = rt::application_job_queue_configuration_t{
+      fw::application_job_queue_profile_t::balanced, 1u, 1, 1};
+    configuration.memory_limit_bytes = 1;
+    const auto jobs = std::make_shared<rt::application_job_queue_t> (configuration);
     fw::test::manual_internal_scheduler_t worker;
     auto source = std::make_shared<rt::serial_execution_queue_t> (worker);
     auto target = std::make_shared<rt::serial_execution_queue_t> (worker);
-    auto held = jobs->try_reserve_supply ();
+    auto held = jobs->try_reserve_supply (rt::application_job_queue_t::source_kind_t::pausable);
     if (!held)
         return false;
-    held->mark_queued ();
+    held->mark_queued (0);
     const auto make_record = [&] {
         auto record = std::make_shared<rt::serial_application_record_t> ();
         record->payload ().emplace ();
@@ -1724,10 +1726,9 @@ bool verify_durable_policy_late_grant (bool transfer)
                             })
                             .result ();
     bool passed = accepted && accepted.value () && started_a == 0 && started_b == 0
-                  && jobs->snapshot ().capacity_waiters == 1;
-    // The grant is delivered on the manual scheduler; keep it queued while
-    // changing the selected record or transferring its actual accepted body.
-    held.reset ();
+                  && jobs->snapshot ().capacity_waiters == 0;
+    // The drain waits on the manual scheduler; keep it there while changing
+    // the selected record or transferring its actual accepted body.
     if (transfer) {
         auto exported = source->take_application_suffix ().result ();
         passed =
@@ -1742,10 +1743,11 @@ bool verify_durable_policy_late_grant (bool transfer)
         passed = passed && adopted && adopted.value ();
     } else {
         // Opening preparation makes the earlier physical record A eligible.
-        // B's pending grant must not strand B or consume A's only supply.
+        // A runs first, and B stays runnable behind it.
         source->set_application_start_policy ({});
     }
     worker.run_all ();
+    held.reset ();
     const auto source_pending = source->pending_count ();
     const auto target_pending = target->pending_count ();
     const auto waiters = jobs->snapshot ().capacity_waiters;

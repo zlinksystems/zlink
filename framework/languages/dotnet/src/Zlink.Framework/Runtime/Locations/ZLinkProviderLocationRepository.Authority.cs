@@ -650,7 +650,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     {
         cancellationToken.ThrowIfCancellationRequested();
         ValidateReservation(request);
-        var reservationId = Guid.NewGuid().ToString("N");
+        var reservationId = request.ReservationId ?? Guid.NewGuid().ToString("N");
         var creationRequest = request.CreationRequest.ToArray();
         var pending = (request with { CreationRequest = creationRequest }).DescribeCreation(
             reservationId
@@ -782,7 +782,9 @@ internal sealed partial class ZLinkProviderLocationRepository
             objectCounter.Issue(conditions, mutations);
             authorityCounter.Issue(conditions, mutations);
             AddCapacityMutations(mutations, allocation, pending: 1);
-            request.OnReserving?.Invoke();
+            // A request that ended during these reads has nothing to settle: it submits no write.
+            cancellationToken.ThrowIfCancellationRequested();
+            request.OnReserving?.Invoke(objectGeneration);
             var result = await _provider
                 .WriteAsync(new ZLinkStoreWriteRequest(conditions, mutations), cancellationToken)
                 .ConfigureAwait(false);
@@ -4288,6 +4290,10 @@ internal sealed partial class ZLinkProviderLocationRepository
             || string.IsNullOrEmpty(allocation.Descriptor.MeshName)
             || allocation.Descriptor.Rid.IsEmpty
             || allocation.DescriptorLifecycleGeneration == 0
+            || allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+                && meta.ReservedCreation
+                    is { ReservationId.Length: 0 }
+                        or { RequestContentReference: not null }
         )
             throw new InvalidDataException("The authority record has invalid required fields.");
         return meta;

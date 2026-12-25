@@ -4,6 +4,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.time.Instant;
@@ -41,6 +42,11 @@ final class ZLinkSpotLocationCoordinator {
 
     boolean isOwnerLeaseValid(ZLinkLocationOwnerToken owner) {
         return lifecycle != null && lifecycle.isOwnerLeaseValid(owner);
+    }
+
+    /** Null on a host without a Location Store: no lease can end its creations. */
+    ZLinkLocationRuntime.Creation startCreation() {
+        return lifecycle == null ? null : lifecycle.startCreation();
     }
 
     Optional<Instant> ownerAdmissionDeadline(ZLinkLocationOwnerToken owner) {

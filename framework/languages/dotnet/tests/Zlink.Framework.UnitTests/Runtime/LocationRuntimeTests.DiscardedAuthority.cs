@@ -886,10 +886,21 @@ public sealed partial class LocationRuntimeTests
         );
         Assert.Equal(ZLinkFrameworkErrorKind.DataLost, isolated.Kind);
 
-        Assert.False(await locations.RenewOwnerLeaseOnceAsync());
+        var report = locations.DiscardExecutionFailed;
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        locations.DiscardExecutionFailed = error =>
+        {
+            report?.Invoke(error);
+            failed.TrySetResult();
+        };
+
+        // The lease renews without the failed disposal; the next scan runs it again.
         Assert.True(await locations.RenewOwnerLeaseOnceAsync());
-        Assert.Equal(2, Volatile.Read(ref disposeCalls));
+        await failed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, Volatile.Read(ref disposeCalls));
+        Assert.True(await locations.RenewOwnerLeaseOnceAsync());
         await locations.DrainDiscardedLocalExecutionsAsync(CancellationToken.None);
+        Assert.Equal(2, Volatile.Read(ref disposeCalls));
         // Restore the parent so teardown cannot retry the same corrupt authority.
         var corruptAuthority = Assert
             .IsType<ZLinkStoreReadResult.Found>(await backing.ReadAsync(rawKey))

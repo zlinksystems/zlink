@@ -119,7 +119,9 @@ payload를 bytes로 바꾸는 codec은 connector를 만들 때 하나를 정하�
 | Unity WebGL 어댑터 | `com.zlink.stream-connector.webgl` | UPM source package |
 
 웹 계열은 브라우저·Cocos web·Unity WebGL·Godot Web이 모두 브라우저 런타임이므로 npm package 하나를
-공유한다. React Native도 같은 package를 쓰며 0.80 이상과 Hermes가 필요하다. 앱에 polyfill을 넣지 않는다. 앱이 배경에 있는
+공유한다. React Native도 같은 package를 쓰며 0.80 이상과 Hermes가 필요하다. 앱에 polyfill을 넣지 않는다.
+Protobuf를 쓰는 React Native 앱은 protobufjs 7.6.x를 설치한다. 확인한 8.6.6 이상은 import할 때 `TextDecoder`를 만들어 Hermes에서 실패한다.
+앱이 배경에 있는
 동안에는 JavaScript timer가 늦어질 수 있어, 돌아왔을 때 연결이 끊긴 것으로 판정되고 다시 연결될 수 있다. 네이티브 엔진 어댑터는 엔진 빌드 시스템에 소스로 편입되는 관례를 따라 source로 배포한다.
 Unity 네이티브와 Godot C#은 별도 package 없이 `.NET` connector를 그대로 사용한다.
 

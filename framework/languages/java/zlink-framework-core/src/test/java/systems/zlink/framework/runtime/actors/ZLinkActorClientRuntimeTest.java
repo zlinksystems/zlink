@@ -42,6 +42,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotRouteBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
@@ -602,6 +603,33 @@ final class ZLinkActorClientRuntimeTest {
         ready.complete(null);
         assertEquals(0, attempts.get());
         assertEquals(0, client.runtimeReadyWaiterCountForTest());
+    }
+
+    @Test
+    void actorSendForwardsReceivedProtobufBytesAndCodec() {
+        ZLinkCodecRegistration codecs = new ZLinkCodecRegistration();
+        codecs.freeze();
+        RecordingSpotNode node = new RecordingSpotNode();
+        var serializer = codecs.serializerWithFallback(new ZLinkJsonMessageSerializer());
+        var ticket = com.google.protobuf.StringValue.of("ticket-7");
+        var received =
+                ZLinkReceivedPayload.fromEncoded(
+                        ZLinkEncodedPayload.from(ticket.toByteArray()),
+                        serializer,
+                        "application/x-protobuf");
+        ZLinkActorClientRuntime client =
+                new ZLinkActorClientRuntime(
+                        () -> node,
+                        new ZLinkStoreLocationResolvers(
+                                ZLinkRegisteredLocationStores.fromUnified(
+                                        storeWithActor("actor-1")),
+                                new ZLinkLocationOptions()),
+                        serializer,
+                        Duration.ofSeconds(5));
+
+        client.sendToActor("actor-1", received).submit().toCompletableFuture().join();
+        assertEquals(ZLinkStreamCodec.PROTOBUF, node.sentCodec);
+        assertEquals(ticket.toByteString().toStringUtf8(), node.sentPayload);
     }
 
     @Test
