@@ -151,12 +151,21 @@ final class ZLinkSpotCloseCoordinator {
         }
         return startOrJoinUncertainResolution(uncertainDecision)
                 .thenCompose(
-                        outcome ->
-                                switch (outcome) {
-                                    case CLOSING -> CompletableFuture.completedFuture(true);
-                                    case READY -> CompletableFuture.completedFuture(false);
-                                    case STILL_UNCERTAIN -> uncertainDecision.copy();
-                                });
+                        outcome -> {
+                            synchronized (this) {
+                                // A Close that started meanwhile decides instead of the re-read.
+                                if (next < 0
+                                        && closingDecision != null
+                                        && closingDecision != uncertainDecision) {
+                                    return closingDecision.copy();
+                                }
+                            }
+                            return switch (outcome) {
+                                case CLOSING -> CompletableFuture.completedFuture(true);
+                                case READY -> CompletableFuture.completedFuture(false);
+                                case STILL_UNCERTAIN -> uncertainDecision.copy();
+                            };
+                        });
     }
 
     /** Re-reads Store authority if the previous {@code Closing} CAS is uncertain and idle. */

@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -65,6 +66,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * Host relocation rules for objects whose {@code Closing} CAS races the source seal (spec
@@ -282,7 +284,7 @@ final class ZLinkClosingObjectsHostRelocationTest {
     }
 
     /**
-     * (가) When both the {@code Closing} CAS response and follow-up read fail after the CAS actually
+     * When both the {@code Closing} CAS response and follow-up read fail after the CAS actually
      * committed, the object finishes cleanup once Store recovers and heartbeat runs.
      */
     @ParameterizedTest
@@ -313,7 +315,7 @@ final class ZLinkClosingObjectsHostRelocationTest {
     }
 
     /**
-     * (나) When both the {@code Closing} CAS response and follow-up read fail and the CAS did not
+     * When both the {@code Closing} CAS response and follow-up read fail and the CAS did not
      * commit, the object reopens after Store recovers and heartbeat runs, accepts messages again,
      * and can be closed again.
      */
@@ -350,9 +352,55 @@ final class ZLinkClosingObjectsHostRelocationTest {
         }
     }
 
+    /** The app may ask again before the next heartbeat. That call settles the first one. */
+    @ParameterizedTest
+    @CsvSource({
+        "ACTOR,true", "ACTOR,false",
+        "SPOT_WIDE_SPOT,true", "SPOT_WIDE_SPOT,false",
+        "INSTANCE_SPOT,true", "INSTANCE_SPOT,false"
+    })
+    void askingAgainBeforeTheHeartbeatFinishesAnUncertainClosing(Kind kind, boolean committed)
+            throws Exception {
+        try (var hosts = new Hosts(false)) {
+            String id = hosts.createOnSource(kind, "ask-again");
+            ZLinkStoreKey key = storeKey(kind, id);
+            var remove = hosts.removal(kind, id);
+            hosts.sourceStore.failNextPutAndReads(
+                    key, new IllegalStateException("store unavailable"), committed);
+            assertThrows(ExecutionException.class, () -> await(remove.get()));
+            assertEquals(SOURCE, hosts.owner(kind, id));
+
+            hosts.sourceStore.clearReadFailure(key);
+            assertTrue(await(remove.get()));
+            awaitCondition(() -> hosts.owner(kind, id) == null);
+
+            // Nothing of the removed object is left for a new one with its ID.
+            hosts.create(kind, id);
+            assertEquals(SOURCE, hosts.owner(kind, id));
+            assertTrue(await(hosts.beginRemove(kind, id)));
+            awaitCondition(() -> hosts.owner(kind, id) == null);
+        }
+    }
+
+    /** A host that stops before the next heartbeat ends the object itself. */
+    @ParameterizedTest
+    @EnumSource(Kind.class)
+    void aHostStopsWithAnUncertainClosing(Kind kind) throws Exception {
+        try (var hosts = new Hosts(true)) {
+            String id = hosts.createOnSource(kind, "stop");
+            ZLinkStoreKey key = storeKey(kind, id);
+            hosts.sourceStore.failNextPutAndReads(
+                    key, new IllegalStateException("store unavailable"), false);
+            assertThrows(ExecutionException.class, () -> await(hosts.beginRemove(kind, id)));
+
+            hosts.sourceStore.clearReadFailure(key);
+            await(hosts.source.closeAsync());
+        }
+    }
+
     /**
-     * (다) After an uncertain first Spot {@code Close}, host relocation starting while the second
-     * {@code Close} CAS is in flight follows the second attempt instead of failing with the stale
+     * After an uncertain first Spot {@code Close}, host relocation starting while the second {@code
+     * Close} CAS is in flight follows the second attempt instead of failing with the stale
      * exception.
      */
     @ParameterizedTest
@@ -491,46 +539,54 @@ final class ZLinkClosingObjectsHostRelocationTest {
         String createOnSource(Kind kind, String name) throws Exception {
             for (int attempt = 0; attempt < 64; attempt++) {
                 String id = name + "-" + nextId++;
-                switch (kind) {
-                    case ACTOR ->
-                            assertInstanceOf(
-                                    ZLinkActorCreateResult.Created.class,
-                                    await(source.actorManager().create(id, "actor").submit()));
-                    case SPOT_WIDE_SPOT ->
-                            await(source.spotManager().getOrCreate(id, "spot-wide").submit());
-                    case INSTANCE_SPOT -> {
-                        var caller = target != null ? target : source;
-                        await(
-                                caller.route()
-                                        .requestToSpot(id, new Touch())
-                                        .instanceSpot("instance")
-                                        .inMesh(MESH)
-                                        .timeout(WAIT)
-                                        .submit(String.class));
-                    }
-                }
+                create(kind, id);
                 if (SOURCE.equals(owner(kind, id))) return id;
             }
             return fail("no placement selected the source");
         }
 
+        void create(Kind kind, String id) throws Exception {
+            switch (kind) {
+                case ACTOR ->
+                        assertInstanceOf(
+                                ZLinkActorCreateResult.Created.class,
+                                await(source.actorManager().create(id, "actor").submit()));
+                case SPOT_WIDE_SPOT ->
+                        await(source.spotManager().getOrCreate(id, "spot-wide").submit());
+                case INSTANCE_SPOT -> {
+                    var caller = target != null ? target : source;
+                    await(
+                            caller.route()
+                                    .requestToSpot(id, new Touch())
+                                    .instanceSpot("instance")
+                                    .inMesh(MESH)
+                                    .timeout(WAIT)
+                                    .submit(String.class));
+                }
+            }
+        }
+
         CompletionStage<Boolean> beginRemove(Kind kind, String id) throws Exception {
+            return removal(kind, id).get();
+        }
+
+        /** The removal of the object that has the ID now, which the app can ask for again. */
+        Supplier<CompletionStage<Boolean>> removal(Kind kind, String id) throws Exception {
             return switch (kind) {
                 case ACTOR -> {
                     ActorRef ref = await(source.actorManager().find(id)).orElseThrow();
-                    yield source.actorManager().destroy(ref);
+                    yield () -> source.actorManager().destroy(ref);
                 }
                 case SPOT_WIDE_SPOT -> {
                     SpotRef ref = await(source.spotManager().find(id)).orElseThrow();
-                    yield source.spotManager().close(ref);
+                    yield () -> source.spotManager().close(ref);
                 }
                 case INSTANCE_SPOT -> {
                     var context = INSTANCE_CONTEXTS.get(id);
                     if (context == null) {
-                        yield CompletableFuture.failedFuture(
-                                new IllegalStateException("missing instance context: " + id));
+                        throw new IllegalStateException("missing instance context: " + id);
                     }
-                    yield context.close();
+                    yield context::close;
                 }
             };
         }

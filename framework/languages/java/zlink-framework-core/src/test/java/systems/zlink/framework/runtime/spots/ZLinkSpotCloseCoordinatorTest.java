@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 
@@ -87,6 +89,40 @@ final class ZLinkSpotCloseCoordinatorTest {
 
         var secondClose = close.close().toCompletableFuture();
         var decision = close.resolveClosingDecision().toCompletableFuture();
+        assertFalse(decision.isDone());
+
+        secondCommit.complete(true);
+        assertTrue(decision.get(3, TimeUnit.SECONDS));
+        assertTrue(secondClose.get(3, TimeUnit.SECONDS));
+    }
+
+    @ParameterizedTest
+    @EnumSource(ZLinkRelocationClosingRace.UncertainClosingOutcome.class)
+    void aCloseThatStartsDuringTheReReadDecidesForItsWaiter(
+            ZLinkRelocationClosingRace.UncertainClosingOutcome outcome) throws Exception {
+        var calls = new AtomicInteger();
+        var secondCommit = new CompletableFuture<Boolean>();
+        var resolved = new CompletableFuture<ZLinkRelocationClosingRace.UncertainClosingOutcome>();
+        var close =
+                new ZLinkSpotCloseCoordinator(
+                        () ->
+                                calls.incrementAndGet() == 1
+                                        ? CompletableFuture.failedFuture(
+                                                new ZLinkSpotCloseCoordinator
+                                                        .UncertainCommitFailure(
+                                                        new IllegalStateException("write"),
+                                                        new IllegalStateException("read")))
+                                        : secondCommit,
+                        List.of(),
+                        ignored -> {});
+        close.setUncertainResolver(ignored -> resolved);
+        assertThrows(
+                java.util.concurrent.CompletionException.class,
+                () -> close.close().toCompletableFuture().join());
+
+        var decision = close.resolveClosingDecision().toCompletableFuture();
+        var secondClose = close.close().toCompletableFuture();
+        resolved.complete(outcome);
         assertFalse(decision.isDone());
 
         secondCommit.complete(true);
