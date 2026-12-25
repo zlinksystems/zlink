@@ -10,6 +10,7 @@ import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -20,6 +21,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDi
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueueTesting;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
@@ -151,15 +153,16 @@ final class ZLinkInstanceSpotArrivalOrderTest {
             fixture.register("spot");
             fixture.holdAuthority = true;
             fixture.sendReady("spot", 1);
+            fixture.sendReady("spot", 2);
             fixture.refuseDispatch = true;
             fixture.endRead(0, false);
-            assertEquals(1, fixture.failures.size());
-            assertTrue(fixture.order().isEmpty());
             fixture.refuseDispatch = false;
-            fixture.holdAuthority = false;
-            fixture.sendReady("spot", 2);
+            assertEquals(1, fixture.failures.size());
+            fixture.endRead(1, false);
             fixture.drain();
             assertEquals(List.of(2L), fixture.entered);
+            assertEquals(1, fixture.failures.size());
+            assertTrue(fixture.order().isEmpty());
         }
     }
 
@@ -299,6 +302,36 @@ final class ZLinkInstanceSpotArrivalOrderTest {
             assertEquals(1, jobs.snapshot().queuedApplicationJobs());
             fixture.endRead(0, false);
             assertTrue(fixture.permitOnEntry.get(3, TimeUnit.SECONDS));
+        }
+    }
+
+    /** 01-execution/04-application-job-queue-and-backpressure §3 and §6. */
+    @Test
+    void receivingResumesOnceTheReadsOfTheWaitingMessagesEnd() throws Exception {
+        try (var jobs =
+                        ZLinkApplicationJobQueueTesting.withMemoryLimit(
+                                ZLinkApplicationJobQueueProfile.BALANCED,
+                                OptionalLong.of(2),
+                                new ZLinkApplicationJobQueue.ProcessorCandidates(
+                                        1, null, null, null),
+                                ZLinkApplicationJobQueue.DEFAULT_PAUSE_THRESHOLD_PERCENT,
+                                ZLinkApplicationJobQueue.DEFAULT_RESUME_THRESHOLD_PERCENT,
+                                2 * ZLinkApplicationJobQueue.JOB_OVERHEAD_BYTES);
+                var fixture = new Fixture(ZLinkProcessExecutionLanes.applicationLane())) {
+            var peers = new LinkedBlockingQueue<ReceiveFlowState>();
+            jobs.registerReceiveFlowTarget(peers::add);
+            assertEquals(ReceiveFlowState.RUNNING, peers.poll());
+            fixture.register("spot");
+            fixture.holdAuthority = true;
+            fixture.withPermit(jobs, () -> fixture.sendReady("spot", 1));
+            fixture.withPermit(jobs, () -> fixture.sendReady("spot", 2));
+            assertEquals(ReceiveFlowState.PAUSED, peers.poll());
+            var next = jobs.acquire(ZLinkApplicationJobQueue.Origin.REMOTE).toCompletableFuture();
+            assertFalse(next.isDone(), "the waiting messages use the whole job memory");
+            fixture.endRead(1, false);
+            fixture.endRead(0, false);
+            next.get(3, TimeUnit.SECONDS).abandonReservation();
+            assertEquals(ReceiveFlowState.RUNNING, peers.poll(3, TimeUnit.SECONDS));
         }
     }
 
