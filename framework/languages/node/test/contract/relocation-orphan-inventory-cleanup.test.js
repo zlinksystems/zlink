@@ -297,6 +297,7 @@ for (const backend of ['InMemory', 'provider repository']) {
         }),
         meshNode: () => ({
           status: meshStatus,
+          freezeSpotRelocationIngress: async () => [],
           sealSpotMessageFollowIngress: () => ({}),
           abortSpotMessageFollowIngress: () => true,
           commitSpotMessageFollowIngress: () => true

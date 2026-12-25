@@ -692,7 +692,18 @@ ZLINK_EXPORT zlink_close_result_t zlink_close (void *s_);
 
 Closes the socket and releases all associated resources. Any outstanding
 messages in the send queue are discarded or sent depending on the
-`ZLINK_OPT_LINGER` setting. Public handles follow a tiered contract: hot-path
+`ZLINK_OPT_LINGER` setting.
+
+Once a connection has sent everything it had to send, Core ends its sending side
+first, discards what still arrives until the peer closes, and then closes the
+connection. It waits for the rest of the `ZLINK_OPT_LINGER` period or one second,
+whichever is shorter; for one second with `-1`, and not at all with `0`. Messages
+that the peer does not receive within that time may not be delivered. A connection
+whose required transport or protocol handshake is not complete is closed at once.
+The waits of several connections run at the same time and do not add up. The
+`zlink_close` call itself does not wait for this.
+
+Public handles follow a tiered contract: hot-path
 send operations can be called concurrently from multiple threads,
 low-frequency control paths serialize for correctness, and close/destroy uses
 a stricter lifecycle gate. If another thread has an in-flight API call on the
