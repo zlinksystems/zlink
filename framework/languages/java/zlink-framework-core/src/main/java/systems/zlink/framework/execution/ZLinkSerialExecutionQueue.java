@@ -477,13 +477,7 @@ public final class ZLinkSerialExecutionQueue {
 
         public <T> CompletionStage<T> controlAsync(Supplier<T> operation) {
             Objects.requireNonNull(operation, "operation");
-            if (isCurrentControlTurn()) {
-                try {
-                    return CompletableFuture.completedFuture(operation.get());
-                } catch (RuntimeException | Error failure) {
-                    return CompletableFuture.failedFuture(failure);
-                }
-            }
+            if (isCurrentControlTurn()) return runNow(operation);
             CompletableFuture<T> result = new CompletableFuture<>();
             ready.add(
                     new SharedTurn(
@@ -502,7 +496,10 @@ public final class ZLinkSerialExecutionQueue {
     }
 
     public <T> CompletionStage<T> underSharedSpotGateAsync(Supplier<T> operation) {
-        if (sharedSpotGate != null) return sharedSpotGate.controlAsync(operation);
+        return sharedSpotGate == null ? runNow(operation) : sharedSpotGate.controlAsync(operation);
+    }
+
+    private static <T> CompletionStage<T> runNow(Supplier<T> operation) {
         try {
             return CompletableFuture.completedFuture(operation.get());
         } catch (RuntimeException | Error failure) {
@@ -2675,7 +2672,21 @@ public final class ZLinkSerialExecutionQueue {
 
     private CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocationWire(
             RelocationBoundary boundary) {
-        return underSharedSpotGateAsync(() -> settleSeal(trySealRelocationDirect(boundary)));
+        Supplier<Optional<ZLinkQueuedWireRecord.Seal>> seal =
+                () -> settleSeal(trySealRelocationDirect(boundary));
+        return boundary != null && holdsSharedSpotGate(boundary)
+                ? runNow(seal)
+                : underSharedSpotGateAsync(seal);
+    }
+
+    /**
+     * A boundary reserved on its own keeps the gate until it is released, so a turn queued on that
+     * gate would wait for this boundary. A boundary of a set leaves the gate running.
+     */
+    private boolean holdsSharedSpotGate(RelocationBoundary boundary) {
+        if (sharedSpotGate == null) return false;
+        SharedSpotGate.BoundarySet set = sharedSpotGate.pendingBoundary;
+        return set == null || set.members().get(this) != boundary;
     }
 
     private synchronized Optional<ZLinkQueuedWireRecord.Seal> trySealRelocationDirect(

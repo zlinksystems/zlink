@@ -7,7 +7,6 @@ import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -19,10 +18,16 @@ import java.util.function.Supplier;
  * reaches Ready or its target commit, or ends by rejection, failure or cleanup. Entry Spots and
  * Actor Join never take one. The limit is enforced here, and runtime monitoring reads the current
  * value and the headroom from this record only.
+ *
+ * <p>Host relocation closes the record before it reads its inventory (Host relocation §7). One lock
+ * orders that with every admission, so an activation is either refused or part of the inventory.
  */
 public final class ZLinkActivationAdmission {
     private final int limit;
-    private final AtomicInteger active = new AtomicInteger();
+    private int active;
+    private boolean relocating;
+    // Present while relocation waits for the admissions that are still held.
+    private CompletableFuture<Void> released;
 
     public ZLinkActivationAdmission(int limit) {
         if (limit <= 0) {
@@ -34,20 +39,45 @@ public final class ZLinkActivationAdmission {
     /**
      * Takes one admission. This is the only place that decides what a full record answers: the
      * operation fails with {@code UNAVAILABLE}. The spec does not define that answer yet (MeshNode
-     * §5.1); this follows the current .NET behavior until it does.
+     * §5.1); this follows the current .NET behavior until it does. A record that is closed for
+     * relocation gives the same answer.
      */
-    public Permit acquire(String operation) {
-        while (true) {
-            int current = active.get();
-            if (current >= limit) {
-                throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                        "Activation concurrency limit was reached for " + operation);
-            }
-            if (active.compareAndSet(current, current + 1)) {
-                return new Permit();
+    public synchronized Permit acquire(String operation) {
+        if (relocating) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Activation is refused while the host relocates: " + operation);
+        }
+        if (active >= limit) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Activation concurrency limit was reached for " + operation);
+        }
+        active++;
+        return new Permit();
+    }
+
+    /** Refuses new admissions. The stage completes when the held ones are returned. */
+    public synchronized CompletionStage<Void> beginRelocation() {
+        relocating = true;
+        if (active == 0) return CompletableFuture.completedFuture(null);
+        if (released == null) released = new CompletableFuture<>();
+        return released.copy();
+    }
+
+    public synchronized void cancelRelocation() {
+        relocating = false;
+    }
+
+    private void release() {
+        CompletableFuture<Void> last = null;
+        synchronized (this) {
+            if (--active == 0) {
+                last = released;
+                released = null;
             }
         }
+        if (last != null) last.complete(null);
     }
 
     /** Holds one admission while work runs and releases it when the stage completes. */
@@ -78,8 +108,8 @@ public final class ZLinkActivationAdmission {
     }
 
     /** The current value and the limit, as runtime monitoring reports them. */
-    public ZLinkActivationConcurrency snapshot() {
-        return new ZLinkActivationConcurrency(active.get(), limit);
+    public synchronized ZLinkActivationConcurrency snapshot() {
+        return new ZLinkActivationConcurrency(active, limit);
     }
 
     /** One held admission. Closing it returns the admission exactly once. */
@@ -91,7 +121,7 @@ public final class ZLinkActivationAdmission {
         @Override
         public void close() {
             if (held.compareAndSet(true, false)) {
-                active.decrementAndGet();
+                release();
             }
         }
     }
