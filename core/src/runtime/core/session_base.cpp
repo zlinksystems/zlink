@@ -499,6 +499,8 @@ void zlink::session_base_t::finish_termination (bool force_, bool pipe_drained_)
     }
     if (_pending && _terminating_pipes.empty ()) {
         _pending = false;
+        if (is_active_transport_pair ())
+            start_connecting (false);
         own_t::process_term (0);
     } else if (!_pending && _terminating_pipes.empty () && !is_terminating ()) {
         if (is_active_transport_pair () && options.transport_pair_state->can_reconnect ())
