@@ -52,6 +52,7 @@ zlink::mailbox_t::mailbox_t () :
     _poller_notifications.store (0, std::memory_order_release);
 #ifdef ZLINK_BUILD_TESTS
     _test_wait_for_command_signal_count.store (0, std::memory_order_release);
+    _test_command_wait_cv_wait_count.store (0, std::memory_order_release);
 #endif
 }
 
@@ -337,6 +338,9 @@ int zlink::mailbox_t::wait_for_command_signal (int timeout_,
             }
             wait_timeout = static_cast<int> (deadline - now);
         }
+#ifdef ZLINK_BUILD_TESTS
+        _test_command_wait_cv_wait_count.fetch_add (1, std::memory_order_release);
+#endif
         rc = _command_wait_cv.wait (&_sync, wait_timeout);
         if (rc != 0)
             break;

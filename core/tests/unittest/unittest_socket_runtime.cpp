@@ -12,6 +12,8 @@
 #include "utils/config.hpp"
 
 #include <atomic>
+#include <chrono>
+#include <thread>
 
 class worker_access_t : public zlink::worker_poller_base_t
 {
@@ -68,8 +70,59 @@ void setUp ()
 {
 }
 
+namespace
+{
+struct completion_pull_test_state_t
+{
+    void *context;
+    void *router;
+    zlink::socket_base_t *core;
+    zlink::io_thread_t *io;
+    bool owner_progress_acquired;
+    bool hook_installed;
+};
+
+completion_pull_test_state_t g_completion_pull_test = {};
+
+void cleanup_completion_pull_test (bool assert_close_)
+{
+    if (g_completion_pull_test.hook_installed) {
+        zlink::test_set_completion_pull_before_wait_hook (NULL, NULL);
+        g_completion_pull_test.hook_installed = false;
+    }
+    if (g_completion_pull_test.owner_progress_acquired) {
+        g_completion_pull_test.core->release_transport_pair_owner_progress ();
+        g_completion_pull_test.owner_progress_acquired = false;
+        while (zlink::session_termination_test_access_t::lifecycle_for (
+                 g_completion_pull_test.core)
+                 .is_async_mailbox_active ()) {
+            g_completion_pull_test.io->get_io_context ().restart ();
+            if (g_completion_pull_test.io->get_io_context ().poll () == 0)
+                break;
+        }
+    }
+    void *const router = g_completion_pull_test.router;
+    g_completion_pull_test.router = NULL;
+    g_completion_pull_test.core = NULL;
+    g_completion_pull_test.io = NULL;
+    if (router) {
+        const int close_rc = zlink_close (router);
+        if (assert_close_)
+            TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, close_rc);
+    }
+    void *const context = g_completion_pull_test.context;
+    g_completion_pull_test.context = NULL;
+    if (context) {
+        const int term_rc = zlink_ctx_term (context);
+        if (assert_close_)
+            TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, term_rc);
+    }
+}
+}
+
 void tearDown ()
 {
+    cleanup_completion_pull_test (false);
 }
 
 namespace
@@ -750,26 +803,31 @@ void test_completion_pull_waits_when_mailbox_empty ()
 {
     void *context = zlink_ctx_new ();
     TEST_ASSERT_NOT_NULL (context);
+    g_completion_pull_test.context = context;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
                            zlink_ctx_set (context, ZLINK_IO_THREADS, 1));
     void *router = zlink_socket (context, ZLINK_SOCKET_ROUTER);
     TEST_ASSERT_NOT_NULL (router);
+    g_completion_pull_test.router = router;
     const int zero = 0;
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK, zlink_set_option (router, ZLINK_OPT_LINGER, &zero, sizeof (zero)));
 
     zlink::socket_base_t *const core = as_socket_handle (router).socket;
     TEST_ASSERT_NOT_NULL (core);
+    g_completion_pull_test.core = core;
     zlink::io_thread_t *const io = core->get_ctx ()->choose_io_thread (0);
     TEST_ASSERT_NOT_NULL (io);
     io->stop ();
     worker_access_t::join (io->get_poller ());
     io->get_io_context ().restart ();
+    g_completion_pull_test.io = io;
 
     zlink::mailbox_t *const mailbox =
       static_cast<zlink::mailbox_t *> (core->get_mailbox ());
     TEST_ASSERT_NOT_NULL (mailbox);
     TEST_ASSERT_EQUAL_INT (0, core->acquire_transport_pair_owner_progress ());
+    g_completion_pull_test.owner_progress_acquired = true;
 
     zlink::command_t command;
     memset (&command, 0, sizeof (command));
@@ -789,39 +847,54 @@ void test_completion_pull_waits_when_mailbox_empty ()
     // Clear the one-shot wake from async start before measuring the idle wait.
     (void) mailbox->wait_for_command_signal (0);
 
+    const uint64_t direct_cv_before = mailbox->test_command_wait_cv_wait_count ();
     const uint64_t observed_epoch = mailbox->begin_command_wait_observation ();
     errno = 0;
     const int wait_rc = mailbox->wait_for_command_signal (100, &observed_epoch);
     const int wait_errno = errno;
     mailbox->end_command_wait_observation ();
+    const uint64_t direct_cv_after = mailbox->test_command_wait_cv_wait_count ();
 
     std::atomic<uint64_t> wait_attempts (0);
-    const uint64_t waits_before = mailbox->test_wait_for_command_signal_count ();
+    const uint64_t pull_cv_before = mailbox->test_command_wait_cv_wait_count ();
     zlink::test_set_completion_pull_before_wait_hook (
       &count_completion_pull_wait_hook, &wait_attempts);
-    errno = 0;
-    const int rc = core->prepare_completion_pull (100);
-    const int saved_errno = errno;
-    zlink::test_set_completion_pull_before_wait_hook (NULL, NULL);
-    const uint64_t waits_after = mailbox->test_wait_for_command_signal_count ();
+    g_completion_pull_test.hook_installed = true;
 
-    core->release_transport_pair_owner_progress ();
-    while (zlink::session_termination_test_access_t::lifecycle_for (core)
-             .is_async_mailbox_active ()) {
-        io->get_io_context ().restart ();
-        if (io->get_io_context ().poll () == 0)
-            break;
-    }
+    int pull_rc = 0;
+    int pull_errno = 0;
+    std::thread pull_thread ([&] () {
+        errno = 0;
+        pull_rc = core->prepare_completion_pull (5000);
+        pull_errno = errno;
+    });
 
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (router));
-    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (context));
+    const auto deadline =
+      std::chrono::steady_clock::now () + std::chrono::milliseconds (2000);
+    while (mailbox->test_command_wait_cv_wait_count () == pull_cv_before
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+
+    const uint64_t pull_cv_after = mailbox->test_command_wait_cv_wait_count ();
+    const uint64_t observed_attempts =
+      wait_attempts.load (std::memory_order_relaxed);
+
+    zlink::command_t stop_cmd;
+    memset (&stop_cmd, 0, sizeof (stop_cmd));
+    stop_cmd.destination = core;
+    stop_cmd.type = zlink::command_t::stop;
+    mailbox->send (stop_cmd);
+    pull_thread.join ();
+
+    cleanup_completion_pull_test (true);
 
     TEST_ASSERT_EQUAL_INT (-1, wait_rc);
     TEST_ASSERT_EQUAL_INT (EAGAIN, wait_errno);
-    TEST_ASSERT_EQUAL_INT (-1, rc);
-    TEST_ASSERT_EQUAL_INT (EAGAIN, saved_errno);
-    TEST_ASSERT_EQUAL_UINT64 (1u, waits_after - waits_before);
-    TEST_ASSERT_TRUE (wait_attempts.load (std::memory_order_relaxed) <= 2u);
+    TEST_ASSERT_EQUAL_UINT64 (1u, direct_cv_after - direct_cv_before);
+    TEST_ASSERT_EQUAL_UINT64 (1u, pull_cv_after - pull_cv_before);
+    TEST_ASSERT_EQUAL_UINT64 (1u, observed_attempts);
+    TEST_ASSERT_EQUAL_INT (-1, pull_rc);
+    TEST_ASSERT_EQUAL_INT (ETERM, pull_errno);
 }
 
 void test_socket_lifecycle_coordinator_close_handoff_waits_pending_async_quiesce ()
