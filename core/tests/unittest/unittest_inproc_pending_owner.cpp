@@ -140,6 +140,168 @@ void close_while_binding (zlink_socket_type_t connector_type_, zlink_socket_type
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
 }
 
+void bind_and_close_order (zlink_socket_type_t connector_type_,
+                           zlink_socket_type_t binder_type_,
+                           bool with_monitor_)
+{
+    void *const ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *const connector = pending_connector (ctx, connector_type_);
+    void *const binder = zlink_socket (ctx, binder_type_);
+    TEST_ASSERT_NOT_NULL (binder);
+    void *connector_monitor = NULL;
+    void *binder_monitor = NULL;
+    if (with_monitor_) {
+        zlink_socket_monitor_open_options_t opts = {};
+        opts.events = ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED;
+        connector_monitor = zlink_socket_monitor_open (connector, &opts);
+        binder_monitor = zlink_socket_monitor_open (binder, &opts);
+        TEST_ASSERT_NOT_NULL (connector_monitor);
+        TEST_ASSERT_NOT_NULL (binder_monitor);
+    }
+    zlink_bind_result_t bound = ZLINK_BIND_OK;
+    zlink_close_result_t closed = ZLINK_CLOSE_OK;
+    run_together ([&] () { closed = zlink_close (connector); },
+                  [&] () { bound = zlink_bind (binder, endpoint); });
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, bound);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, closed);
+    if (connector_monitor)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&connector_monitor));
+    if (binder_monitor)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&binder_monitor));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (binder));
+    TEST_ASSERT_TRUE_MESSAGE (all_sockets_ended (ctx), "a closed socket still waits");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+}
+
+void connect_and_binder_close_order (zlink_socket_type_t connector_type_,
+                                     zlink_socket_type_t binder_type_)
+{
+    void *const ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *const binder = zlink_socket (ctx, binder_type_);
+    TEST_ASSERT_NOT_NULL (binder);
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (binder, endpoint));
+    void *const connector = zlink_socket (ctx, connector_type_);
+    TEST_ASSERT_NOT_NULL (connector);
+    zlink_socket_monitor_open_options_t opts = {};
+    opts.events = ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED;
+    void *binder_monitor = zlink_socket_monitor_open (binder, &opts);
+    void *connector_monitor = zlink_socket_monitor_open (connector, &opts);
+    TEST_ASSERT_NOT_NULL (binder_monitor);
+    TEST_ASSERT_NOT_NULL (connector_monitor);
+    zlink_connect_result_t connected = ZLINK_CONNECT_OK;
+    zlink_close_result_t closed = ZLINK_CLOSE_OK;
+    run_together ([&] () { connected = zlink_connect (connector, endpoint); },
+                  [&] () { closed = zlink_close (binder); });
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, connected);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, closed);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&binder_monitor));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&connector_monitor));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (connector));
+    TEST_ASSERT_TRUE_MESSAGE (all_sockets_ended (ctx), "a closed socket still waits");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+}
+
+void test_inproc_peer_bind_and_close_order ()
+{
+    const struct
+    {
+        zlink_socket_type_t connector;
+        zlink_socket_type_t binder;
+    } pairs[] = {
+      {ZLINK_SOCKET_PAIR, ZLINK_SOCKET_PAIR},
+      {ZLINK_SOCKET_SUB, ZLINK_SOCKET_PUB},
+      {ZLINK_SOCKET_XSUB, ZLINK_SOCKET_XPUB},
+      {ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_ROUTER},
+    };
+    for (int round = 0; round != 50; ++round) {
+        const bool with_monitor = (round % 2) != 0;
+        for (size_t i = 0; i != sizeof (pairs) / sizeof (pairs[0]); ++i)
+            bind_and_close_order (pairs[i].connector, pairs[i].binder, with_monitor);
+    }
+}
+
+void test_inproc_nonpaired_bind_and_close_order ()
+{
+    const struct
+    {
+        zlink_socket_type_t connector;
+        zlink_socket_type_t binder;
+    } pairs[] = {
+      {ZLINK_SOCKET_PAIR, ZLINK_SOCKET_PAIR},
+      {ZLINK_SOCKET_SUB, ZLINK_SOCKET_PUB},
+      {ZLINK_SOCKET_XSUB, ZLINK_SOCKET_XPUB},
+    };
+    for (int round = 0; round != 50; ++round) {
+        for (size_t i = 0; i != sizeof (pairs) / sizeof (pairs[0]); ++i)
+            bind_and_close_order (pairs[i].connector, pairs[i].binder, false);
+    }
+}
+
+void test_inproc_router_pair_bind_and_close_order ()
+{
+    for (int round = 0; round != 100; ++round)
+        bind_and_close_order (ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_ROUTER, (round % 2) != 0);
+}
+
+void test_inproc_connect_and_binder_close_order ()
+{
+    for (int round = 0; round != 50; ++round) {
+        connect_and_binder_close_order (ZLINK_SOCKET_PAIR, ZLINK_SOCKET_PAIR);
+        connect_and_binder_close_order (ZLINK_SOCKET_SUB, ZLINK_SOCKET_PUB);
+        connect_and_binder_close_order (ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_ROUTER);
+    }
+}
+
+void test_inproc_idle_connector_becomes_ready ()
+{
+    const struct
+    {
+        zlink_socket_type_t connector;
+        zlink_socket_type_t binder;
+    } pairs[] = {
+      {ZLINK_SOCKET_PAIR, ZLINK_SOCKET_PAIR},
+      {ZLINK_SOCKET_SUB, ZLINK_SOCKET_PUB},
+      {ZLINK_SOCKET_PUB, ZLINK_SOCKET_SUB},
+      {ZLINK_SOCKET_XSUB, ZLINK_SOCKET_XPUB},
+      {ZLINK_SOCKET_XPUB, ZLINK_SOCKET_XSUB},
+      {ZLINK_SOCKET_DEALER, ZLINK_SOCKET_DEALER},
+      {ZLINK_SOCKET_DEALER, ZLINK_SOCKET_ROUTER},
+      {ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_DEALER},
+      {ZLINK_SOCKET_ROUTER, ZLINK_SOCKET_ROUTER},
+    };
+    for (size_t i = 0; i != sizeof (pairs) / sizeof (pairs[0]); ++i) {
+        void *const ctx = zlink_ctx_new ();
+        TEST_ASSERT_NOT_NULL (ctx);
+        void *const connector = zlink_socket (ctx, pairs[i].connector);
+        void *const binder = zlink_socket (ctx, pairs[i].binder);
+        TEST_ASSERT_NOT_NULL (connector);
+        TEST_ASSERT_NOT_NULL (binder);
+        zlink_socket_monitor_open_options_t opts = {};
+        opts.events = ZLINK_EVENT_CONNECTION_READY;
+        void *monitor = zlink_socket_monitor_open (connector, &opts);
+        TEST_ASSERT_NOT_NULL (monitor);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (connector, endpoint));
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (binder, endpoint));
+        zlink_monitor_event_t ev = {};
+        zlink_recv_result_t rc = ZLINK_RECV_NO_DATA;
+        for (int ms = 0; ms != 3000 && rc == ZLINK_RECV_NO_DATA; ++ms) {
+            rc = zlink_socket_monitor_recv (monitor, &ev, ZLINK_RECV_FLAGS_DONTWAIT);
+            if (rc == ZLINK_RECV_NO_DATA)
+                msleep (1);
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+        TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, ev.event);
+        TEST_ASSERT_TRUE ((ev.flags & ZLINK_MONITOR_EVENT_FLAG_CONNECTION_READY_EDGE) != 0);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&monitor));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (connector));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (binder));
+        TEST_ASSERT_TRUE_MESSAGE (all_sockets_ended (ctx), "a closed socket still waits");
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (ctx));
+    }
+}
+
 void test_connector_closes_while_the_peer_binds ()
 {
     for (int round = 0; round != 50; ++round) {
@@ -191,6 +353,11 @@ int main ()
     RUN_SELECTED (test_connector_closes_while_the_peer_binds);
     RUN_SELECTED (test_connector_closes_while_another_type_binds);
     RUN_SELECTED (test_connector_closes_while_the_context_terminates);
+    RUN_SELECTED (test_inproc_nonpaired_bind_and_close_order);
+    RUN_SELECTED (test_inproc_router_pair_bind_and_close_order);
+    RUN_SELECTED (test_inproc_peer_bind_and_close_order);
+    RUN_SELECTED (test_inproc_connect_and_binder_close_order);
+    RUN_SELECTED (test_inproc_idle_connector_becomes_ready);
 #undef RUN_SELECTED
     return UNITY_END ();
 }

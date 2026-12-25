@@ -35,6 +35,7 @@
 namespace zlink
 {
 class ctx_t;
+struct inproc_accepted_t;
 class msg_t;
 class pipe_t;
 class io_thread_t;
@@ -780,6 +781,13 @@ class socket_base_t : public own_t,
       uint64_t generation_);
     void validate_inproc_connection (pipe_t *pipe_);
     void emit_inproc_connection_ready (pipe_t *pipe_);
+    void accept_pending_inproc_connection (
+      socket_base_t *connector_,
+      const options_t &connect_options_,
+      const options_t &bind_options_,
+      pipe_t *connect_pipe_,
+      pipe_t *bind_pipe_,
+      std::vector<socket_base_t *> *progress_peers_);
     int materialize_inproc_completion_lane (
       socket_base_t *bind_socket_,
       const options_t &bind_options_,
@@ -1126,12 +1134,17 @@ class socket_base_t : public own_t,
     void finish_inproc_endpoint_termination (
       std::vector<pipe_t *> *terminating_pipes_,
       std::vector<socket_base_t *> *progress_peers_);
+    void progress_inproc_peers (
+      std::vector<socket_base_t *> *progress_peers_);
     int term_endpoint_internal (
       const char *endpoint_uri_, std::vector<pipe_t *> *terminating_pipes_,
       std::vector<socket_base_t *> *progress_peers_,
       std::vector<own_t *> *bound_children_,
       endpoint_type_t endpoint_filter_);
-    int bind_inproc_endpoint (const char *endpoint_uri_);
+    int bind_internal (const char *endpoint_uri_,
+                       std::vector<socket_base_t *> *progress_peers_);
+    int bind_inproc_endpoint (const char *endpoint_uri_,
+                              std::vector<socket_base_t *> *progress_peers_);
     int bind_transport_listener (const std::string &protocol_,
                                  const std::string &address_,
                                  io_thread_t *io_thread_);
@@ -1578,6 +1591,7 @@ class socket_base_t : public own_t,
     //  Handlers for incoming commands.
     void process_stop () ZLINK_FINAL;
     void process_bind (zlink::pipe_t *pipe_) ZLINK_FINAL;
+    void process_inproc_accepted (zlink::inproc_accepted_t *accepted_) ZLINK_FINAL;
     void process_term (int linger_) ZLINK_FINAL;
     void process_term_endpoint (std::string *endpoint_, uint64_t intent_id_) ZLINK_FINAL;
     void process_transport_pair_owner_request (
