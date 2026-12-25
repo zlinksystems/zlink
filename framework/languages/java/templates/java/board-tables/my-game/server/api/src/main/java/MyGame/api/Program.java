@@ -6,7 +6,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.spring.*;
 
 import java.net.URI;
@@ -15,8 +15,7 @@ import java.net.URI;
 @SpringBootApplication(proxyBeanMethods = false)
 public class Program {
     @Bean
-    public ZLinkFrameworkConfigurer framework(
-            NodeConfig config, ZLinkRedisLocationStore locations) {
+    public ZLinkFrameworkConfigurer framework(NodeConfig config, ZLinkEtcdLocationStore locations) {
         return options -> {
             var endpoint = URI.create(config.apiEndpoint());
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);

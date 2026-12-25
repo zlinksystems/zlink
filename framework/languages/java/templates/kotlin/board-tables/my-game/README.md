@@ -12,8 +12,8 @@ flowchart LR
   pool -->|PrepareRoom / CommitRoom| table
   table -->|RoomPrepared| pool
   table -->|ClientServer Channel| api[API node · Actor DB]
-  api -->|Player balances| location[Redis]
-  table -->|Location / lease| location
+  api -->|Player balances| redis[(Redis)]
+  table -->|Location / lease| location[(Location server)]
 ```
 
 ## Prerequisites
@@ -46,7 +46,7 @@ Start Docker, then run the server in its own terminal.
 .\run-server.cmd
 ```
 
-The launcher builds the server and starts Redis, the API node, both Table nodes, Matchmaker, and Session. Once all nodes are ready, use the Session STREAM address printed on the `Server ready: ws://127.0.0.1:<port>` line. Press Ctrl+C in that terminal to stop its nodes and remove its Redis Compose project.
+The launcher builds the server and starts the Location server, Redis, the API node, both Table nodes, Matchmaker, and Session. Once all nodes are ready, use the Session STREAM address printed on the `Server ready: ws://127.0.0.1:<port>` line. Press Ctrl+C in that terminal to stop its nodes and remove its Compose project.
 
 From another terminal, run `./run-e2e.sh` or `.\run-e2e.cmd`. The script discovers the running server through `.logs/server.json` and runs `table`, `reconnect`, `match`, and `match-cancel` against it. Select scenarios with `--scenario match` or `-Scenario match`. The `update` and `persist` scenarios restart nodes and require an isolated e2e run. Stop the foreground server before selecting either scenario.
 
@@ -56,7 +56,7 @@ From another terminal, run `./run-e2e.sh` or `.\run-e2e.cmd`. The script discove
 
 Use the Session address from `Server ready:` or the `streamEndpoint` field of the Session node's `READY <json>` record. The default is `ws://127.0.0.1:0` in `server/config/session.json`. The OS chooses the port, and the WebSocket uses path `/`. Browsers, Unity WebGL, and Cocos Creator web can connect from the same host. HTTPS pages require `wss://`; remote clients need an externally reachable listener.
 
-Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners and Redis are not game-client endpoints.
+Loopback is reachable only inside the same host/network namespace. Keep a deployment running for external clients, bind to a reachable interface and port, and expose that port from containers. The Docker e2e deployment is temporary and is removed after the run. Mesh listeners, the Location server, and Redis are not game-client endpoints.
 
 Send `JoinTableRequest(playerId, tableId)` to join a specific table. Successful seating produces a `TableView` push. `ActionRejected` reports rejection.
 
@@ -144,7 +144,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
 
 When no foreground server is running, `run-e2e` starts an isolated run. Docker builds a shared node image for all roles and a runner image. The pinned Eclipse Temurin JDK/JRE bases are defined by the Dockerfile ARGs. The runner uses the Docker socket to create sibling nodes sharing its network namespace, preserving loopback listeners and stdin/stdout control. Each invocation removes its containers, network and image tags; cleanup errors return exit 1. Logs remain in `.logs/`.
 
-For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and Compose Redis. Scenario and structure options work in both modes.
+For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local`. Local mode uses JDK 25 and runs the Location server and Redis with Compose. Scenario and structure options work in both modes.
 
 ```sh
 ./run-e2e.sh
@@ -158,7 +158,7 @@ For local process debugging, run `./run-e2e.sh --local` or `.\run-e2e.cmd -Local
 .\run-e2e.cmd -CheckStructure
 ```
 
-The console prints a header and result for each scenario and a final pass count. The runner checks the structure, then starts Redis in a uniquely named Compose project, an API node, two Table nodes, a Matchmaker node, and the Session node. The OS assigns the Redis, API channel, mesh, and STREAM ports. Each run keeps its key prefix, configuration, stdout, stderr, and message flow records under `.logs/run-<id>/`. Cleanup stops only the processes and the Compose project that the run created. The exit code is 1 when a scenario or the cleanup fails.
+The console prints a header and result for each scenario and a final pass count. The runner checks the structure, then starts a Location server, Redis in a uniquely named Compose project, an API node, two Table nodes, a Matchmaker node, and the Session node. The OS assigns the Location server, Redis, API channel, mesh, and STREAM ports. Each run keeps its Redis key prefix, configuration, stdout, stderr, and message flow records under `.logs/run-<id>/`. Cleanup stops only the processes and the Compose project that the run created. The exit code is 1 when a scenario or the cleanup fails.
 
 | Scenario | Observable behavior |
 | --- | --- |
@@ -192,7 +192,7 @@ Message Follow is explicitly configured for 30 seconds. The `SAFE_TO_SHUTDOWN` o
 
 ## Deployment sequence
 
-Prepare Redis, then set the endpoints and the shared key prefix in `server/config/*.json` for the target environment. Start the API node, Table nodes A and B, and the Matchmaker node, wait for `READY` from each, then start the Session node. Node IDs must match between the configuration and the structure file. Starting a replacement process with the same ID still gives it a new routing identity from the Framework.
+Prepare the Location server and Redis, then set the endpoints in `server/config/*.json` for the target environment. Every node uses the same `locationEndpoint` and `locationNamespace`; only the API node uses `redisEndpoint` and `keyPrefix`. `locationNamespace` must equal the namespace of the server, which is `zlink` unless you configure it. Start the API node, Table nodes A and B, and the Matchmaker node, wait for `READY` from each, then start the Session node. Node IDs must match between the configuration and the structure file. Starting a replacement process with the same ID still gives it a new routing identity from the Framework.
 
 Example server commands (JDK 25):
 
