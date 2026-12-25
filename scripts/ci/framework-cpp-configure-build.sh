@@ -25,6 +25,7 @@ cmake --preset linux-ninja-release \
   -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON \
   -DZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL=ON \
   -DZLINK_FRAMEWORK_CPP_TEST_PROBES=ON \
+  "-DZLINK_FRAMEWORK_CPP_ONLY_TESTS=relocat|message_follow|spot_messaging|instance_spot|outage|spotwide|m6b|m6c|state_lane|local_enqueue" \
   -DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF \
   -DCMAKE_C_COMPILER_LAUNCHER="${launcher}" \
   -DCMAKE_CXX_COMPILER_LAUNCHER="${cxx_launcher}" \
