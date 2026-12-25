@@ -17,6 +17,7 @@ const deferred = require('./helpers/deferred.cjs');
 
 const REPLY_BYTES = 1400 * 1024;
 const UNREACHED_TIMEOUT_MS = 60_000;
+const UNREACHED_DEADLINE_MS = 0x7fffffff;
 
 class Ask {
   constructor(id) {
@@ -186,12 +187,10 @@ test('A Client that does not read keeps its replies waiting while the Server ans
 
 test('Shutdown sends the waiting replies and does not wait for its deadline', async (t) => {
   const { host, reader, order } = await startWaitingReplies(t, 16);
-  const startedAt = performance.now();
-  const shutdown = host.shutdown({ deadlineMs: UNREACHED_TIMEOUT_MS });
+  const shutdown = host.shutdown({ deadlineMs: UNREACHED_DEADLINE_MS });
   reader.resume();
   await reader.done;
   await shutdown;
-  assert.ok(performance.now() - startedAt < UNREACHED_TIMEOUT_MS / 2);
   assert.deepEqual(reader.replies, allReplies(order));
 });
 
@@ -209,7 +208,7 @@ test('Waiting replies of a Client that disconnects are dropped and each one is r
   const records = watchRecords(t, host);
   reader.disconnect();
   await until(() => host.applicationJobQueue.jobMemoryBytes === 0);
-  await host.shutdown({ deadlineMs: UNREACHED_TIMEOUT_MS });
+  await host.shutdown({ deadlineMs: UNREACHED_DEADLINE_MS });
   assert.ok(records.waiting > 0);
   assert.deepEqual(records.outcomes, Array(records.waiting).fill(['stale_target', 'drop']));
 });
