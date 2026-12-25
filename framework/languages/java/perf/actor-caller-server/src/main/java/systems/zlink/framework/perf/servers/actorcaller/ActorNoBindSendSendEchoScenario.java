@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
 // Channel handler validates the
 // echo (§13). Separately, actor.sourceAdmission.* is the same call's start to the sendToActor
 // terminal.
-// send-send, ordinary; 4096 bytes; one unbound Actor per logical stream. Store: run Docker Redis.
+// send-send, ordinary; 4096 bytes; one unbound Actor per logical stream. Store: Location server.
 // Null: physical connections, Spot, worker, fanout; the remote mailbox acceptance time is not
 // publicly observable.
 public final class ActorNoBindSendSendEchoScenario {

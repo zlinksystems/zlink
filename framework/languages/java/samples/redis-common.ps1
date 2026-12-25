@@ -280,6 +280,8 @@ function Stop-ZlinkSampleProcessTree {
     }
 }
 
+# The Location server takes its host port from the Location range, and so does the Redis of a
+# sample that keeps its own data there.
 function Get-ZlinkSamplePortPool {
     param(
         [Parameter(Mandatory = $true)]
@@ -289,15 +291,15 @@ function Get-ZlinkSamplePortPool {
 
     if ($Language -eq "Java") {
         return [PSCustomObject]@{
-            RedisMinimum = 24000
-            RedisMaximum = 24099
+            LocationMinimum = 24000
+            LocationMaximum = 24099
             ApplicationMinimum = 24100
             ApplicationMaximum = 25999
         }
     }
     return [PSCustomObject]@{
-        RedisMinimum = 26000
-        RedisMaximum = 26099
+        LocationMinimum = 26000
+        LocationMaximum = 26099
         ApplicationMinimum = 26100
         ApplicationMaximum = 27999
     }
@@ -531,6 +533,8 @@ function Invoke-ZlinkDockerCommand {
     }
 }
 
+. "$PSScriptRoot/location-common.ps1"
+
 function Wait-ZlinkSampleRedisReady {
     param(
         [Parameter(Mandatory = $true)][string]$ContainerId,
@@ -581,10 +585,10 @@ function Start-ZlinkSampleRedis {
     )
 
     $pool = Get-ZlinkSamplePortPool -Language $Language
-    $rangeSize = $pool.RedisMaximum - $pool.RedisMinimum + 1
+    $rangeSize = $pool.LocationMaximum - $pool.LocationMinimum + 1
     $startOffset = Get-Random -Minimum 0 -Maximum $rangeSize
     for ($offset = 0; $offset -lt $rangeSize; $offset++) {
-        $hostPort = $pool.RedisMinimum + (($startOffset + $offset) % $rangeSize)
+        $hostPort = $pool.LocationMinimum + (($startOffset + $offset) % $rangeSize)
         if (-not (Test-ZlinkSampleTcpPortAvailable -Port $hostPort)) {
             continue
         }
@@ -654,7 +658,7 @@ function Start-ZlinkSampleRedis {
     }
 
     throw "No bindable $Language Redis host port remained in " +
-        "$($pool.RedisMinimum)-$($pool.RedisMaximum) for $Scope."
+        "$($pool.LocationMinimum)-$($pool.LocationMaximum) for $Scope."
 }
 
 function Remove-ZlinkSampleRedis {

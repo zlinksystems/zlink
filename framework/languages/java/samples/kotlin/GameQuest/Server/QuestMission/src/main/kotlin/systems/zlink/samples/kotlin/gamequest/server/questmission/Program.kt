@@ -27,8 +27,6 @@ import systems.zlink.framework.kotlin.ZLinkSuspendingSpotPacketHandler
 import systems.zlink.framework.kotlin.await
 import systems.zlink.framework.kotlin.kotlin
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.spots.ZLinkInstanceSpot
 import systems.zlink.framework.spots.ZLinkInstanceSpotContext
 import systems.zlink.framework.spots.ZLinkSpotClosingContext
@@ -87,14 +85,6 @@ class Program {
         return ZLinkFrameworkConfigurer { options ->
             options.configureLocations()
             options.addLocationStore(SampleLocationStore.create(topology))
-            val location = topology.location()
-            options.addRelocationStore(
-                ZLinkRedisRelocationStore(
-                    ZLinkRedisRelocationOptions()
-                        .setConnectionString(location.redisEndpoint)
-                        .setKeyPrefix("${location.redisKeyPrefix}relocation:")
-                )
-            )
             options.useCoroutineHandlers(Dispatchers.Default)
             options.addHandlersFromPackageOf<Program>()
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)
