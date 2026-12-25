@@ -6,6 +6,7 @@
 
 #include "accepted_request_hook.hpp"
 #include "mailbox_claim_fixture.hpp"
+#include "one_job_capacity.hpp"
 #include "raw_mesh_node_owner_test_access.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/backend/raw_dealer_port.hpp"
@@ -354,10 +355,8 @@ class route_mesh_link_t final : public link_t
     route_mesh_link_t ()
     {
         _context->options ().auto_hwm_enabled (false);
-        fw::runtime::application_job_queue_configuration_t configuration;
-        configuration.effective_max_queued_application_jobs = 1;
-        configuration.pause_threshold_percent = 100;
-        _jobs = std::make_shared<fw::runtime::application_job_queue_t> (configuration);
+        _jobs =
+          std::make_shared<fw::runtime::application_job_queue_t> (fw::test::one_job_capacity ());
         auto target_options = options ("withdrawal-target");
         target_options.application_jobs = _jobs;
         _source =
@@ -393,10 +392,15 @@ class route_mesh_link_t final : public link_t
 
     bool block () override
     {
-        _permit = _jobs->try_reserve_supply ();
-        return _permit && send_behind_the_pause ([&] (std::string body) {
-                   return _source->send_to_node_result (_target_rid, payload (body));
-               });
+        _permit =
+          _jobs->try_reserve_supply (fw::runtime::application_job_queue_t::source_kind_t::pausable);
+        if (!_permit)
+            return false;
+        _permit->mark_queued (0);
+        _jobs->publish_pressure ();
+        return send_behind_the_pause ([&] (std::string body) {
+            return _source->send_to_node_result (_target_rid, payload (body));
+        });
     }
 
     void resume () override
