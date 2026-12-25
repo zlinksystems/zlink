@@ -14,6 +14,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $FlowLogDir "*.log")
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
+$LocationContainer = $null
 $RedisContainer = $null
 $WaitAttempts = 300
 $WaitIntervalMilliseconds = 100
@@ -32,6 +33,9 @@ function Cleanup {
     Print-Logs $Status
     for ($i = $Processes.Count - 1; $i -ge 0; $i--) {
         Stop-ZlinkSampleProcessTree -Process $Processes[$i]
+    }
+    if ($LocationContainer) {
+        Remove-ZlinkSampleLocation $LocationContainer
     }
     if ($RedisContainer) {
         Remove-ZlinkSampleRedis $RedisContainer
@@ -183,6 +187,8 @@ try {
     $workflowARouter = Split-Endpoint $endpoints[8]
     $workflowBRouter = Split-Endpoint $endpoints[9]
 
+    $location = Start-ZlinkSampleLocation "zlink-location-java-sample-shoppingmall" -Language Java
+    $LocationContainer = $location.ContainerId
     $redis = Start-ZlinkSampleRedis "zlink-redis-java-sample-shoppingmall" -Language Java
     $RedisContainer = $redis.ContainerId
     $redisEndpoint = $redis.Endpoint
@@ -192,6 +198,8 @@ try {
     $redisKeyPrefix = "shoppingmall:java:${PID}:$([Guid]::NewGuid().ToString('N')):"
     $commonConfig = @(
         "sample.logDirectory=$LogDir",
+        "sample.locationEndpoint=$($location.Endpoint)",
+        "sample.locationNamespace=$($location.Namespace)",
         "sample.redisEndpoint=$redisEndpoint",
         "sample.redisKeyPrefix=$redisKeyPrefix"
     )

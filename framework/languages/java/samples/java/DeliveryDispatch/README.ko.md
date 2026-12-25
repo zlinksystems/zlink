@@ -8,7 +8,7 @@
 
 | project | 책임 |
 |---------|------|
-| `Server/Configuration` | role들이 공유하는 이름, endpoint, Redis location store 설정을 제공한다. |
+| `Server/Configuration` | role들이 공유하는 이름, endpoint, Location Store 설정을 제공한다. |
 | `Server/Tracking` | 배송 상태 event를 기록하고 고객 actor로 알림을 보낸다. |
 | `Server/CustomerGateway` | 고객 stream session, customer actor, entry spot을 제공한다. |
 | `Server/CourierSession` | 배송원 stream session을 받고 courier actor와 session을 bind한다. |
@@ -22,7 +22,7 @@
 ./run_sample.sh
 ```
 
-runner는 사용 가능한 local port와 격리된 Redis location store를 준비한 뒤 각 role을 별도 process로
+runner는 사용 가능한 local port와 전용 Location 서버 container를 준비한 뒤 각 role을 별도 process로
 시작한다. 여섯 route와 dispatch의 두 courier actor route readiness를 확인한 뒤 client self-check를 실행한다.
 
 성공하면 아래 marker가 출력된다.

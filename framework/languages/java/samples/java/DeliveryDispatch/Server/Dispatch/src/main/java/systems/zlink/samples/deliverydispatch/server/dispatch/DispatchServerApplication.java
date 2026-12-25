@@ -11,7 +11,7 @@ import systems.zlink.framework.actors.ZLinkActorClient;
 import systems.zlink.framework.channels.ZLinkClient;
 import systems.zlink.framework.configuration.ZLinkMeshNodeBuilder;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -38,7 +38,7 @@ public final class DispatchServerApplication {
 
     @Bean
     ZLinkFrameworkConfigurer dispatchFramework(
-            SampleTopology topology, ZLinkRedisLocationStore locations) {
+            SampleTopology topology, ZLinkEtcdLocationStore locations) {
         return options -> {
             options.addLocationStore(locations);
             options.addHandlersFromPackageOf(DispatchServerApplication.class);
@@ -67,7 +67,7 @@ public final class DispatchServerApplication {
     }
 
     @Bean
-    ZLinkRedisLocationStore locationStore(SampleTopology topology) {
+    ZLinkEtcdLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }
 

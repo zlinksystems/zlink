@@ -15,6 +15,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $ConfigDir "*.proper
 
 $Gradle = if ($IsWindows) { Join-Path $SampleDir "../../gradlew.bat" } else { Join-Path $SampleDir "../../gradlew" }
 $Processes = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
+$LocationContainer = $null
 $RedisContainer = $null
 
 function Print-Logs {
@@ -33,6 +34,9 @@ function Cleanup {
     Print-Logs $Status
     for ($i = $Processes.Count - 1; $i -ge 0; $i--) {
         Stop-ZlinkSampleProcessTree -Process $Processes[$i]
+    }
+    if ($LocationContainer) {
+        Remove-ZlinkSampleLocation $LocationContainer
     }
     if ($RedisContainer) {
         Remove-ZlinkSampleRedis $RedisContainer
@@ -142,6 +146,8 @@ try {
     $apiBMatchmaking = Split-Endpoint $endpoints[11]
     $matchmakingRouter = Split-Endpoint $endpoints[12]
 
+    $location = Start-ZlinkSampleLocation "zlink-location-java-sample-bingo" -Language Java
+    $LocationContainer = $location.ContainerId
     $redis = Start-ZlinkSampleRedis "zlink-redis-java-sample-bingo" -Language Java
     $RedisContainer = $redis.ContainerId
     $redisEndpoint = $redis.Endpoint
@@ -149,6 +155,8 @@ try {
     Wait-Port $redis.Host $redis.Port
     $redisKeyPrefix = "bingo:java:${PID}:$([Guid]::NewGuid().ToString('N')):"
     $commonProperties = @"
+sample.locationEndpoint=$($location.Endpoint)
+sample.locationNamespace=$($location.Namespace)
 sample.redisEndpoint=$redisEndpoint
 sample.redisKeyPrefix=$redisKeyPrefix
 sample.logDirectory=$FlowLogDir
@@ -194,7 +202,7 @@ sample.matchmakingRouterEndpoint=tcp://$($matchmakingRouter.Host):$($matchmaking
         "--no-daemon",
         ":zlink-framework-core:jar",
         ":zlink-framework-spring-boot-starter:jar",
-        ":zlink-framework-locations-redis:jar",
+        ":zlink-framework-locations-etcd:jar",
         ":zlink-framework-codec-protobuf:jar",
         ":zlink-stream-connector:jar",
         "--quiet")

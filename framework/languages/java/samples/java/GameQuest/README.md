@@ -14,10 +14,10 @@ Run the complete Java scenario on Linux or WSL:
 ./run_sample.sh
 ```
 
-The runner provisions a dedicated Redis Docker container on a loopback port and
-removes it on success or failure. It does not reuse an external Redis endpoint.
-Each run also receives a unique key prefix so location and sample-state keys do
-not overlap another run.
+The runner starts a dedicated Location server container and, for the sample's
+own quest state, a dedicated Redis container. Both listen on a loopback port and are
+removed on success or failure. The runner does not reuse an existing server.
+Each run also gets its own Location Store namespace and Redis key prefix.
 
 ## Layout
 
@@ -25,7 +25,7 @@ not overlap another run.
 - `Client/` contains the self-checking two-player stream scenario.
 - `Server/GameApi/` owns sessions, gameplay validation, routing, and client push.
 - `Server/QuestMission/` owns quest events, projection rebuild, and reconciliation.
-- `Server/Configuration/` contains endpoint, ChannelName, Redis, timing, and marker settings.
+- `Server/Configuration/` contains endpoint, ChannelName, Location Store, Redis, timing, and marker settings.
 
 The common GameQuest sample document owns the workflow and message contract.
 This README records only the Java layout and execution boundary.

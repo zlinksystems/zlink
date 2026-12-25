@@ -12,8 +12,8 @@ public record PlaySettings(
         List<String> playEndpoints,
         String spotEndpoint,
         String spotPubSubEndpoint,
-        String redisEndpoint,
-        String redisKeyPrefix,
+        String locationEndpoint,
+        String locationNamespace,
         String peerSpotEndpoint,
         String peerSpotPubSubEndpoint,
         String logDirectory)
@@ -34,8 +34,8 @@ public record PlaySettings(
         }
         require(spotEndpoint, "spotEndpoint");
         require(spotPubSubEndpoint, "spotPubSubEndpoint");
-        require(redisEndpoint, "redisEndpoint");
-        require(redisKeyPrefix, "redisKeyPrefix");
+        require(locationEndpoint, "locationEndpoint");
+        require(locationNamespace, "locationNamespace");
         require(peerSpotEndpoint, "peerSpotEndpoint");
         require(peerSpotPubSubEndpoint, "peerSpotPubSubEndpoint");
         require(logDirectory, "logDirectory");

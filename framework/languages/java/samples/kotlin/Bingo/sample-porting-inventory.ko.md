@@ -9,9 +9,9 @@
 |------|-------------|------|------|------|
 | `.NET: Bingo.csproj` | `build.gradle.kts` | build | done | Kotlin 루트는 하위 role project를 묶는다. |
 | `.NET: Bingo.sln` | `standalone.settings.gradle.kts` | build | done | standalone 실행 시 framework build를 composite build로 참조한다. |
-| `.NET: README.md` | `README.md` | docs | done | Kotlin 실행 방식과 Redis 준비 책임을 설명한다. |
-| `.NET: run_sample.sh` | `run_sample.sh` | runner | done | Api 2개, Session 2개, Play 2개, Client를 실제 process로 실행하고 위치 정보는 Redis store에 둔다. |
-| `.NET: run_sample.ps1` | `run_sample.ps1` | runner | done | Windows runner도 같은 role 구성과 Redis endpoint 계약을 사용한다. |
+| `.NET: README.md` | `README.md` | docs | done | Kotlin 실행 방식과 Location 서버·Redis 준비 책임을 설명한다. |
+| `.NET: run_sample.sh` | `run_sample.sh` | runner | done | Api 2개, Session 2개, Play 2개, Client를 실제 process로 실행하고 위치 정보는 Location 서버에 둔다. |
+| `.NET: run_sample.ps1` | `run_sample.ps1` | runner | done | Windows runner도 같은 role 구성과 Location 서버·Redis endpoint 계약을 사용한다. |
 | `.NET: Client/Bingo.Client.csproj` | `Client/build.gradle.kts` | build | done | Client role project. |
 | `.NET: Client/Program.cs` | `Client/src/main/kotlin/.../client/Program.kt` | client-entry | done | 세 stream connector를 만들고 scenario에 넘긴다. |
 | `.NET: Client/BingoClientScenario.cs` | `Client/src/main/kotlin/.../client/BingoClientScenario.kt` | client-scenario | done | 인증, matching, observer, card 제출, draw, 종료, reward, stop-observe를 self-check한다. |
@@ -19,8 +19,8 @@
 | `.NET: Server/Configuration/Bingo.Server.Configuration.csproj` | `Server/Configuration/build.gradle.kts` | build | done | 서버 공통 설정 project. |
 | `.NET: Server/Configuration/SampleFlowLog.cs` | `Server/*` role stdout | server-evidence | done | Kotlin role이 표준 logger로 출력한 `message flow` marker를 runner가 확인한다. |
 | `.NET: Server/Configuration/SampleNames.cs` | `Server/Configuration/src/main/kotlin/.../configuration/SampleNames.kt` | server-config | done | role, service, packet 이름을 공유한다. |
-| `.NET: Server/Configuration/SampleTopology.cs` | `Server/Configuration/src/main/kotlin/.../configuration/SampleTopology.kt` | server-config | done | endpoint와 Redis 설정을 system property에서 읽는다. |
-| location store 설정 | `Server/Configuration/src/main/kotlin/.../configuration/SampleLocationStore.kt` | server-config | done | 공식 Redis location store extension을 생성하고 sample Redis prefix 아래에서 위치 정보를 분리한다. |
+| `.NET: Server/Configuration/SampleTopology.cs` | `Server/Configuration/src/main/kotlin/.../configuration/SampleTopology.kt` | server-config | done | endpoint, Location Store, Redis 설정을 system property에서 읽는다. |
+| location store 설정 | `Server/Configuration/src/main/kotlin/.../configuration/SampleLocationStore.kt` | server-config | done | 공식 etcd location store extension을 실행별 namespace로 생성한다. |
 | `.NET: Server/Api/Bingo.Server.Api.csproj` | `Server/Api/build.gradle.kts` | build | done | Api role project. |
 | `.NET: Server/Api/Program.cs` | `Server/Api/src/main/kotlin/.../api/Program.kt` | server-entry | done | Api role 단독 entry point. |
 | `.NET: Server/Api/ApiServerHostFactory.cs` | `Server/Api/src/main/kotlin/.../api/ApiServerApplication.kt` | server-role | done | Api channel server와 Play channel client를 구성한다. |
@@ -72,9 +72,9 @@
 | common: global room Spot join 검증 | `BingoClientScenario.kt` | validation | done | client는 Actor·room의 owner NodeRid를 비교하지 않고 같은 `RoomId`의 상태와 notify 결과를 확인한다. |
 | common: Spot pub/sub reward fan-out | `BingoRoomSpot.kt`, `BingoRewardAcquiredEventHandler.kt` | pubsub | done | owner room event를 observer용 local room에서 받아 push한다. |
 | common: Redis-backed match queue | `RedisBingoMatchQueue.kt` | external-adapter | done | Redis를 application port 뒤에 둔다. |
-| common: Redis-backed location store | `SampleLocationStore.kt`, role application classes | runtime-config | done | Api, Session, Play role은 `ZLinkRedisLocationStore` bean을 등록하고 framework가 public Spring configurer 경로로 사용한다. |
-| common: 실행별 전용 Redis 사용 | `run_sample.sh`, `run_sample.ps1` | runner | done | runner가 pinned image로 전용 Docker Redis를 만들고 외부 endpoint를 재사용하지 않는다. |
-| common: Docker Redis는 runner 책임 | `run_sample.sh`, `run_sample.ps1` | runner | done | 애플리케이션은 runner가 만든 endpoint만 받고, runner는 자신이 만든 container id만 정리한다. |
+| common: Location Store | `SampleLocationStore.kt`, role application classes | runtime-config | done | Api, Session, Play role은 `ZLinkEtcdLocationStore` bean을 등록하고 framework가 public Spring configurer 경로로 사용한다. |
+| common: 실행별 전용 Location 서버와 Redis 사용 | `run_sample.sh`, `run_sample.ps1` | runner | done | runner가 pinned image로 전용 Location 서버와 match queue용 Redis를 만들고 외부 endpoint를 재사용하지 않는다. |
+| common: Docker container는 runner 책임 | `run_sample.sh`, `run_sample.ps1` | runner | done | 애플리케이션은 runner가 만든 endpoint만 받고, runner는 자신이 만든 container id만 정리한다. |
 | common: 실행별 Redis key prefix 사용 | `run_sample.sh`, `run_sample.ps1` | runner | done | `BINGO_REDIS_KEY_PREFIX`가 없으면 실행별 prefix를 만든다. |
 | common: Protobuf schema와 생성 message 사용 | `Shared/src/main/proto/bingo_messages.proto`, `Shared/.../Messages.kt` | shared-contract | done | `com.google.protobuf` Gradle plugin으로 schema를 generate하고 Kotlin public sample code는 generated `Messages.*` payload를 typealias로 사용한다. |
 | common: stream/channel/actor/room Spot payload는 Protobuf codec 사용 | `Program.kt`, role application classes, `Shared/src/main/proto/bingo_messages.proto` | codec | done | Protobuf codec을 등록한 stream/channel/actor/Spot 경로에서 generated message payload를 사용한다. |

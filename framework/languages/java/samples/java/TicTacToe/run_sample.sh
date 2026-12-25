@@ -51,8 +51,7 @@ if [[ -z "${ZLINK_LIBRARY_PATH:-}" && -f "${repo_root}/VERSION" ]]; then
 fi
 
 pids=()
-redis_container_id=""
-redis_key_prefix="zlink:tictactoe:${RANDOM}:$$:room:"
+location_container_id=""
 run_dir="$(mktemp -d)"
 chmod 0700 "${run_dir}"
 log_dir="${run_dir}/logs"
@@ -117,11 +116,7 @@ wait_log_count() { local expected="$1" evidence="$2"; shift 2; for _ in $(seq 1 
 read -r api_a_http_port api_b_http_port api_a_channel_port api_b_channel_port play_a_channel_port play_b_channel_port play_a_stream_port play_b_stream_port play_a_spot_port play_b_spot_port play_a_pub_port play_b_pub_port unused_port1 unused_port2 unused_port3 \
   <<<"$(zlink_sample_reserve_ports 15)"
 
-zlink_redis_start_scoped_assign redis_container_id redis_port \
-  "zlink-redis-java-sample-tictactoe" "redis:7.2-alpine"
-redis_endpoint="127.0.0.1:${redis_port}"
-
-wait_endpoint redis "${redis_endpoint}"
+zlink_sample_start_location "zlink-location-java-sample-tictactoe"
 
 common_api_channels="tcp://127.0.0.1:${api_a_channel_port},tcp://127.0.0.1:${api_b_channel_port}"
 common_play_channels="tcp://127.0.0.1:${play_a_channel_port},tcp://127.0.0.1:${play_b_channel_port}"
@@ -139,8 +134,8 @@ sample.apiChannelEndpoint=tcp://127.0.0.1:${api_a_channel_port}
 sample.playEndpoints=${common_play_streams}
 sample.routeEndpoint=tcp://127.0.0.1:${unused_port1}
 sample.spotEndpoints=${common_spots}
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.logDirectory=${log_dir}
 EOF
 
@@ -159,8 +154,8 @@ sample.playEndpoint=tcp://127.0.0.1:${play_a_stream_port}
 sample.playEndpoints=${common_play_streams}
 sample.spotEndpoint=tcp://127.0.0.1:${play_a_spot_port}
 sample.spotPubSubEndpoint=tcp://127.0.0.1:${play_a_pub_port}
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.peerSpotEndpoint=tcp://127.0.0.1:${play_b_spot_port}
 sample.peerSpotPubSubEndpoint=tcp://127.0.0.1:${play_b_pub_port}
 sample.logDirectory=${log_dir}
@@ -173,8 +168,8 @@ sample.playEndpoint=tcp://127.0.0.1:${play_b_stream_port}
 sample.playEndpoints=${common_play_streams}
 sample.spotEndpoint=tcp://127.0.0.1:${play_b_spot_port}
 sample.spotPubSubEndpoint=tcp://127.0.0.1:${play_b_pub_port}
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.peerSpotEndpoint=tcp://127.0.0.1:${play_a_spot_port}
 sample.peerSpotPubSubEndpoint=tcp://127.0.0.1:${play_a_pub_port}
 sample.logDirectory=${log_dir}

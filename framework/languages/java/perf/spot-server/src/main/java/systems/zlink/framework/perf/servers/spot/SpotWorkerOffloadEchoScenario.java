@@ -46,8 +46,8 @@ import java.util.concurrent.atomic.AtomicLongArray;
 // sleep); it checks time and cancellation every 1024 iterations. Public worker options
 // (ZLinkWorkerOptions) carry min/max
 // threads and idle timeout; the call deadline is phase end plus drainTimeoutMs. worker-offload;
-// payload 1024 bytes. Store: run Docker
-// Redis (Spot addresses). Null: worker queue depth and Spot internals have no public observation;
+// payload 1024 bytes. Store: Location
+// server (Spot addresses). Null: worker queue depth and Spot internals have no public observation;
 // remote call, Actor, fanout
 // do not apply.
 public final class SpotWorkerOffloadEchoScenario {

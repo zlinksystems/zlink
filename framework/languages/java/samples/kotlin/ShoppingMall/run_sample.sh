@@ -8,7 +8,7 @@ zlink_sample_configure_port_pool kotlin
 readonly WAIT_ATTEMPTS=300
 readonly WAIT_INTERVAL_SECONDS=0.1
 pids=()
-redis_container_id=""
+location_container_id=""
 log_dir="build/sample-logs"
 store_dir="build/sample-store"
 config_dir="build/sample-config"
@@ -33,10 +33,8 @@ workflow_a_channel="tcp://127.0.0.1:${ports[2]}"; workflow_b_channel="tcp://127.
 api_a_http="http://127.0.0.1:${ports[4]}"; api_b_http="http://127.0.0.1:${ports[5]}"
 workflow_a_http="http://127.0.0.1:${ports[6]}"; workflow_b_http="http://127.0.0.1:${ports[7]}"
 
-zlink_redis_start_scoped_assign redis_container_id redis_port \
-  "zlink-redis-kotlin-sample-shoppingmall" "${ZLINK_REDIS_IMAGE:-redis:7.2-alpine}"
-redis_endpoint="127.0.0.1:${redis_port}"
-redis_key_prefix="shoppingmall:kotlin:$(date +%s):$$:"
+zlink_sample_start_location "zlink-location-kotlin-sample-shoppingmall"
+run_key_prefix="shoppingmall:kotlin:$(date +%s):$$:"
 
 write_role_config() {
   local path="$1" id="$2" channel="$3" http="$4"
@@ -45,8 +43,8 @@ sample.instanceId=$id
 sample.httpEndpoint=$http
 sample.logDirectory=$PWD/$log_dir
 sample.channelEndpoint=$channel
-sample.redisEndpoint=$redis_endpoint
-sample.redisKeyPrefix=$redis_key_prefix
+sample.locationEndpoint=$location_endpoint
+sample.locationNamespace=$location_namespace
 sample.storeDirectory=$PWD/$store_dir
 EOF
 }
@@ -64,7 +62,7 @@ EOF
 zlink_sample_build_framework_jars_if_available ../../.. \
   --no-daemon --no-parallel --max-workers=1 \
   :zlink-framework-core:jar :zlink-framework-spring-boot-starter:jar \
-  :zlink-framework-kotlin:jar :zlink-framework-locations-redis:jar --quiet
+  :zlink-framework-kotlin:jar :zlink-framework-locations-etcd:jar --quiet
 gradle_run :Server:OrderWorkflow:installDist :Server:CommerceApi:installDist :Client:installDist
 
 start_role() { "$2" --config "$3" >"$log_dir/$1.log" 2>&1 & pids+=("$!"); }
@@ -123,22 +121,22 @@ for api in a b; do for workflow in a b; do
   wait_count 1 "shoppingmall-ready kind=object-route node=api-$api target=workflow-$workflow" "$log_dir/api-$api.log"
 done; done
 
-pending_key="${redis_key_prefix}runner-pending"
+pending_key="${run_key_prefix}runner-pending"
 pending_json="$(post "$api_a_http/self-check/idempotency/pending" "{\"cartId\":\"cart-success\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"$pending_key\"}")"
 pending_order="$(printf %s "$pending_json" | field orderId)"; [[ -n "$pending_order" ]]
 
 for attempt in $(seq 1 20); do
   (( $(count 'shoppingmall-order started order=' "$log_dir/workflow-a.log") >= 1 )) && (( $(count 'shoppingmall-order started order=' "$log_dir/workflow-b.log") >= 1 )) && break
-  post "$api_a_http/orders/start" "{\"cartId\":\"cart-inventory-fail\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${redis_key_prefix}runner-witness-$attempt\"}" >/dev/null
+  post "$api_a_http/orders/start" "{\"cartId\":\"cart-inventory-fail\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${run_key_prefix}runner-witness-$attempt\"}" >/dev/null
   sleep "$WAIT_INTERVAL_SECONDS"
 done
 wait_at_least 1 'shoppingmall-order started order=' "$log_dir/workflow-a.log"
 wait_at_least 1 'shoppingmall-order started order=' "$log_dir/workflow-b.log"
 
-checkpoint_json="$(post "$api_a_http/self-check/workflow/inventory-reserved" "{\"cartId\":\"cart-success\",\"shippingAddressId\":\"addr-office\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${redis_key_prefix}runner-relocation\"}")"
+checkpoint_json="$(post "$api_a_http/self-check/workflow/inventory-reserved" "{\"cartId\":\"cart-success\",\"shippingAddressId\":\"addr-office\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${run_key_prefix}runner-relocation\"}")"
 checkpoint_order="$(printf %s "$checkpoint_json" | field orderId)"; checkpoint_generation="$(printf %s "$checkpoint_json" | number objectGeneration)"
 [[ -n "$checkpoint_order" && -n "$checkpoint_generation" ]]
-rebuild_json="$(post "$api_a_http/orders/start" "{\"cartId\":\"cart-success\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${redis_key_prefix}runner-rebuild\"}")"
+rebuild_json="$(post "$api_a_http/orders/start" "{\"cartId\":\"cart-success\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${run_key_prefix}runner-rebuild\"}")"
 rebuild_order="$(printf %s "$rebuild_json" | field orderId)"; [[ -n "$rebuild_order" ]]
 wait_order_status "$api_a_http" "$rebuild_order" Confirmed
 post "$api_a_http/self-check/projection/$rebuild_order/delete" '{}' >/dev/null
@@ -154,7 +152,7 @@ done
 drain_pids=()
 for number in 0 1 2 3 4 5; do
   if (( number % 2 == 0 )); then drain_api_http="$api_a_http"; else drain_api_http="$api_b_http"; fi
-  { sleep "0.$number"; post "$drain_api_http/orders/start" "{\"cartId\":\"cart-inventory-fail\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${redis_key_prefix}runner-drain-$number\"}"; } \
+  { sleep "0.$number"; post "$drain_api_http/orders/start" "{\"cartId\":\"cart-inventory-fail\",\"shippingAddressId\":\"addr-home\",\"paymentMethodId\":\"pm-ok\",\"idempotencyKey\":\"${run_key_prefix}runner-drain-$number\"}"; } \
     >"$store_dir/drain-order-$number.json" &
   drain_pids+=("$!")
 done
