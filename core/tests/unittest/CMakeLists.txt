@@ -39,6 +39,7 @@ set(unittests
     unittest_router_peer_weight
     unittest_recv_admission
     unittest_receive_metadata
+    unittest_subscribe_record
     unittest_publish_rollback
     unittest_monitor_ready_drain
     unittest_stream_disconnect_order

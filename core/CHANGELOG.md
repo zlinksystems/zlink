@@ -15,6 +15,7 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 ### Changed
 
 - A SUB socket copies large messages less. In our benchmark, PUB/SUB over TCP received 65,536-byte messages 2.4 times as fast as before (#56).
+- A SUB socket now receives a multipart publication in one receive turn, and the ZMP decoder continues reading into the unused tail of a read buffer still held by received messages; holding a small number of received messages for a long time can therefore retain more memory per held message.
 - The order in which Core closes a tcp, tls, ws, wss or ipc connection has changed. Core ends its sending side first and keeps the socket until the peer closes it too, throwing away what still arrives. Of the two connections between two ROUTER sockets, the one that carries the replies ends first. Core waits for the peer for the rest of the `ZLINK_OPT_LINGER` period and never longer than one second; with `ZLINK_OPT_LINGER` -1 it waits for up to one second, and with 0 it closes the connection at once, as before. `zlink_ctx_term()` includes this wait, so it can take up to one second longer. If the peer does not receive the last messages within that time, they can be lost. A connection whose handshake is not complete is closed at once, as before. `zlink_close()` and `zlink_disconnect_rid()` do not wait (#740).
 
 ### Fixed
