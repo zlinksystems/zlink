@@ -2066,8 +2066,21 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
         transport_pairs_t::iterator pair_it =
           _transport_pairs.find (transport_pair_key_t (
             pair_id, pipe_->get_transport_pair_generation ()));
-        if (pair_it != _transport_pairs.end ()) {
-            application_attached = pair_it->second.application_attached;
+        const pipe_t *const registered =
+          pair_it == _transport_pairs.end () ? NULL
+          : completion                       ? pair_it->second.completion
+                                             : pair_it->second.application;
+        if (pair_it != _transport_pairs.end () && registered != pipe_
+            && (registered || pair_it->second.ready)) {
+            // A lane that ended before its attach, or that was refused, can
+            // carry the key of a set whose lane is another pipe. That set
+            // keeps its lanes and its record: only the registered pipe's own
+            // end may remove them, or its receive entry outlives the pipe.
+            discard_pending_flow_state_locked (
+              pair_it->second, pipe_->get_transport_connection_id (), false);
+        } else if (pair_it != _transport_pairs.end ()) {
+            application_attached =
+              registered == pipe_ && pair_it->second.application_attached;
             paired_pipe = completion ? pair_it->second.application : pair_it->second.completion;
             // Readiness is an all-required-lanes invariant. The first physical
             // detach ends it immediately; retaining the surviving sibling only
@@ -2094,8 +2107,10 @@ void zlink::socket_base_t::pipe_terminated (pipe_t *pipe_)
                 paired_pipe = NULL;
             if (completion)
                 pair_it->second.completion = NULL;
-            else
+            else {
                 pair_it->second.application = NULL;
+                pair_it->second.application_attached = false;
+            }
             //  A candidate's unvalidated state cannot outlive the connection
             //  that supplied it. Once the completion lane is absent nothing
             //  in this pair can validate any remaining candidate.

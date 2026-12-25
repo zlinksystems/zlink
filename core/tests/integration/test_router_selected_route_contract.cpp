@@ -766,6 +766,104 @@ void test_reciprocal_standby_promotion_loss_and_request_completion ()
     test_context_socket_close_zero_linger (z);
     test_context_socket_close_zero_linger (a);
 }
+
+//  An inproc connection ends only while both of its sockets are driven.
+void wait_disconnected (void *monitor_, void *router_, void *peer_)
+{
+    zlink_pollitem_t items[] = {{router_, 0, ZLINK_POLLROUTE, 0},
+                                {peer_, 0, ZLINK_POLLROUTE, 0}};
+    const clock_type::time_point deadline =
+      clock_type::now () + std::chrono::milliseconds (wait_ms);
+    do {
+        zlink_monitor_event_t event = {};
+        const zlink_recv_result_t rc = zlink_socket_monitor_recv (
+          monitor_, &event, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (rc == ZLINK_RECV_OK && event.event == ZLINK_EVENT_DISCONNECTED)
+            return;
+        if (rc != ZLINK_RECV_NO_DATA)
+            TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+        zlink_config_result_t error = ZLINK_CONFIG_INTERNAL_ERROR;
+        TEST_ASSERT_TRUE (zlink_poll (items, 2, 1, &error) >= 0);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
+    } while (clock_type::now () < deadline);
+    TEST_FAIL_MESSAGE ("connection did not end");
+}
+
+void bind_router (void *router_, bool tcp_, const char *inproc_, char *endpoint_)
+{
+    if (tcp_)
+        bind_loopback_ipv4 (router_, endpoint_, MAX_SOCKET_STRING);
+    else {
+        strcpy (endpoint_, inproc_);
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router_, endpoint_));
+    }
+}
+
+void assert_rejected_duplicate_keeps_routes (bool tcp_)
+{
+    void *a = router ("A");
+    void *z = router ("Z");
+    void *duplicate = router ("A");
+    const int reject = ZLINK_RID_DUPLICATE_REJECT;
+    void *const sockets[] = {a, z, duplicate};
+    for (size_t i = 0; i < 3; ++i)
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_option (sockets[i], ZLINK_OPT_RID_DUPLICATE_POLICY,
+                            &reject, sizeof reject));
+    char endpoint_a[MAX_SOCKET_STRING];
+    char endpoint_z[MAX_SOCKET_STRING];
+    bind_router (a, tcp_, "inproc://rejected-duplicate-a", endpoint_a);
+    bind_router (z, tcp_, "inproc://rejected-duplicate-z", endpoint_z);
+
+    // A sorts before Z, so A -> Z is selected and Z -> A is the standby.
+    connect_as (z, "A", endpoint_a);
+    wait_route (z, "A");
+    wait_route (a, "Z");
+    const uint64_t z_first = generation (z, "A");
+    const uint64_t a_first = generation (a, "Z");
+    connect_as (a, "Z", endpoint_z);
+    wait_route (z, "A", z_first);
+    wait_route (a, "Z", a_first);
+    const uint64_t selected = generation (z, "A");
+    send_data (a, "Z", "queued");
+
+    zlink_socket_monitor_open_options_t options = {};
+    options.events = ZLINK_EVENT_DISCONNECTED;
+    void *monitor = zlink_socket_monitor_open (duplicate, &options);
+    TEST_ASSERT_NOT_NULL (monitor);
+    connect_as (duplicate, "Z", endpoint_z);
+    wait_disconnected (monitor, z, duplicate);
+
+    recv_data (z, "A", "queued");
+    TEST_ASSERT_EQUAL_UINT64 (selected, zlink_router_recv_route_generation (z));
+    TEST_ASSERT_EQUAL_UINT64 (selected, generation (z, "A"));
+    send_data (z, "A", "selected");
+    recv_data (a, "Z", "selected");
+
+    // The standby is still there when the selected connection ends.
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&monitor));
+    test_context_socket_close_zero_linger (duplicate);
+    const uint64_t a_selected = generation (a, "Z");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect (a, endpoint_z));
+    wait_route (z, "A", selected);
+    wait_route (a, "Z", a_selected);
+    send_data (z, "A", "promoted");
+    recv_data (a, "Z", "promoted");
+
+    test_context_socket_close_zero_linger (z);
+    test_context_socket_close_zero_linger (a);
+}
+
+void test_selected_route_stays_when_rejected_duplicate_ends_tcp ()
+{
+    assert_rejected_duplicate_keeps_routes (true);
+}
+
+void test_selected_route_stays_when_rejected_duplicate_ends_inproc ()
+{
+    assert_rejected_duplicate_keeps_routes (false);
+}
 }
 
 int main ()
@@ -781,5 +879,7 @@ int main ()
     RUN_TEST (test_ended_route_records_discarded_on_next_selection);
     RUN_TEST (test_ended_route_staged_record_retries_with_old_generation);
     RUN_TEST (test_ended_route_staged_record_dropped_on_next_selection);
+    RUN_TEST (test_selected_route_stays_when_rejected_duplicate_ends_tcp);
+    RUN_TEST (test_selected_route_stays_when_rejected_duplicate_ends_inproc);
     return UNITY_END ();
 }
