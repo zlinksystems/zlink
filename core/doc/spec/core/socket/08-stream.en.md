@@ -369,15 +369,13 @@ invalid argument. [Socket Common](README.en.md) owns the contract for
 `zlink_disconnect_rid()` itself; [§10 Internals](#10-internals) explains how
 the ID is found internally.
 
-The disconnect request is placed after the send frames that connection has already accepted. Core writes those frames
-before the disconnect and doesn't drop them because of the request. A successful return doesn't mean the peer has
-received them.
+The disconnect request is placed after the send frames that connection has already accepted. Core doesn't
+drop a frame in the send queue because of the request: it takes out and writes all of them. A successful
+return doesn't mean the peer has received them.
 
-After Core has written every accepted frame, it ends its sending side and waits for the peer to close, for
-the shorter of the socket's `ZLINK_OPT_LINGER` at that moment and one second (the same wait as
-[`zlink_close`](README.en.md#zlink_close)). The call doesn't wait for this. While frames remain in the send
-queue, linger doesn't limit them. When the queue is empty and only the last write remains, linger limits it
-from then on, so with linger `0` the connection can close before that write finishes.
+When the queue is empty, the socket's `ZLINK_OPT_LINGER` at that moment limits what is left. Core completes
+the last write, ends its sending side, and waits for the peer to close, for the shorter of that linger and
+one second. With linger `0` it can drop the last write and close at once. The call doesn't wait for this.
 
 ## 10. Internals
 

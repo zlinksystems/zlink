@@ -200,7 +200,7 @@ client는 이것을 받아야 종료 사유를 안다. Framework는 STREAM socke
 | Deadline이 지났거나, 강제로 종료하거나, 시작에 실패함 | 0 |
 
 - 실행 중에 session 하나를 닫으면 그 연결만 [`zlink_disconnect_rid`](../../../../../../../core/doc/spec/core/socket/08-stream.ko.md#9-peer-routing-id와-연결-종료)로
-  닫으며, 그 순간 socket의 linger가 적용된다. 그래서 값을 닫기 직전이 아니라 socket을 만들 때 정한다.
+  닫는다. 이 호출은 linger를 따로 받지 않으므로 값을 socket을 만들 때 정해 둔다.
 - 정상 `Shutdown`은 socket마다 닫기 직전에 같은 host deadline까지 남은 시간을 다시 계산한다. 열린 session마다
   `session-closing`(`ServerDrain`)을 제출한 뒤 연결을 닫는다. 절차의 순서와 기본 deadline은
   [Host relocation 전체 흐름](../05-location-relocation/05-host-relocation-flow.ko.md)이 정한다.
@@ -377,10 +377,10 @@ STREAM packet과 cross-node Session record가 공유하는 host permit 규칙은
 - Connector가 인증하고 packet을 보내면 session node에서 인증과 packet dispatch가 완료된다.
 - Stream을 종료하면 pending request가 실패하고, 새 session에서 인증·bind한 뒤 messaging이
   재개된다.
-- Deadline이 1초 이상 남은 정상 `Shutdown`에서, 연결을 유지하며 계속 읽는 client는 닫기 직전에 보낸 application message와
+- 기본 linger를 쓰고 deadline이 1초 이상 남은 정상 `Shutdown`에서, 연결을 유지하며 계속 읽는 client는 닫기 직전에 보낸 application message와
   `session-closing`을 차례로 받고, 공개 종료 사유로 `ServerDrain`을 본다. TCP, TLS, WS, WSS에서 같다.
-- 다른 작업이 끝난 host에 읽지도 닫지도 않는 client가 100개 연결되어 있어도, 공개 `Shutdown`은 deadline 안에
-  `Stopped`로 끝나며 client가 없을 때보다 2초 넘게 늦지 않다.
+- 다른 작업이 끝난 host의 `Shutdown`을 충분한 deadline으로 호출해 반환까지 잰다. Client가 없을 때와, 읽지도 닫지도 않는
+  client가 100개 연결되어 있을 때 모두 `Stopped`/`None`으로 끝나고, 걸린 시간의 차이는 2초를 넘지 않는다.
 
 **등록**
 

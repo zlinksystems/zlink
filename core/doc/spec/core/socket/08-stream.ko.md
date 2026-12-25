@@ -350,13 +350,13 @@ low water mark와 transport backpressure는 그대로 유지된다. STREAM socke
 STREAM의 public routing ID는 Core가 연결별로 부여한 4 byte connection id다. `zlink_bind()`로
 받아들인 연결마다 자기 socket이 id를 부여한다.
 `zlink_disconnect_rid()`에 이 id를 전달하면 해당 연결에 종료 요청을 넣는다.
-종료 요청은 그 연결에 이미 수락된 송신 frame 뒤에 놓인다. Core는 그 frame을 종료보다 먼저 쓰고, 종료 요청 때문에
-버리지 않는다. 성공 반환은 peer가 그 frame을 받았다는 뜻이 아니다.
+종료 요청은 그 연결에 이미 수락된 송신 frame 뒤에 놓인다. Core는 종료 요청을 이유로 송신 queue의 frame을 버리지 않고
+모두 꺼내 쓴다. 성공 반환은 peer가 그 frame을 받았다는 뜻이 아니다.
 
-Core는 수락한 frame을 모두 내보낸 뒤 보내기를 끝내고, 그 순간 socket의 `ZLINK_OPT_LINGER`와 1초 가운데 짧은 쪽만큼
-peer가 닫기를 기다린다([`zlink_close`](README.ko.md#zlink_close)와 같은 기다림). 호출은 이 시간을 기다리지 않는다. 송신
-queue에 frame이 남은 동안에는 linger로 제한하지 않는다. Queue가 비고 마지막 쓰기만 남으면 그때부터 linger가 제한하므로,
-linger가 `0`이면 그 쓰기가 끝나기 전에 연결이 닫힐 수 있다.
+Queue가 비면 그때 socket의 `ZLINK_OPT_LINGER`가 남은 일을 제한한다. Core는 마지막 쓰기를 끝내고 보내기를 끝낸 뒤, 그
+linger와 1초 가운데 짧은 쪽만큼 peer가 닫기를 기다린다. Linger가 `0`이면 마지막 쓰기를 버리고 바로 닫을 수 있다. 호출은
+이 시간을 기다리지 않는다.
+
 4 byte가 아닌 rid는 잘못된 인자로 실패한다. `zlink_disconnect_rid()` 함수 자체의
 계약은 [소켓 공통](README.ko.md)이 소유하며, id를 내부에서 찾는 방법은
 [§10 내부 구조](#10-내부-구조)가 설명한다.

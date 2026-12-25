@@ -287,8 +287,9 @@ absolute receive-flow state and discards REPLY and FLOWSTATE from the previous c
 generation.
 
 When a socket with count `2` is closed, Core ends the Completion connection and then ends the sending
-side of the Application connection. The waits for the peer to close run at the same time on both
-connections and do not add up.
+side of the Application connection. The wait for the peer to close is measured on each
+connection from when it has written everything it had to send. The time that the Application connection
+waits for the end of the Completion connection counts toward it, so the two waits do not add up.
 
 On a DEALER-ROUTER single connection, DATA, REQUEST, REPLY, and error reply use the same physical
 FIFO and Application byte HWM and jointly apply the peer's PAUSED state. FLOWSTATE and WEIGHT are
