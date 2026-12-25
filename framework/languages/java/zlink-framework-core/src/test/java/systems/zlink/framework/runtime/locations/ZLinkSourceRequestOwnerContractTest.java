@@ -234,14 +234,8 @@ final class ZLinkSourceRequestOwnerContractTest {
                     ZLinkOwnerLeaseReadOrder.begin(epoch),
                     List.of(descriptor),
                     (id, gen) -> false);
-            resolver.observeOwnerLease(
-                    meshName,
-                    ownerId,
-                    List.of(descriptor),
-                    new ZLinkLiveLocationRows.LeaseReadOutcome(
-                            ZLinkOwnerLeaseReadOrder.begin(epoch),
-                            new ZLinkOwnerLeaseMissing(),
-                            null));
+            resolver.onOwnerLeaseRead(
+                    ownerId, ZLinkOwnerLeaseReadOrder.begin(epoch), new ZLinkOwnerLeaseMissing());
         }
 
         if (scenario.get("retained").asBoolean()) {

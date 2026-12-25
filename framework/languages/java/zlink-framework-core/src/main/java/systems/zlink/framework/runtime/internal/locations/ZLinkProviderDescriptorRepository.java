@@ -124,7 +124,7 @@ public final class ZLinkProviderDescriptorRepository {
     private static final int CONTINUATION_COMPONENT_COUNT = 3;
 
     private static final String MESH_NODE_RECORD = "mesh-node";
-    private static final String MESH_NODE_PREFIX = MESH_NODE_RECORD + "\0";
+    static final String MESH_NODE_PREFIX = MESH_NODE_RECORD + "\0";
     private static final ObjectMapper CANONICAL_JSON = new ObjectMapper();
     private static final int DEFAULT_MESH_PAGE = 100;
     private static final int DEFAULT_CHANNEL_PAGE = 256;

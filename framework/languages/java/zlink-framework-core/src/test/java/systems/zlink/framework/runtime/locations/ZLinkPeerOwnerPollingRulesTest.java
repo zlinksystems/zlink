@@ -744,9 +744,18 @@ final class ZLinkPeerOwnerPollingRulesTest {
                 store.descriptorReads.get(),
                 "listPeers must not insert disconnected unresolved peer entries");
 
+        RoutingId otherOwnerPeer = RoutingId.from("peer-other-owner");
+        var descOtherOwner = descriptor(otherOwnerPeer, 1, "owner-listed-2", 1);
+        store.descriptors.set(List.of(descResolved, descOther, descOtherOwner));
+        assertTrue(
+                fixture.peerResolver
+                        .resolve(MESH, otherOwnerPeer, 1)
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS)
+                        .isPresent());
         RoutingId otherSameOwner = RoutingId.from("peer-same-owner");
         var descSameOwner = descriptor(otherSameOwner, 1, "owner-listed-1", 1);
-        store.descriptors.set(List.of(descResolved, descOther, descSameOwner));
+        store.descriptors.set(List.of(descResolved, descOther, descOtherOwner, descSameOwner));
         assertTrue(
                 fixture.peerResolver
                         .resolve(MESH, otherSameOwner, 1)
@@ -755,19 +764,24 @@ final class ZLinkPeerOwnerPollingRulesTest {
                         .isPresent());
         store.tokens.remove("owner-listed-1");
         long epoch = fixture.peerResolver.storeEpoch();
-        fixture.peerResolver.observeOwnerLease(
-                MESH,
+        fixture.peerResolver.onOwnerLeaseRead(
                 "owner-listed-1",
-                List.of(descResolved),
-                new ZLinkLiveLocationRows.LeaseReadOutcome(
-                        ZLinkOwnerLeaseReadOrder.begin(epoch), new ZLinkOwnerLeaseMissing(), null));
+                ZLinkOwnerLeaseReadOrder.begin(epoch),
+                new ZLinkOwnerLeaseMissing());
         store.fail.set(true);
         assertEquals(
-                Optional.of(new PeerAuthorityFence(otherSameOwner, 1, "owner-listed-1", 1)),
+                Optional.of(new PeerAuthorityFence(otherOwnerPeer, 1, "owner-listed-2", 1)),
                 fixture.peerResolver
-                        .resolve(MESH, otherSameOwner, 1)
+                        .resolve(MESH, otherOwnerPeer, 1)
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS));
+        assertThrows(
+                ExecutionException.class,
+                () ->
+                        fixture.peerResolver
+                                .resolve(MESH, otherSameOwner, 1)
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS));
         assertThrows(
                 ExecutionException.class,
                 () ->
@@ -916,6 +930,7 @@ final class ZLinkPeerOwnerPollingRulesTest {
             this.peerResolver =
                     new ZLinkMeshPeerAuthorityResolver(
                             store.repo, expiresAt -> !confirmedStoreTime.get().isBefore(expiresAt));
+            store.leaseObserver = this.peerResolver;
             this.resolvers.meshNodesListed(
                     new ZLinkStoreLocationResolvers.MeshNodesListener() {
                         @Override
@@ -930,15 +945,6 @@ final class ZLinkPeerOwnerPollingRulesTest {
                                 List<ZLinkMeshNodeDescriptor> nodes) {
                             peerResolver.observeDescriptors(
                                     meshName, readIdentity, nodes, isConnected);
-                        }
-
-                        @Override
-                        public void onOwnerLeaseRead(
-                                String meshName,
-                                String ownerId,
-                                List<ZLinkMeshNodeDescriptor> descriptors,
-                                ZLinkLiveLocationRows.LeaseReadOutcome outcome) {
-                            peerResolver.observeOwnerLease(meshName, ownerId, descriptors, outcome);
                         }
                     });
         }
@@ -1039,6 +1045,7 @@ final class ZLinkPeerOwnerPollingRulesTest {
         volatile Function<Integer, CompletionStage<List<ZLinkMeshNodeDescriptor>>> listGate;
         volatile Function<String, CompletionStage<Void>> leaseGate =
                 ownerId -> CompletableFuture.completedFuture(null);
+        volatile ZLinkLocationRepository.PeerOwnerReadObserver leaseObserver;
         final ZLinkLocationRepository repo;
 
         ControlledStore(
@@ -1091,6 +1098,14 @@ final class ZLinkPeerOwnerPollingRulesTest {
                                                         yield CompletableFuture.failedFuture(
                                                                 new StoreOutage());
                                                     }
+                                                    var observer = leaseObserver;
+                                                    var readId =
+                                                            observer == null
+                                                                    ? null
+                                                                    : ZLinkOwnerLeaseReadOrder
+                                                                            .begin(
+                                                                                    observer
+                                                                                            .storeEpoch());
                                                     yield leaseGate
                                                             .apply(ownerId)
                                                             .thenApply(
@@ -1100,14 +1115,29 @@ final class ZLinkPeerOwnerPollingRulesTest {
                                                                                         this.tokens
                                                                                                 .get(
                                                                                                         ownerId);
-                                                                        return token == null
-                                                                                ? new ZLinkOwnerLeaseMissing()
-                                                                                : new ZLinkOwnerLeaseFound(
-                                                                                        token,
-                                                                                        expiresAt
-                                                                                                .get(),
-                                                                                        storeNow
-                                                                                                .get());
+                                                                        systems.zlink.framework
+                                                                                        .runtime
+                                                                                        .internal
+                                                                                        .locations
+                                                                                        .ZLinkOwnerLeaseReadResult
+                                                                                result =
+                                                                                        token
+                                                                                                        == null
+                                                                                                ? new ZLinkOwnerLeaseMissing()
+                                                                                                : new ZLinkOwnerLeaseFound(
+                                                                                                        token,
+                                                                                                        expiresAt
+                                                                                                                .get(),
+                                                                                                        storeNow
+                                                                                                                .get());
+                                                                        if (observer != null) {
+                                                                            observer
+                                                                                    .onOwnerLeaseRead(
+                                                                                            ownerId,
+                                                                                            readId,
+                                                                                            result);
+                                                                        }
+                                                                        return result;
                                                                     });
                                                 }
                                                 case "toString" -> "controlled-store";

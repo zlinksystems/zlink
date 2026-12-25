@@ -150,6 +150,11 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public void observePeerOwnerReads(PeerOwnerReadObserver observer) {
+        observation.peerOwnerObserver(Objects.requireNonNull(observer, "observer"));
+    }
+
+    @Override
     public void storeIdentified(ZLinkStoreId storeId) {
         observation.identified(Objects.requireNonNull(storeId, "storeId"));
     }
@@ -774,7 +779,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
                     signal -> target.scan(request, signal),
                     cancellation,
                     false,
-                    observation.scan());
+                    observation.scan(request));
         }
 
         private <T> CompletionStage<T> submit(

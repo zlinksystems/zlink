@@ -479,6 +479,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 peerAuthorityResolver =
                         new systems.zlink.framework.runtime.locations
                                 .ZLinkMeshPeerAuthorityResolver(store, this.locationRuntime);
+                store.observePeerOwnerReads(peerAuthorityResolver);
                 var meshPeerAuthorityResolver = peerAuthorityResolver;
                 this.meshNodes
                         .nodesByName()
@@ -527,23 +528,6 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                     : node::isCanonicalRelocationTargetAdmitted);
                                 }
                                 locationRuntime.meshNodesListed(meshName, nodes);
-                            }
-
-                            @Override
-                            public void onOwnerLeaseRead(
-                                    String meshName,
-                                    String ownerId,
-                                    java.util.List<
-                                                    systems.zlink.framework.runtime.internal
-                                                            .locations.ZLinkMeshNodeDescriptor>
-                                            descriptors,
-                                    systems.zlink.framework.runtime.locations.ZLinkLiveLocationRows
-                                                    .LeaseReadOutcome
-                                            outcome) {
-                                if (meshPeerAuthorityResolver != null) {
-                                    meshPeerAuthorityResolver.observeOwnerLease(
-                                            meshName, ownerId, descriptors, outcome);
-                                }
                             }
                         });
             }

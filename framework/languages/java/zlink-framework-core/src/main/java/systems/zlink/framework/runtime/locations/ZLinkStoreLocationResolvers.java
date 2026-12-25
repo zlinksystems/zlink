@@ -80,7 +80,7 @@ public final class ZLinkStoreLocationResolvers
         }
     }
 
-    /** Receives each complete MeshNode snapshot and each owner lease answer as it arrives. */
+    /** Receives each complete MeshNode snapshot from discovery. */
     public interface MeshNodesListener {
         default long storeEpoch() {
             return 0L;
@@ -90,12 +90,6 @@ public final class ZLinkStoreLocationResolvers
                 String meshName,
                 ZLinkOwnerLeaseReadOrder.ReadIdentity readIdentity,
                 List<ZLinkMeshNodeDescriptor> nodes);
-
-        default void onOwnerLeaseRead(
-                String meshName,
-                String ownerId,
-                List<ZLinkMeshNodeDescriptor> descriptors,
-                ZLinkLiveLocationRows.LeaseReadOutcome outcome) {}
     }
 
     private MeshNodesListener meshNodesListed = (meshName, readIdentity, nodes) -> {};
@@ -325,19 +319,7 @@ public final class ZLinkStoreLocationResolvers
                             // Notify execution right and peer owner tracking as soon as the
                             // descriptor list arrives, before waiting on owner lease reads.
                             meshNodesListed.onListed(meshName, listIdentity, nodes);
-                            return liveRows.scanMeshNodes(
-                                            listIdentity.storeEpoch(),
-                                            nodes,
-                                            admission,
-                                            (ownerId, ownerDescriptors, outcome) -> {
-                                                if (!admission.isCancellationRequested()) {
-                                                    meshNodesListed.onOwnerLeaseRead(
-                                                            meshName,
-                                                            ownerId,
-                                                            ownerDescriptors,
-                                                            outcome);
-                                                }
-                                            })
+                            return liveRows.scanMeshNodes(nodes, admission)
                                     .thenCompose(
                                             scan -> {
                                                 if (admission.isCancellationRequested())

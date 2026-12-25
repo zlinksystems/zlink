@@ -1690,6 +1690,103 @@ final class ZLinkUserSpotRetireSourceBuilderTest {
     }
 
     @Test
+    void selectingARelocationTargetReplacesItsRememberedOwner() throws Exception {
+        ZLinkInMemoryLocationStore locations = new ZLinkInMemoryLocationStore();
+        ZLinkLocationRepository repository = new ZLinkProviderLocationRepository(locations);
+        ZLinkLocationRepository targetHost = new ZLinkProviderLocationRepository(locations);
+        var peerOwners =
+                new systems.zlink.framework.runtime.locations.ZLinkMeshPeerAuthorityResolver(
+                        repository);
+        repository.observePeerOwnerReads(peerOwners);
+        DefaultZLinkFrameworkOptions options = options(locations);
+        try (ZLinkFrameworkRuntime host = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            var registration = options.registration();
+            var nodeRegistration = registration.meshNodes().getFirst();
+            ZLinkSpotRuntime runtime = ZLinkFrameworkRuntimeTestAccess.spots(host);
+            ZLinkMeshNodeDescriptor source =
+                    targetHost
+                            .listMeshNodes(MESH, ZLinkPageRequest.firstPage())
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS)
+                            .items()
+                            .getFirst();
+            host.spotManager()
+                    .getOrCreate(SPOT_ID, STABLE_TYPE)
+                    .submit()
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertInstanceOf(
+                    ZLinkOwnerLeaseClaimed.class,
+                    repository
+                            .claimOwnerLease("source-owner", Duration.ofSeconds(30))
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS));
+            ZLinkLocationOwnerToken first = publishTarget(targetHost, "target-owner");
+            assertEquals(first.ownerId(), rememberedTargetOwner(peerOwners));
+            targetHost.releaseOwnerLease(first).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            ZLinkLocationOwnerToken next = publishTarget(targetHost, "next-target-owner");
+            assertEquals(first.ownerId(), rememberedTargetOwner(peerOwners));
+
+            var builder =
+                    new ZLinkUserSpotRetireSourceBuilder(
+                            MESH,
+                            nodeRegistration.routingId(),
+                            source.lifecycleGeneration(),
+                            repository,
+                            systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture
+                                    .resolver(repository),
+                            new ZLinkAggregateRelocationCoordinator(repository, ignored -> true),
+                            runtime.spotLifecycle(),
+                            runtime.actorSessions(),
+                            new ZLinkRelocationAdapterRegistry(
+                                    registration, ZLinkHandlerActivator.reflection()),
+                            nodeRegistration.relocatableSpotFactories(),
+                            nodeRegistration.relocatableActorFactories(),
+                            runtime);
+            var prepared =
+                    builder.prepare(
+                                    SPOT_ID,
+                                    rollingToVersionOne(),
+                                    NEVER,
+                                    new CompletableFuture<>())
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
+
+            assertEquals(next.ownerId(), rememberedTargetOwner(peerOwners));
+            prepared.resumePreserved().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static ZLinkLocationOwnerToken publishTarget(
+            ZLinkLocationRepository targetHost, String ownerId) throws Exception {
+        var claimed =
+                assertInstanceOf(
+                        ZLinkOwnerLeaseClaimed.class,
+                        targetHost
+                                .claimOwnerLease(ownerId, Duration.ofSeconds(30))
+                                .toCompletableFuture()
+                                .get(5, TimeUnit.SECONDS));
+        targetHost
+                .updateMeshNode(
+                        descriptor(TARGET_RID, 9, claimed.token(), "inproc://retire-target"),
+                        ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS);
+        return claimed.token();
+    }
+
+    private static String rememberedTargetOwner(
+            systems.zlink.framework.runtime.locations.ZLinkMeshPeerAuthorityResolver peerOwners)
+            throws Exception {
+        return peerOwners
+                .resolve(MESH, TARGET_RID, 9)
+                .toCompletableFuture()
+                .get(5, TimeUnit.SECONDS)
+                .orElseThrow()
+                .ownerId();
+    }
+
+    @Test
     void restoreSourceClearsActorRouteBeforeQueueRestoreAndSpotRouteAfter() throws Exception {
         // Keeps the staged Spot route while queue restoration is pending, clears the Actor route
         // before restoration starts, and clears the Spot route after restoration finishes.

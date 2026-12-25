@@ -21,7 +21,7 @@ public final class ZLinkOwnerLeaseReadOrder {
         return NEXT_SEQUENCE.incrementAndGet();
     }
 
-    static ReadIdentity begin(long storeEpoch) {
+    public static ReadIdentity begin(long storeEpoch) {
         return new ReadIdentity(storeEpoch, nextSequence());
     }
 
