@@ -48,6 +48,8 @@ class startup_store_t final : public location_store_t
   public:
     task_t<store_read_result_t> read (store_key_t key) override
     {
+        if (on_read)
+            on_read (key);
         if (unreachable)
             throw framework_exception_t (framework_error_kind_t::unavailable, "no Store");
         const bool first_marker_read =
@@ -147,6 +149,7 @@ class startup_store_t final : public location_store_t
     std::function<task_t<void> (const store_write_request_t &)> before_write;
     std::function<task_t<std::optional<store_write_result_t>> (const store_write_request_t &)>
       on_write;
+    std::function<void (const store_key_t &)> on_read;
     std::atomic<bool> unreachable{false};
     in_memory_location_store_t store;
     std::barrier<> *first_marker_reads = nullptr;
@@ -509,6 +512,11 @@ TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLost
             SCOPED_TRACE ("pre-write-failure:" + key.value);
             startup_store_t store;
             int attempts = 0;
+            int reads_after_failure = 0;
+            store.on_read = [&] (const store_key_t &read_key) {
+                if (attempts > 0 && read_key.value == key.value)
+                    ++reads_after_failure;
+            };
             store.on_write = [&] (const store_write_request_t &request)
               -> task_t<std::optional<store_write_result_t>> {
                 if (!startup_store_t::puts (request, key))
@@ -525,6 +533,7 @@ TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLost
             ASSERT_FALSE (prepared);
             EXPECT_EQ (prepared.error_kind (), framework_error_kind_t::unavailable);
             EXPECT_EQ (attempts, 1);
+            EXPECT_GE (reads_after_failure, 1);
             EXPECT_EQ (store.value (key), std::nullopt);
         }
 
@@ -533,6 +542,11 @@ TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLost
             SCOPED_TRACE ("lost-reply:" + key.value);
             startup_store_t store;
             int attempts = 0;
+            int reads_after_failure = 0;
+            store.on_read = [&] (const store_key_t &read_key) {
+                if (attempts > 0 && read_key.value == key.value)
+                    ++reads_after_failure;
+            };
             store.on_write = [&] (const store_write_request_t &request)
               -> task_t<std::optional<store_write_result_t>> {
                 if (!startup_store_t::puts (request, key))
@@ -549,6 +563,7 @@ TEST (LocationStoreFormat, FormatAndFloorWriteFailuresDoNotRetryAndReconcileLost
             provider_location_repository_t repository (store);
             ASSERT_TRUE (repository.ensure_store_format ({}).result ());
             EXPECT_EQ (attempts, 1);
+            EXPECT_GE (reads_after_failure, 1);
             EXPECT_EQ (store.value (format_key), store_format ("value"));
             EXPECT_EQ (store.value (floor_key), "1");
         }
