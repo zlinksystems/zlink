@@ -80,14 +80,7 @@ final class JoinRequestContentTypeIntegrationTest {
 
     @Test
     void sameNodeRoomReceivesTheProtobufRequest() throws Exception {
-        try (var node =
-                start(
-                        ACTOR_NODE,
-                        new ZLinkInMemoryLocationStore(),
-                        new InMemoryRelocationStore(),
-                        null,
-                        true,
-                        false)) {
+        try (var node = start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true, false)) {
             createActor(node);
             createRoom(node);
             requestJoin(node, actor -> actor.joinSpot(ROOM_ID, TICKET));
@@ -99,14 +92,7 @@ final class JoinRequestContentTypeIntegrationTest {
 
     @Test
     void sameNodeReceivedRequestKeepsItsCodecOnTheNextJoin() throws Exception {
-        try (var node =
-                start(
-                        ACTOR_NODE,
-                        new ZLinkInMemoryLocationStore(),
-                        new InMemoryRelocationStore(),
-                        null,
-                        true,
-                        false)) {
+        try (var node = start(ACTOR_NODE, new ZLinkInMemoryLocationStore(), null, true, false)) {
             joinResult = ZLinkSpotActorJoinResult.reject();
             createActor(node);
             createRoom(node);
@@ -278,7 +264,6 @@ final class JoinRequestContentTypeIntegrationTest {
     private static ZLinkFrameworkRuntime start(
             RoutingId rid,
             ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
             String peerEndpoint,
             boolean hostsRoom,
             boolean applicationCodec) {
@@ -294,7 +279,6 @@ final class JoinRequestContentTypeIntegrationTest {
                             });
         }
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         var mesh = options.addRouteMesh(MESH);
         mesh.listen("tcp://127.0.0.1:0").setRoutingId(rid);
         var objects = mesh.objects().server();
@@ -324,8 +308,7 @@ final class JoinRequestContentTypeIntegrationTest {
         private final ZLinkFrameworkRuntime room;
 
         private TwoNodes(boolean applicationCodec) throws Exception {
-            var relocations = new InMemoryRelocationStore();
-            actor = start(ACTOR_NODE, locations, relocations, null, false, applicationCodec);
+            actor = start(ACTOR_NODE, locations, null, false, applicationCodec);
             ZLinkFrameworkRuntime started = null;
             try {
                 createActor(actor);
@@ -333,7 +316,6 @@ final class JoinRequestContentTypeIntegrationTest {
                         start(
                                 ROOM_NODE,
                                 locations,
-                                relocations,
                                 actor.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint(),
                                 true,
                                 applicationCodec);

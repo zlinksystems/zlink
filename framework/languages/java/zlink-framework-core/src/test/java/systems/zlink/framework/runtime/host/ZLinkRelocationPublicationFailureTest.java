@@ -9,7 +9,6 @@ import org.junit.jupiter.params.provider.EnumSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.ZLinkPageRequest;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
@@ -47,7 +46,6 @@ final class ZLinkRelocationPublicationFailureTest {
                 new AppliedWriteStore(fault == Fault.STORE_REPLY_LOST_WITH_RECONCILIATION_TIMEOUT);
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         if (fault == Fault.STORE_REPLY_LOST_WITH_RECONCILIATION_TIMEOUT) {
             // The held reconciliation read ends at this timeout.
             options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofSeconds(2));

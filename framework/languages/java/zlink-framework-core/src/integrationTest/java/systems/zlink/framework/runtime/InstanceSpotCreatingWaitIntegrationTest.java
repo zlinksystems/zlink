@@ -221,7 +221,6 @@ final class InstanceSpotCreatingWaitIntegrationTest {
             ZLinkInMemoryLocationStore store, String rid, boolean first) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setPollingInterval(Duration.ofMillis(20));
         var mesh =
                 options.addRouteMesh("game")
@@ -241,7 +240,6 @@ final class InstanceSpotCreatingWaitIntegrationTest {
             ZLinkInMemoryLocationStore store, String rid) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.addRelocationStore(new InMemoryRelocationStore());
         options.configureLocations().setPollingInterval(Duration.ofSeconds(2));
         var mesh =
                 options.addRouteMesh("game")

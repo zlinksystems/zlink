@@ -434,8 +434,7 @@ id는 Framework가 만든다. 첫 응답에 따옴표가 없는 것은 ticket과
 
 Java 쪽에서 알아 둘 것은 다음과 같다.
 
-- **Spot 하나를 등록하는 순간 Location Store와 Relocation Store가 모두 필요하다.** 등록
-  자체가 조건이라 relocation을 꺼도 Relocation Store를 요구한다.
+- **Spot 하나를 등록하는 순간 Location Store가 필요하다.**
 - **Spot handler는 type 인자로 짝을 찾는다.** `ZLinkSpotPacketHandler<GameRoom, PostChat>`의
   두 인자가 대상 Spot과 payload이므로 packet 이름을 어디에도 적지 않는다. 등록은 Spot의
   생성자에서 `context.handlers().addHandler(...)`로 한다.
@@ -650,7 +649,7 @@ curl -i -X POST http://127.0.0.1:5280/rooms/<roomId>/import \
 | `node-direct-register` | `Server/.../ServerApplication.java` |
 | `spot-contracts` | `Shared/.../Contracts.java` |
 | `spot-class` · `spot-handlers` | `Server/.../spots/GameRoom.java` |
-| `location-store` · `relocation-store` | `Server/.../ServerApplication.java` |
+| `location-store` | `Server/.../ServerApplication.java` |
 | `object-server` · `spot-register` | `Server/.../ServerApplication.java` |
 | `location-store-client` · `spot-client-register` | `Client/.../ClientApplication.java` |
 | `spot-create-call` · `spot-message-call` | `Client/.../ClientApplication.java` |

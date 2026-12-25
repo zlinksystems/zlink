@@ -23,7 +23,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -130,9 +129,8 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
             StageOutcome stageOutcome)
             throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
-        var targetOptions = options(TARGET_RID, "inproc://ledger-target", locations, relocations);
-        var sourceOptions = options(SOURCE_RID, "inproc://ledger-source", locations, relocations);
+        var targetOptions = options(TARGET_RID, "inproc://ledger-target", locations);
+        var sourceOptions = options(SOURCE_RID, "inproc://ledger-source", locations);
         try (ZLinkFrameworkRuntime targetHost =
                         ZLinkFrameworkRuntimeTestAccess.start(targetOptions);
                 ZLinkFrameworkRuntime sourceHost =
@@ -531,13 +529,9 @@ final class ZLinkActorJoinFailedSettlementLedgerTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            RoutingId rid,
-            String endpoint,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations) {
+            RoutingId rid, String endpoint, ZLinkInMemoryLocationStore locations) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
         options.registration().locations().options().setRouteCacheMaxAge(Duration.ZERO);
         var mesh = options.addRouteMesh(MESH).setRoutingId(rid).listen(endpoint);
         mesh.channelName(MESH).server();

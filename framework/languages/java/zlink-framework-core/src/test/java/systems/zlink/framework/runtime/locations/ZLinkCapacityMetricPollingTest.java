@@ -273,8 +273,6 @@ final class ZLinkCapacityMetricPollingTest {
             store = new CountingStore(fail, synchronous);
             var options = new DefaultZLinkFrameworkOptions();
             options.addLocationStore(store.provider());
-            options.addRelocationStore(
-                    new systems.zlink.framework.runtime.InMemoryRelocationStore());
             options.configureLocations().setPollingInterval(Duration.ofHours(1));
             options.addRouteMesh(MESH)
                     .listen("tcp://127.0.0.1:0")
