@@ -65,6 +65,29 @@ JOBS = {
         r"scripts/wire/fetch-wire\.sh$",
         r"\.github/actions/main-cache/",
     ),
+    # The two build jobs use the binding sources and no Core library.
+    "framework-node-build": (
+        r"bindings/node/",
+        r"framework/languages/node/",
+        # `npm run build` compares this package with the browser bundle.
+        r"framework/languages/unity/com\.zlink\.stream-connector\.webgl/",
+        r"framework/runtime/",
+        r"framework/wire\.lock$",
+        r"scripts/ci/framework-node-(pack-binding|http-client|pin-binding|install)\.sh$",
+        r"scripts/local-package/http-client/",
+        r"scripts/wire/fetch-wire\.sh$",
+    ),
+    "framework-dotnet-build": (
+        r"bindings/(common|dotnet)/",
+        r"framework/languages/dotnet/",
+        # Files that the test projects copy, and the license of the HTTP client package.
+        r"framework/languages/node/test/contract/fixtures/actor-saved-work-(cpp|dotnet)\.hex$",
+        r"framework/languages/cpp/http-client/LICENSE$",
+        r"framework/runtime/",
+        r"framework/wire\.lock$",
+        r"scripts/ci/framework-dotnet-solution\.sh$",
+        r"scripts/wire/fetch-wire\.sh$",
+    ),
     # format.sh adds the roots it formats.
     "framework-format": (
         # Formatter settings outside those roots.
