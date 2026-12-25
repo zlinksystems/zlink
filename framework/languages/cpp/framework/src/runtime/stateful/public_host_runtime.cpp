@@ -878,7 +878,9 @@ task_t<std::size_t> public_host_runtime_t::dispatch_ready_impl (
     receive_batch_budget_t budget;
     // One poll per receive turn; the turn then reads records until the ROUTER
     // reports none or the budget ends (08-messaging-hot-path I2).
-    const auto readiness = _transport->begin_receive_turn (waited);
+    const auto readiness = _transport->begin_receive_turn (waited, accept_application_receive, now);
+    if (readiness.poll_failure)
+        std::rethrow_exception (readiness.poll_failure);
     if (readiness
         && (static_cast<short> (*readiness)
             & static_cast<short> (zlink::poll_event_flag_t::pollcompletion))
@@ -1606,6 +1608,8 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
     auto frozen = freeze_ready_instance_spot (command, authority->source, capture_flow ());
 
     auto accepted = std::make_shared<runtime::serial_application_record_t> ();
+    // The Spot's queue takes this frozen record like saved work: its job counts, without
+    // waiting, when the record becomes the head.
     accepted->admission.jobs = _options.mesh.application_jobs;
     accepted->payload ().emplace ().application_record = std::move (frozen);
     const auto terminal = [transport = _transport, reply_target = std::move (reply_target)] (
@@ -2391,7 +2395,11 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
   std::function<void ()> before_application_handler,
   application_job_queue_t::permit_t application_permit)
 {
+    // One received record or publish waits for one permit. Its later targets share a payload
+    // that is in memory already, so their jobs count without waiting.
     auto pending_permit = std::move (application_permit);
+    const auto &jobs = _options.mesh.application_jobs;
+    bool first_target = true;
     const auto targets = co_await target_snapshot;
     const auto local = _transport->topology ().local_descriptor ();
     for (const auto &target : targets) {
@@ -2411,9 +2419,12 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
           target.authority_owner_generation};
         record.metadata = metadata;
         record.before_application_handler = std::exchange (before_application_handler, {});
-        auto completion = _options.mesh.application_jobs
-                            ? std::make_shared<task_completion_source_t<void>> ()
-                            : std::shared_ptr<task_completion_source_t<void>>{};
+        const bool counts_now = jobs && !std::exchange (first_target, false);
+        if (counts_now)
+            pending_permit = jobs->acquire_without_waiting (
+              application_job_queue_t::source_kind_t::pausable, sum_part_bytes (parts));
+        auto completion = jobs ? std::make_shared<task_completion_source_t<void>> ()
+                               : std::shared_ptr<task_completion_source_t<void>>{};
         const auto enqueue = [&] {
             local_application_dispatch_t dispatch{std::move (owner), std::move (record), parts};
             dispatch.application_permit = std::move (pending_permit);
@@ -2423,6 +2434,8 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
             enqueue ();
         else
             co_await _local_dispatch_completion_lane.run_task (enqueue);
+        if (counts_now)
+            jobs->publish_pressure ();
         _transport->signal_activity ();
         if (completion)
             co_await completion->task ();
@@ -2445,77 +2458,87 @@ void public_host_runtime_t::admit_local_application (
     auto application = original.retain_mutable ();
     auto pending = waiter ? waiter : std::make_shared<application_job_queue_t::waiter_t> ();
     std::weak_ptr<public_host_runtime_t> weak = shared_from_this ();
-    auto register_supply = waiter ? &application_job_queue_t::register_request_supply
-                                  : &application_job_queue_t::register_supply;
-    auto registration = (_options.mesh.application_jobs.get ()->*register_supply) (
-      [weak, waiter = pending, application, dispatch_options = _local_drop_dispatch_options,
-       admitted] (std::optional<application_job_queue_t::permit_t> reserved) mutable {
-          auto waiting = std::move (waiter);
-          if (!reserved) {
-              report_local_admission_drop (*dispatch_options, *application,
-                                           static_cast<bool> (admitted),
-                                           "application queue stopped before admission");
-              if (admitted)
-                  admitted->complete (
-                    result_t<void>::failure (framework_error_kind_t::unavailable,
-                                             "application queue stopped before admission"));
-              return;
-          }
-          auto host = weak.lock ();
-          if (!host) {
-              report_local_admission_drop (*dispatch_options, *application,
-                                           static_cast<bool> (admitted),
-                                           "application owner closed before admission");
-              if (admitted)
-                  admitted->complete (
-                    result_t<void>::failure (framework_error_kind_t::unavailable,
-                                             "application owner closed before admission"));
-              return;
-          }
-          application->application_permit = std::move (*reserved);
-          auto publish = [weak, waiting, application, admitted, dispatch_options] () mutable {
-              auto host = weak.lock ();
-              if (!host || !host->_transport->started ()) {
-                  report_local_admission_drop (*dispatch_options, *application,
-                                               static_cast<bool> (admitted),
-                                               "application owner closed before admission");
-                  if (admitted)
-                      admitted->complete (
-                        result_t<void>::failure (framework_error_kind_t::unavailable,
-                                                 "application owner closed before admission"));
-                  return;
-              }
-              auto &dispatch = *application;
-              if (uses_local_operation_registry (dispatch.record.kind)
-                  && !host->_transport->operation_pending (dispatch.record.operation_id)) {
-                  if (admitted)
-                      admitted->complete (
-                        result_t<void>::failure (framework_error_kind_t::unavailable,
-                                                 "application operation ended before admission"));
-                  return;
-              }
-              dispatch.application_permit.mark_queued ();
-              mesh::service_mailbox_application_t original;
-              original.emplace (std::move (application));
-              host->publish_local_application (std::move (original));
-              host->_transport->signal_activity ();
-              if (admitted)
-                  admitted->complete (result_t<void>::success ());
-          };
-          if (host->_local_dispatch_completion_lane.is_on_lane ())
-              publish ();
-          else if (!host->_local_dispatch_completion_lane.try_post (std::move (publish))) {
-              report_local_admission_drop (*dispatch_options, *application,
-                                           static_cast<bool> (admitted),
-                                           "application admission lane closed");
-              if (admitted)
-                  admitted->complete (result_t<void>::failure (
-                    framework_error_kind_t::unavailable, "application admission lane closed"));
-          }
-      },
-      application_job_queue_t::origin_t::local);
+    const auto &jobs = _options.mesh.application_jobs;
+    auto supply = [weak, waiter = pending, application,
+                   dispatch_options = _local_drop_dispatch_options,
+                   admitted] (std::optional<application_job_queue_t::permit_t> reserved) mutable {
+        auto waiting = std::move (waiter);
+        if (!reserved) {
+            report_local_admission_drop (*dispatch_options, *application,
+                                         static_cast<bool> (admitted),
+                                         "application queue stopped before admission");
+            if (admitted)
+                admitted->complete (
+                  result_t<void>::failure (framework_error_kind_t::unavailable,
+                                           "application queue stopped before admission"));
+            return;
+        }
+        auto host = weak.lock ();
+        if (!host) {
+            report_local_admission_drop (*dispatch_options, *application,
+                                         static_cast<bool> (admitted),
+                                         "application owner closed before admission");
+            if (admitted)
+                admitted->complete (
+                  result_t<void>::failure (framework_error_kind_t::unavailable,
+                                           "application owner closed before admission"));
+            return;
+        }
+        application->application_permit = std::move (*reserved);
+        auto publish = [weak, waiting, application, admitted, dispatch_options] () mutable {
+            auto host = weak.lock ();
+            if (!host || !host->_transport->started ()) {
+                report_local_admission_drop (*dispatch_options, *application,
+                                             static_cast<bool> (admitted),
+                                             "application owner closed before admission");
+                if (admitted)
+                    admitted->complete (
+                      result_t<void>::failure (framework_error_kind_t::unavailable,
+                                               "application owner closed before admission"));
+                return;
+            }
+            auto &dispatch = *application;
+            if (uses_local_operation_registry (dispatch.record.kind)
+                && !host->_transport->operation_pending (dispatch.record.operation_id)) {
+                if (admitted)
+                    admitted->complete (
+                      result_t<void>::failure (framework_error_kind_t::unavailable,
+                                               "application operation ended before admission"));
+                return;
+            }
+            mesh::service_mailbox_application_t original;
+            original.emplace (std::move (application));
+            host->publish_local_application (std::move (original));
+            host->_options.mesh.application_jobs->publish_pressure ();
+            host->_transport->signal_activity ();
+            if (admitted)
+                admitted->complete (result_t<void>::success ());
+        };
+        if (host->_local_dispatch_completion_lane.is_on_lane ())
+            publish ();
+        else if (!host->_local_dispatch_completion_lane.try_post (std::move (publish))) {
+            report_local_admission_drop (*dispatch_options, *application,
+                                         static_cast<bool> (admitted),
+                                         "application admission lane closed");
+            if (admitted)
+                admitted->complete (result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                             "application admission lane closed"));
+        }
+    };
+    const auto bytes = sum_part_bytes (application->parts);
+    if (application->record.source_session_rid) {
+        // A Session relays a STREAM packet that is in memory already, so the job does not wait.
+        // It counts toward STREAM, which stops reading when these jobs reach the limit.
+        constexpr auto stream = application_job_queue_t::source_kind_t::unpausable;
+        if (!waiter)
+            return supply (jobs->acquire_without_waiting (stream, bytes));
+        auto [permit, returned] = jobs->acquire_request_without_waiting (stream, bytes);
+        *waiter = std::move (returned);
+        return supply (std::move (permit));
+    }
+    auto registration = jobs->register_job (std::move (supply), bytes, static_cast<bool> (waiter));
     *pending = std::move (registration.waiter);
-    _options.mesh.application_jobs->deliver_immediate (registration, *pending);
+    jobs->deliver_immediate (registration, *pending);
 }
 
 } // namespace zlink::framework::runtime::host

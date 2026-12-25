@@ -213,10 +213,9 @@ public sealed class ServiceWireV1ProtoTests
             switch (name)
             {
                 case "instance-activation-recovery-v2":
-                    var recovery = ZLinkInstanceActivationRecoveryCodec.Decode(bytes);
-                    Assert.Equal(bytes, ZLinkInstanceActivationRecoveryCodec.Encode(recovery));
+                    var recovery = InstanceActivationRecoveryV2.Parser.ParseFrom(body);
                     parsed = recovery;
-                    error = null;
+                    error = ServiceWireValidator.Validate(recovery);
                     break;
                 case "relocation-data-chunk-v2":
                     var chunk = RelocationDataChunkV2.Parser.ParseFrom(body);

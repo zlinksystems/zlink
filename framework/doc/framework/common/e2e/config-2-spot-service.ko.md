@@ -26,7 +26,6 @@ evidence는 Application state로 기록한다.
 | 역할 | 수 | 하는 일과 분리 이유 |
 |---|---:|---|
 | Location Store | 1 | Global Spot·Actor current location과 automatic topology를 제공한다. |
-| Relocation Store | 1 | Cross-node Actor Join의 `PreserveStateWith` payload를 보존한다. |
 | Play node | 2 | Object Server다. Entry Spot, `SpotWide`·`PerActor` User Spot과 Actor factory·handler를 제공한다. |
 | Session gateway | 2 | Object Client다. Stream Session, Actor binding과 relay를 제공하며 Actor·Spot factory는 제공하지 않는다. |
 | E2E client | scenario별 | 역할 server의 public endpoint와 Stream connector를 사용한다. |

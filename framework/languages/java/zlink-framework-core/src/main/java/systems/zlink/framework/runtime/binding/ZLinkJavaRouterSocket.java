@@ -6,8 +6,10 @@ import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.ReplyToken;
 import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.contracts.sockets.RecvFlags;
+import systems.zlink.contracts.sockets.RouterRoute;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
@@ -131,6 +133,7 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
                         MonitorEventType.DISCONNECTED);
         monitor = opened;
         receivePoller.attachMonitor(opened);
+        receivePoller.enableOwnerWake();
     }
 
     @Override
@@ -161,6 +164,31 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     @Override
     public boolean waitForReadable(Duration timeout) {
         return receivePoller.waitForReadable(timeout);
+    }
+
+    @Override
+    public boolean sendReady() {
+        return receivePoller.sendReady();
+    }
+
+    @Override
+    public void wakeReceiveOwner() {
+        receivePoller.signal();
+    }
+
+    @Override
+    public void setReadableEnabled(boolean enabled) {
+        receivePoller.setReadableEnabled(enabled);
+    }
+
+    @Override
+    public void setSendReadyEnabled(boolean enabled) {
+        receivePoller.setSendReadyEnabled(enabled);
+    }
+
+    @Override
+    public List<RouterRoute> routes() {
+        return socket.routesSnapshot();
     }
 
     @Override
@@ -200,6 +228,11 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
         throw new UnsupportedOperationException(
                 "native ROUTER replies require the opaque ReplyToken retained by the receive"
                         + " record");
+    }
+
+    @Override
+    public void reply(RoutingId routingId, ReplyToken token, Message reply) {
+        socket.reply(routingId, token).message(reply).submit();
     }
 
     @Override

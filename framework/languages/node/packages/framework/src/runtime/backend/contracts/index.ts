@@ -107,6 +107,7 @@ export interface ZLinkBackendMeshNode {
     reporter: import('../../channels/dispatch-error-reporter').ZLinkDispatchErrorReporter,
     meshName: string
   ): void;
+  setDefaultRequestTimeoutMs?(timeoutMs: number): void;
   setSessionOwnerDescriptors?(
     source: import('../../foundation/service-stateful-runtime').ServiceSessionOwnerDescriptors
   ): void;
@@ -366,6 +367,10 @@ export interface ZLinkBackendMeshNode {
     membershipEpoch: bigint
   ): ZLinkBackendActorRef;
   discardRelocatedActor?(actor: ZLinkBackendActorRef): void;
+  rememberRelocatedOwner?(
+    owner: import('../../foundation/service-stateful-runtime').ServiceRelocatedOwner,
+    durationMs: number
+  ): void;
   setActorJoinIngressRouter?(
     route: import('../../foundation/service-stateful-runtime').ZLinkActorJoinIngressRouter
   ): void;

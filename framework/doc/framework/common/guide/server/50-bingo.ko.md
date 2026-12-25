@@ -915,7 +915,7 @@ relocation을 켠 구현의 room은 한 round의 push와 publish가 끝난 turn�
 
 ## 11. 실행과 검증
 
-runner 하나가 Redis 컨테이너, 서버 process와 client 시나리오를 함께 띄운다.
+runner 하나가 Location 서버 컨테이너, 대기방 예약을 보관하는 Redis 컨테이너, 서버 process와 client 시나리오를 함께 띄운다.
 
 === "C#/.NET"
 

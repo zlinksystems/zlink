@@ -747,7 +747,7 @@ different boundaries, so the same fallback rule doesn't apply to both.
 
 **The MessagePack codec fails instead of encoding or decoding a Protobuf message anywhere in a value, the Stream
 Connector's Protobuf codec does the same for one that isn't the whole value (in a field, list, map, or deeper), and the
-value isn't sent or passed on.** In C++, that code fails to compile. The two Node.js codecs don't refuse it yet. The
+value isn't sent or passed on.** In C++, that code fails to compile. The
 JSON codec's rule is in [Message Contract §5](05-message-model.en.md#5-the-framework-json-v1-typed-payload-profile).
 
 Codec is responsible only for conversion between business objects and payload bytes. Packet
@@ -779,12 +779,10 @@ registered once on the root or connector instance, not per message.
 
 A host using a classic fanout publisher participating in automatic discovery, an endpoint-
 less fanout subscriber, or the Object Client/Server role explicitly registers a location
-store. The official production store is a Redis extension provided as a separate package.
-The application builds a Redis store instance and passes it to the root's general
-location-store registration API. A dedicated Redis registration function isn't provided.
-
-Redis connection and key prefix are configured when the store instance is built. The
-detailed contract is owned by [Redis Location Store](../05-location-relocation/02-location-store-redis.en.md). A
+store. The only official production store is the
+[etcd provider](../05-location-relocation/07-location-store-etcd.en.md), provided as a separate package.
+The application builds a store instance and passes it to the root's general location-store registration API. The addresses and
+the namespace are configured when the store instance is built. A
 process-local in-memory store can only be used in contract tests within one process.
 
 A host with object role `None` that only uses manual peer can configure a MeshNode without
@@ -794,11 +792,10 @@ is `DisableRelocation`, cross-node relocation is rejected before capture.
 
 If the location provider doesn't provide owner/relocation authority compare-exchange,
 generic placement reservation/aggregate commit, and store clock capability, it fails as a startup
-configuration error before socket bind. A dedicated API to register a Redis implementation directly
-isn't provided. The Store interface and per-operation usage conditions are owned by
+configuration error before socket bind. The Store interface and per-operation usage conditions are owned by
 [40 Location Runtime](../05-location-relocation/01-location-runtime.en.md).
 
-A per-Actor/Spot Store and a Redis-only registration operation aren't part of the public contract.
+A per-Actor/Spot Store isn't part of the public contract.
 
 ## 14. Classic Fanout Registration
 
@@ -968,11 +965,10 @@ GetOrCreate returns a Ready incarnation of the same stable type as `Existing`. I
 [attempt](02-glossary.en.md#creation-attempt) exists, it waits for the authority change up
 to the deadline. A different object kind or stable type is a type-mismatch error.
 
-A caller
-that loses the reservation CAS doesn't start a separate factory or pick a different owner.
+When another
+creation of the same ID reserved first, no separate factory starts and no different owner is picked.
 
-The creation request is stored as an immutable content reference and hash before
-reservation.
+The creation request is sent to the target and isn't stored in the Location Store.
 
 The factory must converge to the same result even when it runs at-least-once,
 based on the logical key, the number distinguishing different logical incarnations of the same
@@ -993,7 +989,7 @@ Missing via rejection/failure cleanup. It doesn't share an earlier attempt's app
 reply.
 
 Only a resend with the same source Node RID/lifecycle generation/`OperationId` reads
-the retained terminal. The terminal record stores a `creation-operation-terminal-v1`
+the retained terminal. The terminal record stores a `creation-operation-terminal-v2`
 semantic envelope with no request correlation or reply route, and a resent reply is newly
 encoded with the current correlation and reply route.
 

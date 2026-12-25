@@ -46,18 +46,17 @@ handoff_reply_envelope (const runtime::messaging::envelope_header_t &request_hea
 {
     detail::channel_reply_writer_t replies;
     auto terminal =
-      completed
-        ? detail::encode_actor_reply (
-            replies.create_reply_header (runtime::messaging::message_kind_t::response,
-                                         request_header.channel_name, request_header),
-            completed.value ())
-        : detail::encode_actor_reply (
-            replies.create_error_header (
-              request_header.channel_name, request_header,
-              completed.error ()
-                ? *completed.error ()
-                : framework_exception_t (completed.error_kind (), "Actor handoff request failed")),
-            zlink::message_t{});
+      completed ? detail::encode_actor_reply (
+                    replies.create_reply_header (runtime::messaging::message_kind_t::response,
+                                                 request_header.channel_name, request_header),
+                    completed.value ())
+                : detail::encode_actor_reply (
+                    replies.create_error_header (
+                      request_header.channel_name, request_header,
+                      completed.error () ? *completed.error ()
+                                         : framework_exception_t (detail::failure_kind (completed),
+                                                                  "Actor handoff request failed")),
+                    zlink::message_t{});
     return terminal;
 }
 

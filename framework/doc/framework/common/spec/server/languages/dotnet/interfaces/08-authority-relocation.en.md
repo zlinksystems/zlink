@@ -1,21 +1,20 @@
-# .NET Location/Relocation Provider Public Interface
+# .NET Location Store Provider Public Interface
 
 [.NET per-language interface table of contents](README.en.md) · [Location Runtime](../../../05-location-relocation/01-location-runtime.en.md) ·
-[Location Store Provider](../../../05-location-relocation/02-location-store-redis.en.md) ·
-[Relocation Store Provider](../../../05-location-relocation/03-relocation-store-redis.en.md)
+[Location Store SPI](../../../05-location-relocation/02-location-store.en.md)
 
 ## 1. Scope
 
 This document fixes the C# declaration of the minimal Store SPI an
 external provider author implements. The provider only implements
-conditional atomic batch on opaque key/value, and the operation that
-stores an immutable blob at a framework-issued reference.
+read, conditional atomic batch, and bounded snapshot scan on opaque
+key/value.
 
 Authority, owner lease, descriptor, reservation, capacity, aggregate, and
 relocation phase are framework-private records. This document doesn't
 declare a public method/result/DTO for those domains.
 
-The primitive types and the two Store interfaces are provided by a
+The primitive types and the Store interface are provided by a
 separate `Zlink.Framework.Provider.Abstractions` package.
 
 ## 2. Location Store
@@ -165,106 +164,21 @@ first page. Cursor is opaque UTF-8 `1..4096` bytes. If the snapshot can't
 be kept, it's `Expired`, and the framework discards the partial result
 and reads from the beginning again.
 
-## 3. Relocation Store
+## 3. Cancellation And Result Reconciliation
 
-```csharp
-namespace Zlink.Framework.LocationProvider;
+If the `CancellationToken` is cancelled before the call, the provider doesn't start I/O or commit. If it's cancelled or a
+transport error occurs after the call has started, whether the commit was applied may be uncertain, and the framework
+reconciles the result with a direct read and version
+([Location runtime §10](../../../05-location-relocation/01-location-runtime.en.md#10-when-a-store-response-isnt-received)). .NET expresses a provider
+exception as `ArgumentException`, `OperationCanceledException`, or a provider failure.
 
-public readonly record struct ZLinkBlobReference(string Value);
-
-public abstract record ZLinkBlobPutResult
-{
- private protected ZLinkBlobPutResult() { }
-
- public sealed record Stored(
- DateTimeOffset ExpiresAt,
- DateTimeOffset StoreNow)
- : ZLinkBlobPutResult;
-
- public sealed record AlreadyStored(
- DateTimeOffset ExpiresAt,
- DateTimeOffset StoreNow)
- : ZLinkBlobPutResult;
-
- public sealed record Conflict(DateTimeOffset StoreNow)
- : ZLinkBlobPutResult;
-}
-
-public abstract record ZLinkBlobReadResult
-{
- private protected ZLinkBlobReadResult() { }
-
- public sealed record Missing(DateTimeOffset StoreNow)
- : ZLinkBlobReadResult;
-
- public sealed record Found(
- ReadOnlyMemory<byte> Bytes,
- DateTimeOffset ExpiresAt,
- DateTimeOffset StoreNow)
- : ZLinkBlobReadResult;
-}
-
-public abstract record ZLinkBlobRenewResult
-{
- private protected ZLinkBlobRenewResult() { }
-
- public sealed record Missing(DateTimeOffset StoreNow)
- : ZLinkBlobRenewResult;
-
- public sealed record Renewed(
- DateTimeOffset ExpiresAt,
- DateTimeOffset StoreNow)
- : ZLinkBlobRenewResult;
-}
-
-/// <summary>
-/// Stores immutable relocation payload under a reference issued by Framework.
-/// It does not interpret relocation phases, manifests, or participants.
-/// </summary>
-public interface IZLinkRelocationStore
-{
- ValueTask<ZLinkBlobPutResult> PutAsync(
- ZLinkBlobReference reference,
- ReadOnlyMemory<byte> payload,
- TimeSpan retention,
- CancellationToken cancellationToken = default);
-
- ValueTask<ZLinkBlobReadResult> ReadAsync(
- ZLinkBlobReference reference,
- CancellationToken cancellationToken = default);
-
- ValueTask<ZLinkBlobRenewResult> RenewAsync(
- ZLinkBlobReference reference,
- TimeSpan retention,
- CancellationToken cancellationToken = default);
-
- ValueTask DeleteAsync(
- ZLinkBlobReference reference,
- CancellationToken cancellationToken = default);
-}
-```
-
-[Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.en.md) defines references and idempotent put; .NET projects `AlreadyStored` and `Conflict`.
-
-[Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.en.md) defines which payloads are stored.
-
-[Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.en.md) defines chunk and envelope bounds.
-
-[Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.en.md) defines read ownership, renew, and delete.
-
-## 4. Cancellation And Result Reconciliation
-
-[Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.en.md) defines Store cancellation and uncertain outcomes.
-
-[Relocation Store Redis](../../../05-location-relocation/03-relocation-store-redis.en.md) defines result reconciliation; .NET maps provider exceptions to `ArgumentException`, `OperationCanceledException`, or provider failure.
-
-## 5. Lifetime
+## 4. Lifetime
 
 Once registration succeeds, the Store instance's lifetime is owned by the
 framework. If the Store implements `IAsyncDisposable` or `IDisposable`,
 the framework ends the dependent runtime first and then disposes it
 exactly once.
 
-When two Stores share a connection, the provider manages the connection
-lease each Store's dispose releases. After registration, the application
+The provider manages when the connection the Store uses is closed. After
+registration, the application
 doesn't call Store operations directly or replace/dispose the instance.

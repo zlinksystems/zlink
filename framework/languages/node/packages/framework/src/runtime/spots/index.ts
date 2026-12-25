@@ -145,6 +145,7 @@ import type { ZLinkSpotActivation } from './spot-activation-state';
 import type { ZLinkSpotPreparationCompletion } from './spot-serial-executor';
 import { ZLinkSpotActivationLifecycle, type ZLinkNativeSpotAuthority } from './spot-activation';
 import { reportActorJoinCallbackFailure, ZLinkSpotActorMembership } from './spot-actor-membership';
+import { reportSpotPacketFailure } from './spot-packet-terminal';
 
 import {
   ZLinkFormalRemoteActorAdmissionRegistry,
@@ -608,7 +609,7 @@ export class DefaultZLinkSpotManager {
     meshName: string,
     spotId: RoutingId
   ): ZLinkSpotActivation | undefined {
-    return this.activations.resolve(meshName, spotId);
+    return this.activations.resolveRelocated(meshName, spotId);
   }
 
   async prepareRelocationSpot(
@@ -2136,9 +2137,38 @@ export class DefaultZLinkSpotManager {
             record.reply(encodeChannelReplyParts(envelope.header, response, codecs))
           );
         });
-      await (admit === undefined ? dispatch() : admit(dispatch));
+      await (admit === undefined
+        ? dispatch()
+        : admit(
+            dispatch,
+            relocationAdmission !== undefined && record.kind === ReceiveKind.SpotSend
+              ? async (error) => {
+                  if (!(await relocationAdmission.confirmed)) return;
+                  reportSpotPacketFailure(
+                    this.options.dispatchErrors,
+                    {
+                      surface: ZLinkDispatchErrorSurface.SpotRoute,
+                      messageKind: ZLinkDispatchMessageKind.Send,
+                      action: ZLinkDispatchErrorAction.Drop,
+                      packetName,
+                      channelName: context.channelName,
+                      spotId: String(spotId),
+                      sourceRid: context.sourceRid,
+                      correlationId: context.correlationId,
+                      flowId: context.inboundFlow?.flowId,
+                      flowOrigin: context.inboundFlow?.flowOrigin
+                    },
+                    error
+                  );
+                }
+              : undefined
+          ));
     } catch (error) {
-      if (record.kind !== ReceiveKind.SpotRequest) throw error;
+      if (record.kind !== ReceiveKind.SpotRequest) {
+        // The confirmation or the serial turn already reported this send.
+        if (relocationAdmission !== undefined) return;
+        throw error;
+      }
       if (relocationAdmission !== undefined && !(await relocationAdmission.confirmed)) return;
       requireMeshSpotReply(record.reply(encodeChannelErrorReplyParts(envelope.header, error)));
     }

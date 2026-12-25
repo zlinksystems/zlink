@@ -531,7 +531,7 @@ Peer endpoint를 얻는 방법은 automatic과 manual 두 가지다.
 
 | 방식 | Endpoint를 얻는 방법 | Location Store 요구 |
 |---|---|---|
-| Automatic | Redis Location Store에 게시된 MeshNode descriptor에서 endpoint를 찾는다. | 공식 Redis extension을 명시적으로 등록해야 한다. |
+| Automatic | Location Store에 게시된 MeshNode descriptor에서 endpoint를 찾는다. | Location Store를 명시적으로 등록해야 한다. |
 | Manual | Application이 endpoint와 필요하면 expected RID를 등록한다. | Peer 연결만 사용한다면 필요하지 않다. |
 
 [Manual mode](../00-foundation/02-glossary.ko.md#manual-endpoint)도
@@ -555,7 +555,7 @@ manual connection이 하나라도 있으면 `Relocate`는 state와 admission을 
 정의한다.
 
 Manual peer 연결과 Spot·Actor 위치 조회는 다른 기능이다. 분산 [Spot](../00-foundation/02-glossary.ko.md#spot)·
-Actor 주소나 Actor relocation을 사용한다면 peer endpoint를 manual로 등록했더라도 Redis
+Actor 주소나 Actor relocation을 사용한다면 peer endpoint를 manual로 등록했더라도
 Location Store가 필요하다.
 
 ## 10. Ready 상태와 Channel target 선택

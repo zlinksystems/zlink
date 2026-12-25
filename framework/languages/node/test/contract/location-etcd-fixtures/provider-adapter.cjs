@@ -17,6 +17,14 @@ function decimal(value) {
     throw new Error('expected integer decimal milliseconds');
   return Number(value);
 }
+function int64(value) {
+  if (typeof value !== 'string' || !/^-?(0|[1-9][0-9]*)$/.test(value))
+    throw new Error('expected signed 64-bit integer decimal');
+  const parsed = BigInt(value);
+  if (parsed < -(1n << 63n) || parsed > (1n << 63n) - 1n)
+    throw new Error('expected signed 64-bit integer decimal');
+  return parsed;
+}
 function bytes(value) {
   if (typeof value !== 'string' || Buffer.from(value, 'base64').toString('base64') !== value)
     throw new Error('expected canonical base64');
@@ -36,6 +44,7 @@ function result(r) {
       return { kind: r.kind, value: value(r.value) };
     case 'missing':
     case 'conflict':
+    case 'corrupt':
       return { kind: r.kind, storeNowMs: String(r.storeNow.getTime()) };
     case 'applied':
       return {
@@ -61,22 +70,33 @@ function result(r) {
 function prepare(m) {
   if (m.op === 'write')
     return {
-      conditions: m.request.conditions.map((c) => ({
-        kind: c.kind,
-        key: key(c.key),
-        ...(c.kind === 'missing'
-          ? {}
-          : { expected: c.kind === 'version' ? key(c.version) : bytes(c.bytesBase64) })
-      })),
+      conditions: m.request.conditions.map((c) =>
+        c.kind === 'sumAtMost'
+          ? {
+              kind: c.kind,
+              keys: c.keys.map(key),
+              delta: int64(c.delta),
+              limit: int64(c.limit)
+            }
+          : {
+              kind: c.kind,
+              key: key(c.key),
+              ...(c.kind === 'missing'
+                ? {}
+                : { expected: c.kind === 'version' ? key(c.version) : bytes(c.bytesBase64) })
+            }
+      ),
       mutations: m.request.mutations.map((x) => ({
         kind: x.kind,
         key: key(x.key),
-        ...(x.kind === 'put'
-          ? {
-              bytes: bytes(x.bytesBase64),
-              ...(x.retentionMs === undefined ? {} : { retentionMs: decimal(x.retentionMs) })
-            }
-          : {})
+        ...(x.kind === 'add'
+          ? { delta: int64(x.delta) }
+          : x.kind === 'put'
+            ? {
+                bytes: bytes(x.bytesBase64),
+                ...(x.retentionMs === undefined ? {} : { retentionMs: decimal(x.retentionMs) })
+              }
+            : {})
       }))
     };
   if (m.op === 'scan')

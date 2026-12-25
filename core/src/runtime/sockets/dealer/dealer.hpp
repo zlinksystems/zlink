@@ -63,7 +63,6 @@ class dealer_t : public socket_base_t
       ZLINK_OVERRIDE;
     int xselect_routed_submit_pipe (pipe_t **pipe_out_,
                                     bool request_only_) ZLINK_OVERRIDE;
-    int xcommit_request_submit_pipe (pipe_t *pipe_) ZLINK_OVERRIDE;
     bool xtry_send_complete_record (const zlink_routing_id_t *target_rid_,
                                     zlink::pipe_t *selected_pipe_,
                                     zlink::msg_t *parts_,

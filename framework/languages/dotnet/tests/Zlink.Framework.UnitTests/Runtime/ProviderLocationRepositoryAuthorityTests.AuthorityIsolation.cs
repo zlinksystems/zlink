@@ -21,6 +21,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData("request-missing", true)]
     [InlineData("actor-reference", true)]
     [InlineData("spot-reference", true)]
+    [InlineData("instance", true)]
     public async Task IsolationChecksReservationInputsBeforeReleasingCapacity(
         string scenario,
         bool eligible
@@ -34,10 +35,18 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         var owner = runtime.OwnerToken;
-        var node = Descriptor("reserved-node", owner);
+        var kind = scenario switch
+        {
+            "spot-reference" => ZLinkPlacementObjectKind.UserSpot,
+            "instance" => ZLinkPlacementObjectKind.InstanceSpot,
+            _ => ZLinkPlacementObjectKind.Actor,
+        };
+        var spot = kind != ZLinkPlacementObjectKind.Actor;
+        var node =
+            kind == ZLinkPlacementObjectKind.InstanceSpot
+                ? SpotReclaimDescriptor("reserved-node", owner, kind)
+                : Descriptor("reserved-node", owner);
         await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim);
-        var spot = scenario == "spot-reference";
-        var kind = spot ? ZLinkPlacementObjectKind.UserSpot : ZLinkPlacementObjectKind.Actor;
         var request = Reservation("reserved", node, owner, kind);
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
             await repository.ReserveAsync(request)
@@ -140,7 +149,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 new ZLinkStoreCondition.Version(creation, found.Value.Version),
                 release.Conditions
             );
-        else
+        else if (kind != ZLinkPlacementObjectKind.InstanceSpot)
             Assert.Contains(new ZLinkStoreCondition.Missing(creation), release.Conditions);
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(creation));
         Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(raw));

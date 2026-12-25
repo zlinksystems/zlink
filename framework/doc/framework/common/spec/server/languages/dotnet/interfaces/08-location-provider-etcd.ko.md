@@ -5,8 +5,7 @@
 
 ## 1. 범위
 
-공식 etcd package는 Location Store 구현 class 하나를 제공한다. Relocation Store는 제공하지 않으며,
-필요하면 다른 provider(예: [공식 Redis Store](08-location-provider-redis.ko.md))를 함께 등록한다. Public
+공식 etcd package는 Location Store 구현 class 하나를 제공한다. Public
 surface는 Store instance를 만들기 위한 option으로 제한한다. 각 option의 뜻과 조건, 공통 동작과 저장
 형식은 [공식 etcd Location Store provider](../../../05-location-relocation/07-location-store-etcd.ko.md)가 소유한다. etcd 전용 Framework
 registration helper는 제공하지 않는다.
@@ -78,14 +77,6 @@ services.AddZLinkFramework(options =>
             o.Namespace = "zlink-game";
         }));
         // 합의로 복제하는 etcd에 Location record를 저장한다.
-
-    options.AddRelocationStore(
-        new ZLinkRedisRelocationStore(new ZLinkRedisRelocationOptions
-        {
-            ConnectionString = "redis-host:6379",
-            KeyPrefix = "zlink:game:relocation"
-        }));
-        // Relocation Store는 다른 provider로 등록한다.
 });
 ```
 

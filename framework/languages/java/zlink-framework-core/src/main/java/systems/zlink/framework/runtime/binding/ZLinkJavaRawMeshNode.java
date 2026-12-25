@@ -295,6 +295,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             this.snapshot = snapshot;
         }
 
+        /** The same exchange with another HELLO; a null submission is announced next. */
+        private HelloExchange next(CompletableFuture<Void> submission) {
+            var next = new HelloExchange(target, routeGeneration, submission, snapshot);
+            next.admitSubmission = admitSubmission;
+            next.helloSubmitted = helloSubmitted;
+            return next;
+        }
+
         long routeGeneration() {
             return routeGeneration;
         }
@@ -1789,7 +1797,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 .runNowOrQueue(
                         () -> {
                             endedAdmissions.remove(target);
-                            disconnectAdmitted(target, admittedConnectionId(target));
+                            if (disconnectAdmitted(target, admittedConnectionId(target)))
+                                restartAdmission(target);
                             return topology == null || topology.peer(target).isEmpty();
                         })
                 .thenCompose(
@@ -1799,6 +1808,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                             if (absent) signalLifecycleEnded(waiting);
                                             return CompletableFuture.completedStage(null);
                                         }));
+    }
+
+    /**
+     * The peer's own connection can keep the route after this node removed its side. The peer stays
+     * Ready there and starts no handshake, so this node sends HELLO again (MeshNode §7.1). The
+     * exchange can still be open: the removal took back the ADMIT that would have ended it.
+     */
+    private void restartAdmission(RoutingId target) {
+        helloExchanges.computeIfPresent(target, (ignored, exchange) -> exchange.next(null));
+        // Core reports no change for this route. Management sends the HELLO.
+        port.signalReceiveOwner(router);
     }
 
     private record StateObserver(
@@ -9528,16 +9548,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 && current.submission() != null
                                 && (!admissionDue || !current.submission().isDone()))
                             return current;
+                        var submission = new CompletableFuture<Void>();
                         var exchange =
-                                new HelloExchange(
-                                        peerRid,
-                                        generation,
-                                        new CompletableFuture<>(),
-                                        sameRoute ? current.snapshot : null);
-                        if (sameRoute) {
-                            exchange.admitSubmission = current.admitSubmission;
-                            exchange.helloSubmitted = current.helloSubmitted;
-                        }
+                                sameRoute
+                                        ? current.next(submission)
+                                        : new HelloExchange(peerRid, generation, submission, null);
                         submissions.add(exchange);
                         return exchange;
                     });

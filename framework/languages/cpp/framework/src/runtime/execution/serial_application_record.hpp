@@ -18,15 +18,19 @@ struct handoff_identity_t;
 
 namespace zlink::framework::runtime
 {
-// The FIFO owns payload, position and the single current supply lease.
+// The FIFO owns payload, position and the single current permit.
 struct serial_application_admission_t
 {
     using initial_t = runtime::handler_entry_t;
+    // The job queue stopped before this record could run, so its FIFO cancels it.
+    struct stopped_t
+    {
+    };
     struct durable_t
     {
-        std::
-          variant<initial_t, application_job_queue_t::waiter_t, application_job_queue_t::permit_t>
-            supply;
+        std::variant<initial_t, application_job_queue_t::permit_t, stopped_t> supply;
+        application_job_queue_t::source_kind_t source_kind =
+          application_job_queue_t::source_kind_t::pausable;
     };
     std::shared_ptr<application_job_queue_t> jobs;
     std::variant<initial_t, durable_t> reservation;
@@ -46,6 +50,24 @@ struct serial_application_admission_t
         return !jobs
                || std::holds_alternative<application_job_queue_t::permit_t> (
                  std::get<durable_t> (reservation).supply);
+    }
+    bool stopped () const noexcept
+    {
+        const auto *owned = std::get_if<durable_t> (&reservation);
+        return owned && std::holds_alternative<stopped_t> (owned->supply);
+    }
+    // Saved work is in memory already, so its permit does not wait. It counts toward the
+    // source that received it. False means that the job queue stopped.
+    bool reacquire (std::uint64_t payload_bytes)
+    {
+        auto &owned = std::get<durable_t> (reservation);
+        if (jobs->stopped ()) {
+            owned.supply.emplace<stopped_t> ();
+            return false;
+        }
+        owned.supply.emplace<application_job_queue_t::permit_t> (
+          jobs->acquire_without_waiting (owned.source_kind, payload_bytes));
+        return true;
     }
     void retain_initial (initial_t release)
     {
@@ -67,13 +89,17 @@ struct serial_application_admission_t
     void take_over (initial_t *detached = nullptr)
     {
         initial_t release;
-        if (durable ()) {
-            if (auto *initial = std::get_if<initial_t> (&std::get<durable_t> (reservation).supply))
+        if (auto *owned = std::get_if<durable_t> (&reservation)) {
+            if (auto *initial = std::get_if<initial_t> (&owned->supply))
                 release = std::exchange (*initial, {});
+            else if (stopped ())
+                owned->supply.emplace<initial_t> ();
         } else {
             release = std::move (std::get<initial_t> (reservation));
             reservation.emplace<durable_t> ();
         }
+        if (const auto kind = release.source_kind ())
+            std::get<durable_t> (reservation).source_kind = *kind;
         if (detached)
             *detached = std::move (release);
         else if (release)
@@ -149,6 +175,15 @@ struct serial_application_record_t
             return nullptr;
         const auto &owned = native ? *owned_native : std::get<frozen_t> (_storage);
         return owned ? &*owned : nullptr;
+    }
+
+    // The header and payload that this record keeps in memory.
+    std::uint64_t payload_bytes () const noexcept
+    {
+        if (const auto *native = std::get_if<native_t> (&_storage))
+            return native->header.size () + native->invocation.first.size ();
+        const auto *frozen = identity ();
+        return frozen ? frozen->application_payload_bytes.value_or (frozen->payload.size ()) : 0;
     }
 
     zlink::message_t application_header () const

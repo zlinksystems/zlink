@@ -18,9 +18,9 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
@@ -247,15 +247,16 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                 settleCloseRace(
                                         unit,
                                         cancellation,
-                                        admit(unit, targetPolicy, cancellation)
-                                                .thenCompose(
-                                                        admission ->
-                                                                sealAndCapture(
-                                                                        unit.activation()
-                                                                                .spotSurface,
-                                                                        admission,
-                                                                        cancellation,
-                                                                        cancellationSignal))));
+                                        () ->
+                                                admit(unit, targetPolicy, cancellation)
+                                                        .thenCompose(
+                                                                admission ->
+                                                                        sealAndCapture(
+                                                                                unit,
+                                                                                admission,
+                                                                                cancellation,
+                                                                                cancellationSignal))))
+                .thenApply(outer -> outer.flatMap(Function.identity()));
     }
 
     CompletionStage<Void> preflight(
@@ -268,7 +269,7 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                 settleCloseRace(
                                         unit,
                                         cancellation,
-                                        admit(unit, targetPolicy, cancellation)))
+                                        () -> admit(unit, targetPolicy, cancellation)))
                 .thenApply(ignored -> null);
     }
 
@@ -276,56 +277,31 @@ final class ZLinkUserSpotRetireSourceBuilder {
             ZLinkSpotRelocationUnit unit,
             ZLinkStoreCancellation cancellation,
             CompletionStage<T> operation) {
-        return operation
-                .thenApply(Optional::of)
-                .exceptionallyCompose(
-                        failure -> {
-                            Throwable cause = unwrapCompletion(failure);
-                            if (cause instanceof SourceReleaseFailure) {
-                                return failed(cause.getCause());
-                            }
-                            if (unit.kind() != ZLinkPlacementObjectKind.INSTANCE_SPOT
-                                    || cancellation.isCancellationRequested()) {
-                                return failed(failure);
-                            }
-                            return locations
-                                    .read(ZLinkAuthorityKeyCodec.spot(unit.id()), cancellation)
-                                    .exceptionallyCompose(
-                                            readFailure -> {
-                                                Throwable readCause = unwrapCompletion(readFailure);
-                                                if (cause != readCause) {
-                                                    cause.addSuppressed(readCause);
-                                                }
-                                                return failed(failure);
-                                            })
-                                    .thenCompose(
-                                            current ->
-                                                    closeSettled(unit, current)
-                                                            ? CompletableFuture.completedFuture(
-                                                                    Optional.empty())
-                                                            : failed(failure));
-                        });
+        return settleCloseRace(unit, cancellation, () -> operation);
     }
 
-    private boolean closeSettled(ZLinkSpotRelocationUnit unit, ZLinkAuthorityReadResult current) {
-        // Close deletes the authority after OnClosing. Both states exclude this incarnation.
-        if (current instanceof ZLinkAuthorityMissing) {
-            return true;
-        }
-        if (!(current instanceof ZLinkAuthoritySnapshot snapshot)
-                || snapshot.allocation().objectKind() != unit.kind()
-                || snapshot.objectGeneration() != unit.generation()
-                || !unit.source().matchesAuthorityFence(snapshot)) {
-            return false;
-        }
-        var descriptor = snapshot.allocation().descriptor();
-        return descriptor.rid().equals(localNodeRid)
-                && snapshot.allocation().descriptorLifecycleGeneration() == localNodeGeneration
-                && spotAuthorities
-                                .decode(snapshot.payload())
-                                .map(authority -> authority.state())
-                                .orElse(null)
-                        == ZLinkServiceAuthorityPayloadCodec.State.CLOSING;
+    private <T> CompletionStage<Optional<T>> settleCloseRace(
+            ZLinkSpotRelocationUnit unit,
+            ZLinkStoreCancellation cancellation,
+            Supplier<CompletionStage<T>> operation) {
+        return ZLinkRelocationClosingRace.settle(
+                () -> unit.activation().resolveClosingDecision(),
+                () -> locations.read(ZLinkAuthorityKeyCodec.spot(unit.id()), cancellation),
+                current ->
+                        ZLinkRelocationClosingRace.isClosingOrMissing(
+                                unit.kind(),
+                                unit.id(),
+                                unit.generation(),
+                                unit.mesh(),
+                                localNodeRid,
+                                localNodeGeneration,
+                                unit.kind() == ZLinkPlacementObjectKind.INSTANCE_SPOT
+                                        || unit.activation().hasCommittedClose()
+                                        || spots.spotActivationFor(unit.id()) == null,
+                                unit.source()::matchesAuthorityFence,
+                                current),
+                cancellation,
+                operation);
     }
 
     private CompletionStage<Admission> admit(
@@ -413,11 +389,12 @@ final class ZLinkUserSpotRetireSourceBuilder {
         return chain;
     }
 
-    private CompletionStage<PreparedSource> sealAndCapture(
-            Object spot,
+    private CompletionStage<Optional<PreparedSource>> sealAndCapture(
+            ZLinkSpotRelocationUnit unit,
             Admission admission,
             ZLinkStoreCancellation cancellation,
             CompletionStage<?> cancellationSignal) {
+        Object spot = unit.activation().spotSurface;
         var metrics =
                 new ZLinkRelocationMetricOperation(
                         meshName,
@@ -425,17 +402,38 @@ final class ZLinkUserSpotRetireSourceBuilder {
                         isSnapshot(admission.inventory().spot().policy()),
                         relocationReplies == null ? null : relocationReplies.relocationFlow());
         ZLinkUserSpotRelocationBarrier barrier = admission.barrier();
-        return barrier.sealForRelocation(
-                        preview -> {
-                            return preview.participantActorIds()
-                                            .equals(admission.inventory().actorIds())
-                                    && !cancellation.isCancellationRequested();
-                        },
-                        cancellation::isCancellationRequested,
-                        cancellationSignal)
+        CompletionStage<Boolean> closingCommitted =
+                unit.activation().closingCommitted().thenApply(ignored -> true);
+        return ZLinkRelocationClosingRace.raceWithClosing(
+                        closingCommitted,
+                        () ->
+                                barrier.sealForRelocation(
+                                        preview -> {
+                                            return preview.participantActorIds()
+                                                            .equals(
+                                                                    admission
+                                                                            .inventory()
+                                                                            .actorIds())
+                                                    && !cancellation.isCancellationRequested();
+                                        },
+                                        () ->
+                                                cancellation.isCancellationRequested()
+                                                        || unit.activation()
+                                                                .closingCommitted()
+                                                                .isDone(),
+                                        cancellationSignal))
                 .thenCompose(
-                        sealedResult -> {
+                        raced -> {
+                            if (raced.isEmpty()) {
+                                return CompletableFuture.completedFuture(
+                                        Optional.<PreparedSource>empty());
+                            }
+                            var sealedResult = raced.orElseThrow();
                             if (sealedResult.isEmpty()) {
+                                if (unit.activation().closingCommitted().isDone()) {
+                                    return CompletableFuture.completedFuture(
+                                            Optional.<PreparedSource>empty());
+                                }
                                 //  A deadline that elapses while draining toward the seal
                                 //  is a Blocked outcome, not a store failure. Diagnostics
                                 //  only; nothing here reaches the wire.
@@ -454,12 +452,13 @@ final class ZLinkUserSpotRetireSourceBuilder {
                                                                 + " unavailable"));
                             }
                             return captureSealed(
-                                    spot,
-                                    admission,
-                                    cancellation,
-                                    barrier,
-                                    sealedResult.orElseThrow(),
-                                    metrics);
+                                            spot,
+                                            admission,
+                                            cancellation,
+                                            barrier,
+                                            sealedResult.orElseThrow(),
+                                            metrics)
+                                    .thenApply(Optional::of);
                         })
                 .whenComplete(
                         (prepared, failure) -> {
@@ -1938,7 +1937,8 @@ final class ZLinkUserSpotRetireSourceBuilder {
         }
     }
 
-    private static final class SourceReleaseFailure extends RuntimeException {
+    private static final class SourceReleaseFailure
+            extends ZLinkRelocationClosingRace.SourceReleaseFailure {
         private SourceReleaseFailure(Throwable cause) {
             super(cause);
         }

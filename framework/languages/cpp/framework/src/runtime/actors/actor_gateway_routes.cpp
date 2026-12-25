@@ -715,7 +715,7 @@ actor_gateway_runtime_t::bind_session_stream (std::string actor_id,
         if (!registered) {
             restore_session_stream (actor_id, session_id, binding_token,
                                     std::move (prepared.previous));
-            throw framework_exception_t (registered.error_kind (),
+            throw framework_exception_t (detail::failure_kind (registered),
                                          registered.error ()
                                            ? registered.error ()->what ()
                                            : "bound session route registration failed");
@@ -822,7 +822,7 @@ result_t<actor_bound_session_transition_t> replace_bound_session_route (
                                std::move (route), &transition, before_publish);
     if (!bound) {
         return result_t<actor_bound_session_transition_t>::failure (
-          bound.error_kind (),
+          detail::failure_kind (bound),
           bound.error () ? bound.error ()->what () : "bound Session route replacement failed");
     }
     return result_t<actor_bound_session_transition_t>::success (std::move (transition));
@@ -876,7 +876,7 @@ actor_gateway_runtime_t::record_bound_session_route (const actor_ref_t &actor_re
         binding_token, session_sequence, session_sequence_baseline_unknown,
         std::move (session_owner_id), session_owner_lease_generation});
     if (!transition) {
-        return result_t<void>::failure (transition.error_kind (),
+        return result_t<void>::failure (detail::failure_kind (transition),
                                         transition.error ()
                                           ? transition.error ()->what ()
                                           : "bound Session route registration failed");
@@ -909,7 +909,7 @@ record_bound_session_route_on_lane (const std::shared_ptr<actor_gateway_state_t>
               admit_bound_session_registration (*found->second.bound_session_route, route);
             if (!admitted)
                 return result_t<actor_bound_session_transition_t>::failure (
-                  admitted.error_kind (), admitted.error ()->what ());
+                  detail::failure_kind (admitted), admitted.error ()->what ());
         }
     }
     if (publish && (!route.session_rid || route.binding_generation == 0))
@@ -1396,7 +1396,7 @@ actor_gateway_runtime_t::dispatch_bound_session_send (const actor_ref_t &actor_r
         submitted.emplace ((*sink) (std::move (packet_name), codec, payload, channel, nullptr));
     auto sent = detail::task_result_access_t::read (*submitted);
     if (!sent) {
-        return result_t<void>::failure (sent.error_kind (),
+        return result_t<void>::failure (detail::failure_kind (sent),
                                         sent.error () ? sent.error ()->what ()
                                                       : "actor bound session dispatch failed");
     }

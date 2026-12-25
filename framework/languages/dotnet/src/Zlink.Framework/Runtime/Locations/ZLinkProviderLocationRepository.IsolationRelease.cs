@@ -370,9 +370,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             var keepsRecord = ZLinkReservedObjectCreation.KindKeepsRecord(allocation.ObjectKind);
             if (
                 string.IsNullOrEmpty(pending.ReservationId)
-                || (!keepsRecord && string.IsNullOrEmpty(pending.RequestContentReference))
-                || pending.RequestSha256.Length != 32
-                || pending.RequestEncodedSize < 0
+                || keepsRecord
+                    && (pending.RequestSha256.Length != 32 || pending.RequestEncodedSize < 0)
             )
                 throw new InvalidDataException("The isolated reservation is incomplete.");
             if (keepsRecord)
