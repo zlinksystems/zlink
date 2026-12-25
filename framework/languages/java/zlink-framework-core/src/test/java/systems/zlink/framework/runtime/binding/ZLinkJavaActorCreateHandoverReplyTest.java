@@ -192,7 +192,7 @@ final class ZLinkJavaActorCreateHandoverReplyTest {
                     new ZLinkServiceM6AWireCodec()
                             .encodeApplicationPayload(
                                     new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                            "zlink.actor-create",
+                                            ZLinkServiceM6AWireCodec.CREATION_REQUEST_PACKET_NAME,
                                             LEGACY_JSON_CONTENT_TYPE,
                                             "\"create\"".getBytes(StandardCharsets.UTF_8)));
             var reservation =

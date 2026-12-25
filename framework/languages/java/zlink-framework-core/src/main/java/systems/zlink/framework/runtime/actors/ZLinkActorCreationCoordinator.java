@@ -1113,7 +1113,8 @@ public final class ZLinkActorCreationCoordinator
 
     private byte[] encodeCreateRequest(ZLinkMessage request) {
         return payloads.encodeApplicationPayload(
-                encodeApplicationPayload("zlink.actor-create", request));
+                encodeApplicationPayload(
+                        ZLinkServiceM6AWireCodec.CREATION_REQUEST_PACKET_NAME, request));
     }
 
     private ZLinkServiceM6AWireCodec.ApplicationPayload encodeApplicationPayload(

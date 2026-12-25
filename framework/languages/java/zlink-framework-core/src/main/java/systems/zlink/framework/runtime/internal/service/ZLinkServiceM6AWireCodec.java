@@ -30,6 +30,10 @@ import java.util.stream.Collectors;
 /** Closed M6A codec for admission, Node/Channel messaging and reply records. */
 public final class ZLinkServiceM6AWireCodec {
     public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
+
+    /** The packet name of every Actor and User Spot creation request (wire protocol section 7). */
+    public static final String CREATION_REQUEST_PACKET_NAME = "ZLinkFrameworkCreationRequest";
+
     private static final int APPLICATION_PREFIX_BYTES = 1 + Integer.BYTES;
     private static final Map<CommandCase, CommandTransfer> COMMAND_TRANSFERS =
             ServiceWireValidator.COMMANDS.stream()

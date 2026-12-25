@@ -1521,7 +1521,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                 userSpotPayloads.encodeApplicationPayload(
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                "zlink.user-spot-create",
+                                systems.zlink.framework.runtime.internal.service
+                                        .ZLinkServiceM6AWireCodec.CREATION_REQUEST_PACKET_NAME,
                                 encodedRequest.contentType(),
                                 applicationBytes));
         if (envelope.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
