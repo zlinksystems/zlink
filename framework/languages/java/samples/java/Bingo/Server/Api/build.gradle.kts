@@ -18,7 +18,7 @@ dependencies {
     implementation(sampleProject("Server:Configuration"))
     implementation(zlinkLibs.zlink.framework.core)
     implementation(zlinkLibs.zlink.framework.codec.protobuf)
-    implementation(zlinkLibs.zlink.framework.locations.redis)
+    implementation(zlinkLibs.zlink.framework.locations.etcd)
     implementation(zlinkLibs.zlink.framework.spring.boot.starter)
     implementation(zlinkLibs.zlink.stream.connector)
     implementation(zlinkLibs.zlink.bindings)

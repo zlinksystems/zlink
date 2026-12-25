@@ -8,7 +8,7 @@ zlink_sample_configure_port_pool java
 
 RUN_DIR=""
 LOG_DIR=""
-REDIS_CONTAINER=""
+location_container_id=""
 pids=()
 
 on_exit() {
@@ -66,34 +66,31 @@ support_router_endpoint="tcp://127.0.0.1:${support_router_port}"
 api_router_endpoint="tcp://127.0.0.1:${api_router_port}"
 api_http_endpoint="http://127.0.0.1:${api_http_port}"
 support_http_endpoint="http://127.0.0.1:${support_http_port}"
-redis_key_prefix="zlink:supportchat:sample:$(date +%s):$$"
 
-zlink_redis_start_scoped_assign REDIS_CONTAINER REDIS_PORT \
-  "zlink-redis-java-sample-supportchat" "redis:7.2-alpine"
-redis_endpoint="127.0.0.1:$REDIS_PORT"
+zlink_sample_start_location "zlink-location-java-sample-supportchat"
 
 api_config="$RUN_DIR/api.properties"
 session_config="$RUN_DIR/session.properties"
 support_config="$RUN_DIR/support.properties"
 cat >"$api_config" <<EOF
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.logDirectory=${LOG_DIR}
 sample.apiChannelEndpoint=${api_channel_endpoint}
 sample.apiSpotRouterEndpoint=${api_router_endpoint}
 sample.apiHttpEndpoint=${api_http_endpoint}
 EOF
 cat >"$session_config" <<EOF
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.logDirectory=${LOG_DIR}
 sample.sessionStreamEndpoint=${session_stream_endpoint}
 sample.sessionSpotRouterEndpoint=${session_router_endpoint}
 sample.supportSpotRouterEndpoint=${support_router_endpoint}
 EOF
 cat >"$support_config" <<EOF
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.logDirectory=${LOG_DIR}
 sample.supportChannelEndpoint=${support_channel_endpoint}
 sample.supportSpotRouterEndpoint=${support_router_endpoint}

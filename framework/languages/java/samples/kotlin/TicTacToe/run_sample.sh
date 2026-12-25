@@ -23,8 +23,7 @@ source "../../runner-common.sh"
 zlink_sample_configure_port_pool kotlin
 
 pids=()
-redis_container_id=""
-redis_key_prefix="zlink:tictactoe-kotlin:${RANDOM}:$$:room:"
+location_container_id=""
 run_dir="$(mktemp -d)"
 log_dir="${run_dir}/logs"
 ZLINK_SAMPLE_FRAMEWORK_ROLE_LOGS="play-a.log play-b.log api-a.log api-b.log"
@@ -103,11 +102,7 @@ wait_log_count() { local expected="$1" evidence="$2"; shift 2; for _ in $(seq 1 
 read -r api_a_http_port api_b_http_port api_a_channel_port api_b_channel_port play_a_channel_port play_b_channel_port play_a_stream_port play_b_stream_port play_a_spot_port play_b_spot_port play_a_pub_port play_b_pub_port unused_port1 unused_port2 unused_port3 \
   <<<"$(zlink_sample_reserve_ports 15)"
 
-zlink_redis_start_scoped_assign redis_container_id redis_port \
-  "zlink-redis-kotlin-sample-tictactoe" "${ZLINK_REDIS_IMAGE:-redis:7.2-alpine}"
-redis_endpoint="127.0.0.1:${redis_port}"
-
-wait_endpoint redis "${redis_endpoint}"
+zlink_sample_start_location "zlink-location-kotlin-sample-tictactoe"
 
 common_api_channels="tcp://127.0.0.1:${api_a_channel_port},tcp://127.0.0.1:${api_b_channel_port}"
 common_play_channels="tcp://127.0.0.1:${play_a_channel_port},tcp://127.0.0.1:${play_b_channel_port}"
@@ -133,8 +128,8 @@ sample.routeEndpoint=tcp://127.0.0.1:${unused_port1}
 sample.spotEndpoints=${common_spots}
 sample.spotPubSubEndpoint=tcp://127.0.0.1:${play_a_pub_port}
 sample.spotPubSubEndpoints=${common_pubs}
-sample.redisEndpoint=${redis_endpoint}
-sample.redisKeyPrefix=${redis_key_prefix}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.peerSpotEndpoint=tcp://127.0.0.1:${play_b_spot_port}
 sample.peerSpotPubSubEndpoint=tcp://127.0.0.1:${play_b_pub_port}
 sample.logDirectory=${log_dir}

@@ -16,6 +16,6 @@ fun sampleRootPath(): String {
 dependencies {
     api(sampleProject("Shared"))
     api(zlinkLibs.zlink.framework.core)
-    api(zlinkLibs.zlink.framework.locations.redis)
+    api(zlinkLibs.zlink.framework.locations.etcd)
     api("org.springframework.boot:spring-boot:3.5.14")
 }

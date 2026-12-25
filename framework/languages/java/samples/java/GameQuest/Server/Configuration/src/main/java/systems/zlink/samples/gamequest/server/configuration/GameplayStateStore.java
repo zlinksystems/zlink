@@ -15,9 +15,9 @@ public final class GameplayStateStore implements AutoCloseable {
     private final String keyPrefix;
 
     public GameplayStateStore(SampleTopology topology) {
-        SampleTopology.Location location = topology.location();
-        keyPrefix = location.redisKeyPrefix() + "gamequest:gameplay:";
-        client = RedisClient.create(redisUri(location.redisEndpoint()));
+        SampleTopology.Redis settings = topology.redis();
+        keyPrefix = settings.keyPrefix() + "gamequest:gameplay:";
+        client = RedisClient.create(redisUri(settings.endpoint()));
         connection = client.connect();
         redis = connection.sync();
     }

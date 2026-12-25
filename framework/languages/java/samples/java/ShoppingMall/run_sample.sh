@@ -8,6 +8,7 @@ zlink_sample_configure_port_pool java
 
 RUN_DIR=""
 LOG_DIR=""
+location_container_id=""
 REDIS_CONTAINER=""
 pids=()
 
@@ -52,6 +53,7 @@ workflow_b_spot="tcp://127.0.0.1:$workflow_b_spot_port"
 workflow_a_router="tcp://127.0.0.1:$workflow_a_router_port"
 workflow_b_router="tcp://127.0.0.1:$workflow_b_router_port"
 
+zlink_sample_start_location "zlink-location-java-sample-shoppingmall"
 zlink_redis_start_scoped_assign REDIS_CONTAINER REDIS_PORT \
   "zlink-redis-java-sample-shoppingmall" "redis:7.2-alpine"
 redis_endpoint="127.0.0.1:$REDIS_PORT"
@@ -66,6 +68,8 @@ write_common() {
   local path="$1"
   cat >>"$path" <<EOF
 sample.logDirectory=${LOG_DIR}
+sample.locationEndpoint=${location_endpoint}
+sample.locationNamespace=${location_namespace}
 sample.redisEndpoint=${redis_endpoint}
 sample.redisKeyPrefix=${redis_key_prefix}
 EOF

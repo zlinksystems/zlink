@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicLongArray;
 // return Channel handler
 // validates the echo (§13). send-send, ordinary; payload 4096 bytes; streamId mod spotCount picks
 // the Spot.
-// Store: run Docker Redis. Null: physical connections, worker, Actor, fanout; Spot internals are
+// Store: Location server. Null: physical connections, worker, Actor, fanout; Spot internals are
 // not observable.
 public final class S2sChannelToSpotSendSendEchoScenario {
     private final RoleConfig config;

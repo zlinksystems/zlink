@@ -29,11 +29,12 @@ Java로 옮긴 것이다. Actor·STREAM은 담지 않았다. 문서가 읽는 `-
   $env:JAVA_HOME = "C:\path\to\jdk-25.0.4.1+1"
   ```
 
-- **Docker Desktop.** Redis는 저장소 checkout 없이 Docker 컨테이너 하나로 띄운다(아래
-  "빌드" 앞에 실행한다).
+- **Docker Desktop.** Location 서버를 Docker 컨테이너 하나로 띄운다. 저장소를 clone한 뒤
+  tutorial 루트에서, 아래 "빌드"보다 먼저 실행한다. Bash와 PowerShell에서 같은 명령을 쓴다.
+  Image 이름과 버전은 저장소 루트의 `location-server-image.txt`에 있다.
 
   ```bash
-  docker run --rm -p 6379:6379 redis
+  docker run --rm -p 127.0.0.1:2379:2379 $(cat ../location-server-image.txt)
   ```
 
 이 밖에는 필요 없다. `zlink-framework-core`의 POM이 binding `systems.zlink:zlink`을
@@ -151,14 +152,13 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:5280/players/p1/profile'
 - **`No matching toolchain found for requested specification: {languageVersion=25, ...}`.**
   빌드 머신에 JDK 25가 전혀 없다는 뜻이다. "전제 조건"의 Temurin 25 설치 절차를 따른다.
 
-- **`Connection refused` (Redis, 6379).** Docker가 떠 있지 않거나 컨테이너가 아직
-  기동 중이다. `docker run --rm -p 6379:6379 redis`를 다른 터미널에 띄워 두고, 로그에
-  `Ready to accept connections`가 뜬 뒤 tutorial을 실행한다.
+- **`Connection refused` (Location 서버, 2379).** Docker가 떠 있지 않거나 컨테이너가 아직
+  기동 중이다. "전제 조건"의 `docker run` 명령을 다른 터미널에 띄워 두고, 로그에
+  `{"version":"...","listen":"..."}` 한 줄이 뜬 뒤 tutorial을 실행한다.
 
-- **Redis용 6379 포트가 이미 사용 중이다.** `redis-cli -h 127.0.0.1 -p 6379 ping`의
-  응답이 `PONG`이면 기존 Redis를 사용한다. `docker run`을 생략하고 이전 tutorial
-  process를 종료한 뒤 아래 `zlink-tutorial-java:*` 키 정리 명령을 실행한다. 그런 다음
-  Server와 Client를 다시 실행한다. 기존 Redis는 tutorial 종료 시에도 중지하지 않는다.
+- **2379 포트가 이미 사용 중이다.** 이전에 띄운 Location 서버면 그대로 사용한다. 다른
+  프로그램이면 그 프로그램을 멈추거나, `docker run`의 앞쪽 포트와 Server·Client의
+  `setEndpoints` 주소를 같은 값으로 바꾼다.
 
 - **`Address already in use` (5280/5281/7501/7502/7511/7512/7521).** 이전 실행이 아직
   떠 있다. 두 process를 모두 종료한 뒤 다시 실행한다.
@@ -172,19 +172,10 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:5280/players/p1/profile'
   ([owner lease TTL 기본값](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#L709-L716)).
   만료된 뒤 Server를 시작한다. lease가 무효임을 처음 관찰한 뒤에도 같은 대기를 거치며,
   host는 renew 주기마다 claim을 다시 시도한다. tutorial 데이터를 초기화하려면 이전
-  tutorial process를 종료하고 아래 명령으로 `zlink-tutorial-java:` 키만 삭제한다. 이
-  작업도 대기를 건너뛰지는 않는다. 다른 언어의 tutorial(`zlink-tutorial-dotnet:` 등)에
-  속한 키는 지우지 않는다.
-
-  ```bash
-  redis-cli --scan --pattern 'zlink-tutorial-java:*' | xargs -r redis-cli del
-  ```
-
-  Windows에서는 같은 Redis에 연결된 `redis-cli`로 다음 명령을 실행한다.
-
-  ```powershell
-  redis-cli --scan --pattern 'zlink-tutorial-java:*' | ForEach-Object { redis-cli DEL $_ | Out-Null }
-  ```
+  tutorial process와 Location 서버 컨테이너를 종료하고 `docker run`을 다시 실행한다. 기록은
+  컨테이너 안에만 있으므로 새 컨테이너는 빈 상태로 시작한다. 이 작업도 대기를 건너뛰지는
+  않는다. 다른 언어의 tutorial을 이어서 실행할 때도 컨테이너를 새로 띄운다. 모든 tutorial이
+  같은 namespace를 쓰기 때문이다.
 
 ## 구성
 
@@ -620,7 +611,7 @@ curl -i -X POST http://127.0.0.1:5280/rooms/<roomId>/import \
 ## 의미가 달라진 자리
 
 - **fanout subscriber.** .NET tutorial은 Location Store가 publisher endpoint를 알려주는
-  `EnableSubscriber()`를 쓴다. 여기는 Redis를 쓰지 않으므로 `connect("tcp://127.0.0.1:7512")`로
+  `EnableSubscriber()`를 쓴다. 여기서는 Location Store로 찾지 않으므로 `connect("tcp://127.0.0.1:7512")`로
   endpoint를 손으로 준다. 주석이 설명하는 대비(자동 검색 대 수동 연결)는 그대로 살렸다.
 - **mesh 광고 주소.** .NET tutorial은 `SetAdvertiseHost`를 mesh에 쓰지 않는다. Java는
   `connect(RoutingId, endpoint)`와 함께 쓸 때 이것이 없으면 admission이 성립하지 않는다.
@@ -650,7 +641,7 @@ curl -i -X POST http://127.0.0.1:5280/rooms/<roomId>/import \
 | `node-direct-register` | `Server/.../ServerApplication.java` |
 | `spot-contracts` | `Shared/.../Contracts.java` |
 | `spot-class` · `spot-handlers` | `Server/.../spots/GameRoom.java` |
-| `location-store` · `relocation-store` | `Server/.../ServerApplication.java` |
+| `location-store` | `Server/.../ServerApplication.java` |
 | `object-server` · `spot-register` | `Server/.../ServerApplication.java` |
 | `location-store-client` · `spot-client-register` | `Client/.../ClientApplication.java` |
 | `spot-create-call` · `spot-message-call` | `Client/.../ClientApplication.java` |

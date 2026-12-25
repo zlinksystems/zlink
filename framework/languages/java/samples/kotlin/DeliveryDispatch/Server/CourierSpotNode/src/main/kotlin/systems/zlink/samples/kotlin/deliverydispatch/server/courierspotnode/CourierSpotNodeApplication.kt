@@ -9,7 +9,7 @@ import systems.zlink.contracts.core.RoutingId
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.useCoroutineHandlers
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
 import systems.zlink.framework.spring.EnableZLinkFramework
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer
@@ -26,7 +26,7 @@ import systems.zlink.samples.kotlin.deliverydispatch.server.courierspotnode.spot
 )
 class CourierSpotNodeApplication {
     @Bean
-    fun courierSpotNodeFramework(locations: ZLinkRedisLocationStore): ZLinkFrameworkConfigurer =
+    fun courierSpotNodeFramework(locations: ZLinkEtcdLocationStore): ZLinkFrameworkConfigurer =
         ZLinkFrameworkConfigurer { options ->
             options.addLocationStore(locations)
             options.useCoroutineHandlers(Dispatchers.Default)
@@ -66,7 +66,7 @@ class CourierSpotNodeApplication {
 
     @Bean fun actorDirectory(): ActorDirectory = ActorDirectory()
 
-    @Bean fun locationStore(): ZLinkRedisLocationStore = SampleLocationStore.create()
+    @Bean fun locationStore(): ZLinkEtcdLocationStore = SampleLocationStore.create()
 
     @Bean(destroyMethod = "close")
     fun readinessReporter(meshes: ZLinkRouteMeshRuntime): DeliveryDispatchReadinessReporter =

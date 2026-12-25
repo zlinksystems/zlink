@@ -1,16 +1,18 @@
 package systems.zlink.samples.supportchat.server.configuration;
 
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
+
+import java.util.List;
 
 public final class SampleLocationStore {
     private SampleLocationStore() {}
 
-    public static ZLinkRedisLocationStore create(SampleTopology topology) {
+    public static ZLinkEtcdLocationStore create(SampleTopology topology) {
         SampleTopology.Location location = topology.location();
-        return new ZLinkRedisLocationStore(
-                new ZLinkRedisLocationOptions()
-                        .setConnectionString(location.redisEndpoint())
-                        .setKeyPrefix(location.redisKeyPrefix()));
+        return new ZLinkEtcdLocationStore(
+                new ZLinkEtcdLocationOptions()
+                        .setEndpoints(List.of(location.endpoint()))
+                        .setNamespace(location.namespace()));
     }
 }

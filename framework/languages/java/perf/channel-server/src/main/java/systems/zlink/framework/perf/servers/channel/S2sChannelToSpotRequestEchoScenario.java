@@ -33,8 +33,8 @@ import java.util.concurrent.atomic.AtomicLongArray;
 // (Object Server, spot-server) x1. One operation starts at the Channel's requestToSpot and ends
 // when the typed echo is
 // validated. request, ordinary; representative payload 4096 bytes. streamId mod spotCount picks the
-// User Spot. Store: run
-// Docker Redis (automatic discovery, Spot addresses). Null: physical connections, worker, Actor,
+// User Spot. Store:
+// Location server (automatic discovery, Spot addresses). Null: physical connections, worker, Actor,
 // fanout; Spot mailbox and
 // turn internals have no public observation.
 public final class S2sChannelToSpotRequestEchoScenario {
