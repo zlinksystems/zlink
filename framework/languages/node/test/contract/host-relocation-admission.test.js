@@ -591,3 +591,212 @@ test('nested cross-gate async context rejects timer on outer gate after outer ga
   await outerGate.awaitMembershipDrain();
   assert.equal(await timerDone, ZLinkFrameworkErrorKind.Unavailable);
 });
+
+async function queryHostStoreState(host, mesh) {
+  const items = (
+    await host.app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY).listMeshNodeDescriptors(mesh)
+  ).items;
+  return items.find((i) => String(i.rid) === host.rid)?.state;
+}
+
+async function startHeldJoinPair(t, nonce) {
+  const mesh = `reloc-wait-${nonce}`;
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const relocationStore = new MemoryRelocationStore();
+  const apps = [];
+  const joinEntered = deferred();
+  const releaseJoin = deferred();
+  let holdJoin = true;
+
+  t.after(async () => {
+    releaseJoin.resolve();
+    for (const app of apps.reverse()) await app.close();
+  });
+
+  async function start(label, withRoom) {
+    class Player {
+      constructor(context) {
+        this.context = context;
+      }
+      onJoinCompleted() {}
+    }
+    class PlayerFactory {
+      create(context) {
+        return new Player(context);
+      }
+    }
+    class Entry {
+      onCreateActor() {
+        return { accepted: true };
+      }
+      onJoinedActor() {}
+      onLeaveActor() {}
+    }
+    class Room {
+      onCreate() {
+        return { accepted: true };
+      }
+      async onActorJoin() {
+        if (holdJoin) {
+          holdJoin = false;
+          joinEntered.resolve();
+          await releaseJoin.promise;
+        }
+        return { accepted: true };
+      }
+      onJoinedActor() {}
+      onLeaveActor() {}
+    }
+    class JoinHandler {
+      handle(_spot, actor, _ctx, req) {
+        actor.context
+          .joinSpot(req.spotId, ZLinkMessage.from({ from: label }))
+          .timeout(10_000)
+          .defer();
+        return { started: true };
+      }
+    }
+    const providers = withRoom
+      ? [PlayerFactory, Entry, Room, JoinHandler]
+      : [PlayerFactory, Entry, JoinHandler];
+    for (const type of providers) Injectable()(type);
+    nest.zlinkEntrySpotActorRequestHandler({
+      entrySpot: () => Entry,
+      actor: () => Player,
+      packetName: 'Join'
+    })(JoinHandler);
+
+    const builder = nest
+      .zlinkFramework()
+      .addLocationStore(provider)
+      .addRelocationStore(relocationStore);
+    builder
+      .configureLocations()
+      .pollingIntervalMs(20)
+      .ownerLeaseRenewIntervalMs(100)
+      .ownerLeaseTtlMs(5000)
+      .ownerLeaseFencingMarginMs(1_100)
+      .ownerLeaseRenewTimeoutMs(500);
+    const route = builder
+      .addRouteMesh(mesh)
+      .listen('tcp://127.0.0.1:0')
+      .setRoutingIdPrefix(label.toLowerCase());
+    route.channel(mesh).server();
+    const objects = route
+      .objects()
+      .server()
+      .addEntrySpot(Entry, 'player')
+      .addActorFactory('player', PlayerFactory, (factory) => factory.recreateOnRelocation());
+    if (withRoom) {
+      objects.addSpotFactory('room', Room, (factory) => factory.recreateOnRelocation());
+    }
+
+    class App {}
+    Module({
+      imports: [nest.ZLinkModule.forRoot(builder.build())],
+      providers
+    })(App);
+    const app = await NestFactory.createApplicationContext(App, {
+      logger: false,
+      abortOnError: false
+    });
+    apps.push(app);
+    const host = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
+    const query = app.get(nest.ZLINK_LOCATION_RUNTIME_QUERY);
+    const descriptor = await until(async () =>
+      (await query.listMeshNodeDescriptors(mesh)).items.find(
+        (item) =>
+          item.state === 1 && String(item.rid).toLowerCase().includes(label.toLowerCase())
+      )
+    );
+    return { app, host, descriptor, rid: String(descriptor.rid) };
+  }
+
+  const source = await start('source', false);
+  const actorId = `moving-actor-${nonce}`;
+  const stayingActorId = `staying-actor-${nonce}`;
+  await source.app
+    .get(nest.ZLINK_ACTOR_MANAGER)
+    .getOrCreate(actorId, 'player')
+    .inMesh(mesh)
+    .submit();
+  await source.app
+    .get(nest.ZLINK_ACTOR_MANAGER)
+    .getOrCreate(stayingActorId, 'player')
+    .inMesh(mesh)
+    .submit();
+
+  const target = await start('target', true);
+  await Promise.all([
+    waitForPeer(source.app, mesh, target.rid),
+    waitForPeer(target.app, mesh, source.rid)
+  ]);
+  const targetSpotId = `target-room-${nonce}`;
+  await target.app
+    .get(nest.ZLINK_SPOT_MANAGER)
+    .getOrCreate(targetSpotId, 'room')
+    .inMesh(mesh)
+    .submit();
+
+  const joinCall = source.app
+    .get(nest.ZLINK_ACTOR_CLIENT)
+    .requestToActor(actorId, new Join(targetSpotId))
+    .timeout(10_000)
+    .submit();
+  await joinEntered.promise;
+  return { mesh, source, target, joinCall, releaseJoin };
+}
+
+test(
+  'relocation deadline during accepted membership drain restores Serving descriptor in store',
+  { timeout: 60_000 },
+  async (t) => {
+    const nonce = randomUUID().slice(0, 8);
+    const { mesh, source, joinCall, releaseJoin } = await startHeldJoinPair(t, nonce);
+    const before = await queryHostStoreState(source, mesh);
+    const moved = await source.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 1_500
+    });
+    assert.equal(moved.outcome, ZLinkFrameworkRelocationOutcome.Blocked);
+    assert.equal(source.host.status.state, ZLinkFrameworkRuntimeState.Serving);
+    releaseJoin.resolve();
+    await joinCall.catch(() => {});
+    const after = await until(async () => {
+      const state = await queryHostStoreState(source, mesh);
+      return state === before ? state : undefined;
+    }, 'Serving host descriptor was not restored in the store');
+    assert.equal(after, before);
+  }
+);
+
+test(
+  'shutdown during accepted membership drain preserves monotonic runtime state and closed admission',
+  { timeout: 60_000 },
+  async (t) => {
+    const nonce = randomUUID().slice(0, 8);
+    const { source, releaseJoin } = await startHeldJoinPair(t, nonce);
+    const relocating = source.host.relocate({
+      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
+      deadlineMs: 20_000
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const states = [];
+    const original = source.host.setRuntimeState.bind(source.host);
+    source.host.setRuntimeState = (state) => {
+      original(state);
+      states.push([state, source.host.admission.isMembershipAdmissionOpen]);
+    };
+    const stopping = source.host.shutdown({ deadlineMs: 15_000 });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    releaseJoin.resolve();
+    await relocating;
+    await stopping;
+    assert.ok(states.length > 0);
+    const first = states[0][0];
+    assert.ok(
+      states.every(([state, open]) => state >= first && !open),
+      `Unexpected state transition after shutdown: ${JSON.stringify(states)}`
+    );
+  }
+);

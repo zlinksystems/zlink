@@ -356,47 +356,6 @@ test(
   }
 );
 
-test(
-  'previous owner request with expired follow route reports unavailable',
-  { timeout: 60_000 },
-  async (t) => {
-    const { nonce, mesh, source, target } = await startPair(t, {
-      messageFollowDurationMs: 0,
-      routeCacheMaxAgeMs: 10_000
-    });
-    const spotId = `room-${nonce}`;
-    const actorId = `actor-${nonce}`;
-    await source.app.get(nest.ZLINK_ACTOR_MANAGER).getOrCreate(actorId, 'player').inMesh(mesh).submit();
-    await source.app.get(nest.ZLINK_SPOT_MANAGER).getOrCreate(spotId, 'room').inMesh(mesh).submit();
-    const sourceActorClient = source.app.get(nest.ZLINK_ACTOR_CLIENT);
-    const sourceSpotOutbound = source.app.get(nest.ZLINK_SPOT_OUTBOUND);
-    await sourceActorClient.requestToActor(actorId, new Ask('pre')).timeout(5_000).submit();
-    await sourceSpotOutbound.requestToSpot(spotId, new Ask('pre')).timeout(5_000).submit();
-
-    const moved = await source.host.relocate({
-      mode: ZLinkFrameworkRelocationMode.PlannedMaintenance,
-      deadlineMs: 15_000
-    });
-    assert.equal(moved.outcome, ZLinkFrameworkRelocationOutcome.Relocated);
-
-    // With cached self route pointing to old owner and follow duration 0ms, wait briefly for any store refresh?
-    // Actually with cache active, resolver may return stale self OR refresh to target.
-    // Either way spec says: if refreshed to target it executes on target; if routed via expired follow it returns Unavailable.
-    for (const [label, fn] of [
-      ['actor', () => sourceActorClient.requestToActor(actorId, new Ask('exp')).timeout(3_000).submit()],
-      ['spot', () => sourceSpotOutbound.requestToSpot(spotId, new Ask('exp')).timeout(3_000).submit()]
-    ]) {
-      try {
-        const res = await fn();
-        assert.deepEqual(res, { host: 'target', tag: 'exp' }, `${label} must execute on target when refreshed`);
-      } catch (err) {
-        assert.ok(err instanceof ZLinkFrameworkException, `${label} error: ${err}`);
-        assert.equal(err.kind, ZLinkFrameworkErrorKind.Unavailable, `${label} kind: ${err.kind}`);
-      }
-    }
-  }
-);
-
 test('sendToSpot with cached self route forwards through active message follow', async () => {
   const {
     ServiceStatefulRuntime

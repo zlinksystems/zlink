@@ -3489,17 +3489,21 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
                 actorJoinProfile.sourcePreservedNotified !== true
               ) {
                 actorJoinProfile.sourcePreservedNotified = true;
-                const preservedKind =
-                  failure?.error instanceof ZLinkFrameworkException
-                    ? failure.error.kind
-                    : performance.now() >= controlDeadlineAtMs
-                      ? ZLinkFrameworkErrorKind.DeadlineExceeded
-                      : ZLinkFrameworkErrorKind.InternalFailure;
+                if (failure !== undefined) {
+                  this.diagnostic(
+                    'debug',
+                    '[zlink.runtime.relocation.source_join_preserved_after_failure]',
+                    {
+                      detail: { actorId: actorJoinProfile.state.actorId },
+                      error: failure.error
+                    }
+                  );
+                }
                 try {
                   await actorJoinProfile.actor.onJoinCompleted?.({
                     status: 'failed',
                     operationId: actorJoinProfile.operationId,
-                    kind: preservedKind
+                    kind: ZLinkFrameworkErrorKind.DeadlineExceeded
                   });
                 } catch (callbackError) {
                   this.diagnostic(
