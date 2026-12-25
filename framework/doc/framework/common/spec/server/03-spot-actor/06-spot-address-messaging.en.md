@@ -528,6 +528,29 @@ any particular value.
 - **Resubmission after timeout, cancellation, or disconnect follows
   [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).**
 
+<a id="ready-spot-arrival-order"></a>
+**Messages for the same Spot enter that Spot's queue in the order the target received them.** The order is
+set when the target MeshNode first receives the message, before it reads the Location Store or prepares the
+local Spot. The same rule applies to User Spots and Instance Spots, to messages from different sources and
+connections, and to messages sent on the same host. A message that joined an activation in §4.2 enters
+before a message received after the Spot became `Ready`.
+
+- **Waiting:** While the Store read or the local Spot preparation of an earlier message isn't finished, a
+  later message for the same Spot waits. If the earlier message fails or expires, only that message ends,
+  and the next one proceeds. Each message follows the acceptance conditions of this section and
+  [§7](#7-close-and-the-generation-boundary) when it enters the queue.
+- **End of the wait:** A request uses its own deadline. The Store read for a one-way send, which has no
+  deadline, uses the target MeshNode's default request timeout. If the read doesn't finish within it, that
+  send ends as a failure and is recorded in diagnostics. This limit doesn't apply to the time the factory
+  takes to prepare the local Spot, which has no limit of its own.
+- **Other work isn't blocked:** This wait doesn't stop receiving on that connection. Messages for other
+  Spots proceed on their own within the shared limits of
+  [Application job queue and backpressure](../01-execution/04-application-job-queue-and-backpressure.en.md).
+- **Orders that aren't defined:** The order in which a source submitted messages before and after a
+  reconnect isn't guaranteed. The order of messages the source holds during a relocation follows
+  [common relocation §4.4](../05-location-relocation/04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
+  The times at which the two nodes received messages aren't compared.
+
 A one-way call only waits up to local outbound admission. Even if cold
 activation is needed, it doesn't wait for application handler execution.
 Here, outbound admission is the moment the activation envelope is accepted
@@ -786,6 +809,10 @@ item maps to one contract test.
 - Only the target that obtained creation authority records itself as owner
   and runs the factory, and the first message of cold activation is
   always processed first among the messages that Spot handles.
+- Over one connection, send one-way messages A and B to the same `Ready` Spot and then C to another Spot,
+  and hold the Store read for A. With no close or relocation and with room to accept messages, C runs
+  meanwhile and B doesn't start. If the read for A succeeds in time, the handlers of A and B start in that
+  order. If it fails or times out, only the handler of B starts. The read for B succeeds.
 - A message isn't delivered to a local instance that doesn't match the
   Store's current authority. A target that didn't obtain creation
   authority doesn't create a separate instance.
