@@ -176,7 +176,7 @@ import {
   type ZLinkStoreLocationResolvers
 } from '../locations';
 import {
-  encodeFrameworkCreationPayload,
+  encodeOutboundCreationPayload,
   readFrameworkCreationPayload
 } from '../messaging/creation-payload-codec';
 import {
@@ -482,7 +482,7 @@ export class ZLinkFrameworkRuntimeHost
       (meshName, sourceNodeRid, parts) => this.submitLocalMeshRoute(meshName, sourceNodeRid, parts),
       this.metrics,
       () => this.flowCreationEnabled(),
-      () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
+      () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       this.requests,
       this.diagnosticLease
     );
@@ -1278,9 +1278,6 @@ export class ZLinkFrameworkRuntimeHost
               this.executionState?.abortController.abort();
             }
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
-            this.channelRuntime?.beginClientServerReplyDrain(
-              Math.max(0, deadlineAtMs - performance.now())
-            );
             if (teardown === undefined) {
               if (this.relocationOperation !== undefined) {
                 await step('host.await_relocation', () => this.relocationOperation!);
@@ -1307,7 +1304,7 @@ export class ZLinkFrameworkRuntimeHost
               }
             }
           } finally {
-            this.channelRuntime?.disableClientServerReplyWait();
+            if (shutdownSignal.aborted) this.channelRuntime?.closeClientServerReplies();
             this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
             await pollingQuiesced;
             await step('host.teardown', () =>
@@ -2252,7 +2249,7 @@ export class ZLinkFrameworkRuntimeHost
     forceReason?: ZLinkDrainForceReason
   ): Promise<void> {
     if (forceReason !== undefined) {
-      this.channelRuntime?.disableClientServerReplyWait();
+      this.channelRuntime?.closeClientServerReplies();
       this.spotNodeRuntime
         ?.meshNode(meshName)
         ?.cancelPendingOperations?.(
@@ -2544,9 +2541,13 @@ export class ZLinkFrameworkRuntimeHost
         if (placement === undefined) {
           throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
         }
-        const requestPayload = encodeFrameworkCreationPayload(
+        const requestPayload = encodeOutboundCreationPayload(
           call.request,
-          this.options.registration.messageSerializers
+          this.options.registration.messageSerializers,
+          this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
+          ZLinkDispatchErrorSurface.SpotActor,
+          actorId,
+          call.meshName
         );
         return await placement.create(
           actorId,
@@ -2675,7 +2676,7 @@ export class ZLinkFrameworkRuntimeHost
           message.close();
         }
       },
-      target: async (requestedMesh, stableType, signal, excludedHostRuns) => {
+      target: async (requestedMesh, stableType, signal, excluded) => {
         const clientMeshes = [...this.options.registration.spotNodes]
           .filter(([, node]) => hasObjectClientCapability(node.objectRole))
           .map(([meshName]) => meshName);
@@ -2707,7 +2708,7 @@ export class ZLinkFrameworkRuntimeHost
             stableType,
             meshNode,
             signal,
-            excludedHostRuns
+            excluded
           );
         if (selected === undefined) return undefined;
         const localStatus = meshNode?.status();
@@ -2824,7 +2825,7 @@ export class ZLinkFrameworkRuntimeHost
           message.close();
         }
       },
-      target: async (request, signal, excludedHostRuns) => {
+      target: async (request, signal, excluded) => {
         const meshName = selectUserSpotMesh(request.meshName);
         const meshNode = this.spotNodeRuntime?.meshNode(meshName);
         const selected =
@@ -2834,7 +2835,7 @@ export class ZLinkFrameworkRuntimeHost
             request.stableType,
             meshNode,
             signal,
-            excludedHostRuns
+            excluded
           );
         if (selected === undefined) return undefined;
         const localStatus = meshNode?.status();
@@ -2842,6 +2843,7 @@ export class ZLinkFrameworkRuntimeHost
           meshName,
           nodeRid: selected.rid,
           nodeGeneration: selected.lifecycleGeneration,
+          descriptorRevision: selected.descriptorRevision,
           owner: {
             ownerId: selected.ownerId,
             leaseGeneration: selected.leaseGeneration
@@ -3123,6 +3125,7 @@ export class ZLinkFrameworkRuntimeHost
       local,
       coordinator,
       factories,
+      dispatchErrors: this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       resolver: () => this.createLocationSpotRouteResolver(),
       forgetReadyRoute: (spot, snapshot) => {
         coordinator.forgetReadyRoute(spot.spotId, snapshot);
@@ -3167,6 +3170,7 @@ export class ZLinkFrameworkRuntimeHost
       currentEntrySpotTurn: (actor) => this.spotNodeRuntime?.currentEntrySpotTurn(actor),
       registration: this.options.registration,
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
+      dispatchErrors: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       routeTransport: this.routeTransport,
       streamBindingRuntime: this.streamBindingRuntime,
       spotManager: () => this.spotManager,
