@@ -1551,7 +1551,8 @@ class socket_base_t : public own_t,
   private:
 #endif
     bool has_dealer_candidate (const std::string &excluded_endpoint_,
-                               endpoint_type_t excluded_type_) const;
+                               endpoint_type_t excluded_type_,
+                               const pipe_t *excluded_pipe_ = NULL) const;
     void fail_all_blocking_send_waits (int terminal_errno_);
     int try_admit_send_parts_scoped (
       zlink_msg_t *parts_, size_t part_count_,
