@@ -343,7 +343,7 @@ export class ZLinkChannelSocketRegistry {
       dealer.setEventLoopHandler?.((receiveReady, connectReady) => {
         if (connectReady) {
           try {
-            drainMonitor(clientChannel.monitor);
+            this.readClientConnectionAttempts(clientChannel);
           } catch (error) {
             this.oneWayFailureSink?.(error);
           }
@@ -985,14 +985,7 @@ export class ZLinkChannelSocketRegistry {
     const clientChannel = this.clientServerClients.get(channelName);
     if (channel?.client !== undefined) {
       if (clientChannel === undefined) return [];
-      // The rows are read first: an event that Core queued before it connected again is then
-      // applied before its row is judged, and cannot leave the old RID on the new connection.
-      // An applied event notifies observers, who read newer rows here and clear Core's change
-      // signal. The rows are therefore read again, so an older result never follows theirs.
-      let attempts: readonly ZLinkBackendConnectionAttempt[];
-      do {
-        attempts = clientChannel.dealer.connectionAttemptsSnapshot();
-      } while (drainMonitor(clientChannel.monitor) > 0);
+      const attempts = this.readClientConnectionAttempts(clientChannel);
       const attemptStates = new Map<string, number>();
       for (const attempt of attempts) {
         attemptStates.set(normalizeEndpoint(attempt.endpoint), attempt.state);
@@ -1130,6 +1123,20 @@ export class ZLinkChannelSocketRegistry {
       this.clientServerServerDescriptors.set(channelName, descriptor);
     }
     this.notifyClientServerTopology(channelName);
+  }
+
+  private readClientConnectionAttempts(
+    clientChannel: ClientServerClientChannel
+  ): readonly ZLinkBackendConnectionAttempt[] {
+    // The rows are read first: an event that Core queued before it connected again is then
+    // applied before its row is judged, and cannot leave the old RID on the new connection.
+    // An applied event notifies observers, who read newer rows here and clear Core's change
+    // signal. The rows are therefore read again, so an older result never follows theirs.
+    let attempts: readonly ZLinkBackendConnectionAttempt[];
+    do {
+      attempts = clientChannel.dealer.connectionAttemptsSnapshot();
+    } while (drainMonitor(clientChannel.monitor) > 0);
+    return attempts;
   }
 
   private notifyClientServerTopology(channelName: string): void {

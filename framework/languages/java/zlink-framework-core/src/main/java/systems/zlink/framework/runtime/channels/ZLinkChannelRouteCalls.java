@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -1024,7 +1025,8 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                                                 ? Map.of()
                                                 : selectedMetadata.values(),
                                         ZLinkFlowContext.current(),
-                                        operationId),
+                                        operationId,
+                                        ZLinkRequestDeadline.after(effectiveTimeout)),
                                 payload,
                                 channelNames,
                                 names,
