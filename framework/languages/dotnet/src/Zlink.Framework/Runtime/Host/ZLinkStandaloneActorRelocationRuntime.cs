@@ -797,10 +797,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         && arrived.Key.Generation == target.LifecycleGeneration
                         && arrived.Key.Actor.ObjectGeneration == source.ObjectGeneration
                         && arrived.AuthorityOwnerGeneration > source.AuthorityOwnerGeneration
-                        && (
-                            arrived.ArrivedAt <= missingAt
-                            || arrived.ArrivedAt < evidenceDeadline
-                        )
+                        && (arrived.ArrivedAt <= missingAt || arrived.ArrivedAt < evidenceDeadline)
                     )
                         return new(ZLinkSourceSettlement.TargetCommitted, null);
 
