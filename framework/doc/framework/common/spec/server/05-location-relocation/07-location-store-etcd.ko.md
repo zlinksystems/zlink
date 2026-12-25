@@ -348,7 +348,9 @@ sequenceDiagram
    - `SumAtMost`와 `Add`는 [SPI §4.1](02-location-store-redis.ko.md#41-수용-공간-counter)을 따른다. Metadata가 없거나
      만료된 key의 값은 `0`이고, `payloadLength`가 19보다 크면 canonical decimal이 아닌 값이다.
 
-   `Corrupt`이면 `Corrupt(c)`를 반환하고 아무것도 쓰지 않는다. Condition이 하나라도 거짓이면 `Conflict(c)`를 반환하고 아무것도 쓰지 않는다. Commit은 payload를 읽은 key에 대해서만
+   Condition을 먼저 모두 판정한다. `SumAtMost`가 읽은 값이 올바른 counter가 아니면 `Corrupt(c)`를, condition이 거짓이면
+   `Conflict(c)`를 반환한다. 모든 condition이 참일 때만 `Add`를 계산하고, 읽은 값이나 결과가 SPI §4.1의 범위를 벗어나면
+   `Corrupt(c)`를 반환한다. 두 결과 모두 아무것도 쓰지 않는다. Commit은 payload를 읽은 key에 대해서만
    §3.1의 손상을 확인한다. 나머지 key의 손상은 그 key의 exact read가 Store failure로 드러낸다.
 3. **적용 transaction.** Provider는 다음 비교를 모두 담은 transaction 하나를 보낸다.
    - Store 시각 key가 있다(`create_revision > 0`). 없으면 비교가 거짓이 되고, 다시 수행한 1단계가 Store
@@ -395,8 +397,11 @@ transaction의 결과를 받지 못한 경우에는 commit 여부가 불명확�
   key와 encoded 크기는 batch 하나의 한도(§9.1)를 넘지 않는다.
 - **판정.** Batch마다 2단계를 따로 판정한다. Counter 값은 앞에서 받아들인 batch의 `Add`를 더한 값을 쓴다. 한
   batch의 `Conflict`, `Corrupt`, 저장 형식 손상이나 입력 오류는 다른 batch의 결과를 바꾸지 않는다.
+- **같은 key의 `Add`.** 받아들인 batch마다 순서대로 더하면서 SPI §4.1의 범위를 검사하고, transaction에는 마지막 값만 key마다
+  한 번 쓴다. etcd는 한 transaction에서 같은 key를 두 번 쓰는 것을 거절한다.
 - **결과를 반환하는 때.** 앞 batch의 `Add`를 더한 값으로 정한 `Conflict`와 `Corrupt`는 적용 transaction이 적용된 뒤에
-  반환한다. 비교가 거짓이면 앞 batch도 적용되지 않았으므로, 아직 결과를 반환하지 않은 batch를 모두 다시 판정한다.
+  반환한다. 그 판정에 쓴 key도 모두 3단계의 비교에 넣는다. 넣지 않으면 그 사이 다른 key가 바뀌어, 어느 시점에도 맞지
+  않는 `Conflict`를 반환할 수 있다. 비교가 거짓이면 앞 batch도 적용되지 않았으므로, 아직 결과를 반환하지 않은 batch를 모두 다시 판정한다.
 - **취소와 제한 시간.** 한 batch가 취소되거나 제한 시간에 닿으면 그 batch만 끝난다. 적용 transaction을 보내기
   전이면 묶음에서 빼고 남은 batch를 다시 판정한다. 보낸 뒤면 그 batch의 commit 여부는 불명이고, 다른 batch를 위해
   transaction을 취소하지 않는다.
@@ -556,7 +561,8 @@ bytes와 Store 관리 process의 실행·중지·초기화 명령 — 만으로 
 - 2,048 unique key와 encoded 4 MiB인 batch가 §9.2 설정과 Store 관리 process 세 개가 정상 갱신하는 상태에서 하나의 commit으로 적용되고, 그동안 다른 provider의 owner lease 갱신이 3초 안에 끝난다.
 - Provider 여러 개가 같은 counter에 상한보다 많은 `SumAtMost`·`Add` batch를 동시에 걸면, 저장된 값은 `Applied`를 받은 batch의 합과 같고 상한을 넘지 않는다. `Conflict`를 받은 batch의 `Put`은 저장되지 않는다. 결과 유실과 제한 시간이 없는 실행에서 확인한다.
 - 같은 instance에 동시에 들어온 batch 중 하나가 canonical decimal이 아닌 counter를 가리키면 그 batch만 `Corrupt`이고, 다른 counter를 쓰는 batch는 `Applied`다.
-- 같은 instance에 동시에 들어온 batch 중 하나를 취소해도 나머지는 취소되지 않고 각자의 결과로 끝난다.
+- 공개 SPI로 batch 하나를 취소할 수 있는 언어에서는, 같은 instance에 동시에 들어온 batch 중 하나를 취소해도 나머지는
+  취소되지 않고 각자의 결과로 끝난다.
 - 읽기와 적용 사이에 Store 시각이 여러 번 갱신돼도, condition key가 그대로이고 만료되지 않았으면 commit은 `Applied`이며 반환된 `StoreNow`는 읽기 때의 Store 시각이다.
 
 **장애**

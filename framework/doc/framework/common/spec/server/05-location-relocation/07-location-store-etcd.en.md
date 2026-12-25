@@ -397,7 +397,9 @@ sequenceDiagram
      without metadata or that has expired is `0`, and a value whose `payloadLength` is over 19 isn't a canonical
      decimal.
 
-   If the result is `Corrupt`, return `Corrupt(c)` and write nothing. If any condition is false, return `Conflict(c)` and write nothing. A commit checks §3.1 damage only for keys
+   All conditions are decided first. If a value that `SumAtMost` read isn't a valid counter, return `Corrupt(c)`, and if a
+   condition is false, return `Conflict(c)`. Only when every condition is true is `Add` computed, and if the value read or
+   the result is outside the range of SPI §4.1, return `Corrupt(c)`. Neither result writes anything. A commit checks §3.1 damage only for keys
    whose payload it read. Damage on other keys is surfaced as a Store failure by that key's exact
    read.
 3. **Apply transaction.** The provider sends one transaction that carries all of the following
@@ -456,8 +458,12 @@ chosen order.**
 - **Decision.** Step 2 is decided for each batch separately. A counter's value includes the `Add` of the batches accepted
   before it. A `Conflict`, `Corrupt`, storage format damage or input error of one batch doesn't change the result of
   another.
+- **`Add` on the same key.** The `Add` of each accepted batch is applied in order and checked against the range of SPI §4.1,
+  and the transaction writes only the last value, once per key. etcd rejects a transaction that writes the same key twice.
 - **When the result is returned.** A `Conflict` or `Corrupt` decided on a value that includes an earlier batch's `Add` is
-  returned after the apply transaction is applied. If a comparison is false, the earlier batch wasn't applied either, so
+  returned after the apply transaction is applied. Every key used for that decision is also part of the step 3
+  comparisons. Otherwise another key could change in the meantime, and the `Conflict` returned would not have been correct
+  at any moment. If a comparison is false, the earlier batch wasn't applied either, so
   every batch whose result hasn't been returned is decided again.
 - **Cancellation and timeout.** When one batch is cancelled or reaches its time limit, only that batch ends. Before the
   apply transaction is sent, the batch leaves the group and the remaining ones are decided again. After it is sent,
@@ -638,7 +644,8 @@ provider.
 - A batch of 2,048 unique keys and encoded 4 MiB applies as one commit with the §9.2 settings while three Store maintenance processes update normally, and meanwhile another provider's owner lease renewal finishes within 3 s.
 - When several providers concurrently submit more `SumAtMost`/`Add` batches on the same counter than its limit allows, the stored value equals the sum of the batches that received `Applied` and doesn't exceed the limit. The `Put`s of a batch that received `Conflict` aren't stored. This is checked in a run without result loss or timeout.
 - If one of several batches submitted concurrently to the same instance names a counter that isn't a canonical decimal, only that batch is `Corrupt`, and the batches that use other counters are `Applied`.
-- Cancelling one of several batches submitted concurrently to the same instance doesn't cancel the others, and each ends with its own result.
+- In a language whose public SPI can cancel one batch, cancelling one of several batches submitted concurrently to the same
+  instance doesn't cancel the others, and each ends with its own result.
 - Even if Store time is updated several times between the read and the apply, if the condition keys are unchanged and haven't expired, the commit is `Applied` and the returned `StoreNow` is the Store time at the read.
 
 **Failure**
