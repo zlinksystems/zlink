@@ -1449,9 +1449,10 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         ZLinkExecutionBarrierState? barrier;
         while (true)
         {
+            BarrierAttempt attempt;
             try
             {
-                barrier = await TryBeginRelocationBarrierAsync(
+                attempt = await TryBeginRelocationBarrierAttemptAsync(
                         ZLinkExecutionSealKind.Relocation,
                         allowActorClaims
                     )
@@ -1464,17 +1465,24 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             {
                 return null;
             }
-            if (barrier is not null)
-                break;
-            var decision =
-                _activation?.GetRelocationDecision()
-                ?? new ZLinkRelocationDecision(ZLinkRelocationEligibility.Move);
-            if (decision.Eligibility == ZLinkRelocationEligibility.PendingClosing)
+            if (attempt.Barrier is { } acquired)
             {
-                await decision.PendingClosing!.WaitAsync(cancellationToken).ConfigureAwait(false);
+                barrier = acquired;
+                break;
+            }
+            if (attempt.ClosingDecision is { } closingDecision)
+            {
+                await closingDecision.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (
+                    _activation?.GetRelocationDecision().Eligibility
+                    == ZLinkRelocationEligibility.Skip
+                )
+                    return null;
                 continue;
             }
-            if (decision.Eligibility == ZLinkRelocationEligibility.Skip)
+            if (
+                _activation?.GetRelocationDecision().Eligibility == ZLinkRelocationEligibility.Skip
+            )
                 return null;
             throw new InvalidOperationException(
                 "SPOT execution lanes are already sealed for relocation."
@@ -2313,13 +2321,29 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             barrier.Quiescent.TrySetResult();
     }
 
-    private ValueTask<ZLinkExecutionBarrierState?> TryBeginRelocationBarrierAsync(
+    private readonly record struct BarrierAttempt(
+        ZLinkExecutionBarrierState? Barrier,
+        ZLinkExecutionSealKind? ExistingKind,
+        Task? ClosingDecision
+    );
+
+    private async ValueTask<ZLinkExecutionBarrierState?> TryBeginRelocationBarrierAsync(
+        ZLinkExecutionSealKind kind,
+        bool allowActorClaims,
+        ZLinkSpotCloseReason? closeReason = null
+    ) =>
+        (
+            await TryBeginRelocationBarrierAttemptAsync(kind, allowActorClaims, closeReason)
+                .ConfigureAwait(false)
+        ).Barrier;
+
+    private ValueTask<BarrierAttempt> TryBeginRelocationBarrierAttemptAsync(
         ZLinkExecutionSealKind kind,
         bool allowActorClaims,
         ZLinkSpotCloseReason? closeReason = null
     )
     {
-        return RunBarrierStateAsync<ZLinkExecutionBarrierState?>(() =>
+        return RunBarrierStateAsync<BarrierAttempt>(() =>
         {
             // Host shutdown closes every Spot after the relocation units have ended
             // (host-relocation §14 steps 3-4). A seal left by an uncertain commit has
@@ -2329,7 +2353,11 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
                 _relocationBarrier is not null && closeReason != ZLinkSpotCloseReason.HostShutdown
                 || _nextBarrierGeneration == ulong.MaxValue
             )
-                return null;
+                return new BarrierAttempt(
+                    null,
+                    _relocationBarrier?.Kind,
+                    _relocationBarrier?.ClosingDecision?.Task
+                );
 
             var previous = _relocationBarrier;
             var created = new ZLinkExecutionBarrierState(
@@ -2343,7 +2371,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             _relocationBarrier = created;
             _relocationAdmissionQueueOpened = false;
             previous?.ClosingDecision?.TrySetResult(true);
-            return created;
+            return new BarrierAttempt(created, null, null);
         });
     }
 

@@ -244,6 +244,7 @@ public sealed class RelocationClosingRaceTests
         using var metrics = new RelocationMetricCounter(meshName);
 
         await using var source = await RaceHost.StartAsync("source", rawStore, roots, meshName: meshName);
+        var companion = await source.CreateObjectAsync(kind);
         var targetObject = await source.CreateObjectAsync(kind);
         await using var target = await RaceHost.StartAsync("target", rawStore, roots, meshName: meshName);
         await WaitForPeersAsync(source, target);
@@ -260,8 +261,9 @@ public sealed class RelocationClosingRaceTests
         var relocation = source.RelocateAsync();
         try
         {
-            // While the Closing authority write is in flight, relocation must not seal or finish.
-            await AssertStaysPendingAsync(relocation, source.Probe, targetObject.Id);
+            // While the Closing authority write is in flight, the companion moves and relocation waits.
+            await WaitForAuthorityOwnerAsync(rawStore, kind, companion.Id, target.NodeRid);
+            Assert.False(relocation.IsCompleted);
             Assert.Equal(0, source.Probe.CaptureCount(targetObject.Id));
         }
         finally
@@ -279,8 +281,8 @@ public sealed class RelocationClosingRaceTests
         Assert.Equal(ZLinkFrameworkRuntimeState.Relocated, source.State);
         Assert.Equal(0, source.Probe.CaptureCount(targetObject.Id));
         Assert.Equal(0, target.Probe.RestoreCount(targetObject.Id));
-        Assert.Equal(0, metrics.Started);
-        Assert.Equal(0, metrics.Completed);
+        Assert.Equal(1, metrics.Started);
+        Assert.Equal(1, metrics.Completed);
         var authority = await ReadAuthorityAsync(rawStore, kind, targetObject.Id);
         Assert.True(authority is null || authority.Value.NodeRid != target.NodeRid);
     }
@@ -297,6 +299,7 @@ public sealed class RelocationClosingRaceTests
         var releaseClosing = Signal();
 
         await using var source = await RaceHost.StartAsync("source", rawStore, roots);
+        var companion = await source.CreateObjectAsync(kind);
         var targetObject = await source.CreateObjectAsync(kind);
         await using var target = await RaceHost.StartAsync("target", rawStore, roots);
         await WaitForPeersAsync(source, target);
@@ -314,7 +317,8 @@ public sealed class RelocationClosingRaceTests
         var relocation = source.RelocateAsync();
         try
         {
-            await AssertStaysPendingAsync(relocation, source.Probe, targetObject.Id);
+            await WaitForAuthorityOwnerAsync(rawStore, kind, companion.Id, target.NodeRid);
+            Assert.False(relocation.IsCompleted);
             Assert.Equal(0, source.Probe.CaptureCount(targetObject.Id));
         }
         finally
@@ -322,7 +326,10 @@ public sealed class RelocationClosingRaceTests
             releaseClosing.TrySetResult();
         }
 
-        await Assert.ThrowsAnyAsync<Exception>(() => closeTask.WaitAsync(Wait));
+        var closeError = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            closeTask.WaitAsync(Wait)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, closeError.Kind);
         var result = await relocation.WaitAsync(Wait);
         Assert.True(
             result.Outcome == ZLinkFrameworkRelocationOutcome.Relocated
@@ -442,7 +449,10 @@ public sealed class RelocationClosingRaceTests
             failReadBackOnce: true
         );
 
-        await Assert.ThrowsAnyAsync<Exception>(() => targetObject.CloseAsync().WaitAsync(Wait));
+        var closeError = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            targetObject.CloseAsync().WaitAsync(Wait)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, closeError.Kind);
         await readBackFailed.Task.WaitAsync(Wait);
 
         var result = await source.RelocateAsync().WaitAsync(Wait);
@@ -872,18 +882,22 @@ public sealed class RelocationClosingRaceTests
     private static TaskCompletionSource Signal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private static async Task AssertStaysPendingAsync(
-        Task<ZLinkFrameworkRelocationResult> relocation,
-        RaceProbe probe,
-        string objectId
+    private static async Task WaitForAuthorityOwnerAsync(
+        IZLinkLocationStore store,
+        ObjectKind kind,
+        string objectId,
+        RoutingId expectedOwnerRid
     )
     {
-        // Yield several times to observe any eager seal or completion while the write is held.
-        for (var i = 0; i < 8; i++)
-            await Task.Yield();
-        await Task.WhenAny(relocation, probe.WaitForCaptureAsync(objectId), Task.Delay(150));
-        Assert.False(relocation.IsCompleted);
-        Assert.Equal(0, probe.CaptureCount(objectId));
+        using var deadline = new CancellationTokenSource(Wait);
+        while (!deadline.IsCancellationRequested)
+        {
+            var authority = await ReadAuthorityAsync(store, kind, objectId);
+            if (authority is { } found && found.NodeRid == expectedOwnerRid)
+                return;
+            await Task.Delay(5, deadline.Token);
+        }
+        Assert.Fail($"Authority '{objectId}' did not move to '{expectedOwnerRid}'.");
     }
 
     private static async Task WaitForPeersAsync(RaceHost first, RaceHost second)
@@ -1390,7 +1404,10 @@ public sealed class RelocationClosingRaceTests
                 Volatile.Write(ref _awaitingReadBack, 0);
                 observed.TrySetResult();
                 if (Interlocked.Exchange(ref _failReadBackOnce, 0) != 0)
-                    throw new TimeoutException("Closing authority read response was not received.");
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        "Closing authority read response was not received."
+                    );
             }
             return await inner.ReadAsync(key, cancellationToken);
         }
