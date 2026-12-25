@@ -2887,8 +2887,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     host: IsolationHost,
     signal?: AbortSignal
   ): Promise<void> {
+    const capturedStoreId = this.storeId;
     await this.isolation.confirm(token, host, signal);
-    this.writerLease.hold(token);
+    if (
+      !this.replacedOwnerIds.has(token.ownerId) &&
+      (capturedStoreId === undefined || this.storeId === capturedStoreId)
+    ) {
+      this.writerLease.hold(token);
+    }
   }
 
   override async claimOwnerLease(

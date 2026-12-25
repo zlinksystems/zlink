@@ -1209,6 +1209,9 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
         timeoutStartedAtMs,
         this.options.ownerLeaseRenewTimeoutMs
       );
+      if (remainingMs <= 0) {
+        throw new OwnerLeaseRenewTimeoutError(this.options.ownerLeaseRenewTimeoutMs);
+      }
       const claimDeadlineMs = this.elapsedClock.monotonicMs() + remainingMs;
       const claim = await withTimeout(
         (claimSignal) =>
@@ -2219,6 +2222,9 @@ async function withTimeout<T>(
         });
   try {
     signal?.throwIfAborted();
+    if (timeoutMs !== undefined && timeoutMs <= 0) {
+      throw new OwnerLeaseRenewTimeoutError(timeoutMs);
+    }
     const operation = action(operationSignal);
     if (deadline === undefined) {
       return cancellation === undefined

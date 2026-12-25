@@ -668,6 +668,15 @@ export class AuthorityIsolation {
           if (!(await this.revisionUnchanged(before, signal))) continue;
           throw unavailable();
         }
+        if (host?.canApply?.(attempt, deadlineMs) === false) {
+          return {
+            result: { kind: 'conflict' as const, storeNow: new Date(0) },
+            before,
+            markers,
+            closed,
+            staleScan: true
+          };
+        }
         batch.mutations = [...request.mutations];
       }
       const result = await this.provider.write(batch, signal);
