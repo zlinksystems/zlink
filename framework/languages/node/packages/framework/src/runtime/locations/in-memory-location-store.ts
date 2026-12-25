@@ -202,9 +202,10 @@ export class ZLinkInMemoryLocationStore
 
   async reserve(
     request: ZLinkObjectReserveRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    deadlineUnixMs?: bigint
   ): Promise<ZLinkObjectReserveResult> {
-    return this.authority.reserve(request, signal);
+    return this.authority.reserve(request, signal, deadlineUnixMs);
   }
 
   async commit(
