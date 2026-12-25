@@ -40,6 +40,7 @@ import {
 } from '../messaging/payload-codec';
 import { isCanonicalCodecContentType } from '../../contracts/Configuration/CodecContentType';
 import { parseFrameworkJsonV1, stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
+import { markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { encodeChannelMultipartApplicationPayload } from '../foundation/service-wire-m6a-codec';
 import { BOUNDS } from '../protocol/generated/service_wire_validator.generated';
@@ -631,27 +632,31 @@ function encodePayload(
   let declaredType;
   let contentType: string;
   let message: MessageLike;
-  if (isZLinkMessage(value) && value.isEncoded()) {
-    const payload = value.toEncodedPayload();
-    contentType = BINARY_CONTENT_TYPE;
-    message = borrowEncodedPayload(payload) ?? payload.data();
-  } else {
-    if (isZLinkMessage(value)) {
-      declaredType = readZLinkMessageDeclaredType(value);
-      value = value.decode();
-    }
-    const selected = selectSerializerWithContentType(value, codecs, declaredType);
-    if (
-      selected !== undefined &&
-      !(Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value))
-    ) {
-      const payload = selected.serializer.serialize(value);
-      contentType = selected.contentType;
+  try {
+    if (isZLinkMessage(value) && value.isEncoded()) {
+      const payload = value.toEncodedPayload();
+      contentType = BINARY_CONTENT_TYPE;
       message = borrowEncodedPayload(payload) ?? payload.data();
     } else {
-      contentType = contentTypeOf(value);
-      message = toMessageLike(value, readZLinkPacketJsonContract(packetName)?.[contractPart]);
+      if (isZLinkMessage(value)) {
+        declaredType = readZLinkMessageDeclaredType(value);
+        value = value.decode();
+      }
+      const selected = selectSerializerWithContentType(value, codecs, declaredType);
+      if (
+        selected !== undefined &&
+        !(Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value))
+      ) {
+        const payload = selected.serializer.serialize(value);
+        contentType = selected.contentType;
+        message = borrowEncodedPayload(payload) ?? payload.data();
+      } else {
+        contentType = contentTypeOf(value);
+        message = toMessageLike(value, readZLinkPacketJsonContract(packetName)?.[contractPart]);
+      }
     }
+  } catch (error) {
+    throw markPayloadEncodeFailure(error);
   }
   const flow = request ?? (createFlow ? currentOrCreateFlow('Application') : undefined);
   return writeChannelOutput(

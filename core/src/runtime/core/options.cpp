@@ -86,7 +86,6 @@ int zlink::do_setsockopt_int_as_bool_relaxed (const void *const optval_,
 
 
 const uint64_t default_hwm_bytes = ZLINK_HWM_BYTES_DFLT;
-const int default_read_batch_size = 8 * 1024;
 // A write carries only bytes that are already ready. A larger cap means fewer
 // kernel sends per message when many records are queued.
 const int default_write_batch_size = 16 * 1024;

@@ -1,6 +1,9 @@
 # The SHA belongs to the previous release asset. Replace it with the digest
 # of the published source archive before submitting this recipe.
 sources:
+  "1.34.2":
+    url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.2/zlink-cpp-1.34.2.tar.gz"
+    sha256: "686cf2ee62afb9a56b14b62a936046d00fcd1b17ebdb935affe36cb19591edd9"
   "1.34.1":
     url: "https://github.com/zlinksystems/zlink/releases/download/cpp/v1.34.1/zlink-cpp-1.34.1.tar.gz"
     sha256: "5221ed9333732263142aced5adc2f566f66285aa3ce438d76bf97e22e8de3791"
