@@ -8,6 +8,8 @@ data class SampleTopology(
     val nodeId: String? = null,
     val meshEndpoint: String? = null,
     val streamEndpoint: String? = null,
+    val locationEndpoint: String? = null,
+    val locationNamespace: String? = null,
     val redisEndpoint: String? = null,
     val redisKeyPrefix: String? = null,
     val subscriberOnly: Boolean? = null,
@@ -35,6 +37,10 @@ data class SampleTopology(
 
     fun streamValue() = required(streamEndpoint, "stream-endpoint")
 
+    fun locationEndpointValue() = required(locationEndpoint, "location-endpoint")
+
+    fun locationNamespaceValue() = required(locationNamespace, "location-namespace")
+
     fun redisValue() = required(redisEndpoint, "redis-endpoint")
 
     fun prefixValue() = required(redisKeyPrefix, "redis-key-prefix")
@@ -53,6 +59,8 @@ data class SampleTopology(
         if (value == "zone") nodeValue()
         if (value != "zone") streamValue()
         meshValue()
+        locationEndpointValue()
+        locationNamespaceValue()
         redisValue()
         prefixValue()
     }

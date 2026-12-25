@@ -93,6 +93,8 @@ internal class ZoneStatusReporterLifecycleTest {
                 "zone-node-1",
                 "tcp://127.0.0.1:1",
                 null,
+                "http://127.0.0.1:1",
+                "test",
                 "redis://127.0.0.1:1",
                 "test:",
                 false,

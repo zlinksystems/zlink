@@ -39,8 +39,8 @@ data class SampleTopology(
         lateinit var CourierActorNode1SpotEndpoint: String
         lateinit var CourierActorNode2SpotEndpoint: String
         lateinit var CourierSessionSpotEndpoint: String
-        lateinit var RedisEndpoint: String
-        lateinit var RedisKeyPrefix: String
+        lateinit var LocationEndpoint: String
+        lateinit var LocationNamespace: String
         lateinit var CourierNode: String
         lateinit var LogDirectory: String
         lateinit var StateDirectory: String
@@ -80,8 +80,8 @@ data class SampleTopology(
                 value(properties, "courierActorNode2SpotEndpoint", "tcp://127.0.0.1:49114")
             CourierSessionSpotEndpoint =
                 value(properties, "courierSessionSpotEndpoint", "tcp://127.0.0.1:49119")
-            RedisEndpoint = required(properties, "redisEndpoint")
-            RedisKeyPrefix = value(properties, "redisKeyPrefix", "deliverydispatch:kotlin:")
+            LocationEndpoint = required(properties, "locationEndpoint")
+            LocationNamespace = required(properties, "locationNamespace")
             CourierNode = value(properties, "courierNode", "node1")
             LogDirectory = required(properties, "logDirectory")
             StateDirectory = required(properties, "stateDirectory")
