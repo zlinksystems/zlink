@@ -193,7 +193,9 @@ internal sealed class ZLinkSpotRetireScheduler(
     {
         foreach (var unit in units)
         {
-            var inventory = CreateInventory(unit.Activation, unit.Instance);
+            var inventory = TryCreateInventory(unit.Activation, unit.Instance);
+            if (inventory is null)
+                continue;
             if (
                 inventory.RequiredCapabilities.Any(static capability =>
                     capability.Policy == ZLinkObjectMaintenancePolicyKind.Disabled
@@ -209,6 +211,23 @@ internal sealed class ZLinkSpotRetireScheduler(
                 return ZLinkFrameworkRelocationReason.TargetUnavailable;
         }
         return null;
+    }
+
+    private static ZLinkSpotRetireInventory? TryCreateInventory(
+        ZLinkSpotActivation activation,
+        bool instanceSpot,
+        IReadOnlyList<string>? actorIds = null,
+        bool perActorShell = false
+    )
+    {
+        try
+        {
+            return CreateInventory(activation, instanceSpot, actorIds, perActorShell);
+        }
+        catch (Exception) when (activation.HasClosingSeal)
+        {
+            return null;
+        }
     }
 
     private static ZLinkSpotRetireInventory CreateInventory(
@@ -245,8 +264,17 @@ internal sealed class ZLinkSpotRetireScheduler(
         CancellationToken cancellationToken
     )
     {
+        ZLinkObjectRelocationRegistration registration;
+        try
+        {
+            registration = activation.ResolveSpotRelocationRegistrationForRetire();
+        }
+        catch (Exception) when (activation.HasClosingSeal)
+        {
+            return ZLinkRelocationUnitResult.Pending();
+        }
         var policy =
-            activation.ResolveSpotRelocationRegistrationForRetire().PolicyKind == 2
+            registration.PolicyKind == 2
                 ? ZLinkRelocationMetricPolicy.Snapshot
                 : ZLinkRelocationMetricPolicy.Recreate;
         var metric = ZLinkRuntimeMetrics.CreateRelocation(
@@ -315,12 +343,14 @@ internal sealed class ZLinkSpotRetireScheduler(
         var perActorShell =
             !instanceSpot && activation.ExecutionMode == ZLinkUserSpotExecutionMode.PerActor;
         var actorIds = perActorShell ? Array.Empty<string>() : activation.SnapshotActorIds();
-        var inventory = CreateInventory(
+        var inventory = TryCreateInventory(
             activation,
             instanceSpot,
             perActorShell ? activation.SnapshotActorIds() : actorIds,
             perActorShell
         );
+        if (inventory is null)
+            return ZLinkRelocationUnitResult.Pending();
         var reservation = await target
             .TryReserveAsync(inventory, selection, cancellationToken)
             .ConfigureAwait(false);
@@ -343,7 +373,7 @@ internal sealed class ZLinkSpotRetireScheduler(
         var sessionRelocationContext = default(ZLinkSessionRelocationContext);
         try
         {
-            ZLinkSpotRelocationSeal? acquiredSealOrNull;
+            ZLinkSpotRelocationSeal? acquiredSealOrNull = null;
             try
             {
                 // Relocation 04 §4.1: the Session owner seals each bound member's
@@ -432,6 +462,14 @@ internal sealed class ZLinkSpotRetireScheduler(
                 {
                     acquiredSealOrNull = acquiredSeal;
                 }
+            }
+            catch (ZLinkFrameworkException exception)
+                when (exception.Kind == ZLinkFrameworkErrorKind.NotFound
+                    && activation.HasClosingSeal
+                    && sealedSessionRoutes.Count == 0
+                )
+            {
+                acquiredSealOrNull = null;
             }
             catch (Exception exception)
             {

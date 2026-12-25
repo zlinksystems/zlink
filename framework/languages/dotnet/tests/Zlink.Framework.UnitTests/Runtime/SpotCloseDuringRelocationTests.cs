@@ -952,6 +952,185 @@ public sealed class SpotCloseDuringRelocationTests
         Assert.Equal(ZLinkStandaloneActorRelocationResult.Deferred, result);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disposed_closing_spot_is_deferred_by_retire_scheduler_and_preflight(
+        bool applicationSignaled
+    )
+    {
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await SpotCloseHost.StartAsync(
+            sharedStore: null,
+            registerInstanceFactory: true,
+            registerUserSpotFactory: false,
+            configureServer: (_, server) =>
+            {
+                server.AddSpotFactory<SpotCloseProbeSpot>(
+                    SpotCloseHost.SpotType,
+                    factory =>
+                    {
+                        factory.RecreateOnRelocation();
+                        if (applicationSignaled)
+                            factory.RelocationCoordinationMode(
+                                ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
+                            );
+                    }
+                );
+            },
+            actorRelocationEnabled: true,
+            relocationStore: roots,
+            relocateInstances: true
+        );
+        var (spotId, userSpot) = await CreateSpotAsync(source, instanceSpot: false);
+        var nodeRuntime = source.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        var activation = nodeRuntime.Catalog.Spots.Single(spot => spot.SpotId == spotId);
+
+        await using var target = await SpotCloseHost.StartAsync(
+            sharedStore: source.Store,
+            registerInstanceFactory: true,
+            registerUserSpotFactory: false,
+            configureServer: (_, server) =>
+            {
+                server.AddSpotFactory<SpotCloseProbeSpot>(
+                    SpotCloseHost.SpotType,
+                    factory =>
+                    {
+                        factory.RecreateOnRelocation();
+                        if (applicationSignaled)
+                            factory.RelocationCoordinationMode(
+                                ZLinkSpotRelocationCoordinationMode.ApplicationSignaled
+                            );
+                    }
+                );
+            },
+            actorRelocationEnabled: true,
+            relocationStore: roots,
+            relocateInstances: true
+        );
+        using var deadline = new CancellationTokenSource(Wait);
+        await source.WaitForPeerAsync(target, deadline.Token);
+        await target.WaitForPeerAsync(source, deadline.Token);
+
+        var targetRid = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node.RoutingId;
+        var store = source.Runtime.Registration.Locations.ResolveStore()!;
+        var nodes = await store.ListAllMeshNodesAsync(SpotCloseHost.MeshName, deadline.Token);
+        var targetDescriptor = nodes.Single(node => node.Rid == targetRid);
+
+        Assert.True(await source.Manager.CloseAsync(userSpot!.Value).AsTask().WaitAsync(Wait));
+        await activation.DisposeAsync();
+        Assert.True(activation.HasClosingSeal);
+
+        var scheduler = new ZLinkSpotRetireScheduler(
+            store,
+            source.Runtime.Registration.Locations.ResolveRelocationStore()!,
+            source.Runtime.Services.GetRequiredService<IZLinkSpotRetireTarget>(),
+            source.Runtime,
+            nodeRuntime.Node
+        );
+        var selection = new ZLinkRelocationTargetSelection(
+            ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            targetDescriptor.ApplicationVersion
+        );
+
+        var preflight = await scheduler
+            .PreflightAsync(
+                [(activation, false)],
+                new ZLinkRetirePreflightPlan(),
+                selection,
+                CancellationToken.None
+            )
+            .AsTask()
+            .WaitAsync(Wait);
+        Assert.Null(preflight);
+
+        var relocate = await scheduler
+            .TryRelocateAsync(
+                activation,
+                instanceSpot: false,
+                selection,
+                DateTimeOffset.UtcNow + Wait,
+                static _ => ValueTask.CompletedTask,
+                CancellationToken.None
+            )
+            .AsTask()
+            .WaitAsync(Wait);
+        Assert.Equal(ZLinkRelocationUnitOutcome.Pending, relocate.Outcome);
+    }
+
+    [Fact]
+    public async Task Disposed_non_closing_spot_propagates_failure_from_retire_scheduler_and_preflight()
+    {
+        var roots = new SynchronizedRelocationStore();
+        await using var source = await StartHostAsync(store: null, roots);
+        var (spotId, _) = await CreateSpotAsync(source, instanceSpot: false);
+        var nodeRuntime = source.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName);
+        var activation = nodeRuntime.Catalog.Spots.Single(spot => spot.SpotId == spotId);
+
+        await using var target = await StartHostAsync(source.Store, roots);
+        using var deadline = new CancellationTokenSource(Wait);
+        await source.WaitForPeerAsync(target, deadline.Token);
+        await target.WaitForPeerAsync(source, deadline.Token);
+
+        var targetRid = target.Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName).Node.RoutingId;
+        var store = source.Runtime.Registration.Locations.ResolveStore()!;
+        var nodes = await store.ListAllMeshNodesAsync(SpotCloseHost.MeshName, deadline.Token);
+        var targetDescriptor = nodes.Single(node => node.Rid == targetRid);
+
+        // Finalize without setting a closing seal so the activation remains non-closing.
+        await activation.DisposeAsync();
+        Assert.False(activation.HasClosingSeal);
+
+        var scheduler = new ZLinkSpotRetireScheduler(
+            store,
+            source.Runtime.Registration.Locations.ResolveRelocationStore()!,
+            source.Runtime.Services.GetRequiredService<IZLinkSpotRetireTarget>(),
+            source.Runtime,
+            nodeRuntime.Node
+        );
+        var selection = new ZLinkRelocationTargetSelection(
+            ZLinkFrameworkRelocationMode.PlannedMaintenance,
+            targetDescriptor.ApplicationVersion
+        );
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scheduler
+                .PreflightAsync(
+                    [(activation, false)],
+                    new ZLinkRetirePreflightPlan(),
+                    selection,
+                    CancellationToken.None
+                )
+                .AsTask()
+                .WaitAsync(Wait)
+        );
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scheduler
+                .TryRelocateAsync(
+                    activation,
+                    instanceSpot: false,
+                    selection,
+                    DateTimeOffset.UtcNow + Wait,
+                    static _ => ValueTask.CompletedTask,
+                    CancellationToken.None
+                )
+                .AsTask()
+                .WaitAsync(Wait)
+        );
+
+        var drain = await nodeRuntime
+            .Catalog.TryRelocateForRetireAsync(
+                selection,
+                ZLinkSpotRelocationPhase.Aggregates,
+                CancellationToken.None,
+                DateTimeOffset.UtcNow + Wait
+            )
+            .AsTask()
+            .WaitAsync(Wait);
+        Assert.False(drain.Completed);
+        Assert.Equal(ZLinkFrameworkRelocationReason.RelocationFailed, drain.TerminalReason);
+    }
+
     [Fact]
     public async Task Closing_cleanup_failure_aborts_target_reservation_once()
     {
