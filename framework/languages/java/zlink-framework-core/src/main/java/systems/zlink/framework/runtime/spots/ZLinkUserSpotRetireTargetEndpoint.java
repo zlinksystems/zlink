@@ -228,6 +228,58 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     @Override
+    public CompletionStage<Void> releaseUnpublishedTarget(ZLinkSpotRetireControl.Fence fence) {
+        ActorTargetStage actorStage = actorStages.remove(fence);
+        CompletionStage<Void> actorCleanup = CompletableFuture.completedFuture(null);
+        if (actorStage != null) {
+            actorStage
+                    .publishRequested()
+                    .completeExceptionally(
+                            new IllegalStateException(
+                                    "committed relocation target publication failed"));
+            if (!actorStage.staged().isPublished()) {
+                actorCleanup =
+                        discardUnpublished(
+                                () -> actorStaging.discard(actorStage.staged()), "actor", fence);
+            }
+        }
+        TargetStage spotStage = stages.remove(fence);
+        CompletionStage<Void> spotCleanup = CompletableFuture.completedFuture(null);
+        if (spotStage != null && !spotStage.staged().isPublished()) {
+            spotCleanup =
+                    discardUnpublished(
+                            () -> staging.discard(spotStage.staged()), "aggregate", fence);
+        }
+        return CompletableFuture.allOf(
+                actorCleanup.toCompletableFuture(), spotCleanup.toCompletableFuture());
+    }
+
+    private CompletionStage<Void> discardUnpublished(
+            Supplier<CompletionStage<Void>> discard,
+            String kind,
+            ZLinkSpotRetireControl.Fence fence) {
+        return systems.zlink.framework.runtime.handlers.ZLinkHandlerStages.fromStageSupplier(
+                        discard)
+                .exceptionally(
+                        failure -> {
+                            ZLinkTelemetryOwner.log(
+                                    telemetryHost,
+                                    LOGGER,
+                                    java.util.logging.Level.WARNING,
+                                    () ->
+                                            "Unpublished committed relocation target cleanup"
+                                                    + " failed ("
+                                                    + kind
+                                                    + ", "
+                                                    + fence
+                                                    + "): "
+                                                    + failure,
+                                    null);
+                            return null;
+                        });
+    }
+
+    @Override
     public CompletionStage<ZLinkSpotRetireControl.TargetProfile> applyTargetProfile(
             ZLinkSpotRetireControl.TargetProfile profile,
             Supplier<CompletionStage<Void>> awaitShellPublication) {
@@ -1838,8 +1890,12 @@ final class ZLinkUserSpotRetireTargetEndpoint
             TargetIngressAuthority authority,
             ZLinkActorJoinRelocationPort.Admission directAdmission,
             ZLinkActorJoinCanonicalAdapter.PreviousMembership previousMembership) {
+        boolean admittedJoin =
+                directAdmission != null
+                        && actorJoin != null
+                        && actorJoin.hasAdmissionPermit(request.fence().aggregateId());
         return actorStaging
-                .stage(targetRequest, payload)
+                .stage(targetRequest, payload, admittedJoin)
                 .thenCompose(
                         staged -> {
                             ActorTargetStage target =

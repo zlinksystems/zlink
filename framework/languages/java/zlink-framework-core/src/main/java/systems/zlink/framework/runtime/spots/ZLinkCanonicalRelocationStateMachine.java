@@ -1945,7 +1945,40 @@ final class ZLinkCanonicalRelocationStateMachine
                             }
                             return ignored;
                         })
-                .whenComplete((ignored, failure) -> retainTerminalTarget(fence, attempt));
+                .handle(
+                        (ignored, failure) -> {
+                            CompletionStage<Void> release = CompletableFuture.completedFuture(null);
+                            if (failure != null) {
+                                var request = attempt.request().toCompletableFuture().getNow(null);
+                                if (request != null) {
+                                    release =
+                                            ZLinkHandlerStages.fromStageSupplier(
+                                                    () ->
+                                                            target.releaseUnpublishedTarget(
+                                                                    request.fence()));
+                                }
+                            }
+                            return release.whenComplete(
+                                            (r, cleanupFailure) -> {
+                                                if (cleanupFailure != null
+                                                        && failure != null
+                                                        && unwrap(cleanupFailure)
+                                                                != unwrap(failure)) {
+                                                    failure.addSuppressed(unwrap(cleanupFailure));
+                                                }
+                                                retainTerminalTarget(fence, attempt);
+                                            })
+                                    .<Void>handle(
+                                            (r, cleanupFailure) -> {
+                                                if (failure != null) {
+                                                    throw failure instanceof CompletionException ce
+                                                            ? ce
+                                                            : new CompletionException(failure);
+                                                }
+                                                return null;
+                                            });
+                        })
+                .thenCompose(stage -> stage);
     }
 
     /**

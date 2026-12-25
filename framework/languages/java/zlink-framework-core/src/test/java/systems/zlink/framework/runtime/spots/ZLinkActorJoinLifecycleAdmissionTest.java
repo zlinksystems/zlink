@@ -458,9 +458,13 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
                         }
 
                         @Override
-                        public void admitCanonical(CanonicalAdmission admission) {
+                        public void admitCanonical(
+                                CanonicalAdmission admission,
+                                systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission.Permit
+                                        admissionPermit) {
                             registrationInTurn = activation.context.serials.spotQueue.isCurrent();
                             registrations.incrementAndGet();
+                            admissionPermit.close();
                         }
                     });
             host.actorAdmissions().attach(actors, host::isDraining, null);
@@ -477,10 +481,16 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
             var target = ZLinkActorJoinStoreAdmissionTest.spotFence("room-a", 1L, NODE, 9L, 2L, 3L);
             var join =
                     ZLinkActorJoinStoreAdmissionTest.canonicalJoin(sequence, actor, false, target);
-            return activation.admitCanonicalActorJoin(
-                    ZLinkSpotRuntime.canonicalActorJoinRequest(join, NODE, REQUEST_TIMEOUT),
-                    join,
-                    new byte[0]);
+            var permit =
+                    new systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission(1)
+                            .acquire("test");
+            return activation
+                    .admitCanonicalActorJoin(
+                            ZLinkSpotRuntime.canonicalActorJoinRequest(join, NODE, REQUEST_TIMEOUT),
+                            join,
+                            new byte[0],
+                            permit)
+                    .whenComplete((ignored, failure) -> permit.closeIfUntransferred());
         }
 
         void drainInfrastructure() throws Exception {

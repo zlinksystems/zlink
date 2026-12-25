@@ -6,7 +6,7 @@ import systems.zlink.framework.locations.ZLinkActivationConcurrency;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -26,6 +26,7 @@ public final class ZLinkActivationAdmission {
     private final int limit;
     private int active;
     private boolean relocating;
+    private boolean shuttingDown;
     // Present while relocation waits for the admissions that are still held.
     private CompletableFuture<Void> released;
 
@@ -43,11 +44,36 @@ public final class ZLinkActivationAdmission {
      * relocation gives the same answer.
      */
     public synchronized Permit acquire(String operation) {
+        requireOpen(operation);
+        return acquireSlot(operation);
+    }
+
+    /**
+     * Checks that neither shutdown nor relocation has closed admission, under the same lock that
+     * orders {@link #acquire}, {@link #beginRelocation} and {@link #beginShutdown}.
+     */
+    public synchronized void requireOpen(String operation) {
+        if (shuttingDown) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                    "Activation is refused while the host is shutting down: " + operation);
+        }
         if (relocating) {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     "Activation is refused while the host relocates: " + operation);
         }
+    }
+
+    /**
+     * Takes one admission for work that already passed admission before relocation closed it, such
+     * as an accepted inbound Actor Join entering prepare and Restore. Still enforces the limit.
+     */
+    public synchronized Permit acquireAdmitted(String operation) {
+        return acquireSlot(operation);
+    }
+
+    private Permit acquireSlot(String operation) {
         if (active >= limit) {
             throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -65,7 +91,16 @@ public final class ZLinkActivationAdmission {
         return released.copy();
     }
 
+    public synchronized void beginShutdown() {
+        shuttingDown = true;
+    }
+
+    public synchronized boolean isShuttingDown() {
+        return shuttingDown;
+    }
+
     public synchronized void cancelRelocation() {
+        if (shuttingDown) return;
         relocating = false;
     }
 
@@ -135,13 +170,38 @@ public final class ZLinkActivationAdmission {
 
     /** One held admission. Closing it returns the admission exactly once. */
     public final class Permit implements AutoCloseable {
-        private final AtomicBoolean held = new AtomicBoolean(true);
+        private enum State {
+            HELD,
+            TRANSFERRED,
+            CLOSED
+        }
+
+        private final AtomicReference<State> state = new AtomicReference<>(State.HELD);
 
         private Permit() {}
 
+        public boolean isHeld() {
+            return state.get() != State.CLOSED;
+        }
+
+        /** Transfers close ownership from the caller to the owner that holds the attempt. */
+        public void transfer() {
+            if (!state.compareAndSet(State.HELD, State.TRANSFERRED)) {
+                throw new IllegalStateException(
+                        "activation admission permit is not held by the caller");
+            }
+        }
+
+        /** Closes this permit only if ownership was never transferred away from the caller. */
+        public void closeIfUntransferred() {
+            if (state.compareAndSet(State.HELD, State.CLOSED)) {
+                release();
+            }
+        }
+
         @Override
         public void close() {
-            if (held.compareAndSet(true, false)) {
+            if (state.getAndSet(State.CLOSED) != State.CLOSED) {
                 release();
             }
         }
