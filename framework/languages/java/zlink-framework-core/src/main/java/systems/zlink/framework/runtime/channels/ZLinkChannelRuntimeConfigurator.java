@@ -10,6 +10,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapt
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 
+import java.time.Duration;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
@@ -175,6 +176,8 @@ final class ZLinkChannelRuntimeConfigurator {
             ChannelRegistration channel, ZLinkBackendRouterSocket router) {
         var options = channel.serverSocketOptions();
         router.configureClientServerTcpLiveness();
+        // A reply without send space waits in ZLinkClientServerReplyQueue, not in its thread.
+        router.setSendTimeout(Duration.ZERO);
         if (options.maxMessageSize() > 0) {
             router.setMaxMessageSize(options.maxMessageSize());
         }
