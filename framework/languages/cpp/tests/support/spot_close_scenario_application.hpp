@@ -109,7 +109,6 @@ struct observation_t
     std::shared_ptr<zf::detail::timer_state_t> preparation_timer;
     bool prepare_timer = false;
     bool initialized = false;
-    std::size_t prepared_authority_puts = 0;
     bool preparation_timer_closes = false;
     std::optional<zf::task_t<bool>> preparation_timer_close;
 
@@ -476,8 +475,8 @@ class close_fault_store_t final : public zf::location_store_t
     std::atomic_bool hold_closing_commit_once{false};
     std::atomic_bool hold_authority_release_once{false};
     std::function<zf::task_t<void> ()> after_authority_release;
-    // Zero disables this fixture; Ready/cursor/pointer are prepared puts 1/2/3.
-    std::size_t hold_prepared_authority_put = 0;
+    // The Ready record of an initialized Spot stays pending until release_held_commit.
+    std::atomic_bool hold_ready_put_once{false};
     std::atomic_bool owner_lease_released{false};
     std::promise<void> commit_held;
     std::atomic_bool hold_read_once{false};
@@ -583,15 +582,12 @@ class close_fault_store_t final : public zf::location_store_t
                   owner_delete || erase->key.value.starts_with (std::string ("owner-lease\0", 12));
             }
         }
-        bool hold_prepared = false;
+        bool hold_ready = false;
         if (watched_put) {
             std::lock_guard lock (current ().mutex);
-            if (current ().initialized) {
-                ++current ().prepared_authority_puts;
-                hold_prepared = current ().prepared_authority_puts == hold_prepared_authority_put;
-            }
+            hold_ready = current ().initialized && hold_ready_put_once.exchange (false);
         }
-        if (hold_prepared || (watched_put && hold_closing_commit_once.exchange (false))
+        if (hold_ready || (watched_put && hold_closing_commit_once.exchange (false))
             || (watched_delete && hold_authority_release_once.exchange (false))) {
             zf::task_completion_source_t<zf::store_write_result_t> completion;
             auto held = completion.task ();

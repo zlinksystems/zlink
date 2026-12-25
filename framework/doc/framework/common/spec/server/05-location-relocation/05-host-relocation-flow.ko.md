@@ -368,10 +368,13 @@ Entry Spot 자체는 이전하지 않는다. Source Entry Spot의 Actor는 Actor
 Entry Spot에 이전한다. `PerActor` User Spot도 Spot application state를 이전하지 않고 Actor를
 같은 단위로 이전한다.
 
-Source runtime은 새 create, Join과 `LeaveActor`의 수락을 먼저 닫는다. Join에서는 이 시점이 `Relocate` seal이며, 그전에 claim을
+Source runtime은 target을 확보했거나 이전할 unit이 없는 것을 확인하면 새 create, Join과 `LeaveActor`의 수락을 닫는다. Target을
+기다리는 동안에는 닫지 않는다([§5.1](#51-target이-아직-없을-때)). 진행 중인 create, Join이나 `LeaveActor`가 있으면 이전할 unit이 없는 것으로
+보지 않는다. Join에서는 이 시점이 `Relocate` seal이며, 그전에 claim을
 얻은 Join이 먼저 수락한 것이다. 먼저 수락한 것이 모두 terminal 상태가 되면
 active state를 한 번 읽어 inventory를 확정하고 host를 `Relocating`으로 바꾼다. 이 기다림은 `Relocate`의 deadline까지다. Host가
-`Relocating`이 되지 못하고 `Serving`으로 남으면 수락을 다시 연다.
+`Relocating`이 되지 못하고 `Serving`으로 남으면 수락을 다시 연다. 수락을 닫은 뒤 `Relocating`으로 바꾸기 전에
+target이 없어졌으면 수락을 다시 열고 §5.1대로 기다린다.
 
 User Spot membership에 포함된 Actor는 해당 Spot의 execution mode에 따라 `PerActor` Actor unit 또는 `SpotWide` aggregate에 한 번만 포함한다. Entry Spot Actor와 User Spot
 membership에 포함되지 않은 standalone Actor는 각각 Actor unit으로 포함한다. 같은 Actor를
@@ -954,7 +957,10 @@ Telemetry provider failure는 operation 진행을 막지 않는다. 전체 관�
 - 앞 batch의 unit이 아직 끝나지 않은 동안 뒤 batch의 Entry Spot Actor를 destroy하거나, member가 없는 `SpotWide` User
   Spot이나 Instance Spot을 `Close`해 `true`를 받으면 그 object는 target에 생기지 않는다. 나머지 unit을 모두 이전하면
   `Relocated/None`이다.
-- Target을 기다리는 동안 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
+- 이전할 object가 있고 target이 없을 때 `Relocate`를 호출하면, 기다리는 동안 이 host에서 시작한 create, Join과 `LeaveActor`,
+  새 STREAM session이 평소처럼 수락된다. 이어서 이전을 마칠 시간이 남아 있을 때
+  target이 준비되고 다른 실패가 없으면 `Relocated/None`으로 끝난다.
+- Target을 기다리는 동안 진행 중인 create, Join과 `LeaveActor`가 없을 때 마지막 object를 destroy하거나 `Close`하면 deadline을 기다리지 않고 `Relocated/None`으로 끝난다.
 - 상태를 보존하는 Actor와 Spot의 `Capture`가 실행되는 동안 owner node에서 호출한 destroy와 `Close`는 `Unavailable`로
   끝난다. 이어서 이전이 성공하면 그 object는 target에 있다.
 - Host가 `Relocating`이고 source가 User Spot과 그 member인 Actor A와 B의 owner일 때 다음 셋을 요청한다. `SpotWide`는 aggregate를

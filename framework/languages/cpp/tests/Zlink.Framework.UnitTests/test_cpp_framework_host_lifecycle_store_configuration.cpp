@@ -131,22 +131,6 @@ bool verify_object_store_configuration_preflight ()
                   [] (auto &factory) { factory.recreate_on_relocation (); });
           }))
         return false;
-    if (!expect_not_configured (
-          "Instance Spot without Relocation Store",
-          [location_store] (zlink::framework::zlink_framework_options_t &options) {
-              options.add_location_store (location_store);
-              options.add_route_mesh ("missing-instance-relocation")
-                .set_object_role (zlink::framework::object_role_t::server)
-                .listen ("inproc://missing-instance-relocation")
-                .add_instance_spot_factory<configuration_instance_spot_t> (
-                  "configuration-instance",
-                  [] (zlink::framework::instance_spot_context_t context) {
-                      return std::make_shared<configuration_instance_spot_t> (std::move (context));
-                  },
-                  [] (auto &factory) { factory.disable_relocation (); });
-          }))
-        return false;
-
     auto disabled = zlink::framework::app_t::create ();
     try {
         disabled.add_zlink_framework (
@@ -162,6 +146,12 @@ bool verify_object_store_configuration_preflight ()
                 "disabled-spot",
                 [] (zlink::framework::spot_context_t context) {
                     return std::make_shared<relocation_ready_spot_t> (std::move (context));
+                },
+                [] (auto &factory) { factory.disable_relocation (); });
+              mesh.add_instance_spot_factory<configuration_instance_spot_t> (
+                "disabled-instance",
+                [] (zlink::framework::instance_spot_context_t context) {
+                    return std::make_shared<configuration_instance_spot_t> (std::move (context));
                 },
                 [] (auto &factory) { factory.disable_relocation (); });
           });

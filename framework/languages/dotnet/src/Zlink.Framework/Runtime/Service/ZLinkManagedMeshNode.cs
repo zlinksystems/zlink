@@ -40,6 +40,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     >? ProbeAcknowledgedCallback { get; set; }
 
     internal void SignalProbeConfirmation() => SignalReceiveOwner();
+
     internal ZLinkMeshCompletionTable Completions { get; } = new();
     private Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask>? _boundSessionSendHandler;
     private const int ReceiveBatchSize = 64;
@@ -11336,7 +11337,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 (expired ??= []).Add(peer);
             else
             {
-                if (peer.Admitted && liveness.TryGetProbe(now, pendingConfirmation, out var probeId))
+                if (
+                    peer.Admitted && liveness.TryGetProbe(now, pendingConfirmation, out var probeId)
+                )
                     (activities ??= []).Add(
                         (null, peer.PhysicalRoutingId, peer.RouteGeneration, probeId)
                     );
