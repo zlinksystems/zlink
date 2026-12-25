@@ -592,6 +592,10 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
         co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::failure (
           framework_error_kind_t::internal_failure, error.what ());
     }
+    catch (...) {
+        co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::failure (
+          framework_error_kind_t::internal_failure, "Actor session binding failed");
+    }
 }
 
 task_t<void>

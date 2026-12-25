@@ -1920,7 +1920,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
            deferred_terminal = defer_terminal ()] (const result_t<zlink::message_t> &result) {
               if (!result) {
                   const framework_exception_t error (
-                    result.error_kind (), result.error () ? result.error ()->what ()
+                    detail::failure_kind (result), result.error () ? result.error ()->what ()
                                                           : "SPOT subscription dispatch failed");
                   report_spot_dispatch_error (
                     state, dispatch_error_surface_t::spot_route, dispatch_message_kind_t::send,
@@ -2846,7 +2846,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                           : detail::encode_actor_reply (
                               writer.create_error_header (
                                 request_header.channel_name, request_header,
-                                framework_exception_t (result.error_kind (),
+                                framework_exception_t (detail::failure_kind (result),
                                                        result.error () ? result.error ()->what ()
                                                                        : "Actor handler failed")),
                               zlink::message_t{});

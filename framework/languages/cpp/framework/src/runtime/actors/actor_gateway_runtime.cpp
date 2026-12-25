@@ -1382,10 +1382,8 @@ actor_join_call_t actor_context_t::join_entry_spot_payload (const zlink::message
             detail::observe_task_completion (
               joining, [completed] (const result_t<detail::actor_join_reply_t> &joined) mutable {
                   if (!joined) {
-                      const auto *error = joined.error ();
-                      completed->complete (result_t<void>::failure (
-                        joined.error_kind (),
-                        error != nullptr ? error->what () : "actor join entry spot failed"));
+                      completed->complete (
+                        detail::propagate_failure<void> (joined, "actor join entry spot failed"));
                       return;
                   }
                   completed->complete (result_t<void>::success ());

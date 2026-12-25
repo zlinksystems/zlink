@@ -383,9 +383,8 @@ apply_bound_session_bind_async (
               }
               race->cancellation.request_stop ();
               if (!elapsed) {
-                  completion->complete (::zlink::framework::result_t<bind_result_t>::failure (
-                    elapsed.error_kind (),
-                    elapsed.error () ? elapsed.error ()->what () : "Actor callback timer failed"));
+                  completion->complete (
+                    propagate_failure<bind_result_t> (elapsed, "Actor callback timer failed"));
                   return;
               }
               completion->complete (
@@ -514,17 +513,14 @@ apply_bound_session_bind_async (
           (void) race->try_finish (1);
           race->cancellation.request_stop ();
           if (!finished) {
-              completion->complete (::zlink::framework::result_t<bind_result_t>::failure (
-                finished.error_kind (), finished.error () ? finished.error ()->what ()
-                                                          : "Actor duplicate-bind turn failed"));
+              completion->complete (
+                propagate_failure<bind_result_t> (finished, "Actor duplicate-bind turn failed"));
               return;
           }
           const auto &turn_result = finished.value ();
           if (!turn_result) {
-              completion->complete (::zlink::framework::result_t<bind_result_t>::failure (
-                turn_result.error_kind (), turn_result.error ()
-                                             ? turn_result.error ()->what ()
-                                             : "Actor duplicate-bind turn failed"));
+              completion->complete (
+                propagate_failure<bind_result_t> (turn_result, "Actor duplicate-bind turn failed"));
               return;
           }
       });

@@ -577,7 +577,7 @@ task_t<void> mesh_node_runtime_t::start (
             },
             [completion] (result_t<void> rejected) {
                 completion (actor_join_typed_terminal (
-                  rejected.error_kind (),
+                  detail::failure_kind (rejected),
                   rejected.error () ? detail::failure_code (*rejected.error ()) : 0));
             });
       });

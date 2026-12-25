@@ -4987,7 +4987,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                       settle_turn (remote_actor_commit_turn_state_t::outcome_t{
                                         static_cast<bool> (result),
                                         result ? framework_error_kind_t::internal_failure
-                                               : result.error_kind (),
+                                               : detail::failure_kind (result),
                                         result.error () ? result.error ()->what ()
                                                         : std::string{}});
                                   });

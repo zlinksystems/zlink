@@ -658,9 +658,9 @@ void report_actor_control_terminal (const std::shared_ptr<detail::spot_node_buil
         return;
     report_spot_dispatch_error (
       node, dispatch_error_surface_t::spot_actor, dispatch_message_kind_t::control,
-      detail::dispatch_reason_from_error (terminal.error_kind ()), dispatch_error_action_t::drop,
-      std::nullopt, std::nullopt, std::move (spot_id), std::move (actor_id),
-      terminal.error () ? std::make_exception_ptr (*terminal.error ()) : nullptr);
+      detail::dispatch_reason_from_error (detail::failure_kind (terminal)),
+      dispatch_error_action_t::drop, std::nullopt, std::nullopt, std::move (spot_id),
+      std::move (actor_id), terminal.exception ());
 }
 
 void report_spot_dispatch_trace (const std::shared_ptr<detail::spot_node_builder_state_t> &state,
@@ -1661,15 +1661,21 @@ void spot_context_state_t::run_serial_task_async (
             auto observed = std::make_shared<task_t<void>> (work ());
             // The work object owns the Spot and Actor the callback references
             // until the callback terminal.
-            detail::observe_task_completion (*observed, [observed, work = std::move (work),
-                                                         completion = std::move (completion)] (
-                                                          const result_t<void> &value) mutable {
-                completion (value ? result_t<void>::success ()
-                                  : result_t<void>::failure (value.error_kind (),
-                                                             value.error () != nullptr
-                                                               ? value.error ()->what ()
-                                                               : "spot lifecycle callback failed"));
-            });
+            detail::observe_task_completion (
+              *observed, [observed, work = std::move (work), completion = std::move (completion),
+                          node = node] (const result_t<void> &value) mutable {
+                  try {
+                      completion (value ? result_t<void>::success ()
+                                        : detail::propagate_failure<void> (
+                                            value, "spot lifecycle callback failed"));
+                  }
+                  catch (...) {
+                      // This callback is noexcept, and the lane that the completion uses can be
+                      // closed by a forced Shutdown.
+                      if (node)
+                          node->runtime_failures ()->report_diagnostic (std::current_exception ());
+                  }
+              });
         }
         catch (const framework_exception_t &error) {
             completion (detail::result_access_t::failure<void> (error));
@@ -2829,9 +2835,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                             result_t<zlink::message_t>::success (result.value ()));
                           return;
                       }
-                      completion->complete (result_t<zlink::message_t>::failure (
-                        result.error_kind (), result.error () != nullptr ? result.error ()->what ()
-                                                                         : "spot handler failed"));
+                      completion->complete (detail::result_access_t::failure<zlink::message_t> (
+                        detail::spot_application_failure (result)));
                   });
             }
             catch (const framework_exception_t &error) {
@@ -2945,7 +2950,7 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
            actor_execution_spot_id = std::move (actor_execution_spot_id),
            before_invoke = std::move (before_invoke), trace_message_kind, trace_packet_name,
            trace_actor_id, trace_spot_id, admission_terminal, retained_message, application_record,
-           actor_queue_dispatch, kind] (auto complete) mutable {
+           actor_queue_dispatch] (auto complete) mutable {
               runtime::flow_context_t::scope_t callback_flow (std::move (dispatch_flow));
               // incarnation을 넘길 때는 원본 activation record를 그대로 사용한다.
               if (state->closed) {
@@ -3092,8 +3097,8 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                     spot, actor, services, serializers, carrier->first, carrier->second);
                   detail::observe_task_completion (
                     handler_task, [state, finish_handler, carrier, trace_message_kind,
-                                   trace_packet_name, trace_spot_id, trace_actor_id,
-                                   kind] (const result_t<zlink::message_t> &result) mutable {
+                                   trace_packet_name, trace_spot_id, trace_actor_id] (
+                                    const result_t<zlink::message_t> &result) mutable {
                         if (state->node
                             && detail::message_flow_tracer_t (state->node->dispatch)
                                  .enabled (message_flow_log_mode_t::detailed)) {
@@ -3107,13 +3112,9 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                         }
                         if (result) {
                             finish_handler (result);
-                        } else if (kind == spot_handler_kind_t::packet) {
+                        } else {
                             finish_handler (detail::result_access_t::failure<zlink::message_t> (
                               detail::spot_application_failure (result)));
-                        } else {
-                            finish_handler (result_t<zlink::message_t>::failure (
-                              result.error_kind (),
-                              result.error () ? result.error ()->what () : "spot handler failed"));
                         }
                     });
               }
