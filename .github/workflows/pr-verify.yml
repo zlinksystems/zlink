@@ -561,6 +561,9 @@ jobs:
       - name: Restore the solution
         run: bash scripts/ci/framework-dotnet-solution.sh restore
 
-      # Debug also compiles the checks under `#if DEBUG`.
-      - name: Build the packages and tests
+      # Each configuration compiles lines that the other leaves out (`#if DEBUG`).
+      - name: Build the packages and tests (Debug)
         run: bash scripts/ci/framework-dotnet-solution.sh Debug
+
+      - name: Build the packages and tests (Release)
+        run: bash scripts/ci/framework-dotnet-solution.sh Release

@@ -26,13 +26,15 @@ NOT_CALLED = {
     "scripts/local-package/core/fetch-release.sh",
     # framework-node-install.sh names this only in the message for a missing package.
     "scripts/local-package/build-wsl.sh",
-    # http-client/build-wsl.sh packs these for .NET; the job calls it for Node.
-    "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj",
-    "framework/languages/dotnet/src/Zlink.Framework.Contracts/Zlink.Framework.Contracts.csproj",
-    "framework/languages/dotnet/src/Zlink.HttpClient/Zlink.HttpClient.csproj",
     # The license check names this file as an exception; the scripts job runs that check on every change.
     "framework/languages/cpp/cmake/typed-json-allocations.cmake",
 }
+# http-client/build-wsl.sh packs these when it is called for .NET; this job calls it for Node.
+NOT_CALLED_BY = {"framework-node-build": {
+    "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj",
+    "framework/languages/dotnet/src/Zlink.Framework.Contracts/Zlink.Framework.Contracts.csproj",
+    "framework/languages/dotnet/src/Zlink.HttpClient/Zlink.HttpClient.csproj",
+}}
 CORE = {"core", "core-static", "core-bindings"}
 
 
@@ -96,7 +98,10 @@ class ListTest(unittest.TestCase):
         jobs = workflow_jobs()
         for job in selection.JOBS:
             with self.subTest(job):
-                self.assert_listed(job, called_files(jobs[job]))
+                files = called_files(jobs[job])
+                for path in NOT_CALLED_BY.get(job, ()):
+                    del files[path]
+                self.assert_listed(job, files)
 
     def test_the_windows_job_lists_what_its_script_reads(self):
         names = re.findall(r'"([\w.-]+/[\w./-]+)"', read(WINDOWS_CONTRACT))
