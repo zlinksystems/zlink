@@ -128,6 +128,13 @@ internal sealed class ZLinkUserSpotOperationTarget(
                 $"Host cannot create User Spot '{operation.SpotId}' of type '{operation.StableType}'."
             );
 
+        if (!catalog.Runtime.DrainAdmission.TryEnterActorAdmission(out var drainAdmission))
+            throw RouteNotConnected(
+                operation.SpotId,
+                $"Host is closing admission and cannot create User Spot '{operation.SpotId}'."
+            );
+        using var drainAdmissionLease = drainAdmission;
+
         if (locationLifecycle is null || !locationLifecycle.TryGetLiveOwnerToken(out var owner))
             throw RouteNotConnected(
                 operation.SpotId,

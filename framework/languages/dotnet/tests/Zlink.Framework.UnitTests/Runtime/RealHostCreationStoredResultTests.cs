@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
@@ -9,6 +10,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -480,6 +482,435 @@ public sealed class RealHostCreationStoredResultTests
         }
     }
 
+    [Fact]
+    public async Task ClosedAdmissionRejectsRemoteCreationBeforeReserve()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await TwoNodeHarness.StartAsync(targetStore, rawStore);
+        var repository = new ZLinkProviderLocationRepository(rawStore);
+        LookupEntrySpot.Reset(true);
+        LookupUserSpot.Reset(true);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(10).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("closed-admission"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+
+        var actorId = $"actor-closed-adm-{Guid.NewGuid():N}";
+        var spotId = $"spot-closed-adm-{Guid.NewGuid():N}";
+        var actorMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+        );
+        var spotMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
+        );
+
+        Assert.True(harness.TargetRuntime.DrainAdmission.TryBeginRelocationAdmission(out _));
+        try
+        {
+            var actorOp = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                911,
+                912
+            );
+            var actorError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await sourceNode.CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    actorId,
+                    ActorType,
+                    actorOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, actorError.Kind);
+            Assert.Equal(
+                (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                actorError.FrameworkFailureCode
+            );
+            Assert.Equal(0, targetStore.WriteCountForKey(actorMetaKey));
+            Assert.Equal(0, LookupEntrySpot.CallbackCount);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await repository.ReadAuthorityAsync(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
+                )
+            );
+
+            var spotOp = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                913,
+                914
+            );
+            var spotError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await sourceNode.CreateUserSpotAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    spotId,
+                    SpotType,
+                    spotOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, spotError.Kind);
+            Assert.Equal(
+                (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                spotError.FrameworkFailureCode
+            );
+            Assert.Equal(0, targetStore.WriteCountForKey(spotMetaKey));
+            Assert.Equal(0, LookupUserSpot.CallbackCount);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await repository.ReadAuthorityAsync(
+                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
+                )
+            );
+        }
+        finally
+        {
+            Assert.True(harness.TargetRuntime.DrainAdmission.TryReopenRelocationAdmission());
+        }
+    }
+
+    [Fact]
+    public async Task RelocationWaitsForInFlightRemoteActorCreationAndRejectsNextBeforeReserve()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(
+            targetStore,
+            rawStore
+        );
+        var repository = new ZLinkProviderLocationRepository(rawStore);
+        LookupEntrySpot.Reset(true);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("inflight-actor"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+
+        var firstActorId = $"actor-inflight-1-{Guid.NewGuid():N}";
+        var secondActorId = $"actor-inflight-2-{Guid.NewGuid():N}";
+        var firstMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(firstActorId)
+        );
+        var secondMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(secondActorId)
+        );
+        var reserveEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReserve = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        targetStore.HoldFirstWriteFor(firstMetaKey, reserveEntered, releaseReserve.Task);
+
+        try
+        {
+            var firstOp = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                921,
+                922
+            );
+            var firstCreate = sourceNode.CreateActorRemoteAsync(
+                harness.TargetRid,
+                targetStatus.LifecycleGeneration,
+                firstActorId,
+                ActorType,
+                firstOp,
+                encodedReq.ContentType,
+                encodedReq.Payload.Bytes,
+                deadlineMs,
+                TimeSpan.FromSeconds(15),
+                CancellationToken.None
+            );
+
+            await reserveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(
+                1,
+                harness.TargetRuntime.DrainAdmission.SnapshotActorAdmissions().ActiveCount
+            );
+
+            var relocateTask = harness
+                .TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>()
+                .RelocateAsync(
+                    new ZLinkFrameworkRelocationOptions
+                    {
+                        Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                        Deadline = TimeSpan.FromSeconds(15),
+                    }
+                )
+                .AsTask();
+
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!harness.TargetRuntime.DrainAdmission.IsDraining)
+            {
+                if (relocateTask.IsCompleted)
+                {
+                    var early = await relocateTask;
+                    Assert.Fail(
+                        $"RelocateAsync completed before closing admission: Outcome={early.Outcome}, Reason={early.Reason}"
+                    );
+                }
+                if (wait.IsCancellationRequested)
+                    Assert.Fail(
+                        $"Timed out waiting for IsDraining: State={harness.TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State}, Owner={harness.TargetRuntime.DrainAdmission.DrainOwner}, Active={harness.TargetRuntime.DrainAdmission.SnapshotActorAdmissions().ActiveCount}, RelocateStatus={relocateTask.Status}"
+                    );
+                await Task.Delay(5);
+            }
+
+            Assert.False(relocateTask.IsCompleted);
+
+            var secondOp = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                923,
+                924
+            );
+            var secondError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await sourceNode.CreateActorRemoteAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    secondActorId,
+                    ActorType,
+                    secondOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, secondError.Kind);
+            Assert.Equal(
+                (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                secondError.FrameworkFailureCode
+            );
+            Assert.Equal(0, targetStore.WriteCountForKey(secondMetaKey));
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await repository.ReadAuthorityAsync(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(secondActorId)
+                )
+            );
+            Assert.False(relocateTask.IsCompleted);
+
+            releaseReserve.TrySetResult();
+
+            var firstReply = await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                Assert.NotNull(firstReply.Completion);
+                Assert.Equal(ActorCreateResult.Created, firstReply.Completion.Result);
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(firstReply.Reply);
+            }
+
+            var relocated = await relocateTask.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+
+            var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await repository.ReadAuthorityAsync(
+                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(firstActorId)
+                )
+            );
+            Assert.True(
+                ZLinkActorAuthorityPayloadCodec.TryDecode(
+                    found.Snapshot.Payload.Span,
+                    out var finalAuthority
+                )
+            );
+            Assert.Equal(harness.PeerRid, finalAuthority.NodeRid);
+        }
+        finally
+        {
+            releaseReserve.TrySetResult();
+            LookupEntrySpot.Reset(true);
+        }
+    }
+
+    [Fact]
+    public async Task RelocationWaitsForInFlightRemoteUserSpotCreationAndRejectsNextBeforeReserve()
+    {
+        var rawStore = new ZLinkInMemoryProviderLocationStore();
+        var targetStore = new ReserveInterceptStore(rawStore);
+        await using var harness = await RelocatableTwoServerHarness.StartAsync(
+            targetStore,
+            rawStore
+        );
+        var repository = new ZLinkProviderLocationRepository(rawStore);
+        LookupUserSpot.Reset(true);
+
+        var sourceNode = harness.SourceRuntime.GetSpotNodeRuntime(Mesh).Node;
+        var targetStatus = harness.TargetRuntime.GetSpotNodeRuntime(Mesh).Node.MeshStatus();
+        var deadlineMs = checked(
+            (ulong)DateTimeOffset.UtcNow.AddSeconds(15).ToUnixTimeMilliseconds()
+        );
+        var encodedReq = ZLinkMessage
+            .From(new LookupRequest("inflight-spot"))
+            .Encode(harness.SourceRuntime.Registration.Codecs);
+
+        var firstSpotId = $"spot-inflight-1-{Guid.NewGuid():N}";
+        var secondSpotId = $"spot-inflight-2-{Guid.NewGuid():N}";
+        var firstMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(firstSpotId)
+        );
+        var secondMetaKey = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(secondSpotId)
+        );
+        var reserveEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseReserve = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        targetStore.HoldFirstWriteFor(firstMetaKey, reserveEntered, releaseReserve.Task);
+
+        try
+        {
+            var firstOp = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                931,
+                932
+            );
+            var firstCreate = sourceNode.CreateUserSpotAsync(
+                harness.TargetRid,
+                targetStatus.LifecycleGeneration,
+                firstSpotId,
+                SpotType,
+                firstOp,
+                encodedReq.ContentType,
+                encodedReq.Payload.Bytes,
+                deadlineMs,
+                TimeSpan.FromSeconds(15),
+                CancellationToken.None
+            );
+
+            await reserveEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(
+                1,
+                harness.TargetRuntime.DrainAdmission.SnapshotActorAdmissions().ActiveCount
+            );
+
+            var relocateTask = harness
+                .TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>()
+                .RelocateAsync(
+                    new ZLinkFrameworkRelocationOptions
+                    {
+                        Mode = ZLinkFrameworkRelocationMode.PlannedMaintenance,
+                        Deadline = TimeSpan.FromSeconds(15),
+                    }
+                )
+                .AsTask();
+
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!harness.TargetRuntime.DrainAdmission.IsDraining)
+            {
+                if (relocateTask.IsCompleted)
+                {
+                    var early = await relocateTask;
+                    Assert.Fail(
+                        $"RelocateAsync completed before closing admission: Outcome={early.Outcome}, Reason={early.Reason}"
+                    );
+                }
+                if (wait.IsCancellationRequested)
+                    Assert.Fail(
+                        $"Timed out waiting for IsDraining: State={harness.TargetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State}, Owner={harness.TargetRuntime.DrainAdmission.DrainOwner}, Active={harness.TargetRuntime.DrainAdmission.SnapshotActorAdmissions().ActiveCount}, RelocateStatus={relocateTask.Status}"
+                    );
+                await Task.Delay(5);
+            }
+
+            Assert.False(relocateTask.IsCompleted);
+
+            var secondOp = new ZLinkCreationOperationId(
+                sourceNode.RoutingId,
+                sourceNode.MeshStatus().LifecycleGeneration,
+                933,
+                934
+            );
+            var secondError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await sourceNode.CreateUserSpotAsync(
+                    harness.TargetRid,
+                    targetStatus.LifecycleGeneration,
+                    secondSpotId,
+                    SpotType,
+                    secondOp,
+                    encodedReq.ContentType,
+                    encodedReq.Payload.Bytes,
+                    deadlineMs,
+                    TimeSpan.FromSeconds(5),
+                    CancellationToken.None
+                )
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, secondError.Kind);
+            Assert.Equal(
+                (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                secondError.FrameworkFailureCode
+            );
+            Assert.Equal(0, targetStore.WriteCountForKey(secondMetaKey));
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await repository.ReadAuthorityAsync(
+                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(secondSpotId)
+                )
+            );
+            Assert.False(relocateTask.IsCompleted);
+
+            releaseReserve.TrySetResult();
+
+            var firstReply = await firstCreate.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                Assert.NotNull(firstReply.Completion);
+                Assert.Equal(UserSpotCreateResult.Created, firstReply.Completion.Result);
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(firstReply.Reply);
+            }
+
+            var relocated = await relocateTask.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, relocated.Outcome);
+
+            var found = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+                await repository.ReadAuthorityAsync(
+                    ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(firstSpotId)
+                )
+            );
+            Assert.True(
+                ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
+                    found.Snapshot.Payload.Span,
+                    out var finalAuthority
+                )
+            );
+            Assert.Equal(harness.PeerRid, finalAuthority.NodeRid);
+        }
+        finally
+        {
+            releaseReserve.TrySetResult();
+            LookupUserSpot.Reset(true);
+        }
+    }
+
     private static async Task<
         IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>
     > ScanPrefixAsync(IZLinkLocationStore store, string prefix) =>
@@ -849,6 +1280,261 @@ public sealed class RealHostCreationStoredResultTests
             await TargetLocations.StopAsync(CancellationToken.None);
             await SourceProvider.DisposeAsync();
             await TargetProvider.DisposeAsync();
+        }
+    }
+
+    public sealed class LookupActorRelocationAdapter : IZLinkActorRelocationAdapter<LookupActor>
+    {
+        public ValueTask<byte[]> CaptureAsync(
+            LookupActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Array.Empty<byte>());
+
+        public ValueTask RestoreAsync(
+            LookupActor actor,
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    public sealed class LookupUserSpotRelocationAdapter
+        : IZLinkSpotRelocationAdapter<LookupUserSpot>
+    {
+        public ValueTask<byte[]> CaptureAsync(
+            LookupUserSpot spot,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(Array.Empty<byte>());
+
+        public ValueTask RestoreAsync(
+            LookupUserSpot spot,
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    private sealed class ReserveInterceptStore(IZLinkLocationStore inner) : IZLinkLocationStore
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, int> _writes = new(StringComparer.Ordinal);
+        private string? _holdKey;
+        private int _held;
+        private TaskCompletionSource? _entered;
+        private Task? _release;
+
+        internal void HoldFirstWriteFor(
+            ZLinkStoreKey key,
+            TaskCompletionSource entered,
+            Task release
+        )
+        {
+            lock (_gate)
+            {
+                _holdKey = key.Value;
+                _held = 0;
+                _entered = entered;
+                _release = release;
+            }
+        }
+
+        internal int WriteCountForKey(ZLinkStoreKey key)
+        {
+            lock (_gate)
+                return _writes.GetValueOrDefault(key.Value);
+        }
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.ScanAsync(request, cancellationToken);
+
+        public async ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            TaskCompletionSource? entered = null;
+            Task? release = null;
+            lock (_gate)
+            {
+                foreach (var put in request.Mutations.OfType<ZLinkStoreMutation.Put>())
+                {
+                    _writes[put.Key.Value] = _writes.GetValueOrDefault(put.Key.Value) + 1;
+                    if (
+                        _held == 0
+                        && _holdKey is not null
+                        && StringComparer.Ordinal.Equals(_holdKey, put.Key.Value)
+                    )
+                    {
+                        _held = 1;
+                        entered = _entered;
+                        release = _release;
+                    }
+                }
+            }
+            if (entered is not null && release is not null)
+            {
+                entered.TrySetResult();
+                await release.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            return await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class RelocatableTwoServerHarness : IAsyncDisposable
+    {
+        internal required ServiceProvider SourceProvider { get; init; }
+        internal required ServiceProvider TargetProvider { get; init; }
+        internal required ServiceProvider PeerProvider { get; init; }
+        internal required IHostedService SourceHosted { get; init; }
+        internal required IHostedService TargetHosted { get; init; }
+        internal required IHostedService PeerHosted { get; init; }
+        internal required ZLinkFrameworkRuntime SourceRuntime { get; init; }
+        internal required ZLinkFrameworkRuntime TargetRuntime { get; init; }
+        internal required ZLinkFrameworkRuntime PeerRuntime { get; init; }
+        internal required RoutingId TargetRid { get; init; }
+        internal required RoutingId PeerRid { get; init; }
+
+        internal static async Task<RelocatableTwoServerHarness> StartAsync(
+            IZLinkLocationStore targetStore,
+            IZLinkLocationStore sharedStore
+        )
+        {
+            var suffix = Guid.NewGuid().ToString("N");
+            var relocationStore = new SynchronizedRelocationStore();
+            ServiceProvider Build(string ridPrefix, bool server, IZLinkLocationStore store)
+            {
+                var services = new ServiceCollection();
+                services.AddZLinkFramework(options =>
+                {
+                    options.DisableImplicitHandlerAutoRegistration();
+                    options.AddLocationStore(store);
+                    options.AddRelocationStore(relocationStore);
+                    options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+                    var node = options
+                        .AddRouteMesh(Mesh)
+                        .Listen("tcp://127.0.0.1:0")
+                        .SetRoutingIdPrefix(ridPrefix)
+                        .SetSpotLimit(100);
+                    if (server)
+                    {
+                        node.Objects()
+                            .Server()
+                            .AddEntrySpot<LookupEntrySpot>()
+                            .AddActorFactory<LookupActor, LookupActorFactory>(
+                                ActorType,
+                                factory => factory.PreserveStateWith<LookupActorRelocationAdapter>()
+                            )
+                            .AddSpotFactory<LookupUserSpot>(
+                                SpotType,
+                                factory =>
+                                    factory
+                                        .StableTypeLimit(100)
+                                        .PreserveStateWith<LookupUserSpotRelocationAdapter>()
+                            );
+                    }
+                    else
+                    {
+                        node.Objects().Client();
+                    }
+                });
+                return services.BuildServiceProvider();
+            }
+
+            var targetProvider = Build($"adm-target-{suffix}", true, targetStore);
+            var peerProvider = Build($"adm-peer-{suffix}", true, sharedStore);
+            var sourceProvider = Build($"adm-source-{suffix}", false, sharedStore);
+
+            var targetHosted = targetProvider
+                .GetServices<IHostedService>()
+                .Single(static s => s is ZLinkFrameworkHostedService);
+            var peerHosted = peerProvider
+                .GetServices<IHostedService>()
+                .Single(static s => s is ZLinkFrameworkHostedService);
+            var sourceHosted = sourceProvider
+                .GetServices<IHostedService>()
+                .Single(static s => s is ZLinkFrameworkHostedService);
+
+            await targetHosted.StartAsync(CancellationToken.None);
+            await peerHosted.StartAsync(CancellationToken.None);
+            await sourceHosted.StartAsync(CancellationToken.None);
+
+            var target = targetProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+            var peer = peerProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+            var source = sourceProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+
+            var targetNode = target.GetSpotNodeRuntime(Mesh).Node;
+            var peerNode = peer.GetSpotNodeRuntime(Mesh).Node;
+            var sourceNode = source.GetSpotNodeRuntime(Mesh).Node;
+
+            var sourceEndpoint = Assert.IsType<string>(sourceNode.MeshStatus().LocalEndpoint);
+            var peerEndpoint = Assert.IsType<string>(peerNode.MeshStatus().LocalEndpoint);
+            var targetRid = targetNode.RoutingId;
+            var peerRid = peerNode.RoutingId;
+            var sourceRid = sourceNode.RoutingId;
+
+            targetNode.ConnectPeer(sourceRid, sourceEndpoint);
+            targetNode.ConnectPeer(peerRid, peerEndpoint);
+            peerNode.ConnectPeer(sourceRid, sourceEndpoint);
+
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (
+                sourceNode.MeshStatus().AdmittedPeerCount < 2
+                || targetNode.MeshStatus().AdmittedPeerCount < 2
+                || peerNode.MeshStatus().AdmittedPeerCount < 2
+                || targetProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+                    != ZLinkFrameworkRuntimeState.Serving
+                || peerProvider.GetRequiredService<IZLinkFrameworkRuntime>().Status.State
+                    != ZLinkFrameworkRuntimeState.Serving
+            )
+                await Task.Delay(10, wait.Token);
+
+            var repository = new ZLinkProviderLocationRepository(sharedStore);
+            while (true)
+            {
+                var nodes = (
+                    await repository.ListMeshNodesAsync(Mesh, new ZLinkPageRequest(100), wait.Token)
+                ).Items;
+                if (
+                    nodes.Any(item =>
+                        item.Rid == targetRid && item.State == ZLinkFrameworkRuntimeState.Serving
+                    )
+                    && nodes.Any(item =>
+                        item.Rid == peerRid && item.State == ZLinkFrameworkRuntimeState.Serving
+                    )
+                )
+                    break;
+                await Task.Delay(10, wait.Token);
+            }
+
+            return new RelocatableTwoServerHarness
+            {
+                SourceProvider = sourceProvider,
+                TargetProvider = targetProvider,
+                PeerProvider = peerProvider,
+                SourceHosted = sourceHosted,
+                TargetHosted = targetHosted,
+                PeerHosted = peerHosted,
+                SourceRuntime = source,
+                TargetRuntime = target,
+                PeerRuntime = peer,
+                TargetRid = targetRid,
+                PeerRid = peerRid,
+            };
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await SourceHosted.StopAsync(CancellationToken.None);
+            await TargetHosted.StopAsync(CancellationToken.None);
+            await PeerHosted.StopAsync(CancellationToken.None);
+            await SourceProvider.DisposeAsync();
+            await TargetProvider.DisposeAsync();
+            await PeerProvider.DisposeAsync();
         }
     }
 }

@@ -70,6 +70,13 @@ internal sealed class ZLinkActorOperationTarget(
                 $"Host cannot create Actor '{operation.ActorId}' of type '{operation.StableType}'."
             );
 
+        if (!runtime.DrainAdmission.TryEnterActorAdmission(out var drainAdmission))
+            throw RouteNotConnected(
+                operation.ActorId,
+                $"Host is closing admission and cannot create Actor '{operation.ActorId}'."
+            );
+        using var drainAdmissionLease = drainAdmission;
+
         ZLinkLocationOwnerToken owner;
         if (locationLifecycle is not null)
         {
