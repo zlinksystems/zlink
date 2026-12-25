@@ -43,8 +43,8 @@ The sample scripts have not been verified on macOS.
 | Docker Desktop | each runner starts one Redis container. Must be installed and running | same (WSL integration, or Docker Engine on Linux) |
 | `curl` | included since Windows 10 | distribution package |
 
-Nothing else is needed: no zlink repository, package manager, or Node.js. Even ZoneWorld's ZW-B8
-fault proxy is C++ built with the sample. The bootstrap downloads and extracts the published prefix;
+Nothing else is needed: no zlink repository, package manager, or Node.js.
+The bootstrap downloads and extracts the published prefix;
 later installs reuse it locally.
 
 ## Download and install
@@ -75,7 +75,7 @@ cmake -P bootstrap.cmake
 cmake --build build --config Release --parallel
 ```
 
-28 role executables and the ZoneWorld proxy come out -- under `build\Release\` on Windows,
+28 role executables come out -- under `build\Release\` on Windows,
 `build/` on Linux. On Windows the Core `zlink.dll` and the third-party DLLs are copied next to
 the executables. The Linux runners rebuild their own sample's targets before running, so
 `cmake --build` can be skipped when only one sample is of interest.
@@ -115,7 +115,10 @@ Run them one at a time. A runner performs build, per-role configuration files, s
 readiness checks, the client self-check and cleanup, in that order. Application ports are
 chosen per run from 20100-21999 on `127.0.0.1`.
 
-Set `ZLINK_CPP_BUILD_DIR` to use the executables of another build tree instead of `build/`.
+Set `ZLINK_CPP_BUILD_DIR` to use the executables of another build tree instead of `build/`. If
+Ninja made that tree on Windows, the runner builds with Ninja too, so run it from an x64 Visual
+Studio developer shell. A Ninja tree has one configuration, so Debug and Release need separate
+trees.
 
 ## Verify
 

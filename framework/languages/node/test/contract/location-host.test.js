@@ -3706,7 +3706,7 @@ function fakeBackendAdapterFactory(calls, nodeRid) {
         createContext() {
           return {
             nativeInstance: {},
-            getCoreHwmBudgetSnapshot() { return undefined; },
+            getCoreHwmBudgetSnapshot() { return { resolvedMemoryLimitBytes: 0n }; },
             resetCoreHwmBudgetMetrics() {},
             shutdown() {},
             async dispose() {

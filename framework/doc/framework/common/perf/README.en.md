@@ -51,7 +51,7 @@ An independent execution of one scenario, payload, terminal and placement combin
 
 A [Spot][g-spot] is a logical object with an address and state; these cells use prepared User Spots.
 Their [Spot IDs][g-spot-id] are recorded in `spotIds`. Object roles and Store requirements follow
-[MeshNode][mesh]; cells needing a Store use the dedicated Docker Redis in §20.
+[MeshNode][mesh]; cells needing a Store use the dedicated Location server container in §20.
 ActorRef is used only to inspect create results and bind sessions. Measured messaging targets
 follow the [Actor model][actor] and [Spot address contract][spot-address].
 
@@ -561,7 +561,7 @@ same local object node, through the [session binding and original-reply contract
 | Load/mode | Physical connectors; `request`, ordinary; representative 1024 bytes |
 | Completion/owner | Client: immediately before public request through validated typed echo on the original STREAM request |
 | Preparation | When the session handler receives the setup probe, it creates that connector ID's Actor through the public manager API, binds its Ref to that session, then relays the probe |
-| Location Store/Docker | Required for Object Server; run-dedicated Docker Redis |
+| Location Store/Docker | Required for Object Server; cell-dedicated Location server container |
 | Null/unsupported | `actor.sourceAdmission.*` inapplicable without direct send; internal Spot metrics lack public observations; worker/fanout inapplicable |
 
 | Language | Public calls and exact interface |
@@ -592,7 +592,7 @@ Calls follow [Session binding][binding], with Actor count and payload matched to
 | Load/mode | Physical connectors; `request`, ordinary; representative 1024 bytes |
 | Completion/owner | Client: public request through validated original STREAM echo |
 | Preparation | Prepare Actors on the Actor server and bind Refs to sessions; separate create/bind latency |
-| Location Store/Docker | Both object roles require Docker Redis in the same run namespace |
+| Location Store/Docker | Both object roles require a cell-dedicated Location server container and connect with the same namespace |
 | Null/unsupported | Same metric applicability/observation limits as §10.1; C++/.NET relay/reply contract checks required |
 
 | Language | Public calls and exact interface |
@@ -615,7 +615,7 @@ global SpotId. Targeting and completion refer to [Spot addressing][spot-address]
 | Load/mode | Logical streams on Channel; `request`, ordinary; representative 4096 bytes |
 | Completion/owner | Channel process: immediately before RequestToSpot through validated typed echo |
 | Preparation | Manager-prepared User Spot `spotIds`, assigned by streamId mod spotCount |
-| Location Store/Docker | Required for both Object Client/Server; run-dedicated Docker Redis |
+| Location Store/Docker | Required for both Object Client/Server; cell-dedicated Location server container |
 | Null/unsupported | Physical connections and worker/actor/fanout metrics inapplicable; internal Spot mailbox/turn metrics lack public observations |
 
 | Language | Public calls and exact interface |
@@ -641,7 +641,7 @@ owned by their contracts.
 | Load/mode | Channel logical streams; `send-send`, ordinary; representative 4096 bytes |
 | Completion/owner | Channel: correlation registration/just before first public send through echo validation in the return Channel handler |
 | Return | Run/cell-specific ChannelName with this caller as its sole Server, configured during setup |
-| Location Store/Docker | Run-dedicated Docker Redis for global Spot calls and automatic RouteMesh |
+| Location Store/Docker | Cell-dedicated Location server container for global Spot calls and automatic RouteMesh |
 | Null/unsupported | Physical connections, worker, Actor and fanout inapplicable; internal Spot metrics unsupported |
 
 | Language | Public calls and exact interface |
@@ -666,7 +666,7 @@ other callbacks on the same Spot→Channel remote request. The [execution contra
 | Execution | Actor-free `SpotWide` User Spot direct request handler; streams evenly assigned to SpotIds |
 | Completion/owner | Spot handler: just before the public remote Channel request through reply validation after its terminal; driver RTT separate |
 | Fixed comparison inputs | Remote Channel process configuration, payload, logicalStreams, deadlines and execution mode |
-| Location Store/Docker | Run-dedicated Docker Redis for User Spots and automatic mesh |
+| Location Store/Docker | Cell-dedicated Location server container for User Spots and automatic mesh |
 | Null/unsupported | Exact suspended/resumed turns, resume latency and mailbox depth lack public observations; `spot.remoteCallLatency.*` and application Yield-call counts are measurable; worker/Actor/fanout inapplicable |
 
 | Language | Public calls and exact interface |
@@ -699,7 +699,7 @@ send handler on the original Spot. Application correlation follows [Spot outboun
 | Load/mode | Spot logical streams; `send-send`, ordinary; representative 4096 bytes |
 | Completion/owner | Source Spot handler: correlation registration/just before Channel send through echo validation in the original Spot return handler |
 | Return | Explicit source User SpotId in DTO `returnSpotId`; Channel handler makes a public send to that ID |
-| Location Store/Docker | Run-dedicated Docker Redis for source User Spot and return caller Object Client |
+| Location Store/Docker | Cell-dedicated Location server container for source User Spot and return caller Object Client |
 | Null/unsupported | Physical connections, worker, Actor and fanout inapplicable; exact internal Spot metrics unsupported |
 
 | Language | Public calls and exact interface |
@@ -726,7 +726,7 @@ It uses [public Spot dispatch][spot-address] and is not interpreted as pure inte
 | Load/mode | Logical streams, `no-await`; ordinary request at caller, immediate typed reply at handler; representative 1024 bytes |
 | Completion/owner | Spot process: just before local public RequestToSpot through validated echo; includes codec/local dispatch, excludes HTTP trigger |
 | Preparation | Prepare User Spots with only the local Object Server eligible for placement; Actor count 0 |
-| Location Store/Docker | Local User Spots also require run-dedicated Docker Redis |
+| Location Store/Docker | Local User Spots also require a cell-dedicated Location server container |
 | Null/unsupported | Remote call, worker, Actor and fanout inapplicable; mailbox depth and actual turn metrics lack public observations |
 
 | Language | Public calls and exact interface |
@@ -750,7 +750,7 @@ Worker execution and terminals refer to [Submit §3][submit] and [execution][tur
 | Execution | Actor-free SpotWide User Spots; same local public driver as §10.7 |
 | Completion/owner | Spot process: local RequestToSpot through validated echo after worker result; separate public worker-call interval |
 | Workload | Identical worker-task-millis and §5.2 pool/executor settings |
-| Location Store/Docker | Run-dedicated Docker Redis required for User Spots |
+| Location Store/Docker | Cell-dedicated Location server container required for User Spots |
 | Null/unsupported | Worker queue depth and internal Spot metrics lack public observations; submit→start/end→resume intervals null without a verified cross-worker clock domain; remote/Actor/fanout inapplicable |
 
 | Language | Public calls and exact interface |
@@ -787,7 +787,7 @@ Measures lookup and remote-request cost when accessing global ActorId without se
 | Load/mode | ActorCaller logical streams; `request`, ordinary; representative 4096 bytes |
 | Completion/owner | ActorCaller: just before RequestToActor through validated typed echo |
 | Preparation | One ActorId per stream; await public GetOrCreate, then use unbound Actors in Entry membership |
-| Location Store/Docker | Run-dedicated Docker Redis required for Actor authority |
+| Location Store/Docker | Cell-dedicated Location server container required for Actor authority |
 | Null/unsupported | Physical connections, Spot, worker and fanout inapplicable; `actor.sourceAdmission.*` inapplicable without send |
 
 | Language | Public calls and exact interface |
@@ -811,7 +811,7 @@ Measurement intervals refer to [Actor messaging][actor] and [source-local admiss
 | Completion/owner | ActorCaller: correlation registration/just before SendToActor through validated echo in the return Channel handler |
 | Separate interval | Same call start through SendToActor terminal: `actor.sourceAdmission.*` |
 | Preparation/return | One unbound Actor per stream; run/cell-specific RouteMesh return ChannelName with caller as sole Server |
-| Location Store/Docker | Run-dedicated Docker Redis for object roles and automatic return Channel |
+| Location Store/Docker | Cell-dedicated Location server container for object roles and automatic return Channel |
 | Null/unsupported | Remote-mailbox admission timestamp lacks a public observation; physical connections, Spot, worker and fanout inapplicable |
 
 | Language | Public calls and exact interface |
@@ -838,7 +838,7 @@ subscribers with a matching topic subscription; completion and delivery refer to
 | Completion/owners | Publisher public-publish admission and each Subscriber typed handler's unique delivery, aggregated separately |
 | Backpressure | `NoDrop` on the publisher channel; publish-admission waiting is the boundary (§4.3); no subscriber ACK window |
 | Preparation | Automatic discovery; per-subscriber public Ready and first warmup-marker receipt |
-| Location Store/Docker | Run-dedicated Docker Redis required for standard automatic discovery |
+| Location Store/Docker | Cell-dedicated Location server container required for standard automatic discovery |
 | Null/unsupported | Echo completed/KOPS/echo latency inapplicable; one-way latency null without a verified clock domain; Spot/worker/Actor inapplicable |
 
 | Language | Public calls and exact interface |
@@ -1761,10 +1761,11 @@ echo completion guarantees.
 
 - **Use public port-0 listener observations or verified port reservations.** Avoid sample/E2E port
   collisions; example numbers are not an exclusive perf range.
-- **Each run requiring Store uses a dedicated Docker Redis container and per-cell namespaces.**
+- **Each cell requiring a [Location Store][g-store] uses its own dedicated Location server container and namespace.**
   Local Actors/Spots and automatic discovery use the [Store contract][mesh] and need isolated data.
-  Host Redis fallback is not allowed. Prepare this Redis once before the first Store-dependent
-  cell, retain it between cells, and clean up its exact container ID when the run ends or aborts.
+  One Location server manages exactly one namespace, so the container is also created per cell.
+  Fallback to a Location server running on the host is not allowed. Prepare the container before that
+  cell's application processes, and clean up its exact container ID when the cell ends or the run aborts.
 - **Cleanup targets only this run's exact PIDs/process handles and container IDs.** Concurrent samples,
   E2E runs and user processes must remain untouched.
 - **Java/Kotlin share the repository's build-only lock.** Prevent collisions within their shared build
@@ -1773,7 +1774,6 @@ echo completion guarantees.
 Record container image digest, container ID, actual mapped port, provider version and namespace in config.
 Each cell uses fresh application processes and never reuses a Store namespace.
 Only Store-free manual Channel/session baselines have no Docker dependency.
-Keep Location Store and Relocation Store contracts distinct ([Location][g-store], [Relocation][g-relocation-store]).
 
 The shared runner checks FD limits, ephemeral ports, listen backlog, TCP TIME_WAIT policy, CPU/memory limits
 and client/server host placement, reporting insufficiency as preflight failure.
@@ -1996,7 +1996,6 @@ labels according to their [owning metric contract][metrics].
 [g-execution]: ../../../../../framework/doc/framework/common/spec/server/00-foundation/02-glossary.en.md#user-spot-execution-mode
 [g-fanout]: ../../../../../framework/doc/framework/common/spec/server/00-foundation/02-glossary.en.md#classic-fanout
 [g-store]: ../../../../../framework/doc/framework/common/spec/server/00-foundation/02-glossary.en.md#location-store
-[g-relocation-store]: ../../../../../framework/doc/framework/common/spec/server/00-foundation/02-glossary.en.md#relocation-store
 [d-session]: ../../../../../framework/doc/framework/common/spec/server/languages/dotnet/interfaces/07-stream-session.en.md
 [d-channel]: ../../../../../framework/doc/framework/common/spec/server/languages/dotnet/interfaces/04-channel-messaging.en.md
 [d-spot]: ../../../../../framework/doc/framework/common/spec/server/languages/dotnet/interfaces/05-spots.en.md

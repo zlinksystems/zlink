@@ -274,9 +274,9 @@ request_spot_mesh_message (const std::shared_ptr<detail::spot_context_state_t> &
               auto reply_header = envelope.decode_header (reply_result.value (), false);
               if (!reply_header) {
                   source->complete (result_t<zlink::message_t>::failure (
-                    reply_header.error_kind (), reply_header.error ()
-                                                  ? reply_header.error ()->what ()
-                                                  : "SPOT route reply header decode failed"));
+                    detail::failure_kind (reply_header),
+                    reply_header.error () ? reply_header.error ()->what ()
+                                          : "SPOT route reply header decode failed"));
                   return;
               }
               if (reply_header.value ().kind == runtime::messaging::message_kind_t::error) {
@@ -684,7 +684,7 @@ spot_context_t::erased_request_call_t spot_context_t::request_to_erased (node_ri
                      spot_id] (const result_t<runtime::messaging::message_parts_t> &reply)
                       -> result_t<zlink::message_t> {
                         if (!reply) {
-                            if (reply.error_kind () == framework_error_kind_t::not_found) {
+                            if (detail::failure_kind (reply) == framework_error_kind_t::not_found) {
                                 report_spot_dispatch_error (
                                   state->node, dispatch_error_surface_t::spot_route,
                                   dispatch_message_kind_t::request,
@@ -701,9 +701,9 @@ spot_context_t::erased_request_call_t spot_context_t::request_to_erased (node_ri
                         auto body = envelope.decode_body (reply.value ());
                         if (!body) {
                             return result_t<zlink::message_t>::failure (
-                              body.error_kind (), body.error ()
-                                                    ? body.error ()->what ()
-                                                    : "SPOT route reply body decode failed");
+                              detail::failure_kind (body),
+                              body.error () ? body.error ()->what ()
+                                            : "SPOT route reply body decode failed");
                         }
                         return result_t<zlink::message_t>::success (body.value ());
                     });

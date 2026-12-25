@@ -6,7 +6,7 @@
 [Node.js 계약 목차](../README.ko.md) · [공통 스펙](../../../README.ko.md)
 
 이 디렉터리는 ZLink Framework의 `@zlink-systems/framework`,
-`@zlink-systems/nestjs`, `@zlink-systems/framework-locations-redis` package root가 내보내는 정확한
+`@zlink-systems/nestjs`, `@zlink-systems/framework-locations-etcd` package root가 내보내는 정확한
 public TypeScript declaration을 범주별로 고정한다. 같은 declaration을 여러 문서에 반복하지 않는다.
 기능 의미와 상태 전이는 공통 스펙이 소유하고, 이 디렉터리는 package export와 signature parity를
 소유한다. HTTP client와 Stream Connector의 공개 계약은 각 package의 별도 spec이 소유한다.
@@ -20,7 +20,7 @@ public TypeScript declaration을 범주별로 고정한다. 같은 declaration�
 | 05 | [Actor와 session binding](05-actors.ko.md) | Actor lifecycle, Actor call과 bound session |
 | 06 | [STREAM, timer와 worker](06-stream-worker.ko.md) | STREAM session, timer와 worker scheduling |
 | 07 | [NestJS host adapter](07-nestjs-host.ko.md) | module, DI token, decorator와 host builder |
-| 08 | [Location·Relocation provider](08-location-maintenance.ko.md) | opaque atomic Location Store, immutable Relocation Store와 공식 Redis·etcd provider |
+| 08 | [Location Store provider](08-location-maintenance.ko.md) | opaque atomic Location Store와 공식 etcd provider |
 
 배포 package와 이 목차가 가리키는 모든 파일의 export 이름 집합은 양방향으로 같아야 한다.
 Binding package의 service type, backend adapter와 runtime internal subpath는 이 export 집합에 포함하지

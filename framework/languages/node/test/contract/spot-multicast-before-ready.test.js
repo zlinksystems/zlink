@@ -38,6 +38,7 @@ for (const outcome of ['ready', 'rejected', 'initialize-error', 'commit-error'])
     const commitEntered = deferred();
     const commitRelease = deferred();
     const handled = [];
+    const traces = [];
     const timerCalls = [];
     let spotId;
     class Changed {
@@ -46,7 +47,8 @@ for (const outcome of ['ready', 'rejected', 'initialize-error', 'commit-error'])
       }
     }
     class Subscription {
-      handle(_spot, event) {
+      handle(_spot, event, context) {
+        traces.push(context.metadata.find('trace'));
         handled.push(event);
       }
     }
@@ -156,6 +158,7 @@ for (const outcome of ['ready', 'rejected', 'initialize-error', 'commit-error'])
       assert.equal(await spots.find(spotId), undefined);
       await publisher
         .publish('pre-ready', 'events', 'changed', new Changed('before-ready'))
+        .metadata('trace', 'queued')
         .submit();
       await waitFor(() => received.length === 1);
       await new Promise(setImmediate);
@@ -202,6 +205,7 @@ for (const outcome of ['ready', 'rejected', 'initialize-error', 'commit-error'])
           .publish('pre-ready', 'events', 'changed', new Changed('after-ready'))
           .submit();
         await waitFor(() => handled.length === 2);
+        assert.deepEqual(traces, ['queued', undefined]);
         assert.deepEqual(handled, [{ value: 'before-ready' }, { value: 'after-ready' }]);
       } else assert.equal(await spots.find(spotId), undefined);
     } finally {

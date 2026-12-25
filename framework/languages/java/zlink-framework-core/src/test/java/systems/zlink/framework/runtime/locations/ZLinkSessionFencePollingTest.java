@@ -42,9 +42,7 @@ final class ZLinkSessionFencePollingTest {
             var before = f.actor("actor", "entry", 1);
             f.expireAndClaim();
             f.publish(1);
-            assertInstanceOf(
-                    ZLinkAuthorityStored.class,
-                    f.preserve(ZLinkAuthorityKeyCodec.actor("actor"), before));
+            f.showUnderCurrentLease("actor", before);
             var snapshot =
                     (ZLinkAuthoritySnapshot)
                             f.repository
@@ -119,9 +117,7 @@ final class ZLinkSessionFencePollingTest {
                 started.orTimeout(5, TimeUnit.SECONDS).join();
                 f.expireAndClaim();
                 f.publish(1);
-                assertInstanceOf(
-                        ZLinkAuthorityStored.class,
-                        f.preserve(ZLinkAuthorityKeyCodec.actor("actor"), before));
+                f.showUnderCurrentLease("actor", before);
                 host.recoverActorLease(f.owner.leaseGeneration());
                 held.complete(evidence);
                 polling.toCompletableFuture().join();
@@ -170,12 +166,8 @@ final class ZLinkSessionFencePollingTest {
                 var other = host.addRemoteActor("other", otherBefore);
                 f.expireAndClaim();
                 f.publish(1);
-                assertInstanceOf(
-                        ZLinkAuthorityStored.class,
-                        f.preserve(ZLinkAuthorityKeyCodec.actor("actor"), before));
-                assertInstanceOf(
-                        ZLinkAuthorityStored.class,
-                        f.preserve(ZLinkAuthorityKeyCodec.actor("other"), otherBefore));
+                f.showUnderCurrentLease("actor", before);
+                f.showUnderCurrentLease("other", otherBefore);
                 var firstRead = new java.util.concurrent.atomic.AtomicReference<String>();
                 var held = new CompletableFuture<ZLinkAuthorityReadResult>();
                 var published = new CompletableFuture<String>();
@@ -220,12 +212,8 @@ final class ZLinkSessionFencePollingTest {
                 var otherCurrent = f.read(ZLinkAuthorityKeyCodec.actor("other"));
                 f.expireAndClaim();
                 f.publish(1);
-                assertInstanceOf(
-                        ZLinkAuthorityStored.class,
-                        f.preserve(ZLinkAuthorityKeyCodec.actor("actor"), actorCurrent));
-                assertInstanceOf(
-                        ZLinkAuthorityStored.class,
-                        f.preserve(ZLinkAuthorityKeyCodec.actor("other"), otherCurrent));
+                f.showUnderCurrentLease("actor", actorCurrent);
+                f.showUnderCurrentLease("other", otherCurrent);
                 var failedRead = new java.util.concurrent.atomic.AtomicReference<String>();
                 var independent = new CompletableFuture<String>();
                 host.sessionMeshNode()
@@ -330,9 +318,7 @@ final class ZLinkSessionFencePollingTest {
             try (var host = new ZLinkSessionFenceTestHost(f.node.rid(), before)) {
                 f.expireAndClaim();
                 f.publish(1);
-                assertInstanceOf(
-                        ZLinkAuthorityStored.class,
-                        f.preserve(ZLinkAuthorityKeyCodec.actor("actor"), before));
+                f.showUnderCurrentLease("actor", before);
                 var after = f.read(ZLinkAuthorityKeyCodec.actor("actor"));
                 var started = new CompletableFuture<Void>();
                 var held = new CompletableFuture<ZLinkAuthorityReadResult>();
@@ -370,9 +356,7 @@ final class ZLinkSessionFencePollingTest {
             var before = f.actor("actor", "entry", 1);
             f.expireAndClaim();
             f.publish(1);
-            assertInstanceOf(
-                    ZLinkAuthorityStored.class,
-                    f.preserve(ZLinkAuthorityKeyCodec.actor("actor"), before));
+            f.showUnderCurrentLease("actor", before);
             var after = f.read(ZLinkAuthorityKeyCodec.actor("actor"));
             var descriptors =
                     f.repository
@@ -502,7 +486,7 @@ final class ZLinkSessionFencePollingTest {
     }
 
     @RepeatTest(100)
-    void descriptorBeforePreserveKeepsCopiesThenPollingRefreshesOnlyExactIncarnation()
+    void descriptorBeforeAuthorityKeepsCopiesThenPollingRefreshesOnlyExactIncarnation()
             throws Exception {
         for (boolean provider : new boolean[] {false, true}) {
             var f = new ZLinkP4RuntimeRecoveryTest.Fixture(provider);
@@ -540,9 +524,7 @@ final class ZLinkSessionFencePollingTest {
                 discovery.tick().toCompletableFuture().join();
                 assertEquals(before.ownerLeaseGeneration(), host.actorLease());
                 assertFalse(host.controlAllowed());
-                assertInstanceOf(
-                        ZLinkAuthorityStored.class,
-                        f.preserve(ZLinkAuthorityKeyCodec.actor(id), before));
+                f.showUnderCurrentLease(id, before);
                 discovery.tick().toCompletableFuture().join();
                 assertEquals(f.owner.leaseGeneration(), host.actorLease());
                 assertTrue(host.controlAllowed());

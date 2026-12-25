@@ -20,6 +20,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreValue;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -149,10 +150,50 @@ final class ZLinkProviderAuthorityAggregatePrepareOrderingTest {
                 failure.getCause());
     }
 
+    /** Location runtime §6.1: the batch that creates the aggregate holds the writer's lease. */
+    @Test
+    void aLeaseThatEndsAfterTheInventoryCreatesNoAggregate() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(1, new UUID(0, 5362), 1);
+        var store =
+                new AggregatePrepareFaultStore(
+                        fixture.store(), AggregatePrepareFaultStore.Point.LEASE_ENDS_BEFORE_CLAIM);
+        var writer = new ZLinkProviderLocationRepository(store);
+        var token =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                writer.claimOwnerLease("writer", Duration.ofMinutes(1))
+                                        .toCompletableFuture()
+                                        .join())
+                        .token();
+        store.endLease =
+                () ->
+                        new ZLinkProviderLocationRepository(fixture.store())
+                                .releaseOwnerLease(token)
+                                .toCompletableFuture()
+                                .join();
+
+        assertInstanceOf(
+                ZLinkAggregateConflict.class,
+                writer.prepareAggregate(fixture.request(), () -> false)
+                        .toCompletableFuture()
+                        .join());
+        assertTrue(store.failed, "The lease ended after the inventory was written");
+        assertInstanceOf(
+                ZLinkStoreReadMissing.class,
+                fixture.store()
+                        .read(
+                                ZLinkProviderAuthorityRepositoryTest.aggregateKey(
+                                        fixture.request()),
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
+    }
+
     private static final class AggregatePrepareFaultStore implements ZLinkLocationStore {
         enum Point {
             AFTER_FIRST_PAGE,
             BEFORE_CLAIM,
+            LEASE_ENDS_BEFORE_CLAIM,
             AFTER_CLAIM,
             AFTER_CLAIM_INVENTORY_MISMATCH
         }
@@ -161,6 +202,7 @@ final class ZLinkProviderAuthorityAggregatePrepareOrderingTest {
         private final Point point;
         private boolean failed;
         private boolean claimWritten;
+        private Runnable endLease;
 
         AggregatePrepareFaultStore(ZLinkLocationStore delegate, Point point) {
             this.delegate = delegate;
@@ -213,6 +255,10 @@ final class ZLinkProviderAuthorityAggregatePrepareOrderingTest {
                 failed = true;
                 return CompletableFuture.failedFuture(
                         new IllegalStateException("simulated stop before claim"));
+            }
+            if (!failed && claim && point == Point.LEASE_ENDS_BEFORE_CLAIM) {
+                failed = true;
+                endLease.run();
             }
             return delegate.write(request, cancellation)
                     .thenCompose(

@@ -234,6 +234,7 @@ public final class ZLinkFrameworkJsonProfile {
         for (Module module : transportModules) {
             builder.addModule(module);
         }
+        builder.addModule(ZLinkProtobufMessageRefusal.module());
         ObjectMapper mapper = builder.build();
         AnnotationIntrospector existing =
                 mapper.getDeserializationConfig().getAnnotationIntrospector();

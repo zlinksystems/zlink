@@ -169,7 +169,7 @@ cancellation 이후 관측으로 확인한다.
   canceled 또는 detached 상태로 끝낸다. Operation state는 late completion이나 socket/context
   lifecycle cleanup까지 유지한다.
 - **`BACKPRESSURED`로 재제출을 기다리는 SEND와 REQUEST를 취소하면 전송도 거둔다.** REQUEST는 `admitted`와 `reply` 가운데 어느 쪽의
-  대기를 취소해도 같다. 어떤 동작이 취소인지는 언어별 binding 문서가 정한다.
+  대기를 취소해도 같다. 어떤 동작이 취소인지는 언어별 binding 문서가 정한다. Go에는 그런 동작이 없다.
   - 취소가 확정된 뒤에는 새 재제출을 시작하지 않는다. 진행 중인 재제출이 없으면 바로 거둔다. 곧 staging을 정리하고, SEND는
     `admitted`를, REQUEST는 `admitted`와 `reply`를 취소로 끝낸다.
   - 진행 중인 재제출이 있으면 그 한 번의 결과로 정한다. 받아들여졌으면 message는 전송되고 `admitted`는 성공하며, REQUEST의 `reply`만
@@ -236,6 +236,8 @@ C의 raw completion 관측은
   취소해도 같다.
 - 재제출이 진행 중일 때 취소하면, 받아들여진 message는 전송되어 `admitted`가 성공하고 REQUEST의 `reply`만 취소로 끝난다. 다시 막힌 것은
   다음 WRITABLE에도 전송되지 않으며, 제출에 실패한 것은 그 오류로 끝난다. 이미 취소로 끝난 공개 결과 객체는 바뀌지 않는다.
+- 위의 두 항목은 전송을 거두는 동작이 없는 Go에는 해당하지 않는다. Go에서는 `ctx`로 기다림을 끝낸 뒤에도 재제출이
+  이어지고, 새 `ctx`로 다시 부른 `Admitted(ctx)`와 `Reply(ctx)`가 그 결과를 돌려준다.
 - Successful submit 뒤 caller wait 취소가 먼저 확정되면 뒤의 reply가 caller의 취소 결과를
   성공 결과로 바꾸거나 terminal을 다시 완료하지 않는다.
 - Socket close는 live waiter를 해당 lifecycle error로 끝내고 Core token을 정리한다.

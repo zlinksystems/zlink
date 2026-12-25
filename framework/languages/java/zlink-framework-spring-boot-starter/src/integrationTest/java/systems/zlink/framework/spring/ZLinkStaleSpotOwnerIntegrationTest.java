@@ -182,6 +182,7 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                 locations.setOwnerLeaseRenewTimeout(Duration.ofSeconds(1));
                 locations.setOwnerLeaseFencingMargin(Duration.ofSeconds(2));
                 locations.setOwnerLeaseTtl(Duration.ofSeconds(10));
+                locations.setOwnerIsolationTimeout(Duration.ofSeconds(27));
                 renewInterval = locations.ownerLeaseRenewInterval();
                 options.addRelocationStore(relocationStore);
                 options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
@@ -365,11 +366,8 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
                                                                         .decode(snapshot.payload())
                                                                         .orElseThrow();
                                                         if (authority.state()
-                                                                        == ZLinkServiceAuthorityPayloadCodec
-                                                                                .State.READY
-                                                                && authority
-                                                                        .activationRecoveryState()
-                                                                        .isEmpty())
+                                                                == ZLinkServiceAuthorityPayloadCodec
+                                                                        .State.READY)
                                                             steadyInstance.complete(null);
                                                     }
                                                     return result;

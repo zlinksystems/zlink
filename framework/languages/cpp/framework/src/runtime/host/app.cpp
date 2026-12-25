@@ -213,6 +213,12 @@ app_t::app_t () : _state (std::make_unique<detail::app_state_t> ())
       service_lifetime_t::singleton);
 }
 
+std::shared_ptr<runtime::application_job_queue_t>
+detail::app_test_access_t::application_jobs (app_t &app)
+{
+    return app._state->application_job_queue;
+}
+
 task_t<bool> detail::app_test_access_t::startup_publication (app_t &app)
 {
     return app._state->startup_publication ();
@@ -483,6 +489,14 @@ try {
     }
     _state->delays.stop_and_join ();
     _state->wait_relocation_cleanup ();
+    if (startup_failure) {
+        // A failed start gives peers no linger time, even if a concurrent
+        // shutdown already recorded a drain deadline (01-stream-session.ko.md#close-linger).
+        for (auto *service : started) {
+            if (auto *lifecycle = detail::lifecycle_of (service))
+                lifecycle->force_close_sessions ();
+        }
+    }
     _state->stop_hosted_services (started);
     if (provider)
         _state->close_framework_resources (*provider, coroutine_executor_configured);

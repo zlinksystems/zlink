@@ -4,7 +4,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 
 /**
- * MeshNode §3.3: a fixed RID claim is inside the normal release wait ({@code t0 + 3·margin}). The
+ * MeshNode §3.3: a fixed RID claim is inside the release wait of the previous owner lease. The
  * claim is retried at a later renewal; until the wait ends this is an expected state, not a Store
  * failure.
  */

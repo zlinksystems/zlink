@@ -176,9 +176,22 @@ void verify_local_node_submit_bridge ()
     };
 
     {
+        // One waiting job pauses the peers. They hear it on the submitting thread, with the
+        // header and the payload of this job counted.
+        std::vector<std::uint64_t> paused_memory;
+        auto flow = application_jobs->register_receive_flow_socket ([&] (auto state) {
+            if (state == zlink::framework::application_job_queue_pressure_state_t::paused)
+                paused_memory.push_back (application_jobs->memory_bytes_in_use ());
+            return zlink::framework::runtime::receive_flow_state_apply_result_t::applied;
+        });
         auto parts = encode ("owned-after-return");
         assert (service.submit_local_node_send (node, parts.items ()).result ().value ()
                 == zlink::submit_result_t::ok);
+        flow.close ();
+        assert (paused_memory.size () == 1);
+        assert (paused_memory.front ()
+                == zlink::framework::runtime::application_job_memory_base_bytes
+                     + 2 * zlink::framework::runtime::sum_part_bytes (parts.items ()));
     }
     {
         std::unique_lock lock (probe->mutex);
@@ -196,15 +209,16 @@ void verify_local_node_submit_bridge ()
           [released_capacity] (std::optional<permit_t> permit) {
               released_capacity->set_value (std::move (permit));
           },
-          zlink::framework::runtime::application_job_queue_t::origin_t::remote);
+          zlink::framework::runtime::application_job_queue_t::origin_t::remote,
+          zlink::framework::runtime::application_job_queue_t::source_kind_t::pausable);
         assert (available.wait_for (1s) == std::future_status::ready);
         auto permit = available.get ();
         assert (permit);
         const auto capacity_while_handlers_are_pending = application_jobs->snapshot ();
         assert (capacity_while_handlers_are_pending.effective_max_queued_application_jobs == 1);
-        assert (capacity_while_handlers_are_pending.reserved_supply_permits == 1);
+        assert (capacity_while_handlers_are_pending.reserved_supply_permits == 0);
         assert (capacity_while_handlers_are_pending.queued_application_jobs == 0);
-        assert (capacity_while_handlers_are_pending.permits_in_use == 1);
+        assert (capacity_while_handlers_are_pending.permits_in_use == 0);
     };
     verify_released_capacity ();
 

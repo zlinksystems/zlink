@@ -23,6 +23,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/sha256.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/configuration/request_defaults.hpp"
@@ -476,7 +477,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
         try {
             const auto updated = actor_gateway_owner->update_actor_ref (committed);
             if (!updated) {
-                fail_delivery_setup (updated.error_kind (),
+                fail_delivery_setup (detail::failure_kind (updated),
                                      updated.error () != nullptr
                                        ? updated.error ()->what ()
                                        : "target actor gateway ref update failed");
@@ -573,7 +574,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                     try {
                         if (!settled) {
                             outcome = remote_actor_commit_turn_state_t::outcome_t{
-                              false, settled.error_kind (),
+                              false, detail::failure_kind (settled),
                               settled.error () != nullptr ? settled.error ()->what ()
                                                           : "bound Session delivery failed"};
                         }
@@ -702,7 +703,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
               const auto location_updated =
                 update_actor_location_after_move (node, committed, *target_state, false);
               if (!location_updated) {
-                  fail_precommit (location_updated.error_kind (),
+                  fail_precommit (detail::failure_kind (location_updated),
                                   location_updated.error () != nullptr
                                     ? location_updated.error ()->what ()
                                     : "actor committed location update failed");
@@ -711,9 +712,9 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
               if (update_actor_ref) {
                   const auto updated = update_actor_ref (committed);
                   if (!updated) {
-                      fail_precommit (updated.error_kind (), updated.error () != nullptr
-                                                               ? updated.error ()->what ()
-                                                               : "actor ref update failed");
+                      fail_precommit (detail::failure_kind (updated),
+                                      updated.error () != nullptr ? updated.error ()->what ()
+                                                                  : "actor ref update failed");
                       return;
                   }
               }
@@ -792,7 +793,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                       node, node->actor_transfer_coordinator->fail_commit (
                                               transfer_id, true));
                                     settle_turn (remote_actor_commit_turn_state_t::outcome_t{
-                                      false, delivered.error_kind (),
+                                      false, detail::failure_kind (delivered),
                                       delivered.error () != nullptr
                                         ? delivered.error ()->what ()
                                         : "remote Actor Join completion callback failed"});
@@ -821,7 +822,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                       settle_turn (remote_actor_commit_turn_state_t::outcome_t{
                                         static_cast<bool> (result),
                                         result ? framework_error_kind_t::internal_failure
-                                               : result.error_kind (),
+                                               : detail::failure_kind (result),
                                         result.error () ? result.error ()->what ()
                                                         : std::string{}});
                                   });
@@ -979,7 +980,7 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
       runtime::serial_work_options_t{runtime::serial_work_lane_t::application});
     if (!submitted) {
         commit_state->settle (remote_actor_commit_turn_state_t::outcome_t{
-          false, submitted.error_kind (),
+          false, detail::failure_kind (submitted),
           submitted.error () != nullptr
             ? submitted.error ()->what ()
             : "remote Actor handoff replay owner could not be reserved"});

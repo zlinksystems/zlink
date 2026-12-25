@@ -176,13 +176,7 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
       key: { kind, globalId: id },
       intent: {
         stableType: 'game',
-        ...(kind === 'instance_spot'
-          ? {
-              requestContentReference: 'recovery-test',
-              requestSha256: Buffer.alloc(32, 1),
-              requestEncodedSize: 1n
-            }
-          : { requestBytes: Buffer.alloc(1, 1) })
+        ...(kind === 'instance_spot' ? {} : { requestBytes: Buffer.alloc(1, 1) })
       },
       target,
       capacity: { actors: 0, spots: 1 },
@@ -1560,13 +1554,7 @@ async function addScaleSpot(s, index, kind) {
     key: { kind, globalId: id },
     intent: {
       stableType: 'game',
-      ...(kind === 'instance_spot'
-        ? {
-            requestContentReference: 'scale-test',
-            requestSha256: Buffer.alloc(32, 1),
-            requestEncodedSize: 1n
-          }
-        : { requestBytes: Buffer.alloc(1, 1) })
+      ...(kind === 'instance_spot' ? {} : { requestBytes: Buffer.alloc(1, 1) })
     },
     target,
     capacity: { actors: 0, spots: 1 },

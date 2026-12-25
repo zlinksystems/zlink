@@ -23,6 +23,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/sha256.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/configuration/request_defaults.hpp"
@@ -322,8 +323,9 @@ bool spot_node_runtime_t::commit_relocation_materialization (
                     ? actor_join_completion_t (actor_join_accepted_t{completion.operation_high,
                                                                      completion.operation_low,
                                                                      actor, std::move (reply)})
-                    : actor_join_completion_t (actor_join_failed_t{
-                        completion.operation_high, completion.operation_low, joined.error_kind ()});
+                    : actor_join_completion_t (actor_join_failed_t{completion.operation_high,
+                                                                   completion.operation_low,
+                                                                   detail::failure_kind (joined)});
                 runtime.deliver_actor_join_completion_async (
                   actor, std::move (outcome),
                   [node, completion_record, joined = std::move (joined), fail_commit,

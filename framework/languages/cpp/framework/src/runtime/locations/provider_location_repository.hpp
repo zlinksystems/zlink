@@ -78,6 +78,8 @@ class provider_location_repository_t final : public location_repository_t
         task_t<store_read_result_t> read (store_key_t key,
                                           location_store_cancellation_t cancellation);
 
+        // Only the format preparation writes through the SPI form. Every other write goes through
+        // write_as, which first makes sure that the format of this Store has been judged.
         task_t<store_write_result_t> write (store_write_request_t request) override;
 
         task_t<store_write_result_t> write_as (store_write_request_t request,
@@ -89,6 +91,9 @@ class provider_location_repository_t final : public location_repository_t
                                           location_store_cancellation_t cancellation);
 
       private:
+        task_t<store_write_result_t> submit (store_write_request_t request,
+                                             const char *operation,
+                                             location_store_cancellation_t cancellation);
         [[noreturn]] void rethrow_provider_failure (const char *operation);
 
         store_call_boundary_t<location_store_t> _provider;

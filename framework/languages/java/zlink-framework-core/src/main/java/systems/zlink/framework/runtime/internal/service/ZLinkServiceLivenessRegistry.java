@@ -28,6 +28,7 @@ public final class ZLinkServiceLivenessRegistry {
     // only moves a peer's deadline later, so the value stays an early bound.
     private volatile long nextDueNanos = NO_DEADLINE;
     private volatile boolean nextDueKnown = true;
+    private volatile boolean receivePaused;
     private volatile Long admissionActivityNanos;
 
     public ZLinkServiceLivenessRegistry() {
@@ -69,6 +70,10 @@ public final class ZLinkServiceLivenessRegistry {
         }
         PeerState admitted =
                 new PeerState(connectionId, nowNanos, probeIntervalNanos, peerTimeoutNanos);
+        if (receivePaused) {
+            // Nothing of this peer can be read yet either.
+            admitted.pause(nowNanos);
+        }
         peers.put(nodeRoutingId, admitted);
         // A new peer is due for its first probe at once.
         nextDueKnown = false;
@@ -118,6 +123,37 @@ public final class ZLinkServiceLivenessRegistry {
             return Optional.empty();
         }
         return Optional.of(new Probe(nodeRoutingId, connectionId, probeId));
+    }
+
+    /**
+     * Replaces the outstanding probe with one that answers {@code confirmation} (Location runtime
+     * §5.1 rule 4). An ACK of the previous probe then no longer counts.
+     */
+    public Optional<Probe> renewProbe(
+            RoutingId nodeRoutingId, String connectionId, long confirmation, long nowNanos) {
+        return inStateLane(
+                () -> {
+                    PeerState state = peers.get(nodeRoutingId);
+                    if (state == null || !state.connectionId.equals(connectionId))
+                        return Optional.<Probe>empty();
+                    long probeId = allocateProbeId();
+                    state.renewProbe(probeId, confirmation, nowNanos);
+                    return Optional.of(new Probe(nodeRoutingId, connectionId, probeId));
+                });
+    }
+
+    /** The confirmation that the outstanding probe {@code probeId} answers, or 0. */
+    public long confirmationOf(RoutingId nodeRoutingId, String connectionId, long probeId) {
+        return inStateLane(
+                () -> {
+                    PeerState state = peers.get(nodeRoutingId);
+                    return state == null
+                                    || !state.connectionId.equals(connectionId)
+                                    || probeId == 0
+                                    || state.outstandingProbe != probeId
+                            ? 0L
+                            : state.confirmation;
+                });
     }
 
     public boolean acknowledge(
@@ -171,6 +207,53 @@ public final class ZLinkServiceLivenessRegistry {
                         timedOut == null ? List.of() : List.copyOf(timedOut));
     }
 
+    public boolean isReceivePaused() {
+        return receivePaused;
+    }
+
+    /**
+     * Spec 05 §3: every peer shares the ROUTER this host stopped reading for a permit, so every
+     * receive deadline pauses. A peer that is already paused keeps its remaining time.
+     */
+    public void pauseAll(long nowNanos) {
+        inStateLane(() -> pauseAllCore(nowNanos));
+    }
+
+    private Void pauseAllCore(long nowNanos) {
+        receivePaused = true;
+        long nextDue = NO_DEADLINE;
+        for (PeerState state : peers.values()) {
+            state.pause(nowNanos);
+            nextDue = earlier(nextDue, state.nextDueNanos());
+        }
+        nextDueNanos = nextDue;
+        nextDueKnown = true;
+        return null;
+    }
+
+    /**
+     * Spec 05 §3: the ROUTER was read until empty, so every peer has had its turn. A peer that is
+     * still paused had no record there and continues with its remaining time.
+     */
+    public void resumeAllEmpty(long nowNanos) {
+        if (!receivePaused) {
+            return;
+        }
+        inStateLane(() -> resumeAllEmptyCore(nowNanos));
+    }
+
+    private Void resumeAllEmptyCore(long nowNanos) {
+        receivePaused = false;
+        long nextDue = NO_DEADLINE;
+        for (PeerState state : peers.values()) {
+            state.resumeEmpty(nowNanos);
+            nextDue = earlier(nextDue, state.nextDueNanos());
+        }
+        nextDueNanos = nextDue;
+        nextDueKnown = true;
+        return null;
+    }
+
     /** MeshNode §7.1: admission reuses the liveness management deadline. */
     public void setAdmissionPending(boolean pending, long nowNanos) {
         if (pending == (admissionActivityNanos != null)) return;
@@ -178,6 +261,15 @@ public final class ZLinkServiceLivenessRegistry {
                 () -> {
                     if (!pending) admissionActivityNanos = null;
                     else if (admissionActivityNanos == null) admissionActivityNanos = nowNanos;
+                    return null;
+                });
+    }
+
+    /** Makes the next management turn due at once: a newly selected route waits for its HELLO. */
+    public void routesChanged() {
+        inStateLane(
+                () -> {
+                    nextDueKnown = false;
                     return null;
                 });
     }
@@ -239,12 +331,19 @@ public final class ZLinkServiceLivenessRegistry {
     }
 
     public static final class PeerState implements Runnable {
+        private static final long NOT_PAUSED = Long.MIN_VALUE;
         private final String connectionId;
         private final AtomicLong deadlineNanos;
         private final long probeIntervalNanos;
         private final long peerTimeoutNanos;
+        // The receive deadline's remaining time while this host does not read the
+        // peer's Application lane. The receive owner pauses and resumes; a reply thread only
+        // extends a live pause.
+        private final AtomicLong pausedRemainingNanos = new AtomicLong(NOT_PAUSED);
         private long nextProbeNanos;
         private long outstandingProbe;
+        // The confirmation the outstanding probe answers; 0 for a periodic probe.
+        private long confirmation;
 
         public PeerState(String connectionId, long admittedNanos) {
             this(
@@ -266,20 +365,69 @@ public final class ZLinkServiceLivenessRegistry {
             this.nextProbeNanos = admittedNanos;
         }
 
+        /** A record from the Application lane. It is this peer's read turn, so it ends a pause. */
         public void recordReceived(long nowNanos) {
-            deadlineNanos.accumulateAndGet(addExact(nowNanos, peerTimeoutNanos), Math::max);
+            extendDeadline(nowNanos, peerTimeoutNanos);
+            if (isReceivePaused()) {
+                pausedRemainingNanos.set(NOT_PAUSED);
+            }
+        }
+
+        /**
+         * A reply from the Completion lane, which is read without a permit. It renews the deadline,
+         * but the Application lane is still unread, so a pause goes on with the full time left.
+         */
+        void recordReply(long nowNanos) {
+            extendDeadline(nowNanos, peerTimeoutNanos);
+            long remaining = pausedRemainingNanos.get();
+            if (remaining != NOT_PAUSED) {
+                // A lost exchange means the pause ended; the deadline above already counts.
+                pausedRemainingNanos.compareAndSet(remaining, peerTimeoutNanos);
+            }
+        }
+
+        private void extendDeadline(long nowNanos, long durationNanos) {
+            deadlineNanos.accumulateAndGet(addExact(nowNanos, durationNanos), Math::max);
+        }
+
+        private void pause(long nowNanos) {
+            if (isReceivePaused()) {
+                return;
+            }
+            long remaining = deadlineNanos.get() - nowNanos;
+            while (remaining > 0) {
+                pausedRemainingNanos.set(remaining);
+                // A reply that did not see the pause yet has moved the deadline by now.
+                long latest = deadlineNanos.get() - nowNanos;
+                if (latest == remaining) return;
+                remaining = latest;
+            }
+        }
+
+        private void resumeEmpty(long nowNanos) {
+            long remaining = pausedRemainingNanos.getAndSet(NOT_PAUSED);
+            if (remaining != NOT_PAUSED) {
+                extendDeadline(nowNanos, remaining);
+            }
+        }
+
+        boolean isReceivePaused() {
+            return pausedRemainingNanos.get() != NOT_PAUSED;
         }
 
         @Override
         public void run() {
-            recordReceived(System.nanoTime());
+            recordReply(System.nanoTime());
         }
 
         public boolean isExpired(long nowNanos) {
-            return nowNanos >= deadlineNanos.get();
+            return !isReceivePaused() && nowNanos >= deadlineNanos.get();
         }
 
         long nextDueNanos() {
+            if (isReceivePaused()) {
+                return nextProbeNanos;
+            }
             long deadline = deadlineNanos.get();
             return nextProbeNanos - deadline < 0 ? nextProbeNanos : deadline;
         }
@@ -291,10 +439,17 @@ public final class ZLinkServiceLivenessRegistry {
             return outstandingProbe;
         }
 
+        private void renewProbe(long probeId, long confirmation, long nowNanos) {
+            outstandingProbe = probeId;
+            this.confirmation = confirmation;
+            nextProbeNanos = addExact(nowNanos, probeIntervalNanos);
+        }
+
         public boolean acknowledge(long probeId, long nowNanos) {
             recordReceived(nowNanos);
             if (probeId == 0 || outstandingProbe != probeId) return false;
             outstandingProbe = 0;
+            confirmation = 0;
             return true;
         }
     }

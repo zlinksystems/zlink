@@ -196,8 +196,9 @@ function locationContract(name, fixture, { supportsResponseLoss = true } = {}) {
       let closed;
       const host = {
         releaseWaitMs: liveRetentionMs / 2 + expiryRetentionMs,
-        async close(keys) {
+        close(keys) {
           closed = keys;
+          return new Set();
         }
       };
       const owner = await repository.claimOwnerLease('new', liveRetentionMs, undefined, host);

@@ -258,6 +258,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         {
             while (true)
             {
+                var workChanged = RelocationWorkChanged;
                 //  Spec 28: relocation seals new admission while an already
                 //  accepted application turn may finish at its Spot boundary.
                 //  Waiting for the host-wide operation count here would make an
@@ -338,12 +339,15 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (targetBlocker != ZLinkFrameworkRelocationReason.TargetUnavailable)
                     return targetBlocker;
                 preflightStage = "target_wait";
+                if (workChanged.IsCompleted)
+                    continue;
                 if (!HasExactAutomaticRouteMeshPeerReadiness())
                 {
                     if (
                         await WaitForTargetAvailabilityAsync(
                                 Registration.Locations.Options.PollingInterval,
-                                cancellationToken
+                                cancellationToken,
+                                workChanged
                             )
                             .ConfigureAwait(false) is
                         { } unavailable
@@ -355,7 +359,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 if (
                     await WaitForTargetAvailabilityAsync(
                             Registration.Locations.Options.PollingInterval,
-                            cancellationToken
+                            cancellationToken,
+                            workChanged
                         )
                         .ConfigureAwait(false) is
                     { } unavailableAfterReadiness
@@ -378,18 +383,31 @@ internal sealed partial class ZLinkFrameworkRuntime
     // cancelled the shared relocation operation.
     internal static async ValueTask<ZLinkFrameworkRelocationReason?> WaitForTargetAvailabilityAsync(
         TimeSpan pollingInterval,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Task? wake = null
     )
     {
-        try
+        if (wake is null)
         {
-            await Task.Delay(pollingInterval, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(pollingInterval, cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return ZLinkFrameworkRelocationReason.TargetUnavailable;
+            }
+        }
+        if (wake.IsCompleted)
             return null;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return ZLinkFrameworkRelocationReason.TargetUnavailable;
-        }
+        var delay = Task.Delay(pollingInterval, cancellationToken);
+        await Task.WhenAny(delay, wake).ConfigureAwait(false);
+        if (wake.IsCompleted)
+            return null;
+        return cancellationToken.IsCancellationRequested
+            ? ZLinkFrameworkRelocationReason.TargetUnavailable
+            : null;
     }
 
     internal async ValueTask<bool> PublishRetiringAsync(CancellationToken cancellationToken)
@@ -517,13 +535,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         CancellationToken cancellationToken = default
     )
     {
-        return _actorSessionManager.DestroyActorAsync(
-            entrySpotNodeRid,
-            actor,
-            cancellationToken,
-            publishClosing: true
-        );
+        return _actorSessionManager.DestroyActorAsync(entrySpotNodeRid, actor, cancellationToken);
     }
+
+    internal ValueTask EnsureActorNotDestroyedInCurrentTurnAsync(string actorId, bool createOnly) =>
+        _actorSessionManager.EnsureNotDestroyedInCurrentTurnAsync(actorId, createOnly);
 
     internal async ValueTask<ZLinkRemoteActorJoinReply> JoinRoutedActorAsync(
         string spotId,
@@ -768,14 +784,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            actorState.MarkRelocationSessionAuthorityCommitted(
-                request.HandoffId,
-                actorRef,
-                committedAuthority.AuthorityOwnerGeneration,
-                committedAuthority.MeshName,
-                committedAuthority.NodeGeneration,
-                committedAuthority.OwnerLeaseGeneration
-            );
             authorityCommitted = true;
             admission?.Release();
             var reply = ZLinkRemoteActorJoinPackets.CreateJoinReply(true, actorRef);
@@ -1425,7 +1433,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             var recoveryBoundRoute = ZLinkRemoteActorJoinPackets.DecodeBoundSessionRoute(request);
             if (
                 recoveryBoundRoute.IsBound
-                && !actorState.TryGetStagedRelocationSessionRoute(request.HandoffId, out _)
+                && !actorState.Handoff.IsAuthorityCommitted(request.HandoffId)
             )
             {
                 var committedAuthority = publishedActorAuthority;
@@ -1934,6 +1942,15 @@ internal sealed partial class ZLinkFrameworkRuntime
             handoffId,
             sourceObjectGeneration,
             actorRef.Generation
+        );
+        // The local authority admits new binds, so the binding that relocated is committed first.
+        actorState.MarkRelocationSessionAuthorityCommitted(
+            handoffId,
+            actorRef,
+            committedAuthority.AuthorityOwnerGeneration,
+            committedAuthority.MeshName,
+            committedAuthority.NodeGeneration,
+            committedAuthority.OwnerLeaseGeneration
         );
         GetMeshNodeRuntime(meshName)
             .Node.SetLocalActorAuthority(actorRef, committedAuthority.AuthorityOwnerGeneration);
@@ -2731,10 +2748,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                 // preserves the existing relocation-owned execution here.
                 using var dispatch = actorState.EnterDeferredJoinExecution();
                 await _spots
-                    .EntrySpotActors.NotifyJoinedForRelocationAsync(
+                    .EntrySpotActors.NotifyJoinedAsync(
                         state,
                         transferredActor,
                         target.NodeRid,
+                        ZLinkDispatchErrorSurface.ActorRelocation,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -3263,7 +3281,11 @@ internal sealed partial class ZLinkFrameworkRuntime
                         return false;
                     if (!string.IsNullOrEmpty(rejectionMessage))
                     {
-                        reply(RequestResult.Rejected, 0, rejectionMessage);
+                        reply(
+                            RequestResult.Rejected,
+                            (uint)Pb.FrameworkErrorCode.RequestRejected,
+                            rejectionMessage
+                        );
                         return true;
                     }
                     bindingCommitted.TrySetResult(ReplaceBinding());
@@ -3478,21 +3500,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         );
     }
 
-    internal ValueTask RestoreActorSpotAfterFailedCommitAsync(
-        ZLinkSpotActivation failedTarget,
-        ZLinkSpotActivation? previousActivation,
-        IZLinkActor actor,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return _actorSessionManager.RestoreActorSpotAfterFailedCommitAsync(
-            failedTarget,
-            previousActivation,
-            actor,
-            cancellationToken
-        );
-    }
-
     internal ValueTask AttachActorAsync(
         IZLinkActor actor,
         IZLinkStream stream,
@@ -3554,79 +3561,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             cancellationToken,
             sourceSessionRid
         );
-    }
-
-    internal ValueTask<CreateActorResult> CreateLocalActorAsync(
-        string actorId,
-        string actorType,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return CreateLocalActorAsync(actorId, actorType, ZLinkMessage.Empty, cancellationToken);
-    }
-
-    internal ValueTask<CreateActorResult> CreateLocalActorAsync(
-        string actorId,
-        string actorType,
-        ZLinkMessage createRequest,
-        CancellationToken cancellationToken = default
-    )
-    {
-        return CreateLocalActorAsync(
-            actorId,
-            actorType,
-            createRequest,
-            ZLinkActorClaimMode.NewOwner,
-            cancellationToken
-        );
-    }
-
-    private async ValueTask<CreateActorResult> CreateLocalActorAsync(
-        string actorId,
-        string actorType,
-        ZLinkMessage createRequest,
-        ZLinkActorClaimMode claimMode,
-        CancellationToken cancellationToken
-    )
-    {
-        var result = await _actorSessionManager
-            .CreateAndBindActorAsync(
-                actorId,
-                actorType,
-                createRequest,
-                claimMode,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        if (result.Created)
-        {
-            var state = GetOrCreateActorState(result.Actor.Context.ActorId);
-            var nativeRef =
-                state.NativeActorRef
-                ?? throw new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.NotFound,
-                    $"Actor '{result.Actor.Context.ActorId}' does not have a native Actor ref after creation."
-                );
-            var response = await NotifyEntrySpotActorCreatedAsync(
-                    result.Actor,
-                    result.CreateRequest,
-                    nativeRef.NodeRid,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (!response.Accepted)
-            {
-                await DestroyActorAsync(nativeRef.NodeRid, result.Actor, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-
-            return result with
-            {
-                Response = response,
-            };
-        }
-
-        return result;
     }
 
     internal ValueTask<CreateActorResult> CreateActorAsync(
@@ -4566,22 +4500,6 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal bool TryGetActorBoundSession(string actorId, out ZLinkActorBoundSession session)
     {
         return _actorBoundSessionCoordinator.TryGetActorBoundSession(actorId, out session);
-    }
-
-    internal bool TryGetActorBoundSessionForOutbound(
-        string actorId,
-        out ZLinkActorBoundSession session
-    )
-    {
-        return GetOrCreateActorState(actorId).TryGetBoundSessionForOutbound(out session);
-    }
-
-    private bool TryGetActorStagedSessionRoute(
-        string actorId,
-        out ZLinkRemoteActorBoundSessionRoute route
-    )
-    {
-        return GetOrCreateActorState(actorId).TryGetAnyStagedRelocationSessionRoute(out route);
     }
 
     internal async ValueTask ResetActorRuntimeGenerationAsync(

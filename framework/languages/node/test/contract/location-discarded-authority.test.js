@@ -10,10 +10,6 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
-const {
-  deleteReleasedMessage
-} = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
-
 function waitForNextHostOwnerRecovery(host) {
   const original = host.resumeOwnerLeaseOwnedWork.bind(host);
   let resolve;
@@ -364,8 +360,7 @@ async function cleanupFixture(
   kind = 'actor',
   capacity = 10,
   onDiscard,
-  retention = true,
-  storedMessages
+  retention = true
 ) {
   let now = 100,
     utc = 0;
@@ -415,18 +410,7 @@ async function cleanupFixture(
     store,
     'play',
     store,
-    store,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    (key, released) =>
-      deleteReleasedMessage(
-        store,
-        { delete: async (reference) => void storedMessages?.delete(reference.value) },
-        key,
-        released
-      )
+    store
   );
   const descriptor = (owner) => ({
     meshName: 'play',
@@ -495,13 +479,7 @@ async function cleanupFixture(
       key: { kind, globalId: id },
       intent: {
         stableType: 'game',
-        ...(kind === 'instance_spot'
-          ? {
-              requestContentReference: 'recovery-test',
-              requestSha256: Buffer.alloc(32, 1),
-              requestEncodedSize: 1n
-            }
-          : { requestBytes: Buffer.alloc(1, 1) })
+        ...(kind === 'instance_spot' ? {} : { requestBytes: Buffer.alloc(1, 1) })
       },
       target,
       capacity: { actors: 0, spots: 1 },
@@ -534,18 +512,7 @@ async function cleanupFixture(
         ownerLeaseGeneration: originalOwner.leaseGeneration,
         ownerMeshName: 'play',
         ownerNodeRid: String(rid),
-        ownerNodeGeneration: 1n,
-        ...(storedMessages === undefined
-          ? {}
-          : {
-              activationRecovery: {
-                reference: 'first-message',
-                sha256: Buffer.alloc(32, 1),
-                encodedSize: 1,
-                inboxSequence: 1n,
-                replayCursor: 0n
-              }
-            })
+        ownerNodeGeneration: 1n
       })
     });
     assert.equal(committed.kind, 'committed');
@@ -736,31 +703,12 @@ for (const provider of [false, true])
   }
 
 for (const provider of [false, true])
-  test(`discard cleanup deletes the first message only after the release (${provider})`, async (t) => {
-    const messages = new Set(['first-message', 'other-message']);
-    const s = await cleanupFixture(
-      t,
-      provider,
-      'instance_spot',
-      10,
-      undefined,
-      true,
-      messages
-    );
+  test(`discard cleanup releases a self-discarded Instance Spot immediately (${provider})`, async (t) => {
+    const s = await cleanupFixture(t, provider, 'instance_spot');
     await s.store.releaseOwnerLease(s.originalOwner);
     assert.equal(await s.renew(false, 500), true);
-    const write = s.backing.write.bind(s.backing);
-    t.mock.method(s.backing, 'write', (batch, signal) => {
-      if (batch.mutations.some((m) => m.kind === 'delete' && m.key.value.startsWith('authority\0')))
-        assert.equal(messages.has('first-message'), true);
-      return write(batch, signal);
-    });
     await s.runtime.reclaimOwnerAuthorities();
     assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
-    // Nobody waits for the deletion, so the test does.
-    for (let turn = 0; turn < 100 && messages.has('first-message'); turn++)
-      await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual([...messages], ['other-message']);
   });
 
 test('discarded User Spot membership snapshot reads only Actor authorities', async (t) => {

@@ -88,6 +88,16 @@ bool stream_exact_target_identity (const zlink::pipe_t *pipe_,
     return true;
 }
 
+// A route stops taking messages when its pipe terminates or when the engine
+// clears the connection ID, which it does before it reports DISCONNECTED.
+bool stream_route_accepts_send (const zlink::pipe_t *pipe_)
+{
+    uint64_t pair_id = 0;
+    uint64_t pair_generation = 0;
+    return pipe_ && pipe_->is_lifecycle_active ()
+           && stream_exact_target_identity (pipe_, &pair_id, &pair_generation);
+}
+
 }
 
 zlink::stream_t::packet_record_t::packet_record_t () :
@@ -433,13 +443,19 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
     };
     const auto fail_packet = [&] (int failure_errno_) {
         state.reset ();
-        unsigned char source_rid_bytes[sizeof (source_rid_)];
-        put_uint32 (source_rid_bytes, source_rid_);
-        event_disconnected (source_pipe_->get_endpoint_pair (),
-                            ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
-                            source_rid_bytes, sizeof (source_rid_bytes));
+        // Once the pipe terminates, the engine reports this connection too.
+        // Claim the event first so that it is reported once, with this reason.
+        const bool claimed =
+          source_pipe_->try_claim_transport_disconnected_event ();
         source_pipe_->terminate (false);
         _fq.deactivate (source_pipe_);
+        if (claimed) {
+            unsigned char source_rid_bytes[sizeof (source_rid_)];
+            put_uint32 (source_rid_bytes, source_rid_);
+            event_disconnected (source_pipe_->get_endpoint_pair (),
+                                ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
+                                source_rid_bytes, sizeof (source_rid_bytes));
+        }
         errno = failure_errno_;
         return -1;
     };
@@ -848,7 +864,7 @@ int zlink::stream_t::xsend (
         route_shard_t &shard = route_shard_for (routing_id);
 
         pipe_t *const out = find_route (shard, routing_id);
-        if (!out) {
+        if (!stream_route_accepts_send (out)) {
             errno = EHOSTUNREACH;
             return -1;
         }
@@ -889,6 +905,9 @@ int zlink::stream_t::xsend (
             const pipe_message_admission_t write_admission =
               _current_out->check_write_admission ();
             if (write_admission != pipe_message_admission_ready) {
+                if (write_admission == pipe_message_admission_hwm_full)
+                    _current_out->record_blocked_credit_wait (
+                      pipe_t::frame_accounted_bytes (msg_), true);
                 if (admission_out_)
                     *admission_out_ = write_admission;
                 _current_out = NULL;
@@ -979,7 +998,7 @@ int zlink::stream_t::xsend_routed (
     const uint32_t routing_id = get_uint32 (target_rid_->data);
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const out = find_route (shard, routing_id);
-    if (!out) {
+    if (!stream_route_accepts_send (out)) {
         errno = EHOSTUNREACH;
         return -1;
     }
@@ -1130,14 +1149,8 @@ uint64_t zlink::stream_t::xsend_writable_target_room (
 
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const route_pipe = find_route (shard, routing_id);
-    if (!route_pipe || !route_pipe->is_lifecycle_active ())
-        return 0;
-    uint64_t pair_id = 0;
-    uint64_t pair_generation = 0;
-    if (!stream_exact_target_identity (route_pipe, &pair_id,
-                                       &pair_generation))
-        return 0;
-    return route_pipe->check_write_room ();
+    return stream_route_accepts_send (route_pipe) ? route_pipe->check_write_room ()
+                                                  : 0;
 }
 
 bool zlink::stream_t::xsend_writable_target_known (
@@ -1148,8 +1161,7 @@ bool zlink::stream_t::xsend_writable_target_known (
     const uint32_t routing_id = get_uint32 (target_rid_or_null_->data);
 
     route_shard_t &shard = route_shard_for (routing_id);
-    pipe_t *const route_pipe = find_route (shard, routing_id);
-    return route_pipe && route_pipe->is_lifecycle_active ();
+    return stream_route_accepts_send (find_route (shard, routing_id));
 }
 
 bool zlink::stream_t::xsend_writable_target_for_pipe (

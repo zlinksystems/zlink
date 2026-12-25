@@ -217,7 +217,8 @@ Ready owner의 process가 사라지면 진행 중인 요청은 Unavailable로 �
 
 ## 9. 실행과 검증
 
-runner 하나가 Redis 컨테이너, 서버 process와 client 시나리오를 함께 띄운다.
+runner 하나가 Location 서버 컨테이너, 서버 process와 client 시나리오를 함께 띄운다. 업무 data를 Redis에 두는
+언어의 샘플이면 Redis 컨테이너도 따로 띄운다.
 
 ```bash
 framework/languages/cpp/samples/GameQuest/run_sample.sh

@@ -19,17 +19,12 @@ Go에서 zlink를 사용하는 방법을 실제 샘플 코드 중심으로 설�
 
 ## 설치
 
-> **아직 배포하지 않았습니다.** 이 바인딩은 아직 Go 모듈 프록시에 없습니다. 성능 작업을 마친 뒤 배포합니다.
-> 아래 명령은 배포 뒤의 설치 방법입니다. 지금 `go get zlink.systems/zlink`를 실행하지 마세요. 모듈 경로가 아직 응답하지 않습니다.
+> **아직 배포하지 않았습니다.** 이 바인딩은 Go 모듈 프록시에 없고 모듈 경로도 응답하지 않으므로, `go get zlink.systems/zlink`는 실패합니다.
 
-**`zlink.systems/zlink`** 모듈로 제공됩니다. 네이티브 코어는 플랫폼별로 함께 번들됩니다.
-
-```bash
-go get zlink.systems/zlink
-```
+모듈 경로는 **`zlink.systems/zlink`**입니다.
 
 - **Go 1.25** 이상.
-- 네이티브를 따로 설치할 필요는 없습니다 — RID별 `.so`/`.dll`을 자동으로 불러옵니다.
+- 모듈에 포함된 네이티브 코어는 Linux x64용입니다.
 
 ```go
 import zlink "zlink.systems/zlink"
@@ -176,9 +171,10 @@ reservation까지이며, 차면 새 제출은 기다리지 않고 바로 실패�
 완료는 그 한도에 들지 않고 소비하거나 버릴 때까지 메모리에 남습니다. 메모리 상한이 필요하면 이전 제출의 admission(`Admitted(ctx)`)을 기다려 제출 속도를
 맞춥니다. 계약: [Submit 결과 투영](../../spec/README.ko.md#submit-결과-투영).
 
-`context.Context` 취소는 pre-submit 호출 또는 Go waiter의 대기를 중단할 수 있습니다. Core가
-이미 payload를 접수했다면 admission이나 request 처리는 계속될 수 있고 socket owner가 늦은
-completion도 drain합니다. STREAM은 bind/connect 전에
+`Submit(ctx)`를 부르기 전에 `ctx`가 취소됐으면 제출하지 않습니다. `Admitted(ctx)`와 `Reply(ctx)`의
+`ctx`를 취소하면 그 기다림만 끝나고, 바인딩은 자리를 기다리는 메시지의 재제출을 계속 시도합니다. 결과는
+같은 제출 객체에서 새 `ctx`로 같은 메서드를 다시 불러 받습니다. 기다리는 메시지를 거두는 방법은 없으므로,
+같은 메시지를 새로 제출하면 상대가 두 번 받을 수 있습니다. STREAM은 bind/connect 전에
 `SetReceiveMode(StreamReceiveRaw)` 또는 `SetReceiveMode(StreamReceivePacket)`을 호출한 뒤
 각각 `Recv` 또는 `RecvPacket`을 사용합니다.
 
@@ -320,8 +316,7 @@ if !ok { /* 메시지 없음 */ }
 
 ## 네이티브 라이브러리 / 배포
 
-Go 바인딩은 플랫폼별 `.so`(Linux) 또는 `.dylib`(macOS)를 내장합니다. 별도 설치
-없이 `go get`으로 사용할 수 있습니다.
+Go 바인딩은 Linux x64용 `libzlink.so`를 모듈에 포함합니다.
 
 사용 중인 네이티브 버전 확인:
 

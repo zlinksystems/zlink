@@ -223,7 +223,7 @@ each package, the signature, the async result, and the messaging contract per
   group — [ChannelName](02-glossary.en.md#channelname) — the name identifying the Channel scope a
   message is sent to — RID, and the messaging contract per [owner](02-glossary.en.md#owner)
   match the document.
-- The explicit registration of the Redis location store and manual peer configuration match the
+- The explicit registration of the Location Store and manual peer configuration match the
   document.
 
 Verification doesn't look only at the source tree. It confirms that an external consumer

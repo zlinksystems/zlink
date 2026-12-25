@@ -2,29 +2,24 @@
 
 [Reference index](README.en.md)
 
-This category covers Location/Relocation Store registration, `ZLinkLocationOptions` tuning, and
+This category covers Location Store registration, `ZLinkLocationOptions` tuning, and
 the entry points `ZLinkLocationReadiness` and `ZLinkLocationRuntimeQuery` provide. The exact
 signatures are owned by the
-[Java Location/Relocation exact interface](../../common/spec/server/languages/java/interfaces/location-maintenance.en.md)
+[Java Location exact interface](../../common/spec/server/languages/java/interfaces/location-maintenance.en.md)
 (Korean-only).
 
 ---
 
-## Location/Relocation Store registration (configuration time)
+## Location Store registration (configuration time)
 
 A host that uses distributed discovery, Instance Spot cold activation, or Actor/Spot relocation
 registers a Store implementation at the root.
 
 ```java
-options.addLocationStore(new ZLinkRedisLocationStore(
-    new ZLinkRedisLocationOptions()
-        .setConnectionString("redis-host:6379")
-        .setKeyPrefix("zlink:game:location")));
-
-options.addRelocationStore(new ZLinkRedisRelocationStore(
-    new ZLinkRedisRelocationOptions()
-        .setConnectionString("redis-host:6379")
-        .setKeyPrefix("zlink:game:relocation")));
+options.addLocationStore(new ZLinkEtcdLocationStore(
+    new ZLinkEtcdLocationOptions()
+        .setEndpoints(List.of("http://127.0.0.1:2379"))
+        .setNamespace("game"))); // registers a provider that stores small opaque location records
 ```
 
 **Options.** This call carries the following modifiers.
@@ -32,19 +27,19 @@ options.addRelocationStore(new ZLinkRedisRelocationStore(
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.addLocationStore(ZLinkLocationStore)` | Without it, distributed discovery/relocation is unavailable | One Store providing exact read, conditional atomic write (`write`), and bounded prefix scan (`scan`) |
-| `.addRelocationStore(ZLinkRelocationStore)` | Required if any factory uses `recreateOnRelocation()`/`preserveStateWith(...)`, or any Instance Spot factory exists | One Store that stores immutable relocation payloads under references the Framework issues |
-| `ZLinkRedisLocationOptions.keyPrefix` / `ZLinkRedisRelocationOptions.keyPrefix` | A valid configuration must specify a non-empty value (and the two must differ if they share the same Redis) | The Redis key namespace |
-| `.setConnectionString(value)` | Required | The Redis connection setting |
-| `.setOperationTimeout(value)` | Implementation default | The provider I/O upper bound |
+| `ZLinkEtcdLocationOptions.setEndpoints(value)` | Required (at least one) | The etcd client addresses. All `http://` or all `https://` |
+| `.setNamespace(value)` | Required | The name that separates records when several services share one store. 1 to 64 UTF-8 bytes |
+| `.setTls(value)`, `.setCredentials(value)` | None | The certificates and the etcd user authentication |
+| `.setOperationTimeout(value)` | 5 seconds | The time limit of one operation |
 
-**Completion result.** Registers synchronously with no return value. Each role registers exactly
-one — registering the same role twice, or missing a required Store, surfaces as a configuration
+**Completion result.** Registers synchronously with no return value. Register exactly one
+Store — registering a second one, or having none where one is needed, surfaces as a configuration
 error in startup validation. If `Store` implements `AutoCloseable`, the Framework closes it
 exactly once, after first shutting down the dependent runtime.
 
 **When to use.** A node that only uses manual peers and needs no distributed location feature can
-start by omitting this entry. Besides the official Redis provider, another provider implementing
-the same `ZLinkLocationStore`/`ZLinkRelocationStore` (depending only on the opt-in artifact
+start by omitting this entry. Besides the official etcd provider, another provider implementing
+the same `ZLinkLocationStore` (depending only on the opt-in artifact
 `zlink-framework-provider-abstractions`) can also be registered. After registration, the
 application does not call Store operations directly, nor swap the Store.
 
@@ -166,5 +161,5 @@ real-time availability of a single MeshName/ChannelName.
 ---
 
 See the
-[Java Location/Relocation exact interface](../../common/spec/server/languages/java/interfaces/location-maintenance.en.md)
+[Java Location exact interface](../../common/spec/server/languages/java/interfaces/location-maintenance.en.md)
 (Korean-only) for the full rationale.

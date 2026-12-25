@@ -22,7 +22,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 /** #1710: fresh requester READY and Existing lookup are not peer readiness barriers. */
 final class ZLinkRemoteSpotFirstRequestTest {
@@ -32,17 +31,13 @@ final class ZLinkRemoteSpotFirstRequestTest {
     void newObjectClientRequestsExistingRemoteSpotWithoutPeerWarmup() throws Exception {
         CALLS.set(0);
         var locations = new ZLinkInMemoryLocationStore();
-        var monotonicNanos = new AtomicLong();
-        var fencingMargin = Duration.ofNanos(1);
         var stores =
                 ZLinkRegisteredLocationStores.fromUnified(
-                        new ZLinkProviderLocationRepository(
-                                locations, monotonicNanos::get, fencingMargin));
+                        new ZLinkProviderLocationRepository(locations));
         try (var owner = start(options(locations, "owner", true), stores)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(owner)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
-            monotonicNanos.set(fencingMargin.multipliedBy(3).toNanos());
             assertTrue(
                     ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(owner)
                             .toCompletableFuture()
@@ -59,7 +54,6 @@ final class ZLinkRemoteSpotFirstRequestTest {
                 ZLinkFrameworkRuntimeTestAccess.startupCompletion(requester)
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
-                monotonicNanos.set(fencingMargin.multipliedBy(6).toNanos());
                 assertTrue(
                         ZLinkFrameworkRuntimeTestAccess.renewOwnerLeaseOnce(requester)
                                 .toCompletableFuture()
@@ -98,7 +92,6 @@ final class ZLinkRemoteSpotFirstRequestTest {
     private static DefaultZLinkFrameworkOptions options(
             ZLinkInMemoryLocationStore locations, String rid, boolean server) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(locations);
         var mesh =
                 options.addRouteMesh("first-request")

@@ -79,9 +79,6 @@ class KotlinRemoteSpotFirstRequestTest {
         server: Boolean,
     ): ZLinkFrameworkLifecycle {
         val options = DefaultZLinkFrameworkOptions()
-        // This case checks the first remote request, not the fixed-RID release wait (MeshNode
-        // §3.3).
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
         options.addLocationStore(locations)
         val mesh =
             options.addRouteMesh(MESH).setRoutingId(RoutingId.from(rid)).listen("tcp://127.0.0.1:0")

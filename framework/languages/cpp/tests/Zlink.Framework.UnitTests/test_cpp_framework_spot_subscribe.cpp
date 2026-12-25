@@ -12,12 +12,14 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "../support/one_job_capacity.hpp"
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
 #include <concepts>
 #include <future>
 #include <latch>
+#include <semaphore>
 #include <thread>
 #include <utility>
 #include <zlink/framework.hpp>
@@ -188,6 +190,55 @@ TEST_F (SpotSubscribe, RuntimeTopicReachesNamedChannel)
     EXPECT_EQ ((std::vector<std::string>{topic}), subscriber->topics);
 }
 
+TEST_F (SpotSubscribe, PublishThatIsNotAHeaderAndABodyIsDroppedAndReported)
+{
+    constexpr auto topic = "invalid-frame";
+    subscribe (channel, topic);
+    // The telemetry worker can outlive this test, so the provider owns what it writes.
+    auto reported = std::make_shared<std::counting_semaphore<>> (0);
+    fw::logging_builder_t logging;
+    logging.use_provider ("invalid-frame", [reported] (const fw::log_record_t &record) {
+        const auto has_field = [&] (std::string_view key, std::string_view value) {
+            return std::ranges::any_of (record.fields, [&] (const auto &field) {
+                return field.key == key && field.value == value;
+            });
+        };
+        if (has_field ("event_id", "zlink.dispatch_error") && has_field ("reason", "invalid_frame"))
+            reported->release ();
+    });
+    detail::dispatch_options_access_t::set_logger (node->dispatch,
+                                                   logging.create_logger ("invalid-frame"));
+    const auto header = [&] (messaging::message_kind_t kind) {
+        messaging::envelope_header_t value;
+        value.kind = kind;
+        value.channel_name = channel;
+        value.topic = topic;
+        value.message_name = event_t::packet_name;
+        return messaging::envelope_codec_t{}.encode_header (value);
+    };
+    const auto publish = header (messaging::message_kind_t::publish);
+    const auto body = zlink::message_t::from (std::string ("{\"value\":1}"));
+    const std::vector<std::vector<zlink::message_t>> invalid{
+      {},
+      {body},
+      {publish, body, body},
+      {body, body},
+      {header (messaging::message_kind_t::command), body}};
+    for (std::size_t index = 0; index < invalid.size (); ++index) {
+        const auto submitted = detail::spot_node_runtime_t (node).dispatch_subscription (
+          context, topic, invalid[index], provider, serializers);
+        ASSERT_TRUE (submitted);
+        EXPECT_FALSE (submitted.value ()) << index;
+        EXPECT_TRUE (reported->try_acquire_for (std::chrono::seconds (5))) << index;
+    }
+    EXPECT_TRUE (subscriber->values.empty ());
+
+    const auto delivered = deliver (channel, topic);
+    ASSERT_TRUE (delivered);
+    EXPECT_TRUE (delivered.value ()) << "a publish of a header and a body must run";
+    EXPECT_EQ (subscriber->values.size (), 1u);
+}
+
 TEST_F (SpotSubscribe, ContextFrameKeepsNamedChannelThroughLocalDelivery)
 {
     namespace host = fw::runtime::host;
@@ -198,9 +249,11 @@ TEST_F (SpotSubscribe, ContextFrameKeepsNamedChannelThroughLocalDelivery)
     detail::dispatch_options_access_t::set_logger (node->dispatch,
                                                    logging.create_logger ("spot-subscribe"));
     auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
-      fw::runtime::application_job_queue_configuration_t{});
-    auto held_supply = jobs->try_reserve_supply ();
+      zlink::framework::test::one_job_capacity ());
+    auto held_supply =
+      jobs->try_reserve_supply (fw::runtime::application_job_queue_t::source_kind_t::pausable);
     ASSERT_TRUE (held_supply);
+    held_supply->mark_queued (0);
     mesh::service_node_descriptor_t descriptor;
     descriptor.mesh_name = "mesh";
     descriptor.node_routing_id = zlink::routing_id_t::from ("publisher").to_bytes ();
@@ -286,8 +339,8 @@ TEST_F (SpotSubscribe, ContextFrameKeepsNamedChannelThroughLocalDelivery)
           owner, record, parts, header.value (), provider, serializers, {}, nullptr,
           fw::runtime::handler_entry_t (record.before_application_handler, std::move (permit))));
     };
-    // Submit/completion §6: source commit precedes target submission. Hold its
-    // existing supply permit to expose that ordering without a timing wait.
+    // Submit/completion §6: source commit precedes target submission. Keep one
+    // job waiting at the memory limit to expose that ordering without a timing wait.
     auto before_release = native->next_dispatch_activity_async ().result ();
     ASSERT_TRUE (before_release);
     EXPECT_FALSE (before_release.value ().first);

@@ -27,6 +27,7 @@ internal enum ZLinkStandaloneActorRelocationResult
     Committed,
     Deferred,
     TargetRejected,
+    Skipped,
 }
 
 /// <summary>How the source settled one relocation attempt (relocation flow §4.4).</summary>
@@ -82,6 +83,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         //  통과한 후보가 여기서 전부 거부된다. 어느 쪽인지 남긴다.
         if (actor is null || sourceRef is null || string.IsNullOrWhiteSpace(actorType))
         {
+            if (
+                await actorState
+                    .WaitForRelocationDecisionAsync(cancellationToken)
+                    .ConfigureAwait(false) == ZLinkRelocationEligibility.Skip
+            )
+                return ZLinkStandaloneActorRelocationResult.Skipped;
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"relocation_target_rejected reason=incomplete_actor_state actor={actorState.ActorId}"
             );
@@ -106,6 +113,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 $"Relocation is disabled for Actor '{actorState.ActorId}'."
             );
 
+        if (
+            await actorState.WaitForRelocationDecisionAsync(cancellationToken).ConfigureAwait(false)
+            == ZLinkRelocationEligibility.Skip
+        )
+            return ZLinkStandaloneActorRelocationResult.Skipped;
         var authorityStore =
             registration.Locations.ResolveStore()
             ?? throw new ZLinkConfigurationException(
@@ -122,6 +134,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 cancellationToken
             )
             .ConfigureAwait(false);
+        if (
+            await actorState
+                .WaitForRelocationDecisionAsync(cancellationToken, read)
+                .ConfigureAwait(false) == ZLinkRelocationEligibility.Skip
+        )
+            return ZLinkStandaloneActorRelocationResult.Skipped;
         if (
             read is not ZLinkAuthorityReadResult.Found found
             || found.Snapshot.ObjectGeneration != sourceRef.Value.Generation
@@ -162,7 +180,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             runtime.Flow,
             actorState.ActorId
         );
-        relocationMetric.Start();
         var captureStarted = false;
         var committed = false;
         var settlementStarted = false;
@@ -257,7 +274,24 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     route = ToRemoteRoute(sealedBinding);
             }
 
-            _ = await actorState.BeginHandoffCaptureAsync(cancellationToken).ConfigureAwait(false);
+            if (
+                await actorState
+                    .TryBeginHandoffCaptureAsync(cancellationToken)
+                    .ConfigureAwait(false)
+                is null
+            )
+            {
+                if (sealedSession is { } skippedSession)
+                    await AbortSessionRouteBestEffortAsync(
+                            actorState.ActorId,
+                            skippedSession,
+                            sessionRelocationContext,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                return ZLinkStandaloneActorRelocationResult.Skipped;
+            }
+            relocationMetric.Start();
             captureStarted = true;
             interruption = runtime.RelocationInterruption.Start(
                 ZLinkRelocationUnitKind.Actor,
@@ -1632,17 +1666,6 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         }
                     }
 
-                    var committedActorRef =
-                        stage.ActorState.NativeActorRef
-                        ?? throw DataLost(
-                            "Standalone Actor target native reference is unavailable."
-                        );
-                    runtime
-                        .GetSpotNodeRuntime(stage.TargetAuthority.NodeRid)
-                        .Node.SetLocalActorAuthority(
-                            committedActorRef,
-                            committed.AuthorityOwnerGeneration
-                        );
                     MarkAuthorityPublished(stage, committed);
                     //  Spec 25 §5: target-local S2 (CAS confirmed) → S3 (dispatch
                     //  open) resume interval for this unit.
@@ -2431,10 +2454,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         return activation;
     }
 
-    private static void MarkAuthorityPublished(
-        TargetStage stage,
-        ZLinkAuthoritySnapshot publication
-    )
+    private void MarkAuthorityPublished(TargetStage stage, ZLinkAuthoritySnapshot publication)
     {
         if (stage.AuthorityPublished)
             return;
@@ -2444,6 +2464,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.ActorState.NativeActorRef
             ?? throw DataLost("Standalone Actor target native reference is unavailable.");
         var aggregateId = stage.Envelope.AggregateId.ToString("N");
+        // The local authority admits new binds, so the binding that relocated is committed first.
         stage.ActorState.MarkRelocationSessionAuthorityCommitted(
             aggregateId,
             actorRef,
@@ -2455,6 +2476,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             stage.TargetAuthority.NodeGeneration,
             stage.TargetAuthority.OwnerLeaseGeneration
         );
+        runtime
+            .GetSpotNodeRuntime(stage.TargetAuthority.NodeRid)
+            .Node.SetLocalActorAuthority(actorRef, publication.AuthorityOwnerGeneration);
         if (!stage.ActorState.Handoff.IsAuthorityCommitted(aggregateId))
             stage.ActorState.Handoff.MarkAuthorityCommitted(
                 aggregateId,

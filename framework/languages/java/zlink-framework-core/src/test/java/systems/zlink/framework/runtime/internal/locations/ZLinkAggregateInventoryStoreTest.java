@@ -16,6 +16,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
@@ -36,6 +38,7 @@ import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.ZLinkSpotKind;
+import systems.zlink.framework.testing.ZLinkReplaceableStore;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -204,6 +207,82 @@ final class ZLinkAggregateInventoryStoreTest {
         } else {
             mapper.writerWithDefaultPrettyPrinter().writeValue(Path.of(output).toFile(), expected);
         }
+    }
+
+    @Test
+    void everyInventoryBatchRequiresAMissingRootAndTheLeaseOfTheWriter() {
+        var request = goldenRequest(nodes(GOLDEN.required("cases")).findFirst().orElseThrow());
+        var root =
+                new ZLinkStoreMissingCondition(
+                        ZLinkAggregateInventoryStore.rootKey(
+                                new ZLinkAggregateFence(
+                                        request.aggregateId(), request.aggregateGeneration())));
+        var provider = new ZLinkReplaceableStore();
+        var writer = heldLease(provider);
+        provider.writes.clear();
+
+        new ZLinkAggregateInventoryStore(provider, writer)
+                .store(request, () -> false)
+                .toCompletableFuture()
+                .join();
+
+        var token = writer.token().orElseThrow();
+        var lease =
+                ZLinkOwnerLeaseRecordCodec.valueCondition(token.ownerId(), token.leaseGeneration());
+        assertTrue(provider.writes.size() > 1);
+        for (var batch : provider.writes) {
+            assertTrue(batch.conditions().contains(root), batch::toString);
+            assertTrue(ZLinkReplaceableStore.requires(batch, lease), batch::toString);
+        }
+    }
+
+    /** The Store is emptied before each of the batches in turn. */
+    @Test
+    void anInventoryIsNotWrittenAgainAfterTheStoreWasEmptied() {
+        var request = goldenRequest(nodes(GOLDEN.required("cases")).findFirst().orElseThrow());
+        var whole = new ZLinkReplaceableStore();
+        var lease = heldLease(whole);
+        whole.writes.clear();
+        new ZLinkAggregateInventoryStore(whole, lease)
+                .store(request, () -> false)
+                .toCompletableFuture()
+                .join();
+
+        for (int before = 0; before < whole.writes.size(); before++) {
+            var provider = new ZLinkReplaceableStore();
+            var inventory = new ZLinkAggregateInventoryStore(provider, heldLease(provider));
+            emptyBefore(provider, before);
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    inventory
+                                            .store(request, () -> false)
+                                            .toCompletableFuture()
+                                            .join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            assertEquals(List.of(), provider.keys());
+        }
+    }
+
+    private static void emptyBefore(ZLinkReplaceableStore provider, int remaining) {
+        provider.beforeNextWrite =
+                remaining == 0 ? provider::empty : () -> emptyBefore(provider, remaining - 1);
+    }
+
+    private static ZLinkWriterLease heldLease(ZLinkLocationStore provider) {
+        var claimed =
+                assertInstanceOf(
+                        ZLinkOwnerLeaseClaimed.class,
+                        new ZLinkProviderLocationRepository(provider)
+                                .claimOwnerLease("writer", java.time.Duration.ofMinutes(1))
+                                .toCompletableFuture()
+                                .join());
+        var writer = new ZLinkWriterLease();
+        writer.hold(claimed.token());
+        return writer;
     }
 
     @Test

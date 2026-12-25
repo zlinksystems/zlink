@@ -13,7 +13,6 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
@@ -25,7 +24,6 @@ import systems.zlink.framework.spots.*;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.URI;
-import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
@@ -39,7 +37,6 @@ final class ZLinkActorSpotJoinRelocationPolicyTest {
     @ValueSource(booleans = {false, true})
     void disabledPolicyRejectsOnlyCrossNodeJoin(boolean mixedFactories) throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var wireRequests = new AtomicInteger();
         var targetBackend =
                 ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
@@ -47,7 +44,7 @@ final class ZLinkActorSpotJoinRelocationPolicyTest {
                         node -> countCanonicalJoinRequests(node, wireRequests));
         try (var target =
                 ZLinkFrameworkRuntimeTestAccess.startHost(
-                        options("target", locations, relocations, mixedFactories), targetBackend)) {
+                        options("target", locations, mixedFactories), targetBackend)) {
             ready(target);
             await(target.spotManager().getOrCreate("room", "room").submit());
             create(target, "local", "player", "target");
@@ -62,7 +59,7 @@ final class ZLinkActorSpotJoinRelocationPolicyTest {
                     .setPlacementWeight(0);
             try (var source =
                     ZLinkFrameworkRuntimeTestAccess.start(
-                            options("source", locations, relocations, mixedFactories))) {
+                            options("source", locations, mixedFactories))) {
                 ready(source);
                 create(source, "remote", "player", "source");
                 admissions.set(0);
@@ -122,14 +119,9 @@ final class ZLinkActorSpotJoinRelocationPolicyTest {
     }
 
     private static DefaultZLinkFrameworkOptions options(
-            String rid,
-            ZLinkInMemoryLocationStore locations,
-            InMemoryRelocationStore relocations,
-            boolean mixedFactories) {
+            String rid, ZLinkInMemoryLocationStore locations, boolean mixedFactories) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var mesh =
                 options.addRouteMesh("game")

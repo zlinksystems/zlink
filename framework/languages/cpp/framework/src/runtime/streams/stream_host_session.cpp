@@ -2,6 +2,7 @@
 
 #include "runtime/streams/stream_host_service_internal.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/session_binding_diagnostics.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -603,7 +604,7 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
               }
           });
         if (!transition) {
-            return result_t<void>::failure (transition.error_kind (),
+            return result_t<void>::failure (detail::failure_kind (transition),
                                             transition.error ()
                                               ? transition.error ()->what ()
                                               : "bound Session route registration failed");

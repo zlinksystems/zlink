@@ -46,6 +46,8 @@ jobs:
   resolve:
     name: Resolve Target/Version
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
       target: ${{ steps.resolve.outputs.target }}
       node_version: ${{ steps.resolve.outputs.node_version }}
@@ -60,6 +62,8 @@ jobs:
       core_abi_soversion: ${{ steps.resolve.outputs.core_abi_soversion }}
       core_tag: ${{ steps.resolve.outputs.core_tag }}
       release_tag: ${{ steps.resolve.outputs.release_tag }}
+      platforms: ${{ steps.platforms.outputs.all }}
+      node_prebuild_platforms: ${{ steps.platforms.outputs.prebuild }}
     steps:
       - uses: actions/checkout@v5
 
@@ -176,9 +180,20 @@ jobs:
             exit 1
           fi
 
+      # The one list of release platforms and their runners. The Node prebuild of Linux x64 is built where
+      # the binding tests run (release-node) and that of Windows x64 by prepare-node-windows-prebuild.
+      - name: Resolve the release platforms
+        id: platforms
+        run: |
+          list=framework/languages/cpp/packaging/prebuilt-platforms.json
+          echo "all=$(jq -c . "${list}")" >> "${GITHUB_OUTPUT}"
+          echo "prebuild=$(jq -c '.include |= map(select(.platform | IN("linux-x64", "windows-x64") | not))' "${list}")" >> "${GITHUB_OUTPUT}"
+
   prepare-node-windows-prebuild:
     name: Prepare Node Windows Prebuild
     runs-on: windows-2022
+    permissions:
+      contents: read
     needs: resolve
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     steps:
@@ -218,43 +233,69 @@ jobs:
           $extractRoot = Join-Path $env:RUNNER_TEMP "node-win32-x64-extract"
           New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
           tar.exe -xzf $package -C $extractRoot
-          $prebuild = Join-Path $extractRoot "package\prebuilds\win32-x64"
-          if (-not (Test-Path -LiteralPath (Join-Path $prebuild "zlink.node") -PathType Leaf)) {
+          if (-not (Test-Path -LiteralPath (Join-Path $extractRoot "package\prebuilds\win32-x64\zlink.node") -PathType Leaf)) {
             throw "Extracted package is missing prebuilds\win32-x64\zlink.node"
           }
-          $out = Join-Path $env:RUNNER_TEMP "win32-x64-prebuild"
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
-          Copy-Item -Path (Join-Path $prebuild "*") -Destination $out -Recurse -Force
 
       - uses: actions/upload-artifact@v6
         with:
-          name: binding-node-windows-prebuild-${{ needs.resolve.outputs.node_version }}
-          path: ${{ runner.temp }}/win32-x64-prebuild
+          name: binding-node-prebuild-windows-x64-${{ needs.resolve.outputs.node_version }}
+          path: ${{ runner.temp }}/node-win32-x64-extract/package/prebuilds
           if-no-files-found: error
 
-  release-node:
-    name: Release Node Binding
-    runs-on: ubuntu-24.04
-    needs: [resolve, prepare-node-windows-prebuild]
+  prepare-node-prebuilds:
+    name: Prepare Node Prebuild (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    needs: resolve
     if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
     permissions:
-      contents: write
-      id-token: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.node_prebuild_platforms) }}
     steps:
       - uses: actions/checkout@v5
 
-      # No registry-url here: it would write an empty _authToken into .npmrc and
-      # npm would then use token auth (404) instead of OIDC trusted publishing.
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      - name: Install npm with Trusted Publishing support
-        run: npm install -g npm@latest
+      - name: Build the prebuild from the verified Core release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
+            --version "${{ needs.resolve.outputs.core_version }}" \
+            --platform "${{ matrix.platform }}" \
+            --cache-dir "${RUNNER_TEMP}/zlink-core")
+          cd bindings/node
+          npm ci --ignore-scripts
+          ZLINK_CORE_INSTALL_PREFIX="${core_prefix}" npm run rebuild-native
+          bash scripts/stage_prebuild.sh "${core_prefix}"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-node-prebuild-${{ matrix.platform }}-${{ needs.resolve.outputs.node_version }}
+          path: bindings/node/prebuilds
+          if-no-files-found: error
+
+  release-node:
+    name: Test and Package Node Binding
+    runs-on: ubuntu-24.04
+    needs: [resolve, prepare-node-windows-prebuild, prepare-node-prebuilds]
+    if: needs.resolve.outputs.target == 'node' || needs.resolve.outputs.target == 'all'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
 
       - name: Install native build dependencies
         run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config libssl-dev
@@ -271,13 +312,6 @@ jobs:
             --version "${ZLINK_CORE_RELEASE_VERSION}" \
             --platform linux-x64 \
             --cache-dir "${ZLINK_CORE_CACHE_DIR}")
-          mkdir -p bindings/node/prebuilds/linux-x64
-          abi_soversion="${{ needs.resolve.outputs.core_abi_soversion }}"
-          install -m755 \
-            "${core_prefix}/lib/libzlink.so.${ZLINK_CORE_RELEASE_VERSION}" \
-            "bindings/node/prebuilds/linux-x64/libzlink.so.${abi_soversion}"
-          cp "${core_prefix}/share/zlink/core-package-provenance.json" \
-            bindings/node/provenance/core-package-provenance.json
           echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
 
       - name: Validate version
@@ -289,11 +323,12 @@ jobs:
             exit 1
           fi
 
-      - name: Download Windows win32-x64 prebuild
+      - name: Download the prebuilds of the other platforms
         uses: actions/download-artifact@v7
         with:
-          name: binding-node-windows-prebuild-${{ needs.resolve.outputs.node_version }}
-          path: bindings/node/prebuilds/win32-x64
+          pattern: binding-node-prebuild-*
+          merge-multiple: true
+          path: bindings/node/prebuilds
 
       - name: Build and test
         env:
@@ -303,9 +338,9 @@ jobs:
           cd bindings/node
           npm ci
           abi_soversion="${{ needs.resolve.outputs.core_abi_soversion }}"
-          cp "prebuilds/linux-x64/libzlink.so.${abi_soversion}" "build/Release/libzlink.so.${abi_soversion}"
+          cp "${ZLINK_CORE_PACKAGE_PREFIX}/lib/libzlink.so.${abi_soversion}" build/Release/
           npm test
-          cp build/Release/zlink.node prebuilds/linux-x64/zlink.node
+          bash scripts/stage_prebuild.sh "${ZLINK_CORE_PACKAGE_PREFIX}"
           npm run verify:prebuilds
 
       - name: Package
@@ -314,16 +349,82 @@ jobs:
           cd bindings/node
           npm pack --pack-destination ../../dist/node
 
-      - name: Publish to npm
-        if: needs.resolve.outputs.publish_registry == 'true'
-        run: |
-          cd bindings/node
-          npm publish --provenance --access public
-
       - uses: actions/upload-artifact@v6
         with:
           name: binding-node-${{ needs.resolve.outputs.node_version }}
           path: dist/node/*.tgz
+          if-no-files-found: error
+
+      # The compiled public sample that verify-node-package runs against the package.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-node-samples-${{ needs.resolve.outputs.node_version }}
+          path: bindings/node/dist-tools/samples
+          if-no-files-found: error
+
+  # publish-node publishes the file that this job installed on every release platform.
+  verify-node-package:
+    name: Verify Node Package (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    needs: [resolve, release-node]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-node-${{ needs.resolve.outputs.node_version }}
+          path: dist/node
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-node-samples-${{ needs.resolve.outputs.node_version }}
+          path: dist/node-samples
+
+      - name: Install the package in an empty folder and exchange one request
+        shell: bash
+        run: |
+          bash bindings/node/scripts/verify_package_install.sh \
+            "dist/node/zlink-systems-zlink-${{ needs.resolve.outputs.node_version }}.tgz" \
+            dist/node-samples
+
+  publish-node:
+    name: Publish Node Binding
+    runs-on: ubuntu-24.04
+    needs: [resolve, release-node, verify-node-package]
+    if: needs.resolve.outputs.publish_registry == 'true' || needs.resolve.outputs.create_release == 'true'
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      # No registry-url here: it would write an empty _authToken into .npmrc and
+      # npm would then use token auth (404) instead of OIDC trusted publishing.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install npm with Trusted Publishing support
+        run: npm install -g npm@latest
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-node-${{ needs.resolve.outputs.node_version }}
+          path: dist/node
+
+      - name: Publish to npm
+        if: needs.resolve.outputs.publish_registry == 'true'
+        run: >-
+          npm publish "./dist/node/zlink-systems-zlink-${{ needs.resolve.outputs.node_version }}.tgz"
+          --provenance --access public
 
       - name: Create GitHub Release
         if: needs.resolve.outputs.create_release == 'true'
@@ -467,49 +568,15 @@ jobs:
             bindings/python/dist/*.whl
             bindings/python/dist/*.tar.gz
 
-  prepare-java-windows-native:
-    name: Prepare Java Windows Native
-    runs-on: windows-2022
+  release-java:
+    name: Test and Package Java Binding
+    runs-on: ubuntu-24.04
     needs: resolve
     if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.x'
-
-      - name: Build the package from the verified Windows x64 Core release
-        shell: pwsh
-        run: |
-          $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
-            -Version "${{ needs.resolve.outputs.core_version }}" `
-            -Platform windows-x64 `
-            -CacheDir (Join-Path $env:RUNNER_TEMP "zlink-core") |
-              Select-Object -Last 1).Trim()
-          if (-not (Test-Path -LiteralPath $corePrefix -PathType Container)) {
-            throw "Core release prefix was not created: $corePrefix"
-          }
-          .\scripts\local-package\build-windows.ps1 `
-            -Language java `
-            -CorePrefix $corePrefix
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: binding-java-windows-native-${{ needs.resolve.outputs.java_version }}
-          path: .artifacts/windows/maven/systems/zlink/zlink/${{ needs.resolve.outputs.java_version }}/zlink-${{ needs.resolve.outputs.java_version }}.jar
-          if-no-files-found: error
-
-  release-java:
-    name: Release Java Binding
-    runs-on: ubuntu-24.04
-    needs: [resolve, prepare-java-windows-native]
-    if: needs.resolve.outputs.target == 'java' || needs.resolve.outputs.target == 'all'
+    permissions:
+      contents: read
+    outputs:
+      core_summary: ${{ steps.java-core.outputs.summary }}
     steps:
       - uses: actions/checkout@v5
 
@@ -517,7 +584,7 @@ jobs:
         with:
           node-version: 20
 
-      - name: Prepare verified Linux x64 Core release
+      - name: Prepare the verified Core release of every platform
         id: java-core
         shell: bash
         env:
@@ -525,44 +592,15 @@ jobs:
           ZLINK_CORE_RELEASE_VERSION: ${{ needs.resolve.outputs.core_version }}
           ZLINK_CORE_CACHE_DIR: ${{ runner.temp }}/zlink-core
         run: |
-          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
-            --version "${ZLINK_CORE_RELEASE_VERSION}" \
-            --platform linux-x64 \
-            --cache-dir "${ZLINK_CORE_CACHE_DIR}")
-          manifest="${core_prefix}/share/zlink/core-package-provenance.json"
-          manifest_sha=$(sha256sum "${manifest}" | awk '{print $1}')
-          runtime_sha=$(sha256sum \
-            "${core_prefix}/lib/libzlink.so.${ZLINK_CORE_RELEASE_VERSION}" \
-            | awk '{print $1}')
-          summary=$(jq -cn \
-            --arg version "${ZLINK_CORE_RELEASE_VERSION}" \
-            --arg prefix "${core_prefix}" \
-            --arg provenanceSha256 "${manifest_sha}" \
-            --arg runtimeSha256 "${runtime_sha}" \
-            --arg soname "libzlink.so.${{ needs.resolve.outputs.core_abi_soversion }}" \
-            '{version: $version, prefix: $prefix,
-              provenanceSha256: $provenanceSha256,
-              runtime: {sha256: $runtimeSha256, soname: $soname}}')
-          echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
+          prefixes=$(bash scripts/ci/java-core-prefixes.sh all)
+          summary=$(python3 scripts/local-package/java/core-summary.py "${prefixes}")
+          echo "prefixes=${prefixes}" >> "${GITHUB_OUTPUT}"
           echo "summary=${summary}" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
-
-      - uses: actions/download-artifact@v7
-        with:
-          name: binding-java-windows-native-${{ needs.resolve.outputs.java_version }}
-          path: ${{ runner.temp }}/java-windows-native
-
-      - name: Resolve Windows native package
-        id: java-windows-native
-        shell: bash
-        run: |
-          jar=$(find "${RUNNER_TEMP}/java-windows-native" -type f -name 'zlink-*.jar' -print -quit)
-          test -n "${jar}" || { echo "Windows Java package artifact is missing" >&2; exit 1; }
-          echo "jar=${jar}" >> "${GITHUB_OUTPUT}"
 
       - name: Validate version
         shell: bash
@@ -575,24 +613,102 @@ jobs:
 
       - name: Build and test
         env:
-          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.java-core.outputs.prefix }}
+          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.java-core.outputs.prefixes }}
           ZLINK_CORE_PACKAGE_SUMMARY: ${{ steps.java-core.outputs.summary }}
-          ZLINK_WINDOWS_NATIVE_JAR: ${{ steps.java-windows-native.outputs.jar }}
         run: |
           cd bindings/java
-          chmod +x gradlew
-          ./gradlew test integrationTest jar
+          ./gradlew test integrationTest jar :assemble :zlink-ext-netty:assemble
+
+      - name: Check that the JAR carries Core for every platform
+        run: |
+          python3 bindings/java/scripts/verify_package_platforms.py \
+            "bindings/java/build/libs/zlink-java-${{ needs.resolve.outputs.java_version }}.jar"
+
+      # Both paths keep their place under bindings/java, where publish-java puts them back.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-java-${{ needs.resolve.outputs.java_version }}
+          path: |
+            bindings/java/build/libs/*.jar
+            bindings/java/codec/zlink-ext-netty/build/libs/*.jar
+          if-no-files-found: error
+
+      # The compiled public sample that verify-java-package runs against the package.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-java-samples-${{ needs.resolve.outputs.java_version }}
+          path: bindings/java/samples/Zlink.Samples/build/classes/java/main
+          if-no-files-found: error
+
+  # publish-java publishes the file that this job ran on every release platform.
+  verify-java-package:
+    name: Verify Java Package (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    needs: [resolve, release-java]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.platforms) }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          # The Linux ARM64 runner image has no Java 25, so this one is downloaded.
+          distribution: ${{ matrix.platform == 'linux-arm64' && 'corretto' || 'temurin' }}
+          java-version: '25'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-java-${{ needs.resolve.outputs.java_version }}
+          path: dist/java
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-java-samples-${{ needs.resolve.outputs.java_version }}
+          path: dist/java-samples
+
+      - name: Use the JAR in an empty folder and exchange one request
+        shell: bash
+        run: |
+          bash bindings/java/scripts/verify_package_install.sh \
+            "dist/java/build/libs/zlink-java-${{ needs.resolve.outputs.java_version }}.jar" \
+            dist/java-samples
+
+  publish-java:
+    name: Publish Java Binding
+    runs-on: ubuntu-24.04
+    needs: [resolve, release-java, verify-java-package]
+    if: needs.resolve.outputs.publish_registry == 'true' || needs.resolve.outputs.create_release == 'true'
+    permissions:
+      contents: write
+      packages: write
+    env:
+      ZLINK_CORE_PACKAGE_SUMMARY: ${{ needs.release-java.outputs.core_summary }}
+      # Gradle publishes the downloaded JARs: it only writes their metadata and signs them.
+      KEEP_JARS: -x jar -x sourcesJar -x javadocJar
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: binding-java-${{ needs.resolve.outputs.java_version }}
+          path: bindings/java
 
       - name: Publish to Maven repository
         if: needs.resolve.outputs.publish_registry == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.java-core.outputs.prefix }}
-          ZLINK_CORE_PACKAGE_SUMMARY: ${{ steps.java-core.outputs.summary }}
-          ZLINK_WINDOWS_NATIVE_JAR: ${{ steps.java-windows-native.outputs.jar }}
         run: |
           cd bindings/java
-          ./gradlew publish
+          ./gradlew publish ${KEEP_JARS}
 
       - name: Upload to Maven Central Portal
         if: needs.resolve.outputs.publish_registry == 'true'
@@ -603,18 +719,10 @@ jobs:
           SIGNING_PASSPHRASE: ${{ secrets.SIGNING_PASSPHRASE }}
           MAVEN_CENTRAL_BUNDLE_DIR: ${{ runner.temp }}/zlink-java-central-staging
           MAVEN_CENTRAL_BUNDLE_PATH: ${{ runner.temp }}/zlink-java-central-bundle.zip
-          ZLINK_CORE_PACKAGE_PREFIX: ${{ steps.java-core.outputs.prefix }}
-          ZLINK_CORE_PACKAGE_SUMMARY: ${{ steps.java-core.outputs.summary }}
-          ZLINK_WINDOWS_NATIVE_JAR: ${{ steps.java-windows-native.outputs.jar }}
         run: |
           cd bindings/java
-          ./gradlew publishAllPublicationsToCentralStagingRepository
+          ./gradlew publishAllPublicationsToCentralStagingRepository ${KEEP_JARS}
           bash scripts/upload-central-bundle.sh
-
-      - uses: actions/upload-artifact@v6
-        with:
-          name: binding-java-${{ needs.resolve.outputs.java_version }}
-          path: bindings/java/build/libs/*.jar
 
       - name: Create GitHub Release
         if: needs.resolve.outputs.create_release == 'true'
@@ -704,29 +812,52 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install native build dependencies
-        run: |
-          bash scripts/ci/apt-drop-microsoft-source.sh
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake pkg-config libssl-dev
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
 
-      - name: Build Linux x64 core runtime
+      - name: Prepare verified Linux x64 and Windows x64 Core releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZLINK_CORE_RELEASE_VERSION: ${{ needs.resolve.outputs.core_version }}
+          ZLINK_CORE_ABI_SOVERSION: ${{ needs.resolve.outputs.core_abi_soversion }}
+          ZLINK_CORE_CACHE_DIR: ${{ runner.temp }}/zlink-core
         run: |
-          cmake -S core -B core/build_bindings_release \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED=ON \
-            -DBUILD_STATIC=OFF \
-            -DBUILD_TESTS=OFF \
-            -DENABLE_LTO=OFF \
-            -DZLINK_CXX_STANDARD=17
-          cmake --build core/build_bindings_release --parallel 2
-          mkdir -p bindings/rust/native/linux-x86_64
+          set -euo pipefail
+          linux_core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
+            --version "${ZLINK_CORE_RELEASE_VERSION}" \
+            --platform linux-x64 \
+            --cache-dir "${ZLINK_CORE_CACHE_DIR}")
+          windows_core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
+            --version "${ZLINK_CORE_RELEASE_VERSION}" \
+            --platform windows-x64 \
+            --cache-dir "${ZLINK_CORE_CACHE_DIR}")
+
+          linux_native_dir="bindings/rust/native/linux-x86_64"
+          rm -rf "${linux_native_dir}"
+          mkdir -p "${linux_native_dir}"
           install -m755 \
-            core/build_bindings_release/lib/libzlink.so.${{ needs.resolve.outputs.core_version }} \
-            bindings/rust/native/linux-x86_64/libzlink.so.${{ needs.resolve.outputs.core_version }}
-          abi_soversion="${{ needs.resolve.outputs.core_abi_soversion }}"
-          ln -sfn libzlink.so.${{ needs.resolve.outputs.core_version }} "bindings/rust/native/linux-x86_64/libzlink.so.${abi_soversion}"
-          ln -sfn "libzlink.so.${abi_soversion}" bindings/rust/native/linux-x86_64/libzlink.so
+            "${linux_core_prefix}/lib/libzlink.so.${ZLINK_CORE_RELEASE_VERSION}" \
+            "${linux_native_dir}/libzlink.so.${ZLINK_CORE_RELEASE_VERSION}"
+          ln -sfn \
+            "libzlink.so.${ZLINK_CORE_RELEASE_VERSION}" \
+            "${linux_native_dir}/libzlink.so.${ZLINK_CORE_ABI_SOVERSION}"
+          ln -sfn \
+            "libzlink.so.${ZLINK_CORE_ABI_SOVERSION}" \
+            "${linux_native_dir}/libzlink.so"
+
+          windows_native_dir="bindings/rust/native/windows-x86_64"
+          rm -rf "${windows_native_dir}"
+          mkdir -p "${windows_native_dir}/bin" "${windows_native_dir}/lib"
+          shopt -s nullglob
+          for dll in "${windows_core_prefix}"/bin/*.dll; do
+            case "$(basename "${dll}")" in
+              zlink_udp_client.dll) continue ;;
+            esac
+            install -m755 "${dll}" "${windows_native_dir}/bin/"
+          done
+          install -m644 "${windows_core_prefix}/lib/zlink.lib" "${windows_native_dir}/lib/zlink.lib"
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -739,22 +870,76 @@ jobs:
             exit 1
           fi
 
-      - name: Build and test
-        run: |
-          cd bindings/rust
-          cargo test
-
       - name: Build Rust perf crates
         run: bash bindings/rust/tests/build_perf.sh
 
-      - name: Package source archive
+      - name: Package archive with native runtimes
+        shell: bash
+        env:
+          RUST_VERSION: ${{ needs.resolve.outputs.rust_version }}
+          CORE_VERSION: ${{ needs.resolve.outputs.core_version }}
+          CORE_ABI_SOVERSION: ${{ needs.resolve.outputs.core_abi_soversion }}
         run: |
-          mkdir -p dist/rust
-          git archive \
-            --format=tar.gz \
-            --prefix=zlink-rust-${{ needs.resolve.outputs.rust_version }}/ \
-            -o dist/rust/zlink-rust-${{ needs.resolve.outputs.rust_version }}.tar.gz \
-            HEAD:bindings/rust
+          set -euo pipefail
+          stage="dist/rust/zlink-rust-${RUST_VERSION}"
+          archive="${stage}.tar.gz"
+          rm -rf "${stage}" "${archive}"
+          mkdir -p "${stage}"
+          git archive HEAD:bindings/rust | tar -x -C "${stage}"
+          git show HEAD:LICENSE > "${stage}/LICENSE"
+          cp -a bindings/rust/native "${stage}/native"
+          for required in \
+            Cargo.toml \
+            build.rs \
+            LICENSE \
+            include/zlink.h \
+            "native/linux-x86_64/libzlink.so" \
+            "native/linux-x86_64/libzlink.so.${CORE_ABI_SOVERSION}" \
+            "native/linux-x86_64/libzlink.so.${CORE_VERSION}" \
+            "native/windows-x86_64/bin/zlink.dll" \
+            "native/windows-x86_64/bin/libcrypto-3-x64.dll" \
+            "native/windows-x86_64/bin/libssl-3-x64.dll" \
+            "native/windows-x86_64/lib/zlink.lib"; do
+            test -e "${stage}/${required}" || { echo "missing ${required} in the Rust archive" >&2; exit 1; }
+          done
+          tar -C dist/rust -czf "${archive}" "$(basename "${stage}")"
+          sha256sum "${archive}"
+
+      - name: Verify packaged archive
+        shell: bash
+        env:
+          RUST_VERSION: ${{ needs.resolve.outputs.rust_version }}
+          CORE_VERSION: ${{ needs.resolve.outputs.core_version }}
+          CORE_ABI_SOVERSION: ${{ needs.resolve.outputs.core_abi_soversion }}
+        run: |
+          set -euo pipefail
+          archive="dist/rust/zlink-rust-${RUST_VERSION}.tar.gz"
+          verify_dir="$(mktemp -d)"
+          trap 'rm -rf "${verify_dir}"' EXIT
+          tar -xzf "${archive}" -C "${verify_dir}"
+          pkg="${verify_dir}/zlink-rust-${RUST_VERSION}"
+          test ! -e "${pkg}/target"
+          test -s "${pkg}/native/linux-x86_64/libzlink.so.${CORE_VERSION}"
+          test -L "${pkg}/native/linux-x86_64/libzlink.so.${CORE_ABI_SOVERSION}"
+          test -L "${pkg}/native/linux-x86_64/libzlink.so"
+          test "$(readlink "${pkg}/native/linux-x86_64/libzlink.so.${CORE_ABI_SOVERSION}")" = "libzlink.so.${CORE_VERSION}"
+          test "$(readlink "${pkg}/native/linux-x86_64/libzlink.so")" = "libzlink.so.${CORE_ABI_SOVERSION}"
+          test -s "${pkg}/native/windows-x86_64/bin/zlink.dll"
+          test -s "${pkg}/native/windows-x86_64/bin/libcrypto-3-x64.dll"
+          test -s "${pkg}/native/windows-x86_64/bin/libssl-3-x64.dll"
+          test -s "${pkg}/native/windows-x86_64/lib/zlink.lib"
+          if find "${pkg}/native" -iname '*udp_client*' | grep -q .; then
+            echo "unexpected UDP client library in Rust archive" >&2
+            exit 1
+          fi
+          tar -tzvf "${archive}" | grep '/native/'
+          (
+            cd "${pkg}"
+            env -u ZLINK_CORE_SOURCE -u ZLINK_CORE_INCLUDE_DIR -u ZLINK_CORE_LIB_DIR \
+              -u ZLINK_RUST_NATIVE_DIR -u LD_LIBRARY_PATH \
+              CARGO_TARGET_DIR="${verify_dir}/target" \
+              cargo test --locked -- --test-threads=1
+          )
 
       - uses: actions/upload-artifact@v6
         with:
@@ -780,7 +965,6 @@ jobs:
     if: needs.resolve.outputs.target == 'cpp' && needs.resolve.outputs.create_release == 'true'
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - name: Checkout main
         uses: actions/checkout@v5
@@ -795,14 +979,14 @@ jobs:
         run: |
           bash scripts/dev/release-check.sh --write bindings cpp "${{ needs.resolve.outputs.cpp_version }}"
 
-      - name: Open a PR to main if anything changed
+      # Repository settings do not let Actions open pull requests, as for the Core recipes in build.yml.
+      - name: Push the recipe branch for a PR to main
         env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.resolve.outputs.cpp_version }}
         run: |
           set -euo pipefail
           if git diff --quiet -- vcpkg/ports/zlink-cpp bindings/cpp/packaging/conan; then
-            echo "No recipe changes for bindings/cpp ${VERSION}; nothing to open a PR for."
+            echo "No recipe changes for bindings/cpp ${VERSION}; nothing to push."
             exit 0
           fi
           branch="release-recipes/binding-cpp-v${VERSION}"
@@ -813,12 +997,4 @@ jobs:
           git add vcpkg/ports/zlink-cpp bindings/cpp/packaging/conan
           git commit -m "${title}"
           git push --force origin "HEAD:${branch}"
-          if gh pr view "${branch}" --json state -q .state >/dev/null 2>&1; then
-            echo "A PR for ${branch} already exists; the branch was updated instead."
-          else
-            gh pr create \
-              --base main \
-              --head "${branch}" \
-              --title "${title}" \
-              --body "cpp/v${VERSION} 릴리스 태그·자산에 맞춰 vcpkg port와 Conan recipe(버전·SHA512·sha256)를 scripts/dev/release-check.sh --write로 갱신했다."
-          fi
+          echo "Open ${branch} as a PR to main (recipe update for cpp/v${VERSION})." >> "${GITHUB_STEP_SUMMARY}"

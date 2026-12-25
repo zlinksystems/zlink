@@ -33,7 +33,6 @@ judgment.
 | Role | Count | What it does and why it's separate |
 |---|---:|---|
 | Location Store | 1 | Provides global object location and automatic topology. |
-| Relocation Store | 1 | Preserves the Instance Spot cold-activation record and the post-relocation pending-request terminal record. The state-handoff payload is transferred directly from source to target. |
 | Session gateway | 1 | Provides Stream Session, Actor binding, and Session relay. |
 | Play node | 2–4 | Provides Actor, `SpotWide` User Spot, and Instance Spot factory/adapter. Configures target variants differing in version/capacity/maintenance state. |
 | Order workflow | 2 | Creates fanout projection and a timer-origin flow. Doesn't participate as a Play relocation target. |
@@ -241,7 +240,7 @@ lateness metric?
 - Start condition: Prepare the metric reader baseline and ready
   subscribers.
 - Procedure: Publish a fanout marker and a Logical Multicast marker
-  each. The runner delays the Redis response externally to create
+  each. The runner delays the Location Store response externally to create
   owner-lease-renew lateness.
 - Verification: Subscribers receive the marker, but no publish
   target/receive/drop-dedicated metric is created. The lease-lateness

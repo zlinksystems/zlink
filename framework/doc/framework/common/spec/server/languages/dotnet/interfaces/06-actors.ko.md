@@ -293,8 +293,8 @@ Create deadline과 Mesh 선택은 [Actor 모델](../../../03-spot-actor/04-actor
 
 Create·GetOrCreate 결과와 terminal 재전송은 [Actor 모델](../../../03-spot-actor/04-actor-model.ko.md), [Object lifecycle](../../../03-spot-actor/09-object-lifecycle.ko.md)과 [Framework API](../../../00-foundation/06-framework-api.ko.md)가 정한다. .NET 결과 이름은 `AlreadyExists`, `TypeMismatch`, `Existing`, `DeadlineExceeded`다.
 
-Creation request와 semantic terminal envelope는 각각 최대 1 MiB다. Creation request는 reservation 전에 immutable reference와 hash를
-기록한다. Factory는 같은 ID, ObjectGeneration과 creation attempt에 대해
+Creation request와 semantic terminal envelope는 각각 최대 1 MiB다. Creation request는 target에 보내며
+Location Store에 저장하지 않는다. Factory는 같은 ID, ObjectGeneration과 creation attempt에 대해
 retry-safe해야 한다.
 
 `FindAsync(actorId)`는 current Ready `ActorRef`만 반환한다. `FindSpotAsync(actorId)`는 current User Spot

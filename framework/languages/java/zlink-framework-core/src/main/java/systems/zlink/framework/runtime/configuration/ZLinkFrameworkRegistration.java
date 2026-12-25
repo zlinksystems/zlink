@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerCatalog;
 import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerSurface;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationTimeRules;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRegistration;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
@@ -278,23 +279,7 @@ public final class ZLinkFrameworkRegistration {
 
     void validate() {
         if (locations.enabled()) {
-            var locationOptions = locations.options();
-            Duration renewTimeout = locationOptions.ownerLeaseRenewTimeout();
-            Duration maximumRenewalTime =
-                    locationOptions.ownerLeaseRenewInterval().compareTo(renewTimeout) > 0
-                            ? locationOptions.ownerLeaseRenewInterval()
-                            : renewTimeout;
-            Duration fencedLifetime =
-                    locationOptions
-                            .ownerLeaseTtl()
-                            .minus(locationOptions.ownerLeaseFencingMargin());
-            if (maximumRenewalTime.compareTo(fencedLifetime) >= 0
-                    || renewTimeout.compareTo(fencedLifetime.minus(maximumRenewalTime)) >= 0) {
-                throw new ZLinkConfigurationException(
-                        "max(ownerLeaseRenewInterval, ownerLeaseRenewTimeout) + "
-                                + "ownerLeaseRenewTimeout must be shorter than "
-                                + "ownerLeaseTtl - ownerLeaseFencingMargin.");
-            }
+            ZLinkLocationTimeRules.validate(locations.options());
         }
         StreamNodeRegistration.registerAdmissionQueueSpots(streamNodes, meshNodes);
         dispatchOptions.validate();
@@ -341,7 +326,6 @@ public final class ZLinkFrameworkRegistration {
                         .collect(Collectors.toSet());
         int actorCapableNodes = 0;
         boolean objectRoleConfigured = false;
-        boolean relocationStoreRequired = false;
         for (MeshNodeRegistration meshNode : meshNodes) {
             meshNode.validate();
             for (String channelName : meshNode.channelNames()) {
@@ -361,7 +345,6 @@ public final class ZLinkFrameworkRegistration {
                         "Object Client cannot register application Node direct handlers: "
                                 + meshNode.meshName());
             }
-            relocationStoreRequired |= meshNode.requiresRelocationStore();
             if (!meshNode.actorFactories().isEmpty()) {
                 actorCapableNodes++;
             }
@@ -380,10 +363,6 @@ public final class ZLinkFrameworkRegistration {
         if (objectRoleConfigured && !locations.enabled()) {
             throw new ZLinkConfigurationException(
                     "Mesh object Client or Server role requires a Location Store");
-        }
-        if (relocationStoreRequired && relocationStore == null) {
-            throw new ZLinkConfigurationException(
-                    "Relocatable factories or Instance Spot factories require a Relocation Store");
         }
         StreamNodeRegistration.validateAuthenticationAdmission(streamNodes, meshNodes);
         Set<String> streamSessionTypeNames = new LinkedHashSet<>();

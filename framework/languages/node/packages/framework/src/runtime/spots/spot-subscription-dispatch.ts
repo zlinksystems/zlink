@@ -1,3 +1,7 @@
+import {
+  projectServiceMetadata,
+  type ServiceMetadataWire
+} from '../foundation/service-metadata-codec';
 import type {
   RoutingId,
   Type,
@@ -6,7 +10,7 @@ import type {
   ZLinkSpotSubscriptionHandler
 } from '../../contracts';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
-import { ZLinkFrameworkException, zlinkMessageMetadata } from '../../contracts';
+import { ZLinkFrameworkException } from '../../contracts';
 import {
   ZLinkRuntimeDispatchErrorAction as ZLinkDispatchErrorAction,
   ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason,
@@ -27,6 +31,10 @@ import { resolveLifecycleHandler } from '../handlers/handler-instance-scope';
 import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
 import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
 import { ZLINK_RECV_DONT_WAIT } from './spot-native-flags';
+import type {
+  ServiceSpotPublishTurn,
+  ServiceSpotTargetAdmission
+} from '../foundation/service-stateful-runtime';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 import {
   ZLinkFrameworkInternalErrorKind,
@@ -70,8 +78,18 @@ export class ZLinkSpotSubscriptionDispatch {
       const existing = this.handlers.get(key) ?? [];
       existing.push(registration);
       this.handlers.set(key, existing);
-      this.options.nativeSpot.setSubscription(registration.channelName, registration.topic);
     }
+  }
+
+  /** From here the mesh matches this Spot to the topics its handlers subscribe to. */
+  open(): void {
+    for (const key of this.handlers.keys())
+      this.options.nativeSpot.setSubscription(...subscriptionOf(key));
+  }
+
+  close(): void {
+    for (const key of this.handlers.keys())
+      this.options.nativeSpot.unsetSubscription(...subscriptionOf(key));
   }
 
   async drain(): Promise<void> {
@@ -97,12 +115,18 @@ export class ZLinkSpotSubscriptionDispatch {
   async dispatchRecord(
     topic: string,
     parts: readonly Message[],
-    sourceRid: RoutingId | null
+    sourceRid: RoutingId | null,
+    applicationMetadata?: ServiceMetadataWire | null,
+    relocationAdmission?: ServiceSpotTargetAdmission,
+    turn?: ServiceSpotPublishTurn
   ): Promise<void> {
     await this.dispatch({
       topic,
       parts,
-      routingId: sourceRid
+      routingId: sourceRid,
+      applicationMetadata,
+      relocationAdmission,
+      turn
     });
   }
 
@@ -130,25 +154,37 @@ export class ZLinkSpotSubscriptionDispatch {
   private async dispatch(message: {
     readonly topic: string;
     readonly parts: readonly Message[];
+    readonly applicationMetadata?: ServiceMetadataWire | null;
     readonly routingId: RoutingId | unknown | null;
+    readonly relocationAdmission?: ServiceSpotTargetAdmission;
+    readonly turn?: ServiceSpotPublishTurn;
   }): Promise<void> {
     const receivedAt = new Date();
-    if (message.parts.length === 0) {
+    let envelope: ReturnType<typeof decodeChannelEnvelope> | undefined;
+    let decodeError: unknown;
+    if (message.parts.length === 2) {
+      try {
+        envelope = decodeChannelEnvelope(
+          message.parts,
+          undefined,
+          this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
+        );
+      } catch (error) {
+        decodeError = error;
+      }
+    }
+    if (envelope === undefined) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotSubscription,
         messageKind: ZLinkDispatchMessageKind.Send,
         reason: ZLinkDispatchErrorReason.InvalidFrame,
         action: ZLinkDispatchErrorAction.Drop,
         topic: message.topic,
-        sourceRid: message.routingId === null ? undefined : String(message.routingId)
+        sourceRid: message.routingId === null ? undefined : String(message.routingId),
+        error: decodeError
       });
       return;
     }
-    const envelope = decodeChannelEnvelope(
-      message.parts,
-      undefined,
-      this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true
-    );
     if (envelope.header.kind !== ZLinkChannelMessageKind.Publish) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotSubscription,
@@ -180,6 +216,7 @@ export class ZLinkSpotSubscriptionDispatch {
       });
       return;
     }
+    const metadata = projectServiceMetadata(message.applicationMetadata);
     const spot = this.options.getTarget();
     const subSource = message.routingId === null ? undefined : String(message.routingId);
     const inboundFlow = createInboundFlow(
@@ -188,9 +225,14 @@ export class ZLinkSpotSubscriptionDispatch {
       this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true,
       undefined
     );
+    const { serial } = this.options;
+    const { relocationAdmission, turn } = message;
     try {
-      await this.options.serial.post(() =>
+      // A relocation that sealed the Spot carries this publish.
+      if (turn?.pending === false) return;
+      const runHandlers = () =>
         runWithFlow(inboundFlow, async () => {
+          if (turn?.take() === false) return;
           // Payload deserialization belongs to the Spot serial turn. Queue
           // admission and execution authority therefore precede this work.
           for (const registration of registrations) {
@@ -211,7 +253,7 @@ export class ZLinkSpotSubscriptionDispatch {
                 packetName: envelope.packetName!,
                 topic: message.topic,
                 source: subSource,
-                metadata: zlinkMessageMetadata(envelope.header.metadata),
+                metadata,
                 correlationId: envelope.header.correlationId ?? undefined,
                 receivedAt
               });
@@ -231,8 +273,10 @@ export class ZLinkSpotSubscriptionDispatch {
               throw error;
             }
           }
-        })
-      );
+        });
+      await (relocationAdmission === undefined
+        ? serial.post(runHandlers)
+        : serial.executeRelocationRequest(runHandlers, undefined, relocationAdmission));
     } catch (error) {
       if (
         error instanceof ZLinkFrameworkException &&
@@ -258,4 +302,9 @@ export class ZLinkSpotSubscriptionDispatch {
 
 function subscriptionKey(channelName: string, topic: string): string {
   return `${channelName}\u0000${topic}`;
+}
+
+function subscriptionOf(key: string): [channelName: string, topic: string] {
+  const separator = key.indexOf('\u0000');
+  return [key.slice(0, separator), key.slice(separator + 1)];
 }

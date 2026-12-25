@@ -342,8 +342,9 @@ test('the requester excludes a target that refuses with routeNotConnected and pi
     leaseTracker: { isOwnerTokenLive: async () => true },
     store,
     target: async (meshName, stableType, signal, excluded) => {
-      targetsAsked.push([...excluded]);
-      const index = excluded.size;
+      const refused = nodes.filter((rid) => excluded.contains({ rid, lifecycleGeneration: 1n }));
+      targetsAsked.push(refused);
+      const index = refused.length;
       if (index >= nodes.length) return undefined;
       return {
         meshName: 'play',

@@ -52,8 +52,8 @@ namespace zlink::framework::detail
 namespace
 {
 
-const channel_capability_snapshot_t *client_capability (const channel_runtime_state_t &state,
-                                                        const std::string &channel_name)
+const channel_capability_snapshot_t *
+outbound_client_capability (const channel_runtime_state_t &state, const std::string &channel_name)
 {
     const auto found = state.channels.find (channel_name);
     if (found == state.channels.end ()) {
@@ -62,8 +62,9 @@ const channel_capability_snapshot_t *client_capability (const channel_runtime_st
     return &found->second.client;
 }
 
-const channel_capability_snapshot_t *publisher_capability (const channel_runtime_state_t &state,
-                                                           const std::string &channel_name)
+const channel_capability_snapshot_t *
+outbound_publisher_capability (const channel_runtime_state_t &state,
+                               const std::string &channel_name)
 {
     const auto found = state.channels.find (channel_name);
     if (found == state.channels.end ()) {
@@ -72,7 +73,7 @@ const channel_capability_snapshot_t *publisher_capability (const channel_runtime
     return &found->second.publisher;
 }
 
-bool has_connection (const channel_capability_snapshot_t *capability)
+bool has_outbound_connection (const channel_capability_snapshot_t *capability)
 {
     return capability != nullptr && capability->enabled
            && (capability->discovery || !capability->bind_endpoints.empty ()
@@ -795,7 +796,7 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
     auto submit_flow = runtime::flow_context_t::enter_current_or_create (
       flow_origin_t::application, detail::message_flow_tracer_t (state->dispatch).mode ());
     channel_runtime_t runtime (state);
-    const auto *client = client_capability (*state, channel_name);
+    const auto *client = outbound_client_capability (*state, channel_name);
     const auto call_packet_name = std::move (packet_name);
     channel_request_terminal_trace_t terminal_trace (state->dispatch, channel_name,
                                                      call_packet_name);
@@ -937,9 +938,9 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
             auto reply_header = envelope.decode_header_view (native_reply, false);
             if (!reply_header) {
                 co_return result_t<zlink::message_t>::failure (
-                  reply_header.error_kind (), reply_header.error ()
-                                                ? reply_header.error ()->what ()
-                                                : "channel reply header decode failed");
+                  detail::failure_kind (reply_header), reply_header.error ()
+                                                         ? reply_header.error ()->what ()
+                                                         : "channel reply header decode failed");
             }
             if (reply_header.value ().kind == runtime::messaging::message_kind_t::error) {
                 runtime::messaging::request_failure_mapper_t failure_mapper;
@@ -994,7 +995,7 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
     const auto call_packet_name = std::move (packet_name);
     const auto &index = state->transport_index ();
     index.ensure_transport_open ();
-    const auto *client = client_capability (*state, channel_name);
+    const auto *client = outbound_client_capability (*state, channel_name);
     if (client == nullptr || !client->enabled) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "ClientServer Client role is not registered for this channel");
@@ -1105,8 +1106,8 @@ channel_outbound_exchange_t::submit_publish (std::string channel_name,
       flow_origin_t::application, detail::message_flow_tracer_t (state->dispatch).mode ());
     const auto call_packet_name = std::move (packet_name);
     state->lane.run_sync ([&] { state->transport_index ().ensure_transport_open (); });
-    const auto *publisher = publisher_capability (*state, channel_name);
-    if (!has_connection (publisher)) {
+    const auto *publisher = outbound_publisher_capability (*state, channel_name);
+    if (!has_outbound_connection (publisher)) {
         throw framework_exception_t (framework_error_kind_t::unavailable,
                                      "channel publisher is not connected");
     }

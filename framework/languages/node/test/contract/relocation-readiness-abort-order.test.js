@@ -85,6 +85,7 @@ test('precommit abort completes Continued before releasing held application work
     },
     meshNode: () => ({
       status: () => ({ routingId: 'source', lifecycleGeneration: 1n }),
+      freezeSpotRelocationIngress: async () => [],
       sealSpotMessageFollowIngress: () => ({}),
       abortSpotMessageFollowIngress: () => true,
       commitSpotMessageFollowIngress: () => true

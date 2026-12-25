@@ -139,64 +139,17 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
                 () -> runLifecycleExecution(() -> host.runWithOutbound(outbound, operation)));
     }
 
+    CompletionStage<Void> failActivationPreparation(Throwable failure) {
+        return dispatchQueue.discardActivationPreparation(failure);
+    }
+
+    // Only the registry's initializing operation has submitted a cold message.
+    // Joined operations wait for the hook to publish Ready and admit that head.
     CompletionStage<Void> openActivationPreparationAdmission() {
         return dispatchQueue.openActivationPreparationAdmission(
                 message ->
                         message instanceof ZLinkBackendReceived received
                                 && received.activationMessage().isPresent());
-    }
-
-    CompletionStage<Void> completeRecoveredPreparation(
-            ZLinkAuthoritySnapshot committed,
-            Throwable failure,
-            Supplier<CompletionStage<Void>> discard) {
-        return (failure == null && execution != null
-                        ? execution.ready(committed)
-                        : CompletableFuture.<Void>completedFuture(null))
-                .thenCompose(
-                        ignored ->
-                                dispatchQueue.completeActivationPreparation(
-                                        null, failure, discard));
-    }
-
-    CompletionStage<Void> completeActivationRecovery(
-            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
-                            .InstanceSpotMessage
-                    message,
-            ZLinkAuthoritySnapshot committed,
-            Throwable failure,
-            Supplier<CompletionStage<Void>> discard) {
-        return (failure == null && execution != null
-                        ? execution.ready(committed)
-                        : CompletableFuture.<Void>completedFuture(null))
-                .thenCompose(
-                        ignored ->
-                                dispatchQueue.completeActivationPreparation(
-                                        candidate -> {
-                                            if (!(candidate
-                                                    instanceof ZLinkBackendReceived received))
-                                                return false;
-                                            return received.activationMessage()
-                                                    .filter(
-                                                            first ->
-                                                                    first.operationHigh()
-                                                                                    == message
-                                                                                            .operationHigh()
-                                                                            && first.operationLow()
-                                                                                    == message
-                                                                                            .operationLow()
-                                                                            && first.sourceNodeRid()
-                                                                                    .equals(
-                                                                                            message
-                                                                                                    .sourceNodeRid())
-                                                                            && first
-                                                                                            .sourceNodeGeneration()
-                                                                                    == message
-                                                                                            .sourceNodeGeneration())
-                                                    .isPresent();
-                                        },
-                                        failure,
-                                        discard));
     }
 
     ZLinkUserSpotRelocationBarrier relocationBarrier() {
@@ -244,7 +197,8 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
         return awaitQuiescence()
                 .thenCompose(
                         ignored ->
-                                dispatchQueue.enqueuePreviouslyAccepted(
+                                ZLinkSpotCloseCallAccess.enqueueClosing(
+                                        dispatchQueue,
                                         () -> host.runWithOutbound(outbound, operation)));
     }
 
@@ -385,7 +339,7 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
             java.util.function.BooleanSupplier committed) {
         onCloseSubmittedForTest.run();
         CompletionStage<Void> close =
-                dispatchQueue.enqueueLifecycleTransition(
+                dispatchQueue.enqueueCloseTransition(
                         () -> runLifecycleExecution(operation),
                         dispatch,
                         committed,

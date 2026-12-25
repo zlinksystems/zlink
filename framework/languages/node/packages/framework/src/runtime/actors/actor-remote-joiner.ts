@@ -26,6 +26,7 @@ export interface ZLinkActorNativeJoinCoordinatorOptions extends Pick<
 > {
   readonly messageFlow?: () =>
     import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined;
+  readonly dispatchErrors?: ZLinkActorJoinCoordinator['dispatchErrors'];
   readonly node: ZLinkBackendMeshNode | (() => ZLinkBackendMeshNode);
   readonly completionTableProvider: () => ZLinkMeshCompletionTable | undefined;
   readonly spotRouteResolver?: ZLinkSpotRouteResolver;
@@ -57,6 +58,10 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
 
   messageFlow(): import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined {
     return this.options.messageFlow?.();
+  }
+
+  dispatchErrors(): ReturnType<NonNullable<ZLinkActorJoinCoordinator['dispatchErrors']>> {
+    return this.options.dispatchErrors?.();
   }
 
   constructor(private readonly options: ZLinkActorNativeJoinCoordinatorOptions) {

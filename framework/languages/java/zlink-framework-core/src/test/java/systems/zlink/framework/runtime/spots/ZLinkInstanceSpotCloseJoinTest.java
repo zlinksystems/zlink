@@ -34,7 +34,6 @@ final class ZLinkInstanceSpotCloseJoinTest {
     void closeRequestedDuringClosingJoinsTheRunningResult() throws Exception {
         String spotId = "close-join-running-" + UUID.randomUUID();
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
         options.addRelocationStore(new InMemoryRelocationStore());
         options.addRouteMesh(MESH)
@@ -91,7 +90,6 @@ final class ZLinkInstanceSpotCloseJoinTest {
         String spotId = "close-join-" + UUID.randomUUID();
         var store = new DeleteResultGate(spotId);
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(store);
         options.addRelocationStore(new InMemoryRelocationStore());

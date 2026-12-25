@@ -59,6 +59,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRelease
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewStale;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -74,6 +75,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 class ZLinkInMemoryLocationStoreTest {
     private static final Instant NOW = Instant.parse("2026-07-03T00:00:00Z");
+    private static final Duration RELEASE_WAIT = Duration.ofSeconds(35);
     private static final RoutingId NODE_A = RoutingId.from(new byte[] {0x01});
 
     @Test
@@ -1201,11 +1203,13 @@ class ZLinkInMemoryLocationStoreTest {
     }
 
     @RepeatedTest(100)
-    void fixedRidClaimWaitsThreeMarginsAfterTheOldLeaseIsObservedInvalid() throws Exception {
+    void fixedRidClaimWaitsAfterTheOldLeaseIsObservedInvalid() throws Exception {
         var monotonicNanos = new AtomicLong();
         var store =
                 new ZLinkInMemoryLocationStore(
-                        Clock.fixed(NOW, ZoneOffset.UTC), monotonicNanos::get, Duration.ofNanos(1));
+                        new ZLinkMonotonicClock(NOW, monotonicNanos::get),
+                        monotonicNanos::get,
+                        RELEASE_WAIT);
         var oldOwner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -1214,16 +1218,7 @@ class ZLinkInMemoryLocationStoreTest {
                                         .get())
                         .token();
         var oldDescriptor = meshNodeDescriptor(oldOwner, 1, "tcp://127.0.0.1:6000");
-        var waiting =
-                assertUnavailable(
-                        () ->
-                                store.updateMeshNode(
-                                        oldDescriptor,
-                                        systems.zlink.framework.runtime.internal.locations
-                                                .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                                .FIXED_RID_NEW_CLAIM));
-        assertEquals("MeshNode fixed RID claim is within its release wait", waiting.getMessage());
-        monotonicNanos.addAndGet(3);
+        // MeshNode §3.3: a RID without a descriptor has no earlier lifecycle to wait for.
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 store.updateMeshNode(
@@ -1246,13 +1241,15 @@ class ZLinkInMemoryLocationStoreTest {
                         .token();
         var replacement = meshNodeDescriptor(nextOwner, 2, "tcp://127.0.0.1:6001");
 
-        assertUnavailable(
-                () ->
-                        store.updateMeshNode(
-                                replacement,
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                        .FIXED_RID_NEW_CLAIM));
+        var waiting =
+                assertUnavailable(
+                        () ->
+                                store.updateMeshNode(
+                                        replacement,
+                                        systems.zlink.framework.runtime.internal.locations
+                                                .ZLinkDescriptorWriteIntent.FixedRidNewClaim
+                                                .FIXED_RID_NEW_CLAIM));
+        assertEquals("MeshNode fixed RID claim is within its release wait", waiting.getMessage());
         var retained =
                 store.listMeshNodes("mesh", ZLinkPageRequest.firstPage())
                         .toCompletableFuture()
@@ -1260,7 +1257,7 @@ class ZLinkInMemoryLocationStoreTest {
                         .items()
                         .getFirst();
         assertEquals(oldOwner.ownerId(), retained.ownerId());
-        monotonicNanos.addAndGet(2);
+        monotonicNanos.addAndGet(RELEASE_WAIT.toNanos() - 1);
         assertUnavailable(
                 () ->
                         store.updateMeshNode(
@@ -1281,41 +1278,15 @@ class ZLinkInMemoryLocationStoreTest {
                         .status());
     }
 
-    @RepeatedTest(100)
-    void fixedRidClaimWaitsThreeMarginsAfterNormalRemovalLeavesDescriptorMissing()
-            throws Exception {
-        var monotonicNanos = new AtomicLong();
-        Duration margin = Duration.ofNanos(1);
+    @Test
+    void fixedRidClaimDoesNotWaitAfterNormalRemovalLeavesDescriptorMissing() throws Exception {
         var store =
                 new ZLinkInMemoryLocationStore(
-                        Clock.fixed(NOW, ZoneOffset.UTC), monotonicNanos::get, margin);
-        var oldOwner =
-                assertInstanceOf(
-                                ZLinkOwnerLeaseClaimed.class,
-                                store.claimOwnerLease("fixed-rid-clean-old", Duration.ofMinutes(1))
-                                        .toCompletableFuture()
-                                        .get())
-                        .token();
-        var oldDescriptor = meshNodeDescriptor(oldOwner, 1, "tcp://127.0.0.1:6000");
-
-        assertUnavailable(
-                () ->
-                        store.updateMeshNode(
-                                oldDescriptor,
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                        .FIXED_RID_NEW_CLAIM));
-        monotonicNanos.addAndGet(margin.multipliedBy(3).toNanos());
+                        Clock.fixed(NOW, ZoneOffset.UTC), () -> 0L, RELEASE_WAIT);
+        var oldOwner = claimOwner(store, "fixed-rid-clean-old");
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
-                store.updateMeshNode(
-                                oldDescriptor,
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                        .FIXED_RID_NEW_CLAIM)
-                        .toCompletableFuture()
-                        .get()
-                        .status());
+                claimFixedRid(store, meshNodeDescriptor(oldOwner, 1, "tcp://127.0.0.1:6000")));
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 store.removeMeshNode(new ZLinkMeshNodeDescriptorKey("mesh", NODE_A), oldOwner)
@@ -1325,57 +1296,41 @@ class ZLinkInMemoryLocationStoreTest {
                 ZLinkOwnerLeaseReleaseResult.RELEASED,
                 store.releaseOwnerLease(oldOwner).toCompletableFuture().get());
 
-        var nextOwner =
-                assertInstanceOf(
-                                ZLinkOwnerLeaseClaimed.class,
-                                store.claimOwnerLease("fixed-rid-clean-next", Duration.ofMinutes(1))
-                                        .toCompletableFuture()
-                                        .get())
-                        .token();
-        var replacement = meshNodeDescriptor(nextOwner, 2, "tcp://127.0.0.1:6001");
-        assertUnavailable(
-                () ->
-                        store.updateMeshNode(
-                                replacement,
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                        .FIXED_RID_NEW_CLAIM));
-        assertEquals(
-                0,
-                store.listMeshNodes("mesh", ZLinkPageRequest.firstPage())
-                        .toCompletableFuture()
-                        .get()
-                        .items()
-                        .size());
-
-        monotonicNanos.addAndGet(margin.multipliedBy(3).toNanos() - 1);
-        assertUnavailable(
-                () ->
-                        store.updateMeshNode(
-                                replacement,
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                        .FIXED_RID_NEW_CLAIM));
-        monotonicNanos.incrementAndGet();
+        var nextOwner = claimOwner(store, "fixed-rid-clean-next");
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
-                store.updateMeshNode(
-                                replacement,
-                                systems.zlink.framework.runtime.internal.locations
-                                        .ZLinkDescriptorWriteIntent.FixedRidNewClaim
-                                        .FIXED_RID_NEW_CLAIM)
-                        .toCompletableFuture()
-                        .get()
-                        .status());
+                claimFixedRid(store, meshNodeDescriptor(nextOwner, 2, "tcp://127.0.0.1:6001")));
+    }
+
+    private static ZLinkLocationOwnerToken claimOwner(ZLinkInMemoryLocationStore store, String id)
+            throws Exception {
+        return assertInstanceOf(
+                        ZLinkOwnerLeaseClaimed.class,
+                        store.claimOwnerLease(id, Duration.ofMinutes(1))
+                                .toCompletableFuture()
+                                .get())
+                .token();
+    }
+
+    private static ZLinkLocationWriteStatus claimFixedRid(
+            ZLinkInMemoryLocationStore store, ZLinkMeshNodeDescriptor descriptor) throws Exception {
+        return store.updateMeshNode(
+                        descriptor,
+                        systems.zlink.framework.runtime.internal.locations
+                                .ZLinkDescriptorWriteIntent.FixedRidNewClaim.FIXED_RID_NEW_CLAIM)
+                .toCompletableFuture()
+                .get()
+                .status();
     }
 
     @RepeatedTest(100)
-    void readyAuthorityRecreationWaitsThreeMarginsAndReservationReleaseDoesNotWait()
-            throws Exception {
+    void readyAuthorityRecreationWaitsAndReservationReleaseDoesNotWait() throws Exception {
         var monotonicNanos = new AtomicLong();
         var store =
                 new ZLinkInMemoryLocationStore(
-                        Clock.fixed(NOW, ZoneOffset.UTC), monotonicNanos::get, Duration.ofNanos(1));
+                        new ZLinkMonotonicClock(NOW, monotonicNanos::get),
+                        monotonicNanos::get,
+                        RELEASE_WAIT);
         var oldOwner =
                 assertInstanceOf(
                                 ZLinkOwnerLeaseClaimed.class,
@@ -1446,7 +1401,9 @@ class ZLinkInMemoryLocationStoreTest {
                                 ZLinkAuthoritySnapshot.class,
                                 store.read(key, () -> false).toCompletableFuture().get())
                         .storeVersion());
-        monotonicNanos.addAndGet(3);
+        monotonicNanos.addAndGet(RELEASE_WAIT.toNanos() - 1);
+        assertUnavailable(() -> store.reserve(nextRequest, () -> false));
+        monotonicNanos.incrementAndGet();
         assertInstanceOf(
                 ZLinkObjectReserved.class,
                 store.reserve(nextRequest, () -> false).toCompletableFuture().get());

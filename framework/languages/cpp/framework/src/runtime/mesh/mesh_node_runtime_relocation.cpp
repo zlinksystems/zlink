@@ -6,6 +6,7 @@
 #include "runtime/locations/authority_aggregate_relocation.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/messaging/request_deadline.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/utils/relocation_id_generator.hpp"
 
 #include <algorithm>

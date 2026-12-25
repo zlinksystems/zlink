@@ -65,7 +65,6 @@ final class ZLinkSameNodeJoinLateIngressTest {
     void lateRequestRequiresSuccessfulJoinCompletion(boolean failCompletion) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node = options.addRouteMesh("game");
         node.listen("inproc://same-node-join-late-" + System.nanoTime())
@@ -281,7 +280,6 @@ final class ZLinkSameNodeJoinLateIngressTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
         options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         var node =

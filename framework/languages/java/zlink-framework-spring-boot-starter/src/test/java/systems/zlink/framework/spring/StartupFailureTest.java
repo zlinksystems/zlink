@@ -125,8 +125,6 @@ final class StartupFailureTest {
                             if (fixedRid == null) return;
                             mesh.setRoutingId(fixedRid);
                             options.configureLocations()
-                                    .setOwnerLeaseFencingMargin(Duration.ofNanos(1));
-                            options.configureLocations()
                                     .setOwnerLeaseRenewInterval(Duration.ofMillis(100));
                         });
         context.register(ZLinkFrameworkAutoConfiguration.class);

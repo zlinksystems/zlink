@@ -27,7 +27,6 @@ public interface IZLinkFrameworkOptions
     void DisableImplicitHandlerAutoRegistration();
     IZLinkMetadataPolicyBuilder ConfigureMetadata();
     void AddLocationStore(IZLinkLocationStore store);
-    void AddRelocationStore(IZLinkRelocationStore store);
     ZLinkLocationOptions ConfigureLocations();
     IZLinkNetworkOptions ConfigureNetwork();
     IZLinkDispatchOptions ConfigureDispatch();
@@ -580,6 +579,9 @@ public interface IZLinkMeshNodeSocketConfig
 
 `IPv6`, `TcpNoDelay`, `Immediate`는 값을 지정한 경우에만 socket에 적용한다. `null`이면 적용하지 않아 Core 기본값이 남는다.
 
+`IZLinkStreamSocketConfig.Linger`는 연결을 닫을 때 [닫기 전에 보낸 message를 기다리는 시간](../../../04-session/01-stream-session.ko.md#close-linger)이다.
+`null`이면 1초이고, 무한이 아니다. 강제 종료에는 적용하지 않는다.
+
 Logical Multicast의 완료 경계는 [Submit과 completion §6](../../../01-execution/01-submit-and-completion.ko.md)이 정한다.
 
 `IZLinkRouteMeshRuntimeOptions`는 public DI singleton이다. 등록되지 않은 membership을 조회하면
@@ -614,9 +616,9 @@ public interface IZLinkMetadataCall<TSelf>
 ## 7. Location store와 startup
 
 자동 discovery, 분산 Spot·Actor 주소 또는 Actor relocation을 사용하는 host는 location store를 명시적으로
-등록해야 한다. 공식 Redis location store package가 production 기본 구현이다. 등록이 없으면 host startup이
+등록해야 한다. 공식 etcd location store package가 production 기본 구현이다. 등록이 없으면 host startup이
 실패한다. process-local in-memory 구현은 단일 process contract test에서만 등록할 수 있다.
-정확한 store capability와 Redis 생성자·option은
-[.NET Location과 maintenance](08-location-maintenance.ko.md)가 소유한다.
+정확한 store capability는 [Location Store provider](08-authority-relocation.ko.md)가, etcd 생성자와 option은
+[공식 etcd Location Store](08-location-provider-etcd.ko.md)가 소유한다.
 
 인증 입장 설정의 기본값과 검증은 [인증 입장 제한](../../../04-session/03-authentication-admission.ko.md)이 정한다.
