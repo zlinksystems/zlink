@@ -44,8 +44,6 @@ class observed_store_t final : public location_store_t
             throw framework_exception_t (framework_error_kind_t::unavailable, "membership scan");
         if (expire_scan && request.cursor)
             co_return store_scan_expired_t{};
-        if (before_next_page && request.cursor)
-            before_next_page (request);
         scan_prefixes.push_back (request.prefix);
         request.limit = 1;
         auto result = co_await inner.scan (std::move (request));
@@ -60,14 +58,15 @@ class observed_store_t final : public location_store_t
     std::function<task_t<void> ()> before_write;
     std::function<task_t<void> (const store_write_request_t &, const store_write_result_t &)>
       after_write;
-    std::function<void (const store_scan_request_t &)> before_next_page;
     bool fail_scan = false;
     bool expire_scan = false;
 };
 
-class DiscardedAuthority : public ::testing::TestWithParam<bool>
+template <typename Param> class authority_fixture_t : public ::testing::TestWithParam<Param>
 {
   protected:
+    virtual bool uses_provider () const { return true; }
+
     observed_store_t opaque;
     provider_location_repository_t provider{opaque};
     in_memory_location_repository_t memory;
@@ -78,7 +77,7 @@ class DiscardedAuthority : public ::testing::TestWithParam<bool>
 
     void SetUp () override
     {
-        repository = GetParam () ? static_cast<location_repository_t *> (&provider) : &memory;
+        repository = uses_provider () ? static_cast<location_repository_t *> (&provider) : &memory;
         clock.bind (*repository);
         clock.bind (opaque.inner);
         repository->configure_release_wait (0ms);
@@ -186,5 +185,11 @@ class DiscardedAuthority : public ::testing::TestWithParam<bool>
         return std::get<authority_snapshot_t> (
           repository->read_authority_core (key).result ().value ());
     }
+};
+
+class DiscardedAuthority : public authority_fixture_t<bool>
+{
+  protected:
+    bool uses_provider () const override { return GetParam (); }
 };
 } // namespace

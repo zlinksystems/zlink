@@ -751,7 +751,8 @@ class location_repository_t
         std::function<bool ()> admit;
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
         std::function<void (authority_key_t, std::optional<std::string>)> observe_route;
-        std::function<task_t<void> (isolated_authorities_t)> isolate;
+        // Closes the admission of each isolated ID, then returns the IDs whose cleanup has not ended.
+        std::function<task_t<std::set<std::string>> (isolated_authorities_t)> isolate;
         // The owner lease this host holds now; empty while it holds none.
         std::function<std::optional<location_owner_token_t> ()> owner;
     };
@@ -789,6 +790,13 @@ class location_repository_t
     {
         const std::lock_guard lock (_reclaim_mutex);
         _release_wait = wait;
+    }
+
+    // Location runtime §3.5, step 4: the least age of an isolation marker at its removal.
+    void configure_isolation_age (std::chrono::milliseconds age)
+    {
+        const std::lock_guard lock (_reclaim_mutex);
+        _isolation_age = age;
     }
 
     // The Store ID this process remembers, and the one the Store holds now. Reading never creates
@@ -1137,16 +1145,10 @@ class location_repository_t
         return now - first.at >= _release_wait && store_now - first.store_now >= _release_wait;
     }
 
-    std::chrono::steady_clock::time_point release_clock_now ()
+    std::chrono::milliseconds isolation_age ()
     {
         const std::lock_guard lock (_reclaim_mutex);
-        return _reclaim_now ();
-    }
-
-    std::chrono::milliseconds release_wait ()
-    {
-        const std::lock_guard lock (_reclaim_mutex);
-        return _release_wait;
+        return _isolation_age;
     }
 
   private:
@@ -1161,6 +1163,8 @@ class location_repository_t
       owner_release_wait (default_owner_isolation_timeout (detail::default_owner_lease_ttl ()),
                           detail::default_owner_lease_fencing_margin (),
                           detail::default_owner_lease_ttl ())};
+    std::chrono::milliseconds _isolation_age{detail::default_owner_lease_renew_interval ()
+                                             + detail::default_owner_lease_ttl ()};
     std::function<std::chrono::steady_clock::time_point ()> _reclaim_now{
       std::chrono::steady_clock::now};
 };

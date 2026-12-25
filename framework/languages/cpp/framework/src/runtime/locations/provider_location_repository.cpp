@@ -2536,8 +2536,7 @@ provider_location_repository_t::scan_isolation ()
 }
 
 task_t<provider_location_repository_t::isolation_rows_t>
-provider_location_repository_t::isolation_rows (
-  std::string prefix, std::chrono::steady_clock::time_point *first_page_at)
+provider_location_repository_t::isolation_rows (std::string prefix)
 {
     isolation_rows_t result;
     store_scan_request_t request{std::move (prefix), {}, location_page_item_limit};
@@ -2547,11 +2546,8 @@ provider_location_repository_t::isolation_rows (
         if (!page)
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Authority isolation scan expired");
-        if (!request.cursor) {
-            if (first_page_at)
-                *first_page_at = release_clock_now ();
+        if (!request.cursor)
             result.store_now = page->store_now;
-        }
         for (auto &item : page->items)
             result.items.push_back (std::move (item));
         request.cursor = std::move (page->next_cursor);
@@ -2611,7 +2607,7 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
             co_return scan;
         }
         auto ids = std::make_shared<std::set<std::string>> ();
-        std::vector<store_put_t> pending_acknowledgments;
+        std::map<std::string, store_put_t> pending_acknowledgments;
         for (const auto &item : scan.markers) {
             const auto marker = parse_canonical_record (item.value.bytes, "authority isolation");
             const auto &kind = marker.at ("kind").get_ref<const std::string &> ();
@@ -2626,7 +2622,8 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
                 throw framework_exception_t (framework_error_kind_t::data_lost,
                                              "Invalid authority isolation marker");
             const store_key_t authority{preimage ({authority_domain, kind, id})};
-            ids->insert (authority_from_store_key (authority).value);
+            const auto isolated = authority_from_store_key (authority).value;
+            ids->insert (isolated);
             auto ack = isolation_ack (marker, token);
             const auto observed = co_await _store.read (ack.key);
             if (const auto *found = std::get_if<store_found_t> (&observed)) {
@@ -2634,16 +2631,21 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
                     throw framework_exception_t (framework_error_kind_t::data_lost,
                                                  "Invalid authority isolation acknowledgment");
             } else {
-                pending_acknowledgments.push_back (std::move (ack));
+                pending_acknowledgments.emplace (isolated, std::move (ack));
             }
         }
+        // Location runtime §3.5, step 3: the admission of every isolated ID closes before the
+        // lease write. An ID whose cleanup has not ended only puts off its acknowledgment.
         const auto access = host_access ();
-        if (access && access->isolate)
-            co_await access->isolate (std::move (ids));
+        if (access && access->isolate) {
+            const auto unfinished = co_await access->isolate (std::move (ids));
+            for (const auto &id : unfinished)
+                pending_acknowledgments.erase (id);
+        }
 
         auto combined = batch;
         combined.conditions.push_back (scan.revision);
-        for (const auto &ack : pending_acknowledgments) {
+        for (const auto &[_, ack] : pending_acknowledgments) {
             combined.conditions.push_back (missing_condition (ack.key));
             combined.mutations.push_back (ack);
         }
@@ -2657,7 +2659,7 @@ provider_location_repository_t::acknowledge_isolation (const location_owner_toke
         auto unique_keys = std::size_t{1};
         auto encoded_bytes = location_write_bytes (scan.revision);
         bool conflicted = false;
-        for (const auto &ack : pending_acknowledgments) {
+        for (const auto &[_, ack] : pending_acknowledgments) {
             const auto ack_bytes = 2 * ack.key.value.size () + ack.bytes.size ();
             if (unique_keys == location_store_limits::write_keys
                 || encoded_bytes + ack_bytes > location_store_limits::write_bytes) {
@@ -2860,12 +2862,11 @@ provider_location_repository_t::read_isolation_holders (const json_t &marker)
     const auto &id = marker.at ("id").get_ref<const std::string &> ();
     const auto &generation = marker.at ("isolationGeneration").get_ref<const std::string &> ();
     isolation_holders_t holders;
-    holders.leases =
-      co_await isolation_rows (preimage ({"owner-lease", ""}), &holders.first_page_at);
+    const auto leases = co_await isolation_rows (preimage ({"owner-lease", ""}));
+    holders.store_now = leases.store_now;
     auto acknowledgments =
       co_await isolation_rows (preimage ({"authority-isolation-ack", kind, id, generation, ""}));
     holders.acknowledgments = std::move (acknowledgments.items);
-    std::set<std::pair<std::string, std::int64_t>> confirmed;
     for (const auto &ack : holders.acknowledgments) {
         const auto record =
           parse_canonical_record (ack.value.bytes, "authority isolation acknowledgment");
@@ -2876,54 +2877,47 @@ provider_location_repository_t::read_isolation_holders (const json_t &marker)
         if (ack.key.value != expected.key.value || record != parse_json (expected.bytes))
             throw framework_exception_t (framework_error_kind_t::data_lost,
                                          "Invalid authority isolation acknowledgment");
-        confirmed.emplace (token.owner_id, token.lease_generation);
+        holders.acknowledged.emplace (token.owner_id, token.lease_generation);
     }
-    for (const auto &row : holders.leases.items) {
+    for (const auto &row : leases.items) {
         const auto lease = decode_owner_lease (store_found_t{row.value});
         if (row.key.value != key_owner (lease.token.owner_id).value)
             throw framework_exception_t (framework_error_kind_t::data_lost,
                                          "Location Store owner lease record is invalid");
-        if (lease.lease_expires_at > holders.leases.store_now
-            && !confirmed.contains ({lease.token.owner_id, lease.token.lease_generation}))
-            holders.unacknowledged_until =
-              std::max (holders.unacknowledged_until.value_or (lease.lease_expires_at),
-                        lease.lease_expires_at);
+        const std::pair token{lease.token.owner_id, lease.token.lease_generation};
+        if (lease.lease_expires_at > holders.store_now && !holders.acknowledged.contains (token))
+            holders.live_unacknowledged.insert (token);
     }
     co_return holders;
 }
 
-// Location runtime §3.5, step 4. After the marker, no lease can be claimed or renewed without an
-// acknowledgment, so every lease that lacks one ends by its recorded ExpiresAt.
+// Location runtime §3.5, step 4. A lease that this host saw alive without an acknowledgment holds the
+// record until it acknowledges or its release wait (§6.1) ends. A host that never saw one goes on.
 task_t<bool> provider_location_repository_t::confirm_isolation_holders (
   const json_t &marker,
   std::chrono::system_clock::time_point isolated_at,
   store_write_request_t &batch)
 {
     const auto &generation = marker.at ("isolationGeneration").get_ref<const std::string &> ();
-    std::optional<isolation_wait_t> wait;
-    {
-        const std::lock_guard lock (_isolation_waits_mutex);
-        if (const auto found = _isolation_waits.find (generation); found != _isolation_waits.end ())
-            wait = found->second;
-    }
-    if (!wait) {
-        const auto holders = co_await read_isolation_holders (marker);
-        const auto observed = holders.leases.store_now;
-        if (observed < isolated_at)
-            co_return false;
-        const auto last = holders.unacknowledged_until.value_or (observed);
-        wait = isolation_wait_t{last + release_wait (),
-                                holders.first_page_at + (last - observed) + release_wait ()};
-        const std::lock_guard lock (_isolation_waits_mutex);
-        _isolation_waits.emplace (generation, *wait);
-    }
-    if (release_clock_now () < wait->at)
-        co_return false;
     // No new generation may appear between the lease snapshot and the final CAS.
     const auto counter = co_await _store.read (counter_key);
     batch.conditions.push_back (condition_for (counter_key, counter));
     const auto holders = co_await read_isolation_holders (marker);
-    if (holders.leases.store_now < wait->store_time || holders.unacknowledged_until)
+    bool held = false;
+    {
+        const std::lock_guard lock (_isolation_waits_mutex);
+        auto &seen = _isolation_waits[generation];
+        seen.insert (holders.live_unacknowledged.begin (), holders.live_unacknowledged.end ());
+        std::erase_if (seen,
+                       [&] (const auto &token) { return holders.acknowledged.contains (token); });
+        // Every ended token is observed in this pass, because its wait starts at the first one.
+        for (const auto &token : seen)
+            if (holders.live_unacknowledged.contains (token)
+                || !release_wait_elapsed ({token.first, token.second}, holders.store_now))
+                held = true;
+    }
+    // By this age every lease that was live at the isolation has renewed past the marker or expired.
+    if (held || holders.store_now < isolated_at + isolation_age ())
         co_return false;
     for (const auto &ack : holders.acknowledgments) {
         batch.conditions.push_back (version_condition (ack.key, ack.value.version));

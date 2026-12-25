@@ -87,7 +87,12 @@ void spot_context_state_t::close_now (
                 return result;
             if (node.get () != owner.get ())
                 return result;
-            if (closed) {
+            const auto current = owner->spot_contexts_by_id.find (std::string (spot_id));
+            // A failed local Close leaves the Spot registered, and only that Close can run again.
+            const bool retry = reason == spot_close_reason_t::host_shutdown && closed == reason
+                               && current != owner->spot_contexts_by_id.end ()
+                               && spot_context_access_t::state (current->second).get () == this;
+            if (closed && !retry) {
                 result.path = close_path_t::failed;
                 return result;
             }

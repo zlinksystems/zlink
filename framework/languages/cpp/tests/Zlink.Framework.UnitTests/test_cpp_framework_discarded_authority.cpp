@@ -215,9 +215,9 @@ TEST (DiscardedAuthorityStore, RevisionRaceRescansBeforeAckAndIncompleteScanCann
     const auto token = std::get<owner_lease_claimed_t> (claim).token;
     auto access = std::make_shared<location_repository_t::access_t> ();
     std::set<std::string> discarded;
-    access->isolate = [&] (isolated_authorities_t ids) -> task_t<void> {
+    access->isolate = [&] (isolated_authorities_t ids) -> task_t<std::set<std::string>> {
         discarded = *ids;
-        co_return;
+        co_return std::set<std::string>{};
     };
     repository.configure_access (access);
     const auto break_row = [&] (std::string id) -> task_t<void> {
@@ -247,6 +247,55 @@ TEST (DiscardedAuthorityStore, RevisionRaceRescansBeforeAckAndIncompleteScanCann
     ASSERT_TRUE (repository.renew_owner_lease (token, 1h).result ());
     provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
     EXPECT_EQ (discarded.size (), 2u);
+}
+
+// Location runtime §3.5, step 3: an unfinished cleanup puts off its own acknowledgment only.
+TEST (DiscardedAuthorityStore, UnfinishedCleanupPutsOffOnlyItsAcknowledgment)
+{
+    observed_store_t store;
+    provider_location_repository_t repository (store);
+    const auto token =
+      std::get<owner_lease_claimed_t> (repository.claim_owner_lease ("host", 1h).result ().value ())
+        .token;
+    seed_isolation_markers (store.inner, 2, "actor-", nullptr);
+    std::set<std::string> unfinished{actor_authority_key ("actor-0").value};
+    bool admission_closes = false;
+    auto access = std::make_shared<location_repository_t::access_t> ();
+    access->isolate = [&] (isolated_authorities_t) -> task_t<std::set<std::string>> {
+        if (!admission_closes)
+            throw framework_exception_t (framework_error_kind_t::unavailable, "admission is open");
+        co_return unfinished;
+    };
+    repository.configure_access (access);
+    const auto acknowledged = [&] (const std::string &id) {
+        const auto suffix = std::string (1, '\0') + "actor" + '\0' + id + '\0';
+        const auto scan =
+          store.inner.scan ({"authority-isolation-ack" + suffix, {}, 10}).result ().value ();
+        return !std::get<store_scan_page_t> (scan).items.empty ();
+    };
+    const store_key_t lease{std::string ("owner-lease") + '\0' + "host"};
+    const auto version = [&] {
+        return std::get<store_found_t> (store.inner.read (lease).result ().value ())
+          .value.version.value;
+    };
+
+    const auto claimed = version ();
+    EXPECT_FALSE (repository.renew_owner_lease (token, 1h).result ());
+    EXPECT_EQ (version (), claimed) << "an open admission must stop the renewal";
+
+    admission_closes = true;
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      repository.renew_owner_lease (token, 1h).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+    EXPECT_NE (version (), claimed);
+    EXPECT_FALSE (acknowledged ("actor-0"));
+    EXPECT_TRUE (acknowledged ("actor-1"));
+
+    unfinished.clear ();
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      repository.renew_owner_lease (token, 1h).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+    EXPECT_TRUE (acknowledged ("actor-0"));
 }
 
 TEST (DiscardedAuthorityStore, RevisionRaceAfterPartialAckRescansBeforeRenewal)
@@ -442,7 +491,7 @@ TEST (DiscardedAuthorityStore, CleanupStoreDelayDoesNotDelayLeaseRenewal)
     const auto token =
       std::get<owner_lease_claimed_t> (repository.claim_owner_lease ("host", 1h).result ().value ())
         .token;
-    // The second lease never acknowledges, so its expiry is what the cleanup waits for.
+    // The second lease never acknowledges, so the cleanup waits after it is first seen expired.
     (void) std::get<owner_lease_claimed_t> (
       repository.claim_owner_lease ("other", 1min).result ().value ())
       .token;
@@ -478,7 +527,12 @@ TEST (DiscardedAuthorityStore, CleanupStoreDelayDoesNotDelayLeaseRenewal)
     // The held scan answers with its old page from now on; the next cleanups need a new one.
     store.block_owner_lease_scan = false;
 
-    clock.advance (1min + location_reclaim_test_access_t::default_wait);
+    clock.advance (1min);
+    ASSERT_TRUE (repository.renew_owner_lease (token, 1h).result ());
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+    EXPECT_TRUE (
+      std::holds_alternative<store_found_t> (store.inner.read (marker).result ().value ()));
+    clock.advance (location_reclaim_test_access_t::default_wait);
     store.fail_owner_lease_scan = true;
     const auto scans_before_failure = store.owner_lease_scan_count;
     const auto after_cleanup_failure = repository.renew_owner_lease (token, 1h).result ().value ();
@@ -564,57 +618,133 @@ class IsolatedRecordRemoval : public ::testing::Test
         EXPECT_FALSE (found (authority));
         EXPECT_FALSE (found (marker));
     }
+
+    // This heartbeat is the first to see an unacknowledged lease ended, however late it is.
+    void expect_removed_after_wait ()
+    {
+        expect_retained (repository);
+        clock.advance (wait - 1ms);
+        expect_retained (repository);
+        clock.advance (1ms);
+        expect_removed (repository);
+    }
+
+    // A lease that was live at the isolation renews or expires within this time.
+    static std::chrono::milliseconds isolation_age ()
+    {
+        return zlink::framework::detail::default_owner_lease_renew_interval ()
+               + zlink::framework::detail::default_owner_lease_ttl ();
+    }
 };
 
-// Location runtime §3.5, step 4: the Store time is the last to pass.
-TEST_F (IsolatedRecordRemoval, WaitsForTheUnacknowledgedExpiryOnTheStoreClock)
+// Location runtime §3.5, step 4 and §6.1: the wait starts when this host first sees the lease ended.
+TEST_F (IsolatedRecordRemoval, WaitsOnTheStoreClockFromTheFirstEndedObservation)
 {
     expect_retained (repository);
-    // The recorded ExpiresAt decides, also when the lease disappears before it.
     ASSERT_TRUE (repository.release_owner_lease (other).result ());
-    clock.advance_monotonic (unacknowledged_ttl + wait);
+    clock.advance (unacknowledged_ttl + wait);
     expect_retained (repository);
-    clock.advance_store (unacknowledged_ttl + wait - 1ms);
+    clock.advance_monotonic (wait);
+    expect_retained (repository);
+    clock.advance_store (wait - 1ms);
     expect_retained (repository);
     clock.advance_store (1ms);
     expect_removed (repository);
 }
 
-TEST_F (IsolatedRecordRemoval, MeasuresMonotonicTimeFromTheFirstLeasePage)
+TEST_F (IsolatedRecordRemoval, WaitsOnTheMonotonicClockFromTheFirstEndedObservation)
 {
-    constexpr auto page_delay = 5s;
-    store.before_next_page = [&] (const store_scan_request_t &request) {
-        if (request.prefix != std::string ("owner-lease") + '\0')
-            return;
-        store.before_next_page = {};
-        clock.advance_monotonic (page_delay);
-    };
     expect_retained (repository);
-    ASSERT_FALSE (store.before_next_page);
-    clock.advance_store (unacknowledged_ttl + wait);
+    clock.advance (unacknowledged_ttl + wait);
     expect_retained (repository);
-    clock.advance_monotonic (unacknowledged_ttl + wait - page_delay - 1ms);
+    clock.advance_store (wait);
+    expect_retained (repository);
+    clock.advance_monotonic (wait - 1ms);
     expect_retained (repository);
     clock.advance_monotonic (1ms);
     expect_removed (repository);
 }
 
-TEST_F (IsolatedRecordRemoval, RestartsFromANewScanAndRechecksLiveLeases)
+TEST_F (IsolatedRecordRemoval, SharesTheEndedObservationOfTheOwnerToken)
+{
+    expect_retained (repository);
+    ASSERT_TRUE (repository.release_owner_lease (other).result ());
+    // Another record of this owner was read first.
+    const auto read = store.inner.read (marker).result ().value ();
+    EXPECT_FALSE (location_reclaim_test_access_t::observe (
+      repository, other, std::get<store_found_t> (read).value.store_now));
+    clock.advance (std::max<std::chrono::milliseconds> (wait, isolation_age ()));
+    expect_removed (repository);
+}
+
+TEST_F (IsolatedRecordRemoval, LeaseThatAcknowledgedLaterNeedsNoWait)
+{
+    expect_retained (repository);
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      repository.renew_owner_lease (other, unacknowledged_ttl).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (repository);
+    ASSERT_TRUE (repository.release_owner_lease (other).result ());
+    clock.advance_store (isolation_age ());
+    expect_removed (repository);
+}
+
+TEST_F (IsolatedRecordRemoval, RestartedHostDoesNotWaitForALeaseItNeverSaw)
+{
+    expect_retained (repository);
+    clock.advance (unacknowledged_ttl);
+    // Only the host that saw the lease alive waits after its expiry.
+    expect_retained (repository);
+    provider_location_repository_t restarted (store);
+    clock.bind (restarted);
+    expect_removed (restarted);
+}
+
+TEST_F (IsolatedRecordRemoval, NewLiveLeaseWithoutAcknowledgmentAddsItsOwnWait)
 {
     expect_retained (repository);
     clock.advance (unacknowledged_ttl + wait);
-    provider_location_repository_t restarted (store);
-    clock.bind (restarted);
-    expect_retained (restarted);
-    // Every live lease acknowledged by now, so only the release wait remains.
-    clock.advance (wait - 1ms);
-    expect_retained (restarted);
-    clock.advance (1ms);
     const store_key_t unknown{std::string ("owner-lease") + '\0' + "unknown"};
     put (unknown, R"({"recordVersion":1,"ownerId":"unknown","leaseGeneration":"99"})", 1min);
-    expect_retained (restarted);
+    expect_retained (repository);
+    // The wait of the first lease has passed, but the new one is alive.
+    clock.advance (wait);
+    expect_retained (repository);
     clock.advance (1min);
-    expect_removed (restarted);
+    expect_removed_after_wait ();
+}
+
+TEST_F (IsolatedRecordRemoval, RenewalWithoutAcknowledgmentMovesTheRemoval)
+{
+    // The other host renews, but its cleanup has not ended.
+    provider_location_repository_t unfinished (store);
+    clock.bind (unfinished);
+    auto access = std::make_shared<location_repository_t::access_t> ();
+    access->isolate = [] (isolated_authorities_t ids) -> task_t<std::set<std::string>> {
+        co_return *ids;
+    };
+    unfinished.configure_access (access);
+
+    expect_retained (repository);
+    clock.advance (unacknowledged_ttl / 2);
+    ASSERT_TRUE (std::holds_alternative<owner_lease_renewed_t> (
+      unfinished.renew_owner_lease (other, unacknowledged_ttl).result ().value ()));
+    provider_location_repository_test_access_t::wait_isolation_cleanup (unfinished);
+    expect_retained (repository);
+    // The first expiry and its wait have passed, but the renewed lease is alive.
+    clock.advance (unacknowledged_ttl / 2 + wait);
+    expect_retained (repository);
+    clock.advance (unacknowledged_ttl);
+    expect_removed_after_wait ();
+}
+
+TEST_F (IsolatedRecordRemoval, WaitsForLeasesOlderThanTheIsolationWithoutSeeingThem)
+{
+    ASSERT_TRUE (repository.release_owner_lease (other).result ());
+    expect_retained (repository);
+    clock.advance_store (isolation_age () - 1ms);
+    expect_retained (repository);
+    clock.advance_store (1ms);
+    expect_removed (repository);
 }
 
 TEST_F (IsolatedRecordRemoval, NeedsAReadableIsolationTimeBeforeTheScan)
@@ -630,12 +760,11 @@ TEST_F (IsolatedRecordRemoval, NeedsAReadableIsolationTimeBeforeTheScan)
     const auto dated = nlohmann::json::parse (
       std::get<store_found_t> (store.inner.read (marker).result ().value ()).value.bytes);
     const auto isolated_at = dated.at ("isolatedAtStoreMs").get<std::int64_t> ();
-    // A scan before the marker's own time proves nothing about later claims.
     set_time (isolated_at + 1);
     expect_retained (repository);
-    clock.advance (1ms);
+    clock.advance (unacknowledged_ttl);
     expect_retained (repository);
-    clock.advance (unacknowledged_ttl + wait - 2ms);
+    clock.advance (wait - 1ms);
     expect_retained (repository);
     clock.advance (1ms);
     set_time ("not-an-integer");

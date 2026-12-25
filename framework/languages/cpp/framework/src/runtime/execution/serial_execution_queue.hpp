@@ -258,6 +258,8 @@ class serial_execution_queue_t : public std::enable_shared_from_this<serial_exec
     };
     void cancel_pending (execution_status_t status = execution_status_t::stopped) noexcept;
     task_t<void> cancel_pending_async (execution_status_t status = execution_status_t::stopped);
+    // Completes when every handler this queue has started has ended, also after the queue closed.
+    task_t<void> started_handlers_ended ();
 
     std::size_t pending_count () const;
     std::size_t pending_count (serial_work_lane_t lane) const;

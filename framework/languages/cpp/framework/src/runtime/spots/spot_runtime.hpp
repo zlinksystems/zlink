@@ -199,6 +199,8 @@ class spot_node_builder_state_t
     runtime::location_lifecycle_t *location_lifecycle = nullptr;
     std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)>
       discarded_authority_cleanup;
+    // The cleanup of each isolated ID. An ID counts as unfinished only while its cleanup exists.
+    std::map<std::string, std::weak_ptr<const void>> isolated_cleanups;
     std::shared_ptr<runtime::spot_address_resolver_t> spot_location_resolver;
     std::optional<service_provider_t> root_services;
     std::shared_ptr<std::atomic_bool> drain_flag;
@@ -1349,8 +1351,10 @@ class spot_node_runtime_t
     void bind_location_lifecycle (runtime::location_lifecycle_t &lifecycle);
     void resume_location_execution ();
     task_t<void> request_location_execution_discard (
-      runtime::serial_execution_queue_t::execution_admission_t allowed,
-      isolated_authorities_t isolated = {});
+      runtime::serial_execution_queue_t::execution_admission_t allowed);
+    // Location runtime §3.5: completes when the admission of every isolated ID is closed and
+    // returns the IDs whose cleanup has not ended. The next heartbeat asks again.
+    task_t<std::set<std::string>> isolate_location_execution (isolated_authorities_t isolated);
     void observe_location_authority (authority_key_t key,
                                      authority_snapshot_t snapshot,
                                      std::string expected_owner);

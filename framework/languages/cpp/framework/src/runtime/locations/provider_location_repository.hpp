@@ -687,19 +687,13 @@ class provider_location_repository_t final : public location_repository_t
         std::vector<store_scan_item_t> items;
         std::chrono::system_clock::time_point store_now;
     };
-    // The earliest moment, on both clocks, at which one isolation generation may be removed.
-    struct isolation_wait_t
-    {
-        std::chrono::system_clock::time_point store_time;
-        std::chrono::steady_clock::time_point at;
-    };
+    using lease_tokens_t = std::set<std::pair<std::string, std::int64_t>>;
     struct isolation_holders_t
     {
-        isolation_rows_t leases;
-        std::chrono::steady_clock::time_point first_page_at;
+        std::chrono::system_clock::time_point store_now;
         std::vector<store_scan_item_t> acknowledgments;
-        // The latest ExpiresAt among the leases without an acknowledgment, if there is one.
-        std::optional<std::chrono::system_clock::time_point> unacknowledged_until;
+        lease_tokens_t acknowledged;
+        lease_tokens_t live_unacknowledged;
     };
     task_t<isolation_scan_t> scan_isolation ();
     void schedule_isolation_cleanup (isolation_scan_t scan);
@@ -715,10 +709,7 @@ class provider_location_repository_t final : public location_repository_t
     task_t<void> finish_isolations (const isolation_scan_t &scan);
     task_t<bool> release_isolated_authority (const store_scan_item_t &item,
                                              std::chrono::system_clock::time_point isolated_at);
-    // `first_page_at` receives the release clock's time of the first page's response.
-    task_t<isolation_rows_t>
-    isolation_rows (std::string prefix,
-                    std::chrono::steady_clock::time_point *first_page_at = nullptr);
+    task_t<isolation_rows_t> isolation_rows (std::string prefix);
     task_t<bool> prepare_isolated_release (const store_key_t &authority,
                                            const store_found_t &raw,
                                            store_write_request_t &batch);
@@ -869,7 +860,8 @@ class provider_location_repository_t final : public location_repository_t
     mutable std::mutex _store_id_mutex;
     std::optional<store_id_t> _store_id;
     std::mutex _isolation_waits_mutex;
-    std::map<std::string, isolation_wait_t> _isolation_waits;
+    // By isolation generation: the leases this host saw alive without an acknowledgment.
+    std::map<std::string, lease_tokens_t> _isolation_waits;
     std::mutex _isolation_cleanup_mutex;
     std::future<void> _isolation_cleanup;
     std::stop_source _isolation_cleanup_stop;

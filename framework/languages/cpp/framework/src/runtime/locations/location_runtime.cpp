@@ -1528,16 +1528,20 @@ location_runtime_t::location_runtime_t (
     _store->configure_release_wait (
       owner_release_wait (detail::effective_owner_isolation_timeout (_options),
                           _options.owner_lease_fencing_margin, _options.owner_lease_ttl));
+    _store->configure_isolation_age (_options.owner_lease_renew_interval
+                                     + _options.owner_lease_ttl);
     auto access = std::make_shared<location_repository_t::access_t> ();
     access->owner = [lease = _owner_lease] {
         return std::atomic_load_explicit (lease.get (), std::memory_order_acquire)->token;
     };
     access->isolate = [lane = _lane, observers = _execution_discard_requests] (
-                        isolated_authorities_t ids) -> task_t<void> {
+                        isolated_authorities_t ids) -> task_t<std::set<std::string>> {
         const auto registered = co_await lane->run_task ([observers] { return *observers; });
+        std::set<std::string> unfinished;
         for (const auto &observer : registered)
             if (observer.isolate)
-                co_await observer.isolate (ids);
+                unfinished.merge (co_await observer.isolate (ids));
+        co_return unfinished;
     };
     access->observe_route = std::move (observe_route);
     access->admit = [lease = _owner_lease, clock = _lease_now] {

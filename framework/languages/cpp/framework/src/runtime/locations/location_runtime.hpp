@@ -160,7 +160,7 @@ class location_runtime_t
         std::function<task_t<void> (execution_recovery_t, std::chrono::steady_clock::time_point)>
           recover;
         std::function<void ()> resume;
-        std::function<task_t<void> (isolated_authorities_t)> isolate;
+        std::function<task_t<std::set<std::string>> (isolated_authorities_t)> isolate;
     };
     struct lease_renew_outcome_t
     {
@@ -297,7 +297,7 @@ class location_runtime_t
       std::function<task_t<void> (execution_recovery_t, std::chrono::steady_clock::time_point)>
         recover = {},
       std::function<void ()> resume = {},
-      std::function<task_t<void> (isolated_authorities_t)> isolate = {})
+      std::function<task_t<std::set<std::string>> (isolated_authorities_t)> isolate = {})
     {
         return _lane->run_task ([this, request = std::move (request), observe = std::move (observe),
                                  recover = std::move (recover), resume = std::move (resume),
