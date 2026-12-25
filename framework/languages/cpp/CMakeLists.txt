@@ -5599,3 +5599,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
       TIMEOUT 60)
   endforeach()
 endif()
+
+# TEMPORARY REVERTS B
+if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
+  set(REVERTB_NAMES 00-provider 00-format 01-old-marker-message 02-old-marker-accepted 03-marker-race 04-write-before-the-format 05-new-marker-value)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/revert-tmp-b/reverts.cmake)
+endif()
