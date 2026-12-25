@@ -14,6 +14,7 @@
 #include "scope_exit.hpp"
 #include "stateful_ingress_fixture.hpp"
 #include "../support/public_host_runtime_test_access.hpp"
+#include "../support/one_job_capacity.hpp"
 #include <atomic>
 #include <barrier>
 #include <future>
@@ -64,9 +65,7 @@ struct permit_handler_t
 class HandlerEntryPermit : public ::testing::Test
 {
   protected:
-    HandlerEntryPermit () :
-        jobs (std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
-          application_job_queue_profile_t::balanced, std::uint32_t{1}, 1, 1}))
+    HandlerEntryPermit () : jobs (std::make_shared<queue_t> (test::one_job_capacity ()))
     {
         invocation->jobs = jobs;
         services.add_factory<permit_handler_state_t> (
@@ -108,16 +107,17 @@ class HandlerEntryPermit : public ::testing::Test
         mesh::service_mailbox_record_t record;
         record.owner = owner;
         record.domain = domain;
-        record.application_permit = jobs->try_reserve_supply ();
+        record.application_permit = jobs->try_reserve_supply (queue_t::source_kind_t::pausable);
         EXPECT_TRUE (record.application_permit);
-        record.application_permit->mark_queued ();
+        record.application_permit->mark_queued (0);
         return record;
     }
 
     void check_duplicate_entry (detail::handler_start_callback_ref_t before)
     {
-        auto next = jobs->try_reserve_supply ();
+        auto next = jobs->try_reserve_supply (queue_t::source_kind_t::pausable);
         ASSERT_TRUE (next);
+        next->mark_queued (0);
         before ();
         EXPECT_EQ (1u, jobs->snapshot ().permits_in_use);
         next.reset ();
@@ -166,7 +166,7 @@ class HandlerEntryPermit : public ::testing::Test
               EXPECT_TRUE (supplied);
               ++invocation->permit_returns;
           },
-          queue_t::origin_t::remote);
+          queue_t::origin_t::remote, queue_t::source_kind_t::pausable);
         std::weak_ptr<mesh::service_mailbox_claim_t> claim_lifetime;
         std::size_t dispatched_records = 0;
         std::optional<task_t<std::optional<detail::route_dispatch_reply_t>>> pending;
@@ -297,7 +297,7 @@ TEST_F (HandlerEntryPermit, StatefulAcceptedRecordAsyncFilterOutlivesClaim)
           EXPECT_TRUE (supplied);
           ++invocation->permit_returns;
       },
-      queue_t::origin_t::remote);
+      queue_t::origin_t::remote, queue_t::source_kind_t::pausable);
     std::weak_ptr<mesh::service_mailbox_claim_t> claim_lifetime = slot.claim;
     std::optional<mesh::service_mailbox_record_t> taken;
     ASSERT_EQ (stateful::stateful_error_t::none,
@@ -417,12 +417,12 @@ void check_channel_permit (channel_end_t end, bool request)
     auto jobs = std::make_shared<queue_t> (runtime::application_job_queue_configuration_t{
       application_job_queue_profile_t::balanced, std::uint32_t{2}, 1, 2});
     // Another job stays queued throughout, so returning anything but the measured permit would show.
-    auto waiting = jobs->try_reserve_supply ();
+    auto waiting = jobs->try_reserve_supply (queue_t::source_kind_t::pausable);
     ASSERT_TRUE (waiting);
-    waiting->mark_queued ();
-    auto reserved = jobs->try_reserve_supply ();
+    waiting->mark_queued (0);
+    auto reserved = jobs->try_reserve_supply (queue_t::source_kind_t::pausable);
     ASSERT_TRUE (reserved);
-    reserved->mark_queued ();
+    reserved->mark_queued (0);
     auto permit = std::make_shared<queue_t::permit_t> (std::move (*reserved));
     ASSERT_EQ (2u, jobs->snapshot ().queued_application_jobs);
 

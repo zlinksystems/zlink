@@ -43,7 +43,7 @@ function nativeResult(r) {
       },
     };
   if (r.kind === "expired") return r;
-  if (!["missing", "conflict", "applied"].includes(r.kind))
+  if (!["missing", "conflict", "corrupt", "applied"].includes(r.kind))
     throw new Error(`adapter-error: unknown result ${r.kind}`);
   return {
     kind: r.kind,
@@ -190,28 +190,41 @@ class AdapterProcess {
           "write",
           {
             request: {
-              conditions: r.conditions.map((c) => ({
-                kind: c.kind,
-                key: c.key.value,
-                ...(c.kind === "missing"
-                  ? {}
-                  : c.kind === "version"
-                    ? { version: c.expected.value }
-                    : {
-                        bytesBase64: Buffer.from(c.expected).toString("base64"),
-                      }),
-              })),
+              conditions: r.conditions.map((c) =>
+                c.kind === "sumAtMost"
+                  ? {
+                      kind: c.kind,
+                      keys: c.keys.map((k) => k.value),
+                      delta: String(c.delta),
+                      limit: String(c.limit),
+                    }
+                  : {
+                      kind: c.kind,
+                      key: c.key.value,
+                      ...(c.kind === "missing"
+                        ? {}
+                        : c.kind === "version"
+                          ? { version: c.expected.value }
+                          : {
+                              bytesBase64: Buffer.from(c.expected).toString(
+                                "base64",
+                              ),
+                            }),
+                    },
+              ),
               mutations: r.mutations.map((m) => ({
                 kind: m.kind,
                 key: m.key.value,
-                ...(m.kind === "put"
-                  ? {
-                      bytesBase64: Buffer.from(m.bytes).toString("base64"),
-                      ...(m.retentionMs === undefined
-                        ? {}
-                        : { retentionMs: String(m.retentionMs) }),
-                    }
-                  : {}),
+                ...(m.kind === "add"
+                  ? { delta: String(m.delta) }
+                  : m.kind === "put"
+                    ? {
+                        bytesBase64: Buffer.from(m.bytes).toString("base64"),
+                        ...(m.retentionMs === undefined
+                          ? {}
+                          : { retentionMs: String(m.retentionMs) }),
+                      }
+                    : {}),
               })),
             },
           },

@@ -131,21 +131,78 @@ export function isProtobufReflectionTypeLike(value: unknown): value is ProtobufR
 }
 
 /** Fails when `ofValue` found a message in a value to encode. */
-export function rejectProtobufEncode(type: ProtobufMessageConstructor | undefined): void {
+export function rejectProtobufEncode(
+  type: ProtobufMessageConstructor | undefined,
+  codec = 'framework-json-v1'
+): void {
   if (type === undefined) return;
   throw new TypeError(
-    `framework-json-v1 does not accept Protobuf message '${protobufMessageName(type)}'. ` +
+    `${codec} does not accept Protobuf message '${protobufMessageName(type)}'. ` +
       'If it is inside another value, send it as the message itself. ' +
       'If it is the whole value, send it with the Protobuf codec.'
   );
 }
 
+/** Fails when a value is a Protobuf message or a Map/Set holding one. */
+export function rejectProtobufAt(
+  value: unknown,
+  codec = 'framework-json-v1',
+  types: ProtobufMessageTypes = protobufMessageTypes
+): void {
+  if (value === null || typeof value !== 'object') return;
+  const constructor = (value as { constructor?: unknown }).constructor;
+  if (constructor === Object || constructor === Array) return;
+  rejectProtobufEncode(types.ofValue(value), codec);
+  if (value instanceof Map || value instanceof Set) {
+    rejectProtobufInside(value, codec, types);
+  }
+}
+
+/** Fails when a Protobuf message sits inside a value, including Map keys/values and Set items. */
+export function rejectProtobufInside(
+  value: unknown,
+  codec = 'framework-json-v1',
+  types: ProtobufMessageTypes = protobufMessageTypes,
+  seen: Set<object> = new Set()
+): void {
+  if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (value instanceof Map) {
+    for (const [key, item] of value) {
+      rejectProtobufInsideItem(key, codec, types, seen);
+      rejectProtobufInsideItem(item, codec, types, seen);
+    }
+  } else if (value instanceof Set) {
+    for (const item of value) {
+      rejectProtobufInsideItem(item, codec, types, seen);
+    }
+  }
+  for (const item of Object.values(value)) {
+    rejectProtobufInsideItem(item, codec, types, seen);
+  }
+}
+
+function rejectProtobufInsideItem(
+  item: unknown,
+  codec: string,
+  types: ProtobufMessageTypes,
+  seen: Set<object>
+): void {
+  rejectProtobufEncode(types.ofValue(item), codec);
+  rejectProtobufInside(item, codec, types, seen);
+}
+
 /** Fails when `ofDeclaredType` found a message class to decode into. */
-export function rejectProtobufDecode(type: ProtobufMessageConstructor | undefined): void {
+export function rejectProtobufDecode(
+  type: ProtobufMessageConstructor | undefined,
+  codec = 'framework-json-v1',
+  format = 'JSON'
+): void {
   if (type === undefined) return;
   throw new TypeError(
-    `framework-json-v1 cannot decode Protobuf message '${protobufMessageName(type)}'. ` +
-      'The payload or reply arrived as JSON; ' +
+    `${codec} cannot decode Protobuf message '${protobufMessageName(type)}'. ` +
+      `The payload or reply arrived as ${format}; ` +
       'its sender must send the message itself with the Protobuf codec.'
   );
 }

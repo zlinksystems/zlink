@@ -249,7 +249,7 @@ drain은 [운영과 lifecycle](12-operations.ko.md)이 다룬다.
 
 ## 9. 실행과 검증
 
-runner 하나가 Redis 컨테이너, 서버 process와 브라우저 시나리오를 함께 띄운다.
+runner 하나가 Location 서버 컨테이너, 점검 상태를 보관하는 Redis 컨테이너, 서버 process와 브라우저 시나리오를 함께 띄운다.
 
 ```bash
 framework/languages/dotnet/samples/ZoneWorld/run_sample.sh

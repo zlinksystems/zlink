@@ -2,33 +2,26 @@
 
 [Reference index](README.en.md)
 
-This category covers Location/Relocation Store registration, `location_options_t` tuning, and the
+This category covers Location Store registration, `location_options_t` tuning, and the
 entry points `location_readiness_t` and `location_runtime_query_t` provide. The exact signatures
 are owned by the
-[Location/Relocation Store/Redis exact interface](../../common/spec/server/languages/cpp/interfaces/07-location-store.en.md)
+[Location Store exact interface](../../common/spec/server/languages/cpp/interfaces/07-location-store.en.md)
 (Korean-only).
 
 ---
 
-## Location/Relocation Store registration (configuration time)
+## Location Store registration (configuration time)
 
 A host that uses distributed discovery, Instance Spot cold activation, or Actor/Spot relocation
 registers a Store implementation at the root.
 
 ```cpp
 options.add_location_store(
-  std::make_shared<zlink::framework::redis::redis_location_store_t>(
-    zlink::framework::redis::redis_location_options_t{
-        .connection_string = "redis-host:6379",
-        .key_prefix = "zlink:game:location",
+  std::make_shared<zlink::framework::etcd::etcd_location_store_t>(
+    zlink::framework::etcd::etcd_location_options_t{
+        .endpoints = {"http://127.0.0.1:2379"},
+        .key_namespace = "game",
     })); // registers a provider that stores small opaque location records
-
-options.add_relocation_store(
-  std::make_shared<zlink::framework::redis::redis_relocation_store_t>(
-    zlink::framework::redis::redis_relocation_options_t{
-        .connection_string = "redis-host:6379",
-        .key_prefix = "zlink:game:relocation",
-    })); // registers immutable relocation payloads as a separate capability
 ```
 
 **Options.** This call carries the following modifiers.
@@ -36,18 +29,18 @@ options.add_relocation_store(
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.add_location_store(shared_ptr<location_store_t>)` | Without it, distributed discovery/relocation is unavailable | One Store providing exact read, conditional atomic write (`write`), and bounded prefix scan (`scan`) |
-| `.add_relocation_store(shared_ptr<relocation_store_t>)` | Required if any factory uses `preserve_state_with`/`recreate_on_relocation`, or any Instance Spot factory exists | One Store that stores immutable relocation payloads under references the Framework issues |
-| `redis_location_options_t::key_prefix` / `redis_relocation_options_t::key_prefix` | The code default is an empty string, but a valid configuration must specify a non-empty value (and the two must differ if they share the same Redis) | The Redis key namespace |
-| `.connection_string` | Required | The Redis connection setting |
-| `.operation_timeout` | 5 seconds | The provider I/O upper bound |
+| `etcd_location_options_t::endpoints` | Required (at least one) | The etcd client addresses. All `http://` or all `https://` |
+| `.key_namespace` | Required | The name that separates records when several services share one store. 1 to 64 UTF-8 bytes |
+| `.tls`, `.credentials` | None | The certificates and the etcd user authentication |
+| `.operation_timeout` | 5 seconds | The time limit of one operation |
 
-**Completion result.** Registers synchronously with no return value. Each role registers exactly
-one — registering the same role twice, or missing a required Store, surfaces as a configuration
+**Completion result.** Registers synchronously with no return value. Register exactly one
+Store — registering a second one, or having none where one is needed, surfaces as a configuration
 error in `app.run(...)`'s startup validation.
 
 **When to use.** A node that only uses manual peers and needs no distributed location feature can
-start by omitting this entry. Besides the official Redis provider, another provider implementing
-the same `location_store_t`/`relocation_store_t` (linking only the opt-in CMake target
+start by omitting this entry. Besides the official etcd provider, another provider implementing
+the same `location_store_t` (linking only the opt-in CMake target
 `zlink::framework_provider_abstractions`) can also be registered. After registration, the
 application does not call Store operations directly, nor swap or release the Store.
 
@@ -161,5 +154,5 @@ real-time availability of a single MeshName/ChannelName.
 ---
 
 See the
-[Location/Relocation Store/Redis exact interface](../../common/spec/server/languages/cpp/interfaces/07-location-store.en.md)
+[Location Store exact interface](../../common/spec/server/languages/cpp/interfaces/07-location-store.en.md)
 (Korean-only) for the full rationale.

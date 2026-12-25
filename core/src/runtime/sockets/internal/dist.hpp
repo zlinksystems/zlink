@@ -53,9 +53,10 @@ class dist_t
 
     static bool has_out ();
 
-    //  Check HWM of all matching pipes.
+    //  Check HWM of all matching pipes. Sets *wait_ended_out_ when one of
+    //  them leaves a credit wait.
     pipe_message_admission_t check_publish_record_hwm (
-      bool drop_full_publish_pipes_);
+      bool drop_full_publish_pipes_, bool *wait_ended_out_);
 
     //  Roll back any queued multipart prefix and restore normal state.
     void rollback ();

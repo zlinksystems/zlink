@@ -438,7 +438,7 @@ User Spot relocation은 Spot root에 Spot adapter를 사용하고 각 Actor part
 cross-node operation은 capture 전에 거부한다.
 
 Spot adapter의 `capture(...)` 결과에는 relocation adapter 전용 size 상한이 없으며 빈 vector는
-유효하다. Framework는 payload를 Relocation Store에 기록하지 않고, source memory에서
+유효하다. Framework는 payload를 저장소에 기록하지 않고, source memory에서
 `relocation_payload_chunk_limit_bytes` 이하의 chunk로 나눠 source–target ordered mesh 연결로 직접
 전송한다. 반환한 vector의 소유권은 Framework로 이동하고 `restore(...)`에 전달한
 vector는 해당 비동기 호출이 소유한다. Capture가 throw하거나

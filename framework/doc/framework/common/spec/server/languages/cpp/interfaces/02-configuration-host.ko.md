@@ -409,7 +409,7 @@ options.handlers()
 ```
 
 자동 peer discovery를 사용하면 등록된 `location_store_t` provider에서 같은 [MeshName](../../../00-foundation/02-glossary.ko.md#meshname)의
-MeshNode descriptor를 찾는다. 공식 Redis package는 사용할 수 있는 provider 가운데 하나다.
+MeshNode descriptor를 찾는다. 공식 provider는 etcd package다.
 수동 peer는 `peer_connections().connect(endpoint)` 또는 expected RID를 함께 받는 overload로
 등록한다. fanout subscriber의 endpoint 목록은 RouteMesh peer intent와 별도다.
 
@@ -430,7 +430,7 @@ diagnostics sample rate는 `0.0`에서 `1.0` 사이여야 하며 NaN은 허용�
 send와 publish는 reply path가 없으므로 unhandled 정책에 `reply_error`를 사용할 수 없다.
 
 ```cpp
-options.add_location_store(redis_location_store);
+options.add_location_store(etcd_location_store);
 
 auto mesh = options.add_route_mesh(sample_names_t::application_mesh)
  .listen(7300)
@@ -470,7 +470,7 @@ native packet session 이름으로 사용하고, 없으면 타입 이름 기반 
 `register_session(...)`을 중복 호출하면 마지막 값으로 덮어쓰지 않고 설정 오류로 처리한다.
 
 MeshNode는 `listen(...)`으로 ROUTER endpoint를 열고 `channel(...)` 뒤에 role을 선택한다.
-자동 peer는 Redis [descriptor](../../../00-foundation/02-glossary.ko.md#descriptor)로, 수동 peer는 `peer_connections()`로 구성한다.
+자동 peer는 Location Store의 [descriptor](../../../00-foundation/02-glossary.ko.md#descriptor)로, 수동 peer는 `peer_connections()`로 구성한다.
 Node·Channel·Spot·Actor 메시지는 같은 MeshNode ROUTER를 사용한다.
 fluent options에서 channel 이름, handler group 이름, endpoint, MeshName, stream node
 이름처럼 식별자나 연결 주소로 쓰이는 값은 빈 문자열이나 공백 문자열을 허용하지 않는다.
@@ -651,10 +651,6 @@ public:
  zlink_framework_options_t &handler_coroutine_workers(
  std::size_t worker_count);
  std::size_t handler_coroutine_workers() const noexcept;
- zlink_framework_options_t &add_relocation_store(
- std::shared_ptr<relocation_store_t> store);
- template <typename TStore>
- typename TStore::options_builder_type add_relocation_store();
 };
 
 } // namespace zlink::framework
@@ -683,10 +679,10 @@ Host startup이 끝나면 registry는 바뀌지 않는다. 이후 등록 시도�
 `http_options_builder_t`의 snapshot 생성과 validation 실행은 host startup 내부 책임이며 public
 interface가 아니다. application은 위 builder method로만 HTTP 설정을 구성한다.
 
-Location runtime을 사용하는 application은 `add_location_store<TStore>()`가 반환한 store options builder로
-연결 정보와 key prefix를 이어서 설정한다. 미리 만든 store instance를 받는 overload도 호환성을 위해 유지한다.
+Location runtime을 사용하는 application은 만든 store instance를 `add_location_store(...)`로 등록한다. 공식 etcd Store도 이렇게 등록한다.
+`add_location_store<TStore>()`는 `TStore`가 `options_builder_type`을 제공할 때만 쓸 수 있고, 그 builder로 설정을 이어서 적는다.
 Application은 Location Store를 정확히 하나 등록한다.
-Relocation Store 등록은 어느 factory에도 필요하지 않다([Location runtime §2](../../../05-location-relocation/01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)). Location Store가 없거나 중복 등록되면
+Location Store가 없거나 중복 등록되면
 Framework는 socket bind 전에 configuration error로 종료한다.
 
 `configure_network()`는 process 전체의 BindHost와 AdvertiseHost 기본값을 반환하며 listener별 설정이 이 값을

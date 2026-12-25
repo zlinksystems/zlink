@@ -12,8 +12,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 class ProviderContractCaseInventoryTest {
-    private static final Pattern CASE_ID =
-            Pattern.compile("\"id\"\\s*:\\s*\"((?:spi|relocation)\\.[^\"]+)\"");
+    private static final Pattern CASE_ID = Pattern.compile("\"id\"\\s*:\\s*\"(spi\\.[^\"]+)\"");
 
     @Test
     void everyFixtureCaseHasAnExecutableContractMethod() throws Exception {
@@ -25,7 +24,6 @@ class ProviderContractCaseInventoryTest {
         while (matches.find()) expected.add(matches.group(1));
         var actual = new HashSet<String>();
         addCases(actual, "spi.", LocationProviderContract.class);
-        addCases(actual, "relocation.", RelocationProviderContract.class);
         assertEquals(expected, actual);
     }
 

@@ -142,7 +142,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
             if (reply) {
                 pending_reply.emplace (std::move (reply.value ()));
             } else {
-                const framework_exception_t error (reply.error_kind (),
+                const framework_exception_t error (detail::failure_kind (reply),
                                                    reply.error () != nullptr
                                                      ? reply.error ()->what ()
                                                      : "ClientServer request handler failed");

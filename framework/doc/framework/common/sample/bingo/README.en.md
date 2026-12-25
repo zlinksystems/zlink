@@ -90,7 +90,6 @@ prefix, and the API request server is registered as an independent ClientServer 
 | Session | 2 | STREAM connection, pre-auth packet handling, Actor binding and relay | Separates connection and binding lifetime from game logic. The Session owner keeps the binding route. |
 | Play | 2 | Player Actor, room state, timer, push, and reward publish | `BingoRoom` owns player, card, draw, and winner state. |
 | Location Store | 1 logical store | Peer discovery, Actor/Spot authority, and generation | Keeps the Application from selecting a physical node or guessing the current owner. |
-| Relocation Store | 1 logical store | Instance activation envelopes and post-relocation pending-request recovery records | Uses a provider and key prefix separate from the Location Store. It doesn't share a keyspace even when both use the same Redis deployment. |
 | Reservation Redis | 1 isolated instance | Waiting room and reserved Actor ID | Shares matching decisions even if the Matchmaker process changes. Doesn't store object-owner information. |
 
 Session doesn't interpret game rules. Matchmaking doesn't select the Play node. Play doesn't handle
@@ -636,16 +635,17 @@ The per-language runner provides the following order as a single command. The ac
 prerequisites are recorded in that language's sample README.
 
 1. Build the server and client packages.
-2. Start a pinned Redis container with a run-unique name and port.
-3. Configure separate providers and key prefixes for the Location Store, Relocation Store, and reservations.
+2. Start a Location server container and a Redis container for reservations, each with a run-unique name and port.
+3. Configure the Framework's Location Store with the Location server's endpoint and namespace, and Matchmaking
+   with the reservation Redis endpoint.
 4. Start the Matchmaking and Play processes and confirm Framework readiness.
 5. Start the API and Session processes and confirm STREAM endpoint readiness.
 6. Run the client scenario, verifying the response, push, state, and marker.
 7. Confirm the result report, player Actor destroy, and observer leave via server-side evidence.
-8. On both success and failure, clean up only the process and Redis container the runner started.
+8. On both success and failure, clean up only the processes and the two containers the runner started.
 
-If Docker isn't available or Redis isn't ready, abort with a clear error. An already-running host
-Redis isn't used as a substitute. Running the client before readiness, or after a fixed sleep, isn't
+If Docker isn't available or either container isn't ready, abort with a clear error. A Location server
+or Redis already running on the host isn't used as a substitute. Running the client before readiness, or after a fixed sleep, isn't
 allowed.
 
 ### 10.1 Server-Side Evidence the Runner Confirms
@@ -720,7 +720,7 @@ That language's Bingo sample is considered complete once all of the following co
 - After the game ends, the result report, Entry Spot return, and acceptance of the Actor destroy happen in the
   defined order.
 - Every payload and ordering assertion in the client self-check passes.
-- The runner confirms readiness, Redis lifecycle, and both completion markers, and passes every
+- The runner confirms readiness, both containers' lifecycle, and both completion markers, and passes every
   row of the §10.1 table down to the string and the count.
 - Domain has no Framework or Redis types, and no sample-only route/codec/polling helper.
 - The .NET, Java, Kotlin, Node, and C++ implementations keep the same message schema, business

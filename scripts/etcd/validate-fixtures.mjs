@@ -9,9 +9,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 export const specDirectory = 'framework/doc/framework/common/spec/server/05-location-relocation';
 export const requiredSections = [
   { name: '07-location-store-etcd.ko.md', section: '12', override: 'etcd-spec' },
-  { name: '02-location-store-redis.ko.md', section: '10', override: 'spi-spec', allowExclusions: true },
-  { name: '03-relocation-store-redis.ko.md', section: '9', allowExclusions: true },
-  { name: '08-location-store-postgresql.ko.md', section: '13', override: 'postgresql-spec' },
+  { name: '02-location-store.ko.md', section: '9', override: 'spi-spec', allowExclusions: true },
 ];
 const decode = (hex) => {
   assert.equal(typeof hex, 'string'); assert.match(hex, /^(?:[a-f0-9]{2})*$/);
@@ -96,9 +94,19 @@ export async function validateEtcdFixtures(
     assert.equal(item.id, undefined);
   }
   for (const item of fixture.cases) {
-    assert.match(item.id, /^(etcd|spi|postgresql|relocation)\.[a-z][a-z0-9-]+$/);
+    assert.match(item.id, /^(etcd|spi)\.[a-z][a-z0-9-]+$/);
     assert.ok(['unit', 'contract', 'cross-language', 'fault-injection'].includes(item.level));
     assert.equal(item.requiresStoreManager, item.infrastructure.includes('store-manager-process'));
+    if (item.notApplicableByLanguage !== undefined) {
+      assert.equal(typeof item.notApplicableByLanguage, 'object');
+      assert.ok(item.notApplicableByLanguage && !Array.isArray(item.notApplicableByLanguage));
+      const entries = Object.entries(item.notApplicableByLanguage);
+      assert.ok(entries.length > 0 && entries.length < fixture.languages.length, `${item.id}: invalid notApplicableByLanguage`);
+      for (const [language, reason] of entries) {
+        assert.ok(fixture.languages.includes(language), `${item.id}: unknown not-applicable language: ${language}`);
+        assert.ok(typeof reason === 'string' && reason.length > 0, `${item.id}: ${language} needs not-applicable reason`);
+      }
+    }
   }
   const requirements = [...fixture.cases, ...fixture.excludedRequirements];
   const specSections = new Map();
@@ -136,4 +144,4 @@ export async function validateEtcdFixtures(
   }
   return { cases: fixture.cases.length, keyVectors: golden.keyVectors.length };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(async () => console.log('etcd fixtures: PASS', await validateEtcdFixtures(args({ 'etcd-spec': 'string', 'spi-spec': 'string', 'postgresql-spec': 'string', 'golden-file': 'string' }))));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(async () => console.log('etcd fixtures: PASS', await validateEtcdFixtures(args({ 'etcd-spec': 'string', 'spi-spec': 'string', 'golden-file': 'string' }))));
