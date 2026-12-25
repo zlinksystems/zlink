@@ -13,6 +13,7 @@
 #include "sockets/common/socket_base.hpp"
 #include "sockets/common/blocking_receive_test_hook.hpp"
 #include "sockets/common/socket_public_handle.hpp"
+#include "utils/inproc_term_diag.hpp"
 
 namespace
 {
@@ -1284,11 +1285,20 @@ void zlink::socket_base_t::request_unowned_async_command_processing_stop (
     }
 
     bool schedule_recheck = false;
+    bool diag_leased = false;
+    bool diag_active = false;
     {
         scoped_lock_t progress_lock (_transport_pair_owner_progress_sync);
         const bool leased = has_async_command_processing_lease (true);
-        if (leased || !lifecycle_coordinator ().is_async_mailbox_active ()) {
+        const bool active = lifecycle_coordinator ().is_async_mailbox_active ();
+        diag_leased = leased;
+        diag_active = active;
+        if (leased || !active) {
             _async_command_processing_stop_requested = false;
+            if (inproc_term_diag::enabled ())
+                inproc_term_diag::trace_event ("req_unowned_stop", this,
+                                               _mailbox, leased ? 1 : 0,
+                                               active ? 1 : 0, 0);
             return;
         }
         if (!_async_command_processing_stop_requested) {
@@ -1296,6 +1306,12 @@ void zlink::socket_base_t::request_unowned_async_command_processing_stop (
             schedule_recheck = true;
         }
     }
+
+    if (inproc_term_diag::enabled ())
+        inproc_term_diag::trace_event ("req_unowned_stop", this, _mailbox,
+                                       diag_leased ? 1 : 0,
+                                       diag_active ? 1 : 0,
+                                       schedule_recheck ? 1 : 0);
 
     if (!schedule_recheck)
         return;
@@ -1327,8 +1343,12 @@ bool zlink::socket_base_t::stop_unowned_async_command_processing ()
         // Only this executor dispatches ownership commands until detach. A
         // child can still be terminating before its pipe termination reaches
         // this socket, so the pipe state alone cannot establish idle.
-        if (has_pending_term_acks ())
+        if (has_pending_term_acks ()) {
+            if (inproc_term_diag::enabled ())
+                inproc_term_diag::trace_event ("stop_unowned", this, _mailbox,
+                                               1, 1, 0);
             return false;
+        }
 
         // A terminating pipe still requires background command progress.
         // Its peer can enqueue the acknowledgement only after this executor
@@ -1337,8 +1357,13 @@ bool zlink::socket_base_t::stop_unowned_async_command_processing ()
             scoped_lock_t pipes_lock (monitor_runtime ().sync);
             for (size_t i = 0;
                  i != endpoint_runtime ().attached_pipe_count (); ++i) {
-                if (!endpoint_runtime ().attached_pipe (i)->is_lifecycle_active ())
+                if (!endpoint_runtime ().attached_pipe (i)->is_lifecycle_active ()) {
+                    if (inproc_term_diag::enabled ())
+                        inproc_term_diag::trace_event (
+                          "stop_unowned", this, _mailbox, 2,
+                          static_cast<int64_t> (i), 0);
                     return false;
+                }
             }
         }
 
@@ -1350,8 +1375,12 @@ bool zlink::socket_base_t::stop_unowned_async_command_processing ()
         mailbox_t *const mailbox = static_cast<mailbox_t *> (_mailbox);
         // Check for pending commands and detach under the same publication
         // lock, so a sender cannot post a callback between those operations.
-        if (!mailbox->detach_io_context (true))
+        if (!mailbox->detach_io_context (true)) {
+            if (inproc_term_diag::enabled ())
+                inproc_term_diag::trace_event ("stop_unowned", this, _mailbox,
+                                               3, 0, 0);
             return false;
+        }
         // An unretained command lease never publishes a completion owner.
         // The public poller's completion owner remains valid across this turn.
         lifecycle.stop_async_mailbox_processing (NULL);
@@ -1360,6 +1389,8 @@ bool zlink::socket_base_t::stop_unowned_async_command_processing ()
         // publish the detached state before letting that acquire proceed.
         lifecycle.mark_async_processing_stopped (NULL);
     }
+    if (inproc_term_diag::enabled ())
+        inproc_term_diag::trace_event ("stop_unowned", this, _mailbox, 0, 0, 1);
     notify_receive_progress ();
     return true;
 }

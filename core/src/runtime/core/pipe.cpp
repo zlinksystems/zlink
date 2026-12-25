@@ -16,6 +16,7 @@
 #include "sockets/stream/stream_unreliable_outbox.hpp"
 #include "utils/err.hpp"
 #include "utils/debug_log.hpp"
+#include "utils/inproc_term_diag.hpp"
 #include "utils/heap_owner.hpp"
 #include "core/ypipe.hpp"
 #include "core/ypipe_conflate.hpp"
@@ -328,13 +329,18 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _pending_flow_state_epoch (0),
     _pending_flow_state_sequence (0),
     _pending_flow_state_valid (false),
-    _pending_peer_control_sequence (0)
+    _pending_peer_control_sequence (0),
+    _diag_term_sent (0),
+    _diag_term_rcvd (0),
+    _diag_ack_sent (0),
+    _diag_ack_rcvd (0)
 {
     _disconnect_msg.init ();
 }
 
 zlink::pipe_t::~pipe_t ()
 {
+    inproc_term_diag::unregister_pipe (this);
     // Pair teardown normally clears this before the Application pipe can
     // become terminal. Keep destruction self-contained for rejected or
     // partially attached pairs as well.
@@ -416,6 +422,78 @@ void zlink::pipe_t::retire_physical_queue_endpoints ()
 
 zlink::pipe_t::lifetime_state_t::lifetime_state_t () : _state (0)
 {
+}
+
+void zlink::pipe_t::diag_record_event (int kind_)
+{
+    switch (kind_) {
+        case inproc_term_diag::pipe_event_term_sent:
+            _diag_term_sent.fetch_add (1, std::memory_order_relaxed);
+            break;
+        case inproc_term_diag::pipe_event_term_rcvd:
+            _diag_term_rcvd.fetch_add (1, std::memory_order_relaxed);
+            break;
+        case inproc_term_diag::pipe_event_ack_sent:
+            _diag_ack_sent.fetch_add (1, std::memory_order_relaxed);
+            break;
+        case inproc_term_diag::pipe_event_ack_rcvd:
+            _diag_ack_rcvd.fetch_add (1, std::memory_order_relaxed);
+            break;
+        default:
+            break;
+    }
+    i_pipe_events *const sink =
+      _published_sink.load (std::memory_order_acquire);
+    if (sink)
+        sink->diag_note_pipe_event (kind_);
+}
+
+void zlink::pipe_t::diag_fill_snapshot (void *out_) const
+{
+    inproc_term_diag::pipe_snapshot_t *const s =
+      static_cast<inproc_term_diag::pipe_snapshot_t *> (out_);
+    s->valid = true;
+    s->state = static_cast<int> (_state.load (std::memory_order_acquire));
+    s->peer_nonnull = (_peer.load (std::memory_order_acquire) != NULL);
+    s->sink_nonnull =
+      (_published_sink.load (std::memory_order_acquire) != NULL);
+    s->lifetime_refs = _lifetime.refs ();
+    s->lifetime_terminal = _lifetime.terminal ();
+    s->binding_token =
+      _router_route_binding_token.load (std::memory_order_acquire);
+    s->msgs_written = _msgs_written.load (std::memory_order_acquire);
+    s->published_msgs_read =
+      _published_msgs_read.load (std::memory_order_acquire);
+    s->term_sent = _diag_term_sent.load (std::memory_order_relaxed);
+    s->term_rcvd = _diag_term_rcvd.load (std::memory_order_relaxed);
+    s->ack_sent = _diag_ack_sent.load (std::memory_order_relaxed);
+    s->ack_rcvd = _diag_ack_rcvd.load (std::memory_order_relaxed);
+    if (_out_sync.try_lock ()) {
+        s->out_sync_locked = true;
+        s->out_pipe_nonnull = (_out_pipe != NULL);
+        s->delay = _delay;
+        _out_sync.unlock ();
+    } else {
+        s->out_sync_locked = false;
+        s->out_pipe_nonnull = false;
+        s->delay = _delay;
+    }
+    pipe_t *const self = const_cast<pipe_t *> (this);
+    if (self->retain_inbound_read_ref ()) {
+        s->in_pipe_nonnull = (_in_pipe != NULL);
+        s->in_pipe_c_nonnull = _in_pipe ? _in_pipe->diag_c_nonnull () : -1;
+        self->release_inbound_read_ref ();
+    } else {
+        s->in_pipe_nonnull = false;
+        s->in_pipe_c_nonnull = -2;
+    }
+}
+
+void zlink::inproc_term_diag::fill_pipe_snapshot (const pipe_t *pipe_,
+                                                  pipe_snapshot_t *out_)
+{
+    if (pipe_ && out_)
+        pipe_->diag_fill_snapshot (out_);
 }
 
 bool zlink::pipe_t::lifetime_state_t::retain ()

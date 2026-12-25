@@ -124,6 +124,7 @@ class router_t : public routing_socket_base_t
     void xread_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void xpipe_terminated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void xsocket_msg_pipe_terminated (zlink::pipe_t *pipe_) ZLINK_OVERRIDE;
+    size_t diag_out_pipes_count () const ZLINK_OVERRIDE;
     int xterm_peer_rid (const zlink_routing_id_t *peer_rid_,
                         pipe_t **target_out_,
                         bool *delay_out_) ZLINK_OVERRIDE

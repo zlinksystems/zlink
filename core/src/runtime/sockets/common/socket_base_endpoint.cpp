@@ -18,6 +18,7 @@
 #include "core/transport_pair_policy.hpp"
 #include "protocol/zmp_control.hpp"
 #include "utils/random.hpp"
+#include "utils/inproc_term_diag.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "transports/ipc/ipc_address.hpp"
 #include "transports/tcp/tcp_address.hpp"
@@ -999,6 +1000,9 @@ void zlink::socket_base_t::begin_inproc_pipe_termination (
     if (paired_transport) {
         pipe_t *peer = NULL;
         socket_base_t *peer_socket = NULL;
+        int peer_state = -1;
+        int peer_socket_reason = 0;
+        const int local_state = pipe_->diag_state ();
         {
             //  The peer socket cannot be destroyed before this pipe sends its
             //  final acknowledgement. Before sending it the pipe changes its
@@ -1009,11 +1013,31 @@ void zlink::socket_base_t::begin_inproc_pipe_termination (
             //  A peer already acknowledged is ending its side by itself.
             scoped_lock_t lock (pipe_->_out_sync);
             peer = pipe_->retain_unacknowledged_peer_unlocked ();
-            if (peer && !peer->is_session_pipe ())
+            if (!peer) {
+                peer_socket_reason = 1;
+            } else if (peer->is_session_pipe ()) {
+                peer_socket_reason = 2;
+            } else {
                 peer_socket =
                   static_cast<socket_base_t *> (peer->published_event_sink ());
-            if (peer_socket && !peer_socket->try_inc_mailbox_ref ())
+                if (!peer_socket)
+                    peer_socket_reason = 3;
+            }
+            if (peer_socket && !peer_socket->try_inc_mailbox_ref ()) {
                 peer_socket = NULL;
+                peer_socket_reason = 4;
+            }
+            if (peer)
+                peer_state = peer->diag_state ();
+        }
+        if (inproc_term_diag::enabled ()) {
+            inproc_term_diag::register_watch (
+              pipe_, peer, this, peer_socket, _mailbox,
+              peer_socket ? peer_socket->get_mailbox () : NULL,
+              options.type == ZLINK_CORE_SOCKET_ROUTER);
+            inproc_term_diag::trace_event (
+              "begin_inproc_term", pipe_, peer, local_state, peer_state,
+              peer_socket ? 0 : peer_socket_reason);
         }
         if (peer_socket) {
             //  The peer's delay flag belongs to this socket's turn and must be
@@ -1039,8 +1063,14 @@ void zlink::socket_base_t::finish_inproc_endpoint_termination (
 {
     for (size_t i = 0; i != progress_peers_->size (); ++i) {
         socket_base_t *const peer_socket = (*progress_peers_)[i];
-        if (peer_socket->ensure_async_command_processing () == 0)
+        const int ensure_rc = peer_socket->ensure_async_command_processing ();
+        const int ensure_errno = ensure_rc == 0 ? 0 : errno;
+        if (ensure_rc == 0)
             peer_socket->request_unowned_async_command_processing_stop ();
+        if (inproc_term_diag::enabled ())
+            inproc_term_diag::trace_event (
+              "finish_inproc_term", peer_socket, this, ensure_rc, ensure_errno,
+              peer_socket->diag_stop_requested () ? 1 : 0);
         peer_socket->dec_mailbox_ref ();
     }
     progress_peers_->clear ();
@@ -1339,6 +1369,10 @@ int zlink::socket_base_t::term_peer_rid (const zlink_routing_id_t *peer_rid_)
                                      == 0
                                 && protocol == protocol_name::inproc;
             if (inproc) {
+                if (inproc_term_diag::enabled ())
+                    inproc_term_diag::trace_event (
+                      "term_peer_rid", target, this, target->diag_state (),
+                      options.type, 1);
                 terminating_pipes.push_back (target);
                 begin_inproc_pipe_termination (target,
                                                &progress_peers);

@@ -235,6 +235,8 @@ struct i_pipe_events
         LIBZLINK_UNUSED (pipe_);
         LIBZLINK_UNUSED (weight_);
     }
+
+    virtual void diag_note_pipe_event (int /*kind_*/) {}
 };
 
 //  Note that pipe can be stored in three different arrays.
@@ -678,6 +680,12 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  A request/reply target may be published only while the application
     //  pipe is still active. Callers hold a lifetime ref while checking this.
     bool is_lifecycle_active () const;
+    int diag_state () const
+    {
+        return static_cast<int> (_state.load (std::memory_order_acquire));
+    }
+    void diag_record_event (int kind_);
+    void diag_fill_snapshot (void *out_) const;
 
   private:
     friend class ctx_physical_queue_registry_t;
@@ -1127,6 +1135,10 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool _pending_flow_state_valid;
     uint64_t _pending_peer_control_sequence;
     mutable mutex_t _out_sync;
+    std::atomic<uint64_t> _diag_term_sent;
+    std::atomic<uint64_t> _diag_term_rcvd;
+    std::atomic<uint64_t> _diag_ack_sent;
+    std::atomic<uint64_t> _diag_ack_rcvd;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (pipe_t)
 };

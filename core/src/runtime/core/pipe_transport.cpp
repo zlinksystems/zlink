@@ -16,6 +16,7 @@
 #include "protocol/zmp_peer_weight.hpp"
 #include "utils/err.hpp"
 #include "utils/debug_log.hpp"
+#include "utils/inproc_term_diag.hpp"
 #include "utils/heap_owner.hpp"
 #include "core/ypipe.hpp"
 #include "core/ypipe_conflate.hpp"
@@ -229,11 +230,21 @@ void zlink::pipe_t::acknowledge_peer_termination_unlocked (
 {
     transition_to_inactive_state_unlocked (state_);
     _out_pipe = NULL;
-    (void) send_pipe_term_ack (get_peer ());
+    pipe_t *const ack_peer = get_peer ();
+    const bool ack_ok = ack_peer ? send_pipe_term_ack (ack_peer) : false;
+    if (!_session_pipe && inproc_term_diag::enabled ()) {
+        if (ack_ok)
+            diag_record_event (inproc_term_diag::pipe_event_ack_sent);
+        inproc_term_diag::trace_event ("send_pipe_term_ack", this, ack_peer,
+                                       static_cast<int> (state_),
+                                       ack_peer ? 1 : 0, ack_ok ? 1 : 0);
+    }
 }
 
 void zlink::pipe_t::process_pipe_term ()
 {
+    if (!_session_pipe && inproc_term_diag::enabled ())
+        diag_record_event (inproc_term_diag::pipe_event_term_rcvd);
     // The socket command owner is also the inbound reader. Resolve its
     // published FIFO before invalidating lifecycle or releasing pair routing;
     // correlation release must run outside the outbound gate.
@@ -245,6 +256,13 @@ void zlink::pipe_t::process_pipe_term ()
         scoped_lock_t lock (_out_sync);
         pipe_debug_log (this, "process_pipe_term", _state, _delay,
                         _endpoint_pair.identifier ().c_str ());
+        if (!_session_pipe && inproc_term_diag::enabled ()) {
+            const int in_c = _in_pipe ? _in_pipe->diag_c_nonnull () : -1;
+            inproc_term_diag::trace_event (
+              "process_pipe_term", this, get_peer (),
+              static_cast<int> (_state.load (std::memory_order_acquire)),
+              _delay ? 1 : 0, in_c);
+        }
 
         //  Peer-induced termination is logically one-shot. During cascading
         //  socket teardown we can observe a duplicate term command after
@@ -254,7 +272,16 @@ void zlink::pipe_t::process_pipe_term ()
             return;
         }
         if (_state == term_ack_sent || _state == term_req_sent2) {
-            (void) send_pipe_term_ack (get_peer ());
+            pipe_t *const ack_peer = get_peer ();
+            const bool ack_ok = ack_peer ? send_pipe_term_ack (ack_peer) : false;
+            if (!_session_pipe && inproc_term_diag::enabled ()) {
+                if (ack_ok)
+                    diag_record_event (inproc_term_diag::pipe_event_ack_sent);
+                inproc_term_diag::trace_event (
+                  "send_pipe_term_ack", this, ack_peer,
+                  static_cast<int> (_state.load (std::memory_order_acquire)),
+                  ack_peer ? 1 : 0, ack_ok ? 1 : 0);
+            }
             return;
         }
 
@@ -330,7 +357,21 @@ void zlink::pipe_t::process_pipe_term_ack ()
     if (ack_peer) {
         zlink_assert (peer);
         const bool queued = send_pipe_term_ack (peer);
+        if (!_session_pipe && inproc_term_diag::enabled ()) {
+            diag_record_event (inproc_term_diag::pipe_event_ack_sent);
+            inproc_term_diag::trace_event (
+              "send_pipe_term_ack", this, peer,
+              static_cast<int> (_state.load (std::memory_order_acquire)), 1,
+              queued ? 1 : 0);
+        }
         zlink_assert (queued);
+    }
+    if (!_session_pipe && inproc_term_diag::enabled ()) {
+        diag_record_event (inproc_term_diag::pipe_event_ack_rcvd);
+        inproc_term_diag::trace_event (
+          "process_pipe_term_ack", this, peer,
+          static_cast<int> (_state.load (std::memory_order_acquire)),
+          ack_peer ? 1 : 0, peer ? 1 : 0);
     }
     if (peer)
         peer->release_lifetime_ref ();
@@ -400,11 +441,24 @@ void zlink::pipe_t::set_nodelay ()
 {
     scoped_lock_t lock (_out_sync);
     _delay = false;
+    if (!_session_pipe && inproc_term_diag::enabled ())
+        inproc_term_diag::trace_event (
+          "pipe_set_nodelay", this, get_peer (),
+          static_cast<int> (_state.load (std::memory_order_acquire)), 0, 0);
 
     if (_state == waiting_for_delimiter) {
         rollback_unlocked (false);
         _out_pipe = NULL;
-        (void) send_pipe_term_ack (get_peer ());
+        pipe_t *const ack_peer = get_peer ();
+        const bool ack_ok = ack_peer ? send_pipe_term_ack (ack_peer) : false;
+        if (!_session_pipe && inproc_term_diag::enabled ()) {
+            if (ack_ok)
+                diag_record_event (inproc_term_diag::pipe_event_ack_sent);
+            inproc_term_diag::trace_event (
+              "send_pipe_term_ack", this, ack_peer,
+              static_cast<int> (_state.load (std::memory_order_acquire)),
+              ack_peer ? 1 : 0, ack_ok ? 1 : 0);
+        }
         transition_to_inactive_state_unlocked (term_ack_sent);
     }
 }
@@ -413,6 +467,11 @@ void zlink::pipe_t::terminate (bool delay_)
 {
     scoped_lock_t lock (_out_sync);
     pipe_debug_log (this, "terminate-begin", _state, delay_, _endpoint_pair.identifier ().c_str ());
+    if (!_session_pipe && inproc_term_diag::enabled ())
+        inproc_term_diag::trace_event (
+          "pipe_terminate", this, get_peer (),
+          static_cast<int> (_state.load (std::memory_order_acquire)),
+          delay_ ? 1 : 0, _delay ? 1 : 0);
 
     //  Overload the value specified at pipe creation.
     _delay = delay_;
@@ -429,7 +488,14 @@ void zlink::pipe_t::terminate (bool delay_)
     //  The simple sync termination case. Ask the peer to terminate and wait
     //  for the ack.
     if (_state == active) {
-        send_pipe_term (get_peer ());
+        pipe_t *const peer = get_peer ();
+        send_pipe_term (peer);
+        if (!_session_pipe && inproc_term_diag::enabled ()) {
+            diag_record_event (inproc_term_diag::pipe_event_term_sent);
+            inproc_term_diag::trace_event ("send_pipe_term", this, peer,
+                                           static_cast<int> (active),
+                                           _delay ? 1 : 0, 0);
+        }
         transition_to_inactive_state_unlocked (term_req_sent1);
     }
     //  There are still pending messages available, but the user calls
@@ -438,7 +504,16 @@ void zlink::pipe_t::terminate (bool delay_)
         //  Drop any unfinished outbound messages.
         rollback_unlocked (false);
         _out_pipe = NULL;
-        (void) send_pipe_term_ack (get_peer ());
+        pipe_t *const ack_peer = get_peer ();
+        const bool ack_ok = ack_peer ? send_pipe_term_ack (ack_peer) : false;
+        if (!_session_pipe && inproc_term_diag::enabled ()) {
+            if (ack_ok)
+                diag_record_event (inproc_term_diag::pipe_event_ack_sent);
+            inproc_term_diag::trace_event (
+              "send_pipe_term_ack", this, ack_peer,
+              static_cast<int> (_state.load (std::memory_order_acquire)),
+              ack_peer ? 1 : 0, ack_ok ? 1 : 0);
+        }
         transition_to_inactive_state_unlocked (term_ack_sent);
     }
     //  If there are pending messages still available, do nothing.
@@ -448,7 +523,14 @@ void zlink::pipe_t::terminate (bool delay_)
     //  the delimiter and ack synchronously terminate as if we were in
     //  active state.
     else if (_state == delimiter_received) {
-        send_pipe_term (get_peer ());
+        pipe_t *const peer = get_peer ();
+        send_pipe_term (peer);
+        if (!_session_pipe && inproc_term_diag::enabled ()) {
+            diag_record_event (inproc_term_diag::pipe_event_term_sent);
+            inproc_term_diag::trace_event ("send_pipe_term", this, peer,
+                                           static_cast<int> (delimiter_received),
+                                           _delay ? 1 : 0, 0);
+        }
         transition_to_inactive_state_unlocked (term_req_sent1);
     }
     //  There are no other states.
@@ -489,7 +571,16 @@ void zlink::pipe_t::process_delimiter ()
     else {
         rollback_unlocked (false);
         _out_pipe = NULL;
-        (void) send_pipe_term_ack (get_peer ());
+        pipe_t *const ack_peer = get_peer ();
+        const bool ack_ok = ack_peer ? send_pipe_term_ack (ack_peer) : false;
+        if (!_session_pipe && inproc_term_diag::enabled ()) {
+            if (ack_ok)
+                diag_record_event (inproc_term_diag::pipe_event_ack_sent);
+            inproc_term_diag::trace_event (
+              "send_pipe_term_ack", this, ack_peer,
+              static_cast<int> (_state.load (std::memory_order_acquire)),
+              ack_peer ? 1 : 0, ack_ok ? 1 : 0);
+        }
         transition_to_inactive_state_unlocked (term_ack_sent);
     }
 }

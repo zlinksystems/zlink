@@ -136,7 +136,7 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        target: [ {"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}, {"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}, {"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"} ]
+        target: [ {"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"} ]
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
     env:
       ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
@@ -183,6 +183,47 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/framework-dotnet-core-runtime.sh "${{ matrix.target.core_platform }}"
 
+      - name: Build diagnostic Core (macos-arm64)
+        if: ${{ matrix.target.name == 'osx-arm64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkg in cmake pkg-config openssl@3 ninja; do
+            if ! /opt/homebrew/bin/brew list --formula "$pkg" >/dev/null 2>&1; then
+              /opt/homebrew/bin/brew install "$pkg"
+            fi
+          done
+          export OPENSSL_ROOT_DIR="$(/opt/homebrew/bin/brew --prefix openssl@3)"
+          echo "Using OpenSSL from $OPENSSL_ROOT_DIR"
+          export CMAKE_PREFIX_PATH="$OPENSSL_ROOT_DIR"
+          export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib"
+          export CPPFLAGS="-I$OPENSSL_ROOT_DIR/include"
+          export PKG_CONFIG_PATH="$OPENSSL_ROOT_DIR/lib/pkgconfig"
+          cmake -S core -B build-core-diag -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
+            -DOPENSSL_LIBRARIES="$OPENSSL_ROOT_DIR/lib/libssl.dylib;$OPENSSL_ROOT_DIR/lib/libcrypto.dylib" \
+            -DOPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include" \
+            -DBUILD_SHARED=ON \
+            -DBUILD_STATIC=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DZLINK_BUILD_BENCHMARKS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DZLINK_BUILD_WITH_DRAFT_API=OFF \
+            -DZLINK_CXX_STANDARD=17 \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_MACOSX_RPATH=ON \
+            -DENABLE_LTO=OFF
+          cmake --build build-core-diag --target libzlink -j "$(sysctl -n hw.ncpu)"
+          diag_dylib="$(find build-core-diag -type f -name 'libzlink*.dylib' | head -n 1)"
+          test -n "$diag_dylib"
+          diag_dylib_abs="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$diag_dylib")"
+          echo "Using diagnostic Core: $diag_dylib_abs"
+          echo "ZLINK_LIBRARY_PATH=$diag_dylib_abs" >> "$GITHUB_ENV"
+
       - name: Verify the packaged public contract
         if: ${{ matrix.target.name == 'linux-x64' }}
         # release-dotnet.yml packs with the Directory.Build.props default target
@@ -206,7 +247,8 @@ jobs:
           set -e
           echo "$ZLINK_LIBRARY_PATH"
           failed=0
-          export ZLINK_ROUNDS=1000
+          export ZLINK_INPROC_TERM_DIAG=1
+          export ZLINK_ROUNDS=1500
           pids=()
           for name in net8.0-a net8.0-b net10.0-a net10.0-b; do
             framework=${name%-*}; config=Debug

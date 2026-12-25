@@ -10,6 +10,7 @@
 #include "core/flow_state_frame.hpp"
 #include "core/mailbox.hpp"
 #include "utils/err.hpp"
+#include "utils/inproc_term_diag.hpp"
 #include "utils/random.hpp"
 
 #include "sockets/pair/pair.hpp"
@@ -138,7 +139,11 @@ zlink::socket_base_t::socket_base_t (ctx_t *parent_, uint32_t tid_, int sid_) :
     _public_part_receive_delivery_hold_pipe (NULL),
     _public_part_receive_delivery_hold_key (0, 0),
     _local_receive_flow_state (flow_state::receive_flow_running),
-    _local_receive_flow_epoch (0)
+    _local_receive_flow_epoch (0),
+    _diag_term_sent (0),
+    _diag_term_rcvd (0),
+    _diag_ack_sent (0),
+    _diag_ack_rcvd (0)
 {
     _term_pipe_acks_registered = 0;
     _term_pipe_acks_received = 0;
@@ -398,6 +403,7 @@ void zlink::socket_base_t::refresh_auto_hwm_policy (bool force_apply_)
 
 zlink::socket_base_t::~socket_base_t ()
 {
+    inproc_term_diag::unregister_socket (this);
     stop_inproc_reconnect_scheduler ();
     //  A detached count-1 pair can leave a stale ready entry after its final
     //  completion owner has stopped. The intrusive queue owns the pipe and its
@@ -418,6 +424,78 @@ zlink::socket_base_t::~socket_base_t ()
 zlink::i_mailbox *zlink::socket_base_t::get_mailbox () const
 {
     return _mailbox;
+}
+
+void zlink::socket_base_t::diag_note_pipe_event (int kind_)
+{
+    switch (kind_) {
+        case inproc_term_diag::pipe_event_term_sent:
+            _diag_term_sent.fetch_add (1, std::memory_order_relaxed);
+            break;
+        case inproc_term_diag::pipe_event_term_rcvd:
+            _diag_term_rcvd.fetch_add (1, std::memory_order_relaxed);
+            break;
+        case inproc_term_diag::pipe_event_ack_sent:
+            _diag_ack_sent.fetch_add (1, std::memory_order_relaxed);
+            break;
+        case inproc_term_diag::pipe_event_ack_rcvd:
+            _diag_ack_rcvd.fetch_add (1, std::memory_order_relaxed);
+            break;
+        default:
+            break;
+    }
+}
+
+void zlink::socket_base_t::diag_fill_snapshot (void *out_) const
+{
+    inproc_term_diag::socket_snapshot_t *const s =
+      static_cast<inproc_term_diag::socket_snapshot_t *> (out_);
+    s->valid = true;
+    s->socket_type = options.type;
+    const socket_lifecycle_coordinator_t &lc = lifecycle_coordinator ();
+    s->async_mailbox_active = lc.is_async_mailbox_active ();
+    s->async_quiesce_pending = lc.is_async_quiesce_pending ();
+    s->async_quiesce_completed =
+      lc.async_quiesce_completed.load (std::memory_order_acquire);
+    s->retained =
+      _async_command_processing_retained.load (std::memory_order_acquire);
+    s->completion_poller_refs =
+      _completion_poller_refs.load (std::memory_order_acquire);
+    s->has_pending_term_acks = has_pending_term_acks ();
+    s->deferred_term_head_nonnull =
+      (_runtime.dispatch_bridge.deferred_socket_msg_termination_head.load (
+         std::memory_order_acquire)
+       != NULL);
+    s->term_sent = _diag_term_sent.load (std::memory_order_relaxed);
+    s->term_rcvd = _diag_term_rcvd.load (std::memory_order_relaxed);
+    s->ack_sent = _diag_ack_sent.load (std::memory_order_relaxed);
+    s->ack_rcvd = _diag_ack_rcvd.load (std::memory_order_relaxed);
+    if (_transport_pair_owner_progress_sync.try_lock ()) {
+        s->progress_lock_acquired = true;
+        s->stop_requested = _async_command_processing_stop_requested;
+        s->owner_progress_refs = _transport_pair_owner_progress_refs;
+        _transport_pair_owner_progress_sync.unlock ();
+    } else {
+        s->progress_lock_acquired = false;
+        s->stop_requested = _async_command_processing_stop_requested;
+        s->owner_progress_refs = _transport_pair_owner_progress_refs;
+    }
+    if (monitor_runtime ().sync.try_lock ()) {
+        s->pipes_lock_acquired = true;
+        s->attached_pipes_count = endpoint_runtime ().attached_pipe_count ();
+        monitor_runtime ().sync.unlock ();
+    } else {
+        s->pipes_lock_acquired = false;
+        s->attached_pipes_count = static_cast<size_t> (-1);
+    }
+    s->out_pipes_count = diag_out_pipes_count ();
+}
+
+void zlink::inproc_term_diag::fill_socket_snapshot (
+  const socket_base_t *socket_, socket_snapshot_t *out_)
+{
+    if (socket_ && out_)
+        socket_->diag_fill_snapshot (out_);
 }
 
 void zlink::socket_base_t::publish_ctx_terminated ()

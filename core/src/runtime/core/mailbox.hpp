@@ -90,6 +90,7 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     bool has_primary_poller_notification () const;
     void signal_pollers (bool primary_poller_drain_);
     void clear_signalers ();
+    void diag_fill_snapshot (void *out_);
 
 #ifdef ZLINK_BUILD_TESTS
     uint32_t test_command_waiter_count ();
@@ -166,6 +167,16 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
 #ifdef ZLINK_BUILD_TESTS
     std::atomic<uint64_t> _test_wait_for_command_signal_count;
 #endif
+    std::atomic<uint64_t> _diag_enqueued;
+    std::atomic<uint64_t> _diag_dequeued;
+    std::atomic<uint64_t> _diag_term_enq;
+    std::atomic<uint64_t> _diag_term_deq;
+    std::atomic<uint64_t> _diag_ack_enq;
+    std::atomic<uint64_t> _diag_ack_deq;
+    std::atomic<int> _diag_last_send_cmd;
+    std::atomic<int> _diag_last_recv_cmd;
+    std::atomic<int> _diag_last_flush_ok;
+    std::atomic<int> _diag_last_cpipe_data;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (mailbox_t)
 };

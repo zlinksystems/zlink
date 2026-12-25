@@ -6,6 +6,7 @@
 #include "utils/err.hpp"
 #include "core/signaler.hpp"
 #include "utils/clock.hpp"
+#include "utils/inproc_term_diag.hpp"
 
 #include <boost/asio.hpp>
 #include <algorithm>
@@ -53,6 +54,16 @@ zlink::mailbox_t::mailbox_t () :
 #ifdef ZLINK_BUILD_TESTS
     _test_wait_for_command_signal_count.store (0, std::memory_order_release);
 #endif
+    _diag_enqueued.store (0, std::memory_order_release);
+    _diag_dequeued.store (0, std::memory_order_release);
+    _diag_term_enq.store (0, std::memory_order_release);
+    _diag_term_deq.store (0, std::memory_order_release);
+    _diag_ack_enq.store (0, std::memory_order_release);
+    _diag_ack_deq.store (0, std::memory_order_release);
+    _diag_last_send_cmd.store (-1, std::memory_order_release);
+    _diag_last_recv_cmd.store (-1, std::memory_order_release);
+    _diag_last_flush_ok.store (-1, std::memory_order_release);
+    _diag_last_cpipe_data.store (-1, std::memory_order_release);
 }
 
 zlink::mailbox_t::~mailbox_t ()
@@ -81,6 +92,16 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
     scoped_lock_t lock (_sync);
     _cpipe.write (cmd_, false);
     const bool ok = _cpipe.flush ();
+    if (inproc_term_diag::enabled ()) {
+        _diag_enqueued.fetch_add (1, std::memory_order_relaxed);
+        _diag_last_send_cmd.store (static_cast<int> (cmd_.type),
+                                   std::memory_order_relaxed);
+        _diag_last_flush_ok.store (ok ? 1 : 0, std::memory_order_relaxed);
+        if (cmd_.type == command_t::pipe_term)
+            _diag_term_enq.fetch_add (1, std::memory_order_relaxed);
+        else if (cmd_.type == command_t::pipe_term_ack)
+            _diag_ack_enq.fetch_add (1, std::memory_order_relaxed);
+    }
 #if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
     test_poller_phase (poller_test_phase_t::mailbox_flushed, _signaler.get_fd ());
 #endif
@@ -235,8 +256,18 @@ int zlink::mailbox_t::recv (command_t *cmd_, int timeout_,
     }
 
     const bool has_command = _cpipe.read (cmd_);
-    if (has_command)
+    if (has_command) {
+        if (inproc_term_diag::enabled ()) {
+            _diag_dequeued.fetch_add (1, std::memory_order_relaxed);
+            _diag_last_recv_cmd.store (static_cast<int> (cmd_->type),
+                                       std::memory_order_relaxed);
+            if (cmd_->type == command_t::pipe_term)
+                _diag_term_deq.fetch_add (1, std::memory_order_relaxed);
+            else if (cmd_->type == command_t::pipe_term_ack)
+                _diag_ack_deq.fetch_add (1, std::memory_order_relaxed);
+        }
         return 0;
+    }
 
     _active = false;
     errno = EAGAIN;
@@ -386,7 +417,12 @@ void zlink::mailbox_t::set_io_context (boost::asio::io_context *io_context_,
     _handler = handler_;
     _handler_arg = handler_arg_;
     _pre_post = pre_post_;
+    const bool sched = _scheduled.load (std::memory_order_relaxed);
     _sync.unlock ();
+    if (inproc_term_diag::enabled ())
+        inproc_term_diag::trace_mailbox (
+          this, "mb_set_ioc", io_context_ != NULL ? 1 : 0,
+          handler_ != NULL ? 1 : 0, sched ? 1 : 0);
 }
 
 void zlink::mailbox_t::schedule_if_needed () noexcept
@@ -400,7 +436,12 @@ void zlink::mailbox_t::schedule_if_needed_unlocked () noexcept
     if (!_io_context || !_handler)
         return;
 
-    if (!_scheduled.exchange (true, std::memory_order_acquire)) {
+    const bool was_scheduled = _scheduled.exchange (true, std::memory_order_acquire);
+    if (inproc_term_diag::enabled ())
+        inproc_term_diag::trace_mailbox (
+          this, "mb_schedule", _io_context != NULL ? 1 : 0,
+          _handler != NULL ? 1 : 0, was_scheduled ? 1 : 0);
+    if (!was_scheduled) {
         boost::asio::io_context *io_context = _io_context;
         const mailbox_handler_t handler = _handler;
         void *const handler_arg = _handler_arg;
@@ -426,12 +467,22 @@ bool zlink::mailbox_t::reschedule_if_needed ()
     _sync.lock ();
     _scheduled.store (false, std::memory_order_release);
     const bool has_data = _cpipe.check_read ();
+    const bool had_io_ctx = _io_context != NULL;
+    if (inproc_term_diag::enabled ())
+        _diag_last_cpipe_data.store (has_data ? 1 : 0,
+                                     std::memory_order_relaxed);
     if (!has_data) {
         _sync.unlock ();
+        if (inproc_term_diag::enabled ())
+            inproc_term_diag::trace_mailbox (this, "mb_reschedule", 0,
+                                             had_io_ctx ? 1 : 0, 0);
         return false;
     }
     _scheduled.store (true, std::memory_order_release);
     _sync.unlock ();
+    if (inproc_term_diag::enabled ())
+        inproc_term_diag::trace_mailbox (this, "mb_reschedule", 1,
+                                         had_io_ctx ? 1 : 0, 1);
     return true;
 }
 
@@ -439,9 +490,14 @@ bool zlink::mailbox_t::detach_io_context (bool only_if_empty_)
 {
     _sync.lock ();
     const bool has_data = _cpipe.check_read ();
+    if (inproc_term_diag::enabled ())
+        _diag_last_cpipe_data.store (has_data ? 1 : 0,
+                                     std::memory_order_relaxed);
     if (only_if_empty_ && has_data) {
         _scheduled.store (true, std::memory_order_release);
         _sync.unlock ();
+        if (inproc_term_diag::enabled ())
+            inproc_term_diag::trace_mailbox (this, "mb_detach_ioc", 1, 1, 0);
         return false;
     }
     _scheduled.store (false, std::memory_order_release);
@@ -452,6 +508,10 @@ bool zlink::mailbox_t::detach_io_context (bool only_if_empty_)
     _handler_arg = NULL;
     _pre_post = NULL;
     _sync.unlock ();
+    if (inproc_term_diag::enabled ())
+        inproc_term_diag::trace_mailbox (this, "mb_detach_ioc",
+                                         only_if_empty_ ? 1 : 0,
+                                         has_data ? 1 : 0, 1);
     // Enqueues under the former executor could omit the primary wake. Publish
     // the transfer even when that executor consumed the preceding edge.
     signal ();
@@ -595,4 +655,46 @@ void zlink::mailbox_t::clear_signalers ()
     _signalers.clear ();
     _signaler_count.store (0, std::memory_order_release);
     _sync.unlock ();
+}
+
+void zlink::mailbox_t::diag_fill_snapshot (void *out_)
+{
+    inproc_term_diag::mailbox_snapshot_t *const s =
+      static_cast<inproc_term_diag::mailbox_snapshot_t *> (out_);
+    s->valid = true;
+    s->scheduled = _scheduled.load (std::memory_order_acquire);
+    s->command_pending_hint =
+      _command_pending_hint.load (std::memory_order_acquire);
+    s->primary_signaler_required =
+      _primary_signaler_required.load (std::memory_order_acquire);
+    s->signalers_size = _signaler_count.load (std::memory_order_acquire);
+    s->enqueued = _diag_enqueued.load (std::memory_order_relaxed);
+    s->dequeued = _diag_dequeued.load (std::memory_order_relaxed);
+    s->term_enq = _diag_term_enq.load (std::memory_order_relaxed);
+    s->term_deq = _diag_term_deq.load (std::memory_order_relaxed);
+    s->ack_enq = _diag_ack_enq.load (std::memory_order_relaxed);
+    s->ack_deq = _diag_ack_deq.load (std::memory_order_relaxed);
+    s->last_send_cmd = _diag_last_send_cmd.load (std::memory_order_relaxed);
+    s->last_recv_cmd = _diag_last_recv_cmd.load (std::memory_order_relaxed);
+    s->last_flush_ok = _diag_last_flush_ok.load (std::memory_order_relaxed);
+    s->last_cpipe_has_data =
+      _diag_last_cpipe_data.load (std::memory_order_relaxed);
+    s->c_nonnull = _cpipe.diag_c_nonnull ();
+    if (_sync.try_lock ()) {
+        s->sync_locked = true;
+        s->io_context_nonnull = (_io_context != NULL);
+        s->handler_nonnull = (_handler != NULL);
+        s->active = _active;
+        s->signalers_size = _signalers.size ();
+        _sync.unlock ();
+    } else {
+        s->sync_locked = false;
+    }
+}
+
+void zlink::inproc_term_diag::fill_mailbox_snapshot (mailbox_t *mailbox_,
+                                                     mailbox_snapshot_t *out_)
+{
+    if (mailbox_ && out_)
+        mailbox_->diag_fill_snapshot (out_);
 }

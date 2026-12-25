@@ -734,6 +734,13 @@ class socket_base_t : public own_t,
     void flow_state_received (pipe_t *source_pipe_, unsigned char state_,
                               uint64_t epoch_) ZLINK_FINAL;
     void peer_weight_received (pipe_t *pipe_, uint32_t weight_) ZLINK_FINAL;
+    void diag_note_pipe_event (int kind_) ZLINK_FINAL;
+    virtual size_t diag_out_pipes_count () const { return 0; }
+    bool diag_stop_requested () const
+    {
+        return _async_command_processing_stop_requested;
+    }
+    void diag_fill_snapshot (void *out_) const;
 
     int monitor (const char *endpoint_,
                  uint64_t events_,
@@ -1688,6 +1695,10 @@ class socket_base_t : public own_t,
     //  with the same state succeeds without emitting anything.
     unsigned char _local_receive_flow_state;
     uint64_t _local_receive_flow_epoch;
+    std::atomic<uint64_t> _diag_term_sent;
+    std::atomic<uint64_t> _diag_term_rcvd;
+    std::atomic<uint64_t> _diag_ack_sent;
+    std::atomic<uint64_t> _diag_ack_rcvd;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (socket_base_t)
 };
@@ -1748,6 +1759,10 @@ class routing_socket_base_t : public socket_base_t
     out_pipe_t *lookup_out_pipe (const blob_t &routing_id_);
     const out_pipe_t *lookup_out_pipe (const blob_t &routing_id_) const;
     void erase_out_pipe (const pipe_t *pipe_);
+    bool has_out_pipe_ptr (const pipe_t *pipe_) const
+    {
+        return _out_pipe_index.count (const_cast<pipe_t *> (pipe_)) != 0;
+    }
     int prepare_out_pipe_termination_by_routing_id (
       const zlink_routing_id_t *peer_rid_, pipe_t **target_out_);
     void mark_out_pipe_active (out_pipe_t *out_pipe_);

@@ -57,6 +57,7 @@ template <typename T> class ypipe_base_t
     virtual bool unwrite (T *value_) = 0;
     virtual bool flush () = 0;
     virtual bool check_read () = 0;
+    virtual int diag_c_nonnull () { return -1; }
     virtual bool read (T *value_,
                        bool *prefetched_batch_exhausted_ = NULL) = 0;
     //  Inspect an item that is already visible to the reader without

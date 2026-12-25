@@ -12,6 +12,7 @@
 #include "utils/random.hpp"
 #include "utils/err.hpp"
 #include "utils/debug_log.hpp"
+#include "utils/inproc_term_diag.hpp"
 #include <cstdio>
 
 const bool zlink::router_debug::enabled_flag =
@@ -396,6 +397,8 @@ void zlink::router_t::xpipe_terminated (pipe_t *pipe_)
 void zlink::router_t::xsocket_msg_pipe_terminated (pipe_t *pipe_)
 {
     bool rollback_outbound = false;
+    bool found_in_out_pipes = false;
+    bool diag_selected_route_lost = false;
     pipe_t *promoted_writable_pipe = NULL;
     route_discard_batch_t discarded;
     {
@@ -407,6 +410,8 @@ void zlink::router_t::xsocket_msg_pipe_terminated (pipe_t *pipe_)
         // registration or leave a late partial record keyed by a dead endpoint.
         const blob_t &terminated_routing_id = pipe_->get_routing_id ();
         const bool selected_route_lost = is_selected_pipe (pipe_);
+        diag_selected_route_lost = selected_route_lost;
+        found_in_out_pipes = has_out_pipe_ptr (pipe_);
         _standby_pipes.erase (pipe_);
 
         // A pipe learns its RID before admission, so a matching RID alone
@@ -493,6 +498,17 @@ void zlink::router_t::xsocket_msg_pipe_terminated (pipe_t *pipe_)
         notify_send_writable (promoted_writable_pipe);
         promoted_writable_pipe->release_lifetime_ref ();
     }
+    inproc_term_diag::on_router_pipe_terminated (
+      pipe_, this, found_in_out_pipes, diag_selected_route_lost);
+}
+
+size_t zlink::router_t::diag_out_pipes_count () const
+{
+    if (!_out_pipes_sync.try_lock ())
+        return static_cast<size_t> (-1);
+    const size_t count = _out_pipes.size ();
+    _out_pipes_sync.unlock ();
+    return count;
 }
 
 int zlink::router_t::xrollback ()

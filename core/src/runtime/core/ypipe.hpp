@@ -121,6 +121,11 @@ template <typename T, int N> class ypipe_t ZLINK_FINAL : public ypipe_base_t<T>
         return true;
     }
 
+    int diag_c_nonnull () ZLINK_OVERRIDE
+    {
+        return _c.cas (NULL, NULL) != NULL ? 1 : 0;
+    }
+
     //  Reads an item from the pipe. Returns false if there is no value.
     //  available.
     bool read (T *value_, bool *prefetched_batch_exhausted_ = NULL)
