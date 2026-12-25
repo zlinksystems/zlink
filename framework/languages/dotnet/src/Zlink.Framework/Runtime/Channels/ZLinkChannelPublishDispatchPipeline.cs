@@ -105,9 +105,7 @@ internal sealed class ZLinkChannelPublishDispatchPipeline(
 
             try
             {
-                await ZLinkApplicationJobQueueInvocation
-                    .EnsureQueuedPermitAsync(cancellationToken)
-                    .ConfigureAwait(false);
+                ZLinkApplicationJobQueueInvocation.EnsureQueuedPermit();
                 await dispatcher
                     .DispatchAsync(
                         endpoint,
