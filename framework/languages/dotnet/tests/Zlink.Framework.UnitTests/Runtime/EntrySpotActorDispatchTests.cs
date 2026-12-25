@@ -3739,6 +3739,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             await state.ExecuteDispatchAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
             Assert.True(state.TryGetBoundSession(out bound));
             Assert.Equal(RoutingId.From("session-current"), bound.SessionRid);
+            AssertBindFailure(replies[^1], Pb.FrameworkErrorCode.Unspecified, null);
         }
         finally
         {

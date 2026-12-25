@@ -1299,32 +1299,40 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 nativeReply,
                 new ReadOnlyMemory<byte>[]
                 {
-                    ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
-                        request.Correlation,
-                        result,
-                        failure,
-                        result == RequestResult.Ok && request.Binding.Case1 is { } active
-                                ? new()
-                                {
-                                    Case3 = new()
-                                    {
-                                        BindingGeneration = active.BindingGeneration,
-                                        AuthorityOwnerGeneration = request
-                                            .Actor
-                                            .ExpectedAuthorityOwnerGeneration,
-                                    },
-                                }
-                            : result == RequestResult.Rejected && rejectionMessage is not null
-                                ? new() { Case4 = new() { RejectionMessage = rejectionMessage } }
-                            : new() { OtherwiseCase = new() },
-                        ZLinkServiceWireCodec.BoundSessionOperationKind(request)
-                    ),
+                    EncodeBindTerminal(request, result, failure, rejectionMessage),
                 }
             );
             if (submitted != SubmitResult.Ok)
                 throw new ZlinkSubmitException((ZlinkSubmitException.ErrorCode)(int)submitted);
         }
     }
+
+    internal static byte[] EncodeBindTerminal(
+        Pb.BoundSessionBind request,
+        RequestResult result,
+        uint failure,
+        string? rejectionMessage
+    ) =>
+        ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
+            request.Correlation,
+            result,
+            failure,
+            result == RequestResult.Ok && request.Binding.Case1 is { } active
+                    ? new()
+                    {
+                        Case3 = new()
+                        {
+                            BindingGeneration = active.BindingGeneration,
+                            AuthorityOwnerGeneration = request
+                                .Actor
+                                .ExpectedAuthorityOwnerGeneration,
+                        },
+                    }
+                : result == RequestResult.Rejected && rejectionMessage is not null
+                    ? new() { Case4 = new() { RejectionMessage = rejectionMessage } }
+                : new() { OtherwiseCase = new() },
+            ZLinkServiceWireCodec.BoundSessionOperationKind(request)
+        );
 
     internal void SetBoundSessionCloseHandler(
         Func<Pb.BoundSessionClose, CancellationToken, ValueTask> handler
