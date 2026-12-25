@@ -992,6 +992,8 @@ export class ZLinkFrameworkRuntimeHost
       publishHostDraining: (signal) => this.publishHostDraining(signal),
       drainResources: (meshName, signal, stopStartingSignal) =>
         this.performMeshDrain(meshName, signal, stopStartingSignal),
+      awaitSentRequests: (signal) =>
+        awaitWithDrainSignal(this.requests.registry.sentRequests.answered(), signal),
       shutdownResources: (meshName, signal) => this.performMeshShutdown(meshName, signal),
       cleanupHostResources: (signal) => this.cleanupOwnerForDrain(signal),
       forceStopResources: (meshName, reason, signal) =>
