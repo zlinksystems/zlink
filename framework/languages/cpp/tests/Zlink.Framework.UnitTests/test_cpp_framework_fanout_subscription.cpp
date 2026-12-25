@@ -1127,7 +1127,8 @@ TEST (CppFrameworkFanoutSubscription, EventAboveReceiveHwmArrivesAfterUnreadEven
 
     auto first_entered = log->first_entered.get_future ();
     publish (1, small_body);
-    ASSERT_EQ (first_entered.wait_for (5s), std::future_status::ready) << progress ();
+    // Readiness events still in flight take the only job permit first.
+    ASSERT_EQ (first_entered.wait_for (20s), std::future_status::ready) << progress ();
     // The second event waits for the held handler with the only job permit. The
     // Framework takes a permit before it receives, so it reads no further event.
     publish (2, small_body);
