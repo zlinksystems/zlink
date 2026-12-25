@@ -3644,11 +3644,10 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     cold.targetSpotId(),
                     cold.stableType(),
                     cold.deadlineUnixMs(),
-                    () ->
-                            instanceActivationValidator
-                                    .apply(envelope)
-                                    .thenCompose(
-                                            authority -> instanceSpots.reserve(envelope, authority))
+                    () -> instanceActivationValidator.apply(envelope),
+                    authority ->
+                            instanceSpots
+                                    .reserve(envelope, authority)
                                     .thenApply(
                                             route -> {
                                                 reconcileInstanceSpotAuthority(
