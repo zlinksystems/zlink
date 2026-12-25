@@ -6,9 +6,11 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 
+#include "api/socket/socket_api_internal.hpp"
 #include "core/ctx.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 namespace
@@ -322,6 +324,121 @@ void test_inproc_idle_connector_becomes_ready ()
     }
 }
 
+void test_inproc_pending_request_wakes_on_bind ()
+{
+    void *const ctx = zlink_ctx_new ();
+    TEST_ASSERT_NOT_NULL (ctx);
+    void *const dealer = zlink_socket (ctx, ZLINK_SOCKET_DEALER);
+    void *const router = zlink_socket (ctx, ZLINK_SOCKET_ROUTER);
+    TEST_ASSERT_NOT_NULL (dealer);
+    TEST_ASSERT_NOT_NULL (router);
+
+    const int send_timeout_ms = 5000;
+    const int recv_timeout_ms = 3000;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &send_timeout_ms, sizeof (send_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_RCVTIMEO, &recv_timeout_ms, sizeof (recv_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RCVTIMEO, &recv_timeout_ms, sizeof (recv_timeout_ms)));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+
+    zlink_submit_result_t submit_rc = ZLINK_SUBMIT_BACKPRESSURED;
+    zlink_completion_id_t req_id = 0;
+    bool req_msg_ok = false;
+    std::chrono::steady_clock::time_point submit_done_at;
+    std::thread requester ([&] () {
+        zlink_msg_t req;
+        req_msg_ok = zlink_msg_init_size (&req, 4) == 0;
+        if (!req_msg_ok)
+            return;
+        memcpy (zlink_msg_data (&req), "ping", 4);
+        submit_rc = zlink_request (dealer, NULL, &req, 1, ZLINK_SEND_FLAGS_NONE,
+                                   send_timeout_ms, NULL, &req_id);
+        submit_done_at = std::chrono::steady_clock::now ();
+        if (submit_rc != ZLINK_SUBMIT_OK)
+            (void) zlink_msg_close (&req);
+    });
+
+    zlink::socket_base_t *const dealer_core = as_socket_handle (dealer).socket;
+    const bool sleeping = zlink_test_wait_until_step (2000, 1, [&] () {
+        return dealer_core->test_command_waiter_count () != 0
+               || dealer_core->test_submit_progress_sleeper_count () != 0;
+    });
+
+    const std::chrono::steady_clock::time_point bound_at = std::chrono::steady_clock::now ();
+    const zlink_bind_result_t bind_rc = zlink_bind (router, endpoint);
+
+    zlink_recv_result_t router_recv_rc = ZLINK_RECV_NO_DATA;
+    zlink_submit_result_t reply_rc = ZLINK_SUBMIT_INTERNAL_ERROR;
+    bool incoming_ok = false;
+    bool source_ok = false;
+    bool payload_ok = false;
+    if (bind_rc == ZLINK_BIND_OK) {
+        zlink_msg_t incoming;
+        incoming_ok = zlink_msg_init (&incoming) == 0;
+        if (incoming_ok) {
+            const zlink_routing_id_t *source = NULL;
+            zlink_reply_token_t token = 0;
+            size_t more = 0;
+            router_recv_rc = zlink_router_recv (
+              router, &source, &token, &incoming, 1, &more, ZLINK_RECV_FLAGS_NONE);
+            source_ok = source != NULL;
+            if (router_recv_rc == ZLINK_RECV_OK && source_ok) {
+                payload_ok = zlink_msg_size (&incoming) == 4
+                             && memcmp (zlink_msg_data (&incoming), "ping", 4) == 0;
+                reply_rc = zlink_reply (router, source, token, &incoming, 1);
+            }
+            (void) zlink_msg_close (&incoming);
+        }
+    }
+
+    requester.join ();
+
+    zlink_recv_result_t comp_recv_rc = ZLINK_RECV_NO_DATA;
+    zlink_completion_t completion;
+    memset (&completion, 0, sizeof (completion));
+    completion.struct_size = sizeof (completion);
+    if (submit_rc == ZLINK_SUBMIT_OK && reply_rc == ZLINK_SUBMIT_OK)
+        comp_recv_rc = zlink_completion_recv (dealer, &completion, ZLINK_RECV_FLAGS_NONE);
+    const zlink_completion_kind_t comp_kind = completion.kind;
+    const zlink_completion_id_t comp_id = completion.completion_id;
+    const zlink_request_result_t comp_req_result = completion.request_result;
+    if (comp_recv_rc == ZLINK_RECV_OK)
+        zlink_completion_close (&completion);
+
+    const zlink_close_result_t dealer_close_rc = zlink_close (dealer);
+    const zlink_close_result_t router_close_rc = zlink_close (router);
+    const bool ended = all_sockets_ended (ctx);
+    const zlink_close_result_t term_rc = zlink_ctx_term (ctx);
+
+    TEST_ASSERT_TRUE (req_msg_ok);
+    TEST_ASSERT_TRUE_MESSAGE (sleeping, "request did not enter wait");
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, bind_rc);
+    TEST_ASSERT_TRUE (incoming_ok);
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, router_recv_rc);
+    TEST_ASSERT_TRUE (source_ok);
+    TEST_ASSERT_TRUE (payload_ok);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, reply_rc);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, submit_rc);
+    TEST_ASSERT_NOT_EQUAL (0, req_id);
+    const auto elapsed_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds> (submit_done_at - bound_at).count ();
+    TEST_ASSERT_LESS_THAN_INT64_MESSAGE (1000, elapsed_ms, "request woke too slowly after bind");
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, comp_recv_rc);
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_REQUEST, comp_kind);
+    TEST_ASSERT_EQUAL_UINT64 (req_id, comp_id);
+    TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, comp_req_result);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, dealer_close_rc);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, router_close_rc);
+    TEST_ASSERT_TRUE_MESSAGE (ended, "a closed socket still waits");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, term_rc);
+}
+
 void test_connector_closes_while_the_peer_binds ()
 {
     for (int round = 0; round != 50; ++round) {
@@ -377,6 +494,7 @@ int main ()
     RUN_SELECTED (test_inproc_peer_message_size_limit);
     RUN_SELECTED (test_inproc_connect_and_binder_close_order);
     RUN_SELECTED (test_inproc_idle_connector_becomes_ready);
+    RUN_SELECTED (test_inproc_pending_request_wakes_on_bind);
 #undef RUN_SELECTED
     return UNITY_END ();
 }

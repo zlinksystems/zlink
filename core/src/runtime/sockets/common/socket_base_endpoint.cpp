@@ -565,7 +565,6 @@ int zlink::socket_base_t::materialize_inproc_completion_lane (
   const std::string &endpoint_uri_,
   uint64_t pair_id_,
   uint64_t pair_generation_,
-  bool bind_side_direct_,
   const std::shared_ptr<connection_attempt_result_t> &attempt_)
 {
     if (!bind_socket_ || pair_id_ == 0 || pair_generation_ == 0
@@ -620,20 +619,8 @@ int zlink::socket_base_t::materialize_inproc_completion_lane (
       reinterpret_cast<const unsigned char *> (&connect_instance),
       sizeof (connect_instance));
 
-    bool bind_sent = false;
-    if (bind_side_direct_) {
-        command_t cmd;
-        cmd.type = command_t::bind;
-        cmd.args.bind.pipe = new_pipes[1];
-        if (new_pipes[1]->retain_lifetime_ref ()) {
-            bind_socket_->inc_seqnum ();
-            bind_socket_->process_command (cmd);
-            bind_sent = true;
-        }
-    } else {
-        bind_sent = new_pipes[0]->send_bind (
-          bind_socket_, new_pipes[1], true);
-    }
+    const bool bind_sent =
+      new_pipes[0]->send_bind (bind_socket_, new_pipes[1], true);
 
     if (!bind_sent) {
         new_pipes[0]->terminate (false);

@@ -785,7 +785,6 @@ class socket_base_t : public own_t,
       transport_lane_t lane_,
       uint64_t pair_id_,
       uint64_t generation_);
-    void validate_inproc_connection (pipe_t *pipe_);
     void emit_inproc_connection_ready (pipe_t *pipe_);
     void accept_pending_inproc_connection (
       socket_base_t *connector_,
@@ -800,7 +799,6 @@ class socket_base_t : public own_t,
       const std::string &endpoint_uri_,
       uint64_t pair_id_,
       uint64_t pair_generation_,
-      bool bind_side_direct_,
       const std::shared_ptr<connection_attempt_result_t> &attempt_);
 
     //  Query the state of a specific peer. The default implementation

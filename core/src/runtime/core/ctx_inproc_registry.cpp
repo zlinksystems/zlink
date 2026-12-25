@@ -345,7 +345,7 @@ void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
           pending_connection_.connect_pipe->get_endpoint_pair ().identifier ();
         if (pending_connection_.endpoint.socket->materialize_inproc_completion_lane (
               bind_socket_, bind_options_, endpoint_uri, pair_id, pair_generation,
-              false, pending_connection_.endpoint.options.connection_attempt)
+              pending_connection_.endpoint.options.connection_attempt)
             != 0) {
             pending_connection_.connect_pipe->terminate (false);
             pending_connection_.bind_pipe->terminate (false);
