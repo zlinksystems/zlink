@@ -905,6 +905,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
             return CompletableFuture.failedFuture(
                     new IllegalStateException("local MeshNode authority resolver is unavailable"));
         }
+        if (resolver.managesLocalOwner()) {
+            Optional<ZLinkInternalMeshNode.PeerAuthorityFence> self =
+                    resolver.resolveSelf(routingId, descriptor.lifecycleGeneration());
+            if (self.isEmpty()) {
+                return CompletableFuture.failedFuture(
+                        new IllegalStateException(
+                                "local MeshNode authority descriptor is not live"));
+            }
+            confirmLocalOwnerFence(self.orElseThrow());
+            return CompletableFuture.completedFuture(null);
+        }
         return resolver.resolve(meshName, routingId, descriptor.lifecycleGeneration())
                 .thenAccept(
                         resolved ->
@@ -8882,7 +8893,29 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         if (resolver == null) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
+        ZLinkServiceNodeDescriptor descriptor = localDescriptor;
+        if (descriptor != null
+                && routingId != null
+                && routingId.equals(source)
+                && descriptor.lifecycleGeneration() == sourceLifecycle) {
+            return CompletableFuture.completedFuture(resolveSelfOwner(resolver, descriptor));
+        }
         return resolver.resolve(meshName, source, sourceLifecycle);
+    }
+
+    private Optional<ZLinkInternalMeshNode.PeerAuthorityFence> resolveSelfOwner(
+            ZLinkInternalMeshNode.PeerAuthorityResolver resolver,
+            ZLinkServiceNodeDescriptor descriptor) {
+        if (resolver.managesLocalOwner()) {
+            return resolver.resolveSelf(routingId, descriptor.lifecycleGeneration());
+        }
+        ZLinkInternalMeshNode.PeerAuthorityFence fence = localAuthorityFence;
+        if (fence != null
+                && fence.sourceNodeRid().equals(routingId)
+                && fence.sourceNodeGeneration() == descriptor.lifecycleGeneration()) {
+            return Optional.of(fence);
+        }
+        return Optional.empty();
     }
 
     private CompletableFuture<Optional<AcceptedAuthorities>> readAcceptedAuthorities(
@@ -8902,6 +8935,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         ZLinkServiceNodeDescriptor descriptor = localDescriptor;
         if (resolver == null || descriptor == null || routingId == null) {
             return CompletableFuture.completedFuture(Optional.empty());
+        }
+        if (resolver.managesLocalOwner() || resolveSelfOwner(resolver, descriptor).isPresent()) {
+            return source.thenApply(
+                    resolvedSource ->
+                            resolvedSource.flatMap(
+                                    value ->
+                                            resolveSelfOwner(resolver, descriptor)
+                                                    .map(
+                                                            target ->
+                                                                    new AcceptedAuthorities(
+                                                                            value, target))));
         }
         return source.thenCombine(
                 resolver.resolve(meshName, routingId, descriptor.lifecycleGeneration()),
@@ -9277,6 +9321,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
         return () -> {
             finishSelectedRouteObservation(routeChanges);
             if (command == CommandCase.ADMIT) {
+                ZLinkInternalMeshNode.PeerAuthorityResolver resolver = peerAuthorityResolver;
+                if (resolver != null) {
+                    resolver.prefetch(meshName, sourceRid, descriptor.lifecycleGeneration());
+                }
                 if (!previouslyReady) {
                     ZLinkTelemetryOwner.log(
                             telemetryHost,

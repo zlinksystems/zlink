@@ -1185,7 +1185,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return null;
     }
 
-    private CompletionStage<? extends RuntimeException> targetSpotAdmission(
+    private boolean hasLocalReadyInstanceSpot(
+            String spotId,
+            RoutingId targetNodeRid,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
+                            .InstanceRouteFence
+                    instanceRoute) {
+        if (instanceRoute == null) {
+            return false;
+        }
+        ZLinkInstanceSpotActivation existing = instanceSpotActivations.get(spotId);
+        return existing != null
+                && !existing.hasCommittedClose()
+                && existing.context.nodeRid().equals(targetNodeRid)
+                && (existing.context.execution == null || !existing.context.execution.discarded())
+                && existing.authorityFenceMatches(instanceRoute);
+    }
+
+    CompletionStage<? extends RuntimeException> targetSpotAdmission(
             ZLinkLocationRepository authorityStore,
             RoutingId targetNodeRid,
             String spotId,
@@ -1199,7 +1216,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         if (hostRejection != null) {
             return CompletableFuture.completedFuture(hostRejection);
         }
-        if (activationPresent) {
+        if (activationPresent || hasLocalReadyInstanceSpot(spotId, targetNodeRid, instanceRoute)) {
             return CompletableFuture.completedFuture(null);
         }
         return authorityStore

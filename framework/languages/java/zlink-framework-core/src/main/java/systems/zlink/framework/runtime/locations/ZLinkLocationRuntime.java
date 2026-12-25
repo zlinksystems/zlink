@@ -918,6 +918,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return inStateLane(this::holdsLeaseCore);
     }
 
+    /** This host's current owner token while it holds a lease, including before admission opens. */
+    public Optional<ZLinkLocationOwnerToken> heldOwnerToken() {
+        var current = ownerToken;
+        return started && current != null && right.holdsLease(current)
+                ? Optional.of(current)
+                : Optional.empty();
+    }
+
     private boolean holdsLeaseCore() {
         return started && ownerToken != null && right.holdsLease(ownerToken);
     }
@@ -952,6 +960,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 && previous.ownerId().equals(ownerId)
                                 && previous.leaseGeneration() == generation)
                 && right.holdsLease(current);
+    }
+
+    /** True once the confirmed Store time (§5.1) has reached {@code storeTime}. */
+    public boolean hasStoreTimeReached(Instant storeTime) {
+        return right.hasStoreTimeReached(storeTime);
     }
 
     /** The token that the current one replaced in the same Store. */

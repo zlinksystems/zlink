@@ -917,6 +917,23 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         CompletionStage<Optional<PeerAuthorityFence>> resolve(
                 String meshName, RoutingId sourceNodeRid, long sourceNodeGeneration);
 
+        /** Starts validation for an admitted peer without blocking admission (Location §4.1). */
+        default void prefetch(
+                String meshName, RoutingId sourceNodeRid, long sourceNodeGeneration) {}
+
+        /**
+         * Returns this host's current owner fence without reading the Store when this resolver owns
+         * local lease lookup (Location §4.1).
+         */
+        default Optional<PeerAuthorityFence> resolveSelf(RoutingId nodeRid, long nodeGeneration) {
+            return Optional.empty();
+        }
+
+        /** True when {@link #resolveSelf} is authoritative for this host's own owner value. */
+        default boolean managesLocalOwner() {
+            return false;
+        }
+
         default boolean acceptsSessionOwnerLease(
                 PeerAuthorityFence current, String ownerId, long generation) {
             return current.ownerId().equals(ownerId)

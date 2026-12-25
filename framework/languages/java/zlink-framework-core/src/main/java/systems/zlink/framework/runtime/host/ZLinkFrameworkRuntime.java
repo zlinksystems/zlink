@@ -471,24 +471,81 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         meshName,
                                         node.advertisedEndpoint());
                             });
+            systems.zlink.framework.runtime.locations.ZLinkMeshPeerAuthorityResolver
+                    peerAuthorityResolver = null;
             if (this.locationStores != null
                     && this.locationStores.unifiedStore()
                             instanceof ZLinkLocationRepository store) {
-                var peerAuthorityResolver =
+                peerAuthorityResolver =
                         new systems.zlink.framework.runtime.locations
-                                .ZLinkMeshPeerAuthorityResolver(
-                                store,
-                                this.registration.locations().options().pollingInterval(),
-                                this.locationRuntime);
+                                .ZLinkMeshPeerAuthorityResolver(store, this.locationRuntime);
+                var meshPeerAuthorityResolver = peerAuthorityResolver;
                 this.meshNodes
                         .nodesByName()
                         .values()
                         .forEach(
                                 node -> {
-                                    node.setPeerAuthorityResolver(peerAuthorityResolver);
+                                    node.setPeerAuthorityResolver(meshPeerAuthorityResolver);
                                     if (node instanceof ZLinkStoreNewsMesh mesh)
                                         this.locationRuntime.exchangeStoreNews(mesh);
                                 });
+            }
+            if (this.storeLocationResolvers != null && this.locationRuntime != null) {
+                var meshPeerAuthorityResolver = peerAuthorityResolver;
+                this.storeLocationResolvers.meshNodesListed(
+                        new systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers
+                                .MeshNodesListener() {
+                            @Override
+                            public long storeEpoch() {
+                                return meshPeerAuthorityResolver == null
+                                        ? 0L
+                                        : meshPeerAuthorityResolver.storeEpoch();
+                            }
+
+                            @Override
+                            public void onListed(
+                                    String meshName,
+                                    systems.zlink.framework.runtime.locations
+                                                    .ZLinkOwnerLeaseReadOrder.ReadIdentity
+                                            readIdentity,
+                                    java.util.List<
+                                                    systems.zlink.framework.runtime.internal
+                                                            .locations.ZLinkMeshNodeDescriptor>
+                                            nodes) {
+                                if (meshPeerAuthorityResolver != null) {
+                                    if (readIdentity.storeEpoch()
+                                            != meshPeerAuthorityResolver.storeEpoch()) {
+                                        return;
+                                    }
+                                    var node = meshNodes.nodesByName().get(meshName);
+                                    meshPeerAuthorityResolver.observeDescriptors(
+                                            meshName,
+                                            readIdentity,
+                                            nodes,
+                                            node == null
+                                                    ? (rid, gen) -> false
+                                                    : node::isCanonicalRelocationTargetAdmitted);
+                                }
+                                locationRuntime.meshNodesListed(meshName, nodes);
+                            }
+
+                            @Override
+                            public void onOwnerLeaseRead(
+                                    String meshName,
+                                    String ownerId,
+                                    java.util.List<
+                                                    systems.zlink.framework.runtime.internal
+                                                            .locations.ZLinkMeshNodeDescriptor>
+                                            descriptors,
+                                    systems.zlink.framework.runtime.locations.ZLinkLiveLocationRows
+                                                    .LeaseReadOutcome
+                                            outcome) {
+                                if (meshPeerAuthorityResolver != null) {
+                                    meshPeerAuthorityResolver.observeOwnerLease(
+                                            meshName, ownerId, descriptors, outcome);
+                                }
+                            }
+                        });
             }
             this.objectDescriptors =
                     this.locationRuntime != null
@@ -506,9 +563,13 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                     this.storeLocationResolvers::observePublishedMeshNode)
                             : null;
             if (this.locationRuntime != null) {
+                var meshPeerAuthorityResolver = peerAuthorityResolver;
                 this.locationRuntime.setStoreReplacedListener(
                         () -> {
                             this.storeLocationResolvers.invalidateAllRoutes();
+                            if (meshPeerAuthorityResolver != null) {
+                                meshPeerAuthorityResolver.storeReplaced();
+                            }
                             this.meshNodes
                                     .nodesByName()
                                     .values()
