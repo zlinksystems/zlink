@@ -297,7 +297,8 @@ start_node_user_spot_join() {
   shift
   local node_options="${NODE_OPTIONS:-}" flow_file=""
   if [[ "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" == actor-join-sealed-remote-* \
-    || "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" == entry-spot-join* ]]; then
+    || "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" == entry-spot-join* \
+    || "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" == spot-publish* ]]; then
     # The diagnostics worker inherits Node preloads.
     node_options+=" --require \"${NODE_USER_SPOT_JOIN_HOST%/*}/user_spot_join_flow.cjs\""
     flow_file="${RUN_DIR}/${name}.events.flow"
@@ -2567,6 +2568,80 @@ stage_entry_join_cell() {
   RESULTS+=("remote Entry Spot join: ${source} source -> ${target} target (join committed on the target Entry Spot, owner probe; target restart: ${outcome})")
 }
 
+# --- Logical Multicast: source node's publish -> User Spot on another node ----
+# Mesh Spot subscription (command 23), not the fanout channel stages above. The
+# source sends three rounds of one publish and one Spot send. A cell passes when
+# every publish ran. It is lost only when the third Spot send ran and a publish
+# did not: later messages of the same source arrived, so it was not merely late.
+stage_spot_publish_cell() {
+  local source="$1" target="$2" cell="$1-to-$2" value missing=""
+  local redis_port source_port target_port source_events target_events
+  read -r redis_port source_port target_port <<<"$(free_port 3)"
+  source_events="${RUN_DIR}/${cell}-source.events"
+  target_events="${RUN_DIR}/${cell}-target.events"
+  local common=(--mesh-name cross.spot-publish --redis-endpoint "127.0.0.1:${redis_port}"
+    --redis-key-prefix zlink-cross-spot-publish --spot-id "${cell}-spot"
+    --actor-id "${cell}-actor" --placement-weight 100
+    --publish-topic projection.updated)
+
+  start_redis "${cell}-redis" "${redis_port}" || return 1
+  start_user_spot_host "${target}" "${cell}-target" target "${common[@]}" \
+    --node-rid "${target}-spot-publish-target" --bind-endpoint "tcp://127.0.0.1:${target_port}" \
+    --event-file "${target_events}"
+  wait_for_ready "${RUN_DIR}/${cell}-target.ready" 180 "${PIDS[-1]}" || return 1
+  wait_for_line "${target_events}" "user-spot-created|spot=${cell}-spot" 30 || return 1
+  start_user_spot_host "${source}" "${cell}-source" source "${common[@]}" \
+    --node-rid "${source}-spot-publish-source" --bind-endpoint "tcp://127.0.0.1:${source_port}" \
+    --event-file "${source_events}" --start-file "${RUN_DIR}/${cell}.start"
+  wait_for_line "${source_events}" "user-spot-source-peer-ready|ready=true" 90 || return 1
+  touch "${RUN_DIR}/${cell}.start"
+  wait_for_line "${source_events}" "spot-publish-marker-sent|3" 60 || return 1
+  for value in 1 2 3; do
+    grep -qF "spot-publish-sent|${value}|ok" "${source_events}" || return 1
+    if ! wait_for_line "${target_events}" \
+      "spot-publish-received|${value}|metadata=spot-publish-value" 5 2>/dev/null; then
+      missing+=" ${value}"
+    fi
+  done
+  if [[ -n "${missing}" ]]; then
+    if [[ "${cell}" == node-to-node ]] || grep -qF "spot-publish-marker|3" "${target_events}"; then
+      SPOT_PUBLISH_LOST+=("${cell}")
+      echo "Spot publish ${cell}: lost publish${missing}; the later Spot sends ran" >&2
+    else
+      echo "Spot publish ${cell}: publish${missing} and the Spot send marker are absent" >&2
+    fi
+    return 1
+  fi
+  stop_all
+  RESULTS+=("Logical Multicast: ${source} publish -> ${target} User Spot subscription")
+}
+
+SPOT_PUBLISH_LOST=()
+stage_spot_publish() {
+  local pair cell file failed=()
+  for pair in "$@"; do
+    cell="${pair%:*}-to-${pair#*:}"
+    if stage_spot_publish_cell "${pair%:*}" "${pair#*:}"; then
+      echo "ok - spot-publish ${cell}"
+      continue
+    fi
+    sleep 1 # The hosts write their diagnostics asynchronously.
+    stop_all
+    failed+=("${cell}")
+    echo "FAIL - spot-publish ${cell}" >&2
+    for file in "${RUN_DIR}/${cell}"-{source,target}.{events,log,events.flow}; do
+      [[ -f "${file}" ]] || continue
+      echo "--- ${file##*/}" >&2
+      grep -iE 'spot-publish|multicast|publish|projection|error|drop|reject' "${file}" \
+        | tail -n 40 | cut -c1-500 >&2 || true
+    done
+  done
+  if ((${#failed[@]})); then
+    echo "spot-publish lost: ${SPOT_PUBLISH_LOST[*]:-none}; failed: ${failed[*]}" >&2
+    return 1
+  fi
+}
+
 run_relocation_stages() {
   stage_node_source_dotnet_target_relocation
   stage_java_source_dotnet_target_relocation
@@ -2610,6 +2685,20 @@ case "${ZLINK_CPP_CROSS_LANGUAGE_STAGE:-all}" in
       stage_entry_join_cell "${cell%%-*}" "${cell#*-}"
     fi
     for result in "${RESULTS[@]}"; do echo "ok - ${result}"; done
+    echo "cross-language smoke stage=${ZLINK_CPP_CROSS_LANGUAGE_STAGE} result=passed"
+    exit 0
+    ;;
+  spot-publish)
+    stage_spot_publish cpp:cpp cpp:dotnet cpp:java cpp:node \
+      dotnet:cpp dotnet:dotnet dotnet:java dotnet:node \
+      java:cpp java:dotnet java:java java:node \
+      node:cpp node:dotnet node:java node:node
+    echo "cross-language smoke stage=spot-publish result=passed"
+    exit 0
+    ;;
+  spot-publish-*-*)
+    cell="${ZLINK_CPP_CROSS_LANGUAGE_STAGE#spot-publish-}"
+    stage_spot_publish "${cell%%-*}:${cell#*-}"
     echo "cross-language smoke stage=${ZLINK_CPP_CROSS_LANGUAGE_STAGE} result=passed"
     exit 0
     ;;
@@ -2883,6 +2972,10 @@ stage_node_publisher_cpp_subscriber
 stage_node_connector_cpp_stream_server
 stage_cpp_node_message_follow
 run_spot_route_stages
+stage_spot_publish cpp:cpp cpp:dotnet cpp:java cpp:node \
+  dotnet:cpp dotnet:dotnet dotnet:java dotnet:node \
+  java:cpp java:dotnet java:java java:node \
+  node:cpp node:dotnet node:java node:node
 # H-10: keep the .NET -> Java automatic-discovery relocation handoff in the
 # default gate.  Run it explicitly so its result is reported alongside the
 # other default smoke stages rather than being silently omitted.

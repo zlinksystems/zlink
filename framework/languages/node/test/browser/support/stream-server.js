@@ -1,4 +1,6 @@
 require('reflect-metadata');
+const path = require('node:path');
+const protobuf = require('protobufjs');
 const { Injectable, Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const { ZLinkModule, ZLINK_FRAMEWORK_RUNTIME, zlinkFramework } = require('@zlink-systems/nestjs');
@@ -6,6 +8,12 @@ const { ZLinkModule, ZLINK_FRAMEWORK_RUNTIME, zlinkFramework } = require('@zlink
 const endpoint = requiredArgument('--endpoint');
 const certificatePath = optionalArgument('--certificate');
 const keyPath = optionalArgument('--key');
+
+// The class name is the packet name of a push.
+class TextMessage extends protobuf.Message {}
+protobuf
+  .loadSync(path.join(__dirname, '../../react-native/app/messages.proto'))
+  .lookupType('TextMessage').ctor = TextMessage;
 
 class EchoPush {
   constructor(value) {
@@ -19,14 +27,15 @@ class BrowserTestSession {
   }
 
   async onDispatch(dispatch, payload) {
-    if (dispatch.packetName !== 'EchoReq') {
+    const isProtobuf = dispatch.packetName === 'TextMessage';
+    if (!isProtobuf && dispatch.packetName !== 'EchoReq') {
       throw new Error(`Unsupported browser test packet '${dispatch.packetName}'.`);
     }
-    const request = payload.decode(Object);
+    const request = payload.decode(isProtobuf ? TextMessage : Object);
     process.stdout.write(`${JSON.stringify({ event: 'dispatch', value: request.value })}\n`);
-    await this.context.client.send(new EchoPush(request.value)).submit();
+    await this.context.client.send(isProtobuf ? request : new EchoPush(request.value)).submit();
     if (dispatch.canReply) {
-      await this.context.client.reply({ value: request.value }).submit();
+      await this.context.client.reply(isProtobuf ? request : { value: request.value }).submit();
       process.stdout.write(`${JSON.stringify({ event: 'replied', value: request.value })}\n`);
     }
   }
