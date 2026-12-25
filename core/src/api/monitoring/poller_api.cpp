@@ -14,8 +14,19 @@
 
 namespace
 {
-std::mutex poller_registry_sync;
-std::unordered_map<void *, poller_handle_t *> poller_registry;
+struct poller_registry_t
+{
+    std::mutex sync;
+    std::unordered_map<void *, poller_handle_t *> pollers;
+};
+
+poller_registry_t &poller_registry ()
+{
+    //  Never destroyed: other threads can still use a poller while the process
+    //  runs its static destructors.
+    static poller_registry_t *const registry = new poller_registry_t ();
+    return *registry;
+}
 
 long remaining_timeout_ms (long timeout_ms_, zlink::clock_t &clock_, uint64_t deadline_ms_)
 {
@@ -37,9 +48,10 @@ int poller_acquire (void *poller_, poller_handle_t **poller_out_)
         errno = EFAULT;
         return -1;
     }
-    std::lock_guard<std::mutex> lock (poller_registry_sync);
-    const auto it = poller_registry.find (poller_);
-    if (it == poller_registry.end ()) {
+    poller_registry_t &registry = poller_registry ();
+    std::lock_guard<std::mutex> lock (registry.sync);
+    const auto it = registry.pollers.find (poller_);
+    if (it == registry.pollers.end ()) {
         errno = EFAULT;
         return -1;
     }
@@ -64,9 +76,10 @@ int poller_begin_destroy (void *poller_, poller_handle_t **poller_out_)
         errno = EFAULT;
         return -1;
     }
-    std::lock_guard<std::mutex> lock (poller_registry_sync);
-    const auto it = poller_registry.find (poller_);
-    if (it == poller_registry.end ()) {
+    poller_registry_t &registry = poller_registry ();
+    std::lock_guard<std::mutex> lock (registry.sync);
+    const auto it = registry.pollers.find (poller_);
+    if (it == registry.pollers.end ()) {
         errno = EFAULT;
         return -1;
     }
@@ -79,7 +92,7 @@ int poller_begin_destroy (void *poller_, poller_handle_t **poller_out_)
     // API guards have already been accounted for by api_refs above.
     poller->destroying.store (true, std::memory_order_release);
     std::unique_lock<std::mutex> operation_lock (poller->operation_sync);
-    poller_registry.erase (it);
+    registry.pollers.erase (it);
     operation_lock.unlock ();
     *poller_out_ = poller;
     return 0;
@@ -93,8 +106,9 @@ void *zlink_poller_new (void)
         return NULL;
     }
     try {
-        std::lock_guard<std::mutex> lock (poller_registry_sync);
-        poller_registry.emplace (poller, poller);
+        poller_registry_t &registry = poller_registry ();
+        std::lock_guard<std::mutex> lock (registry.sync);
+        registry.pollers.emplace (poller, poller);
     } catch (...) {
         delete poller;
         errno = ENOMEM;

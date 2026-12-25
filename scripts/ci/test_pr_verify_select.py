@@ -24,9 +24,17 @@ TRACKED = set(subprocess.run(["git", "ls-files", "-z"], cwd=REPO, check=True, ca
 NOT_CALLED = {
     # local_core_runtime.sh calls this only for ZLINK_CORE_SOURCE=release; the jobs use the Core they build.
     "scripts/local-package/core/fetch-release.sh",
+    # framework-node-install.sh names this only in the message for a missing package.
+    "scripts/local-package/build-wsl.sh",
     # The license check names this file as an exception; the scripts job runs that check on every change.
     "framework/languages/cpp/cmake/typed-json-allocations.cmake",
 }
+# http-client/build-wsl.sh packs these when it is called for .NET; this job calls it for Node.
+NOT_CALLED_BY = {"framework-node-build": {
+    "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Systems.Zlink.Stream.Connector.csproj",
+    "framework/languages/dotnet/src/Zlink.Framework.Contracts/Zlink.Framework.Contracts.csproj",
+    "framework/languages/dotnet/src/Zlink.HttpClient/Zlink.HttpClient.csproj",
+}}
 CORE = {"core", "core-static", "core-bindings"}
 
 
@@ -90,7 +98,10 @@ class ListTest(unittest.TestCase):
         jobs = workflow_jobs()
         for job in selection.JOBS:
             with self.subTest(job):
-                self.assert_listed(job, called_files(jobs[job]))
+                files = called_files(jobs[job])
+                for path in NOT_CALLED_BY.get(job, ()):
+                    del files[path]
+                self.assert_listed(job, files)
 
     def test_the_windows_job_lists_what_its_script_reads(self):
         names = re.findall(r'"([\w.-]+/[\w./-]+)"', read(WINDOWS_CONTRACT))
@@ -149,6 +160,8 @@ class SelectTest(unittest.TestCase):
     def test_a_change_selects_the_jobs_that_use_it(self):
         java = "framework/languages/java/zlink-framework-core/src/test/java/ATest.java"
         inventory = "framework/doc/contract-inventory/terminators.json"
+        node = "framework/languages/node/packages/framework/src/new.ts"
+        dotnet = "framework/languages/dotnet/src/Zlink.Framework/New.cs"
         for path, expected in {
             java: {"framework-java", "framework-format"},
             "core/src/new.cpp": CORE | {"framework-java"},
@@ -156,6 +169,10 @@ class SelectTest(unittest.TestCase):
             "core/tests/한글.cpp": {"core"},
             "doc/new.md": set(),
             inventory: {"framework-java"},
+            node: {"framework-node-build", "framework-format"},
+            dotnet: {"framework-dotnet-build", "framework-format"},
+            "bindings/node/src/new.ts": {"framework-node-build"},
+            "bindings/dotnet/src/Zlink/New.cs": {"framework-dotnet-build"},
             WORKFLOW: set(selection.JOBS),
         }.items():
             with self.subTest(path):

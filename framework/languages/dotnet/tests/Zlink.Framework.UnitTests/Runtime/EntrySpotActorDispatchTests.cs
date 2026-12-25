@@ -3739,6 +3739,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             await state.ExecuteDispatchAsync(_ => ValueTask.CompletedTask, CancellationToken.None);
             Assert.True(state.TryGetBoundSession(out bound));
             Assert.Equal(RoutingId.From("session-current"), bound.SessionRid);
+            AssertBindFailure(replies[^1], Pb.FrameworkErrorCode.Unspecified, null);
         }
         finally
         {
@@ -12920,16 +12921,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 payload,
                 capacity
             )
-            {
-                ActivationRecovery =
-                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                        ? new(
-                            $"inline:{key.Value}",
-                            System.Security.Cryptography.SHA256.HashData(intent),
-                            intent.Length
-                        )
-                        : null,
-            }
         );
         if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
         {
@@ -14088,8 +14079,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             serviceCollection
                 .AddSingleton(instanceDispatchProbe)
                 .AddTransient<ColdSendInstanceHandler>()
-                .AddTransient<RecoveryRaceEventHandler>()
-                .AddTransient<RecoveryRaceRequestHandler>()
                 .AddTransient<AdmissionInstanceHandler>();
         if (dispatchProbe is not null)
         {
@@ -14462,8 +14451,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("entry-node"),
                 1,
                 owner.OwnerId,
-                checked((ulong)owner.LeaseGeneration),
-                ActivationRecovery: null
+                checked((ulong)owner.LeaseGeneration)
             )
         );
         await ReserveAndCommitLocalAuthorityAsync(
@@ -18003,6 +17991,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         public IDealerSocket CreateDealerSocket() => throw new NotSupportedException();
 
         public IRouterSocket CreateRouterSocket() => throw new NotSupportedException();
+
+        public void Shutdown() { }
 
         public IPubSocket CreatePublisherSocket() => throw new NotSupportedException();
 

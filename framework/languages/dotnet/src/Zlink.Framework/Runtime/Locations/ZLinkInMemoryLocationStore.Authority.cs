@@ -523,7 +523,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
             )
                 return new ZLinkObjectReserveResult.GenerationExhausted();
 
-            var reservationVersion = Guid.NewGuid().ToString("N");
+            var reservationVersion = request.ReservationId ?? Guid.NewGuid().ToString("N");
             var creationRequest = request.CreationRequest.ToArray();
             var pending = (request with { CreationRequest = creationRequest }).DescribeCreation(
                 reservationVersion

@@ -1,5 +1,5 @@
 import { RequestRuntime } from '../../foundation/request-runtime';
-import type { NodeRequestProgress } from '../../foundation/operation-registry';
+import type { NodeRequestProgress, OperationHandle } from '../../foundation/operation-registry';
 import { remainingRequestTimeout } from '../../messaging/request-deadline';
 import {
   Message,
@@ -26,7 +26,8 @@ import {
   toNativeMessageLike,
   translateBindingResultError,
   submitBindingAsyncSend,
-  submitBindingSend
+  submitBindingSend,
+  withdrawWithOperation
 } from './node-backend-adapter-support';
 import { disconnectSocketPeer, isEndpointCloseIgnorableError } from './node-socket-backend-adapter';
 import { SubmitResult } from '../runtime-values';
@@ -355,7 +356,15 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
       );
       const progress = existing.nodeRequestStartedMs === undefined ? undefined : existing;
       if (progress !== undefined) progress.bindingSubmittedMs = performance.now();
-      return requestReply(submission, 0, onReply, onFailed, recordReceived, onAdmitted, progress);
+      return requestReply(
+        submission,
+        existing,
+        onReply,
+        onFailed,
+        recordReceived,
+        onAdmitted,
+        progress
+      );
     }
     return this.requests.observe<readonly Buffer[], T>(
       timeoutMs,
@@ -368,7 +377,7 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
         );
         void requestReply(
           submission,
-          0,
+          entry,
           (value) => {
             receiver.operationCompleted(entry.id, value, undefined);
           },
@@ -441,7 +450,7 @@ class NodeRawDealerPort extends NodeRawSocketPort<DealerSocket> implements ZLink
         );
         void requestReply(
           submission,
-          0,
+          entry,
           (value) => {
             receiver.operationCompleted(entry.id, value, undefined);
           },
@@ -600,12 +609,13 @@ function receiveRecord(
 
 /**
  * Continues once on the binding reply. Admission that completed at submit is
- * confirmed in this turn; a backpressured submission keeps the admission
- * wait that bounds it by the request deadline.
+ * confirmed in this turn; a backpressured submission waits for room until its
+ * operation ends. A submission that fails before admission fails both stages,
+ * so only the reply reports it.
  */
 function requestReply<T>(
   submission: ReturnType<RequestSubmitOperation['submit']>,
-  _deadlineMs: number,
+  operation: Pick<OperationHandle<unknown>, 'withdraw'>,
   onReply: (parts: readonly Buffer[]) => T,
   onFailed: (error: unknown) => T,
   recordReceived: (() => void) | undefined,
@@ -614,9 +624,10 @@ function requestReply<T>(
 ): Promise<T> {
   const result = observeRequestReply(submission.reply, onReply, onFailed, recordReceived);
   if (submission.result === SubmitResult.Backpressured) {
+    withdrawWithOperation(submission, operation);
     void submission.admitted.then(
       () => notifyRequestAdmitted(onAdmitted, onFailed, progress),
-      (error) => onFailed(translateBindingResultError(error, 'completion'))
+      () => {}
     );
   } else {
     notifyRequestAdmitted(onAdmitted, onFailed, progress);

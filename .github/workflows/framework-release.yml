@@ -185,6 +185,20 @@ jobs:
           fi
           [ "$(( ${#missing[@]} + ${#unknown[@]} ))" -eq 0 ]
 
+      # The samples pull this image, and the tutorial does after the publication.
+      - name: Check that the Location server image is public
+        if: steps.version.outputs.publish_registry == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ steps.version.outputs.target }}
+        run: |
+          for language in cpp java node; do
+            file="framework/languages/${language}/location-server-image.txt"
+            if [ -f "${file}" ] && { [ "${TARGET}" = "${language}" ] || [ "${TARGET}" = all ]; }; then
+              bash scripts/location-server/image-digest.sh "$(cat "${file}")"
+            fi
+          done
+
   # A mirror that cannot be written would otherwise show up only after the packages are public, so
   # every publish job waits for this check. The build jobs do not wait for it.
   check-mirror-access:

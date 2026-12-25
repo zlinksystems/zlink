@@ -7,6 +7,7 @@ import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBoundSessionSequence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
@@ -14,6 +15,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.Envelope;
@@ -157,7 +159,13 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     void setCommittedAuthority(Staged staged, ZLinkAuthoritySnapshot snapshot) {
         requireActive(staged);
+        staged.committed = snapshot;
         backend.setCommittedAuthority(staged.actor(), snapshot);
+    }
+
+    void setMovingSessions(Staged staged, ZLinkMovingSessions sessions) {
+        requireActive(staged);
+        staged.sessions = sessions;
     }
 
     void publishHidden(DurableBacklog backlog, long targetOwnerGeneration) {
@@ -343,13 +351,31 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                 new ArrayList<>(saved.size() + relayed.size() + temporary.size());
         String lane = "actor:" + staged.request().actorId();
         for (var queued : saved) {
+            staged.sessions.queueAccepted(queued.payload());
             records.add(new ZLinkQueuedWireRecord(records.size() + 1L, queued.payload()));
         }
         for (PendingIngress ingress : relayed) {
+            staged.sessions.queueAccepted(ingress.record());
             records.add(new ZLinkQueuedWireRecord(records.size() + 1L, ingress.record()));
         }
-        for (PendingIngress ingress : temporary) {
-            records.add(new ZLinkQueuedWireRecord(records.size() + 1L, ingress.record()));
+        List<PendingIngress> waiting = new ArrayList<>(temporary.size());
+        List<Integer> waitingIndexes = new ArrayList<>(temporary.size());
+        for (int index = 0; index < temporary.size(); index++) {
+            var ingress = temporary.get(index);
+            if (!staged.sessions.queueWaiting(
+                    ingress.record(), ingress.confirmation(), ingress.failure())) {
+                assert probe.complete("temporary:" + lane + ":" + (temporaryOffset + index));
+                continue;
+            }
+            waiting.add(ingress);
+            waitingIndexes.add(index);
+            // The message waited for the commit, so it is queued with the generation that gave.
+            var record =
+                    staged.committed == null
+                            ? ingress.record()
+                            : ZLinkServiceFrozenRecordCodec.withAuthorityOwnerGeneration(
+                                    ingress.record(), staged.committed.authorityOwnerGeneration());
+            records.add(new ZLinkQueuedWireRecord(records.size() + 1L, record));
         }
         List<CompletionStage<Void>> replayObserved = new ArrayList<>(records.size());
         return backend.admitBacklogPrefix(
@@ -369,7 +395,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                                         terminal,
                                         replayObserved::add);
                             replayObserved.add(terminal);
-                            var ingress = temporary.get(index - saved.size() - relayed.size());
+                            var ingress = waiting.get(index - saved.size() - relayed.size());
                             return ZLinkConfirmedReplay.after(
                                     ingress.confirmation(), () -> replayIngress(staged, ingress));
                         })
@@ -381,7 +407,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                                 CompletionStage<Void> execution = replayObserved.get(index);
                                 if (index >= saved.size() + relayed.size()) {
                                     var ingress =
-                                            temporary.get(index - saved.size() - relayed.size());
+                                            waiting.get(index - saved.size() - relayed.size());
                                     execution =
                                             execution.whenComplete(
                                                     (ignored, failure) -> {
@@ -414,11 +440,13 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                                                                                 + lane
                                                                                 + ":"
                                                                                 + (temporaryOffset
-                                                                                        + index
-                                                                                        - saved
-                                                                                                .size()
-                                                                                        - relayed
-                                                                                                .size())))
+                                                                                        + waitingIndexes
+                                                                                                .get(
+                                                                                                        index
+                                                                                                                - saved
+                                                                                                                        .size()
+                                                                                                                - relayed
+                                                                                                                        .size()))))
                                         != null;
                                 observed.add(execution.toCompletableFuture());
                             }
@@ -582,7 +610,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                         route.sessionOwnerId(),
                         route.sessionOwnerLeaseGeneration(),
                         route.sessionRid(),
-                        route.bindingGeneration()));
+                        route.bindingGeneration()),
+                staged.sessions.sequence(route.actorId()));
     }
 
     CompletionStage<CompletionStage<Void>> replayDirectJoin(
@@ -845,6 +874,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
         DurableBacklog durableBacklog;
         DirectJoinReplay directBacklog;
+        private ZLinkAuthoritySnapshot committed;
+        private ZLinkMovingSessions sessions = ZLinkMovingSessions.NONE;
         private boolean replayed;
         private boolean published;
         private boolean ingressClosed;
@@ -1015,7 +1046,8 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                 Object actor,
                 Request request,
                 ZLinkServiceM6BWireCodec.ActorRouteFence actorRoute,
-                ZLinkServiceM6BWireCodec.SessionOwnerFence session) {
+                ZLinkServiceM6BWireCodec.SessionOwnerFence session,
+                ZLinkBoundSessionSequence sequence) {
             return CompletableFuture.completedFuture(null);
         }
 
@@ -1122,9 +1154,10 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                 Object actor,
                 Request request,
                 ZLinkServiceM6BWireCodec.ActorRouteFence actorRoute,
-                ZLinkServiceM6BWireCodec.SessionOwnerFence session) {
+                ZLinkServiceM6BWireCodec.SessionOwnerFence session,
+                ZLinkBoundSessionSequence sequence) {
             // The node's remote binding owner binds the Actor context in the same transition.
-            return targetNode.installRelocatingActorBoundSession(actorRoute, session);
+            return targetNode.installRelocatingActorBoundSession(actorRoute, session, sequence);
         }
 
         @Override

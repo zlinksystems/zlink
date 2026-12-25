@@ -1042,8 +1042,11 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.admitIngress(admission);
     }
 
-    boolean tryEnqueueSpot(Supplier<CompletionStage<Void>> operation, Runnable release) {
-        return serials.tryEnqueueSpot(operation, release);
+    boolean tryEnqueueSpotLazyRecord(
+            Supplier<WireRecord> record,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release) {
+        return serials.tryEnqueueSpotLazyRecord(record, operation, release);
     }
 
     CompletionStage<Map<String, ZLinkSerialExecutionQueue>> relocationLanesAsync(
