@@ -95,7 +95,7 @@ TEST_F (LegacyAggregateConversion, SettlesFreshStagingAndReturnsPreparedPending)
 
     ASSERT_NO_THROW (start ());
     ASSERT_TRUE (std::holds_alternative<store_found_t> (read (format_key)));
-    EXPECT_EQ (std::get<store_found_t> (read (format_key)).value.bytes, bytes ("converted"));
+    EXPECT_EQ (std::get<store_found_t> (read (format_key)).value.bytes, bytes ("single-store"));
     for (const auto &key : {staging, prepared, committed, inventory, legacy_capacity_key})
         EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (key))) << key.value;
 
@@ -139,7 +139,9 @@ TEST_F (LegacyAggregateConversion, LiveTerminalTargetLeavesEntireStoreUnchanged)
     EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (floor_key)));
     const auto after_snapshot = snapshot ();
     ASSERT_FALSE (after_snapshot.next_cursor);
-    EXPECT_EQ (after_snapshot.items.size (), before.items.size ());
+    // The process joins the Store before it prepares the format, so only the Store ID is new.
+    EXPECT_TRUE (std::holds_alternative<store_found_t> (read ({"store-id"})));
+    EXPECT_EQ (after_snapshot.items.size (), before.items.size () + 1);
     for (const auto &item : before.items) {
         const auto row = read (item.key);
         ASSERT_TRUE (std::holds_alternative<store_found_t> (row)) << item.key.value;
@@ -391,7 +393,7 @@ TEST_F (LegacyAggregateConversion, SettlesAbortedJavaBinaryWithoutReturningPendi
 
     ASSERT_NO_THROW (start ());
     const auto marker = std::get<store_found_t> (read (format_key));
-    EXPECT_EQ (marker.value.bytes, bytes ("converted"));
+    EXPECT_EQ (marker.value.bytes, bytes ("single-store"));
     for (const auto &key : {root, inventory, payload})
         EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (key))) << key.value;
     const auto normalized = json_t::parse (std::get<store_found_t> (read (authority)).value.bytes);

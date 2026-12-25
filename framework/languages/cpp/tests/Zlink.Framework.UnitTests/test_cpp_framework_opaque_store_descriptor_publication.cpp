@@ -402,9 +402,10 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, NewClaimWaitsAfterPreviousOwnerLeaseGe
         location_reclaim_test_access_t clock;
         clock.bind (*repository);
         clock.bind (provider);
-        const auto first = std::get<owner_lease_claimed_t> (
-                             repository->claim_owner_lease ("reused-owner", 600s).result ().value ())
-                             .token;
+        const auto first =
+          std::get<owner_lease_claimed_t> (
+            repository->claim_owner_lease ("reused-owner", 600s).result ().value ())
+            .token;
         mesh_node_descriptor_t descriptor;
         descriptor.mesh_name = "reused-owner-mesh";
         descriptor.rid = zlink::routing_id_t::from ("reused-owner-node");

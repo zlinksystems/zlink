@@ -79,6 +79,8 @@ class provider_location_repository_t final : public location_repository_t
         task_t<store_read_result_t> read (store_key_t key,
                                           location_store_cancellation_t cancellation);
 
+        // Only the format preparation writes through the SPI form. Every other write goes through
+        // write_as, which first makes sure that the format of this Store has been judged.
         task_t<store_write_result_t> write (store_write_request_t request) override;
 
         task_t<store_write_result_t> write_as (store_write_request_t request,
@@ -90,6 +92,9 @@ class provider_location_repository_t final : public location_repository_t
                                           location_store_cancellation_t cancellation);
 
       private:
+        task_t<store_write_result_t> submit (store_write_request_t request,
+                                             const char *operation,
+                                             location_store_cancellation_t cancellation);
         [[noreturn]] void rethrow_provider_failure (const char *operation);
 
         store_call_boundary_t<location_store_t> _provider;
@@ -686,7 +691,6 @@ class provider_location_repository_t final : public location_repository_t
     {
         std::vector<store_scan_item_t> items;
         std::chrono::system_clock::time_point store_now;
-        std::chrono::steady_clock::time_point first_page_at;
     };
     // The earliest moment, on both clocks, at which one isolation generation may be removed.
     struct isolation_wait_t
@@ -697,6 +701,7 @@ class provider_location_repository_t final : public location_repository_t
     struct isolation_holders_t
     {
         isolation_rows_t leases;
+        std::chrono::steady_clock::time_point first_page_at;
         std::vector<store_scan_item_t> acknowledgments;
         // The latest ExpiresAt among the leases without an acknowledgment, if there is one.
         std::optional<std::chrono::system_clock::time_point> unacknowledged_until;
@@ -715,12 +720,17 @@ class provider_location_repository_t final : public location_repository_t
     task_t<void> finish_isolations (const isolation_scan_t &scan);
     task_t<bool> release_isolated_authority (const store_scan_item_t &item,
                                              std::chrono::system_clock::time_point isolated_at);
-    task_t<isolation_rows_t> isolation_rows (std::string prefix);
+    // `first_page_at` receives the release clock's time of the first page's response.
+    task_t<isolation_rows_t>
+    isolation_rows (std::string prefix,
+                    std::chrono::steady_clock::time_point *first_page_at = nullptr);
     task_t<bool> prepare_isolated_release (const store_key_t &authority,
                                            const store_found_t &raw,
                                            store_write_request_t &batch);
-    task_t<isolation_scan_t> acknowledge_isolation (const location_owner_token_t &token,
-                                                    store_write_request_t &batch);
+    // Adds the acknowledgments of this lease to its claim or renewal. Batches that do not fit there
+    // are written before it under the same conditions; without a result one of those conflicted.
+    task_t<std::optional<isolation_scan_t>>
+    acknowledge_isolation (const location_owner_token_t &token, store_write_request_t &batch);
     task_t<bool> guard_authority_mutations (store_write_request_t &request);
     task_t<bool> guard_authorities (store_write_request_t &batch,
                                     std::span<const aggregate_participant_t> participants = {},

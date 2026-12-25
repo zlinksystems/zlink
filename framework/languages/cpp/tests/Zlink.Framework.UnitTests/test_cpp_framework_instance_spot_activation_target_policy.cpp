@@ -172,6 +172,7 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
                    std::make_shared<rt::in_memory_location_repository_t> ());
     store->configure_release_wait (std::chrono::milliseconds::zero ());
     fw::location_reclaim_test_access_t clock;
+    clock.bind (*opaque);
     clock.bind (*store);
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          store->claim_owner_lease ("ended-instance-owner", 60s).result ().value ())
@@ -231,7 +232,8 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
     auto app = fw::app_t::create ();
     auto &options = app.add_zlink_framework ();
     options.configure_locations ().owner_lease_renew_interval = std::chrono::milliseconds (10);
-    options.configure_locations ().owner_lease_fencing_margin = 5s;
+    // The Store clock advances by the release wait below; the new host's lease must outlive it.
+    options.configure_locations ().owner_lease_ttl = 600s;
     options.add_location_store (opaque);
     options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
     app.advanced ().services ().add_factory<fw::location_repository_t> (
@@ -254,22 +256,16 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
           else
               factory.recreate_on_relocation ();
       });
-    auto startup_observed = std::make_shared<fw::task_completion_source_t<void>> ();
-    clock.bind (
-      *store, [startup_observed] { startup_observed->complete (fw::result_t<void>::success ()); });
     std::thread host ([&] { EXPECT_EQ (0, app.run (0, nullptr)); });
     auto cleanup =
       std::unique_ptr<fw::app_t, std::function<void (fw::app_t *)>> (&app, [&] (auto *) {
           app.stop ();
           host.join ();
       });
-    ASSERT_TRUE (startup_observed->task ().result_for (5s));
-    clock.advance (35s);
     const auto until = std::chrono::steady_clock::now () + 5s;
     while (!app.is_ready () && std::chrono::steady_clock::now () < until)
         std::this_thread::yield ();
     ASSERT_TRUE (app.is_ready ());
-    clock.bind (*store);
     auto services = app.advanced ().services ().build_provider ();
     auto &client = services.get_required<fw::route_client_t> ();
     (void) services.get_required<fw::spot_manager_t> ().find ("ended-room").result ();

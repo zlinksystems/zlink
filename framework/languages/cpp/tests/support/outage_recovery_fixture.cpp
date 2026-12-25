@@ -328,30 +328,11 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         // The reclaim clock is independent of the owner's admission clock.
         ASSERT_TRUE (lease_access::cleanup_submitted (runtime, auto_connect_wait,
                                                       [&] { scheduler->run_all (); }));
-        if (loss == -61) {
-            EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
-              store ().read_authority_core (actor_authority_key ("early")).result ().value ()));
-            EXPECT_EQ (0u, location_reclaim_test_access_t::observations (store ()));
-        }
-        if (loss == -60) {
-            advance (1s);
-            lease_access::heartbeat (runtime, clock_now.load ());
-            ASSERT_TRUE (lease_access::cleanup_submitted (runtime, auto_connect_wait));
-            EXPECT_TRUE (std::holds_alternative<authority_snapshot_t> (
-              store ().read_authority_core (actor_authority_key ("early")).result ().value ()));
-            reclaim_clock.advance (3 * options.owner_lease_fencing_margin - 1ms);
-            advance (1s);
-            lease_access::heartbeat (runtime, clock_now.load ());
-            ASSERT_TRUE (lease_access::cleanup_submitted (runtime, auto_connect_wait));
-            EXPECT_TRUE (std::holds_alternative<authority_snapshot_t> (
-              store ().read_authority_core (actor_authority_key ("early")).result ().value ()));
-            reclaim_clock.advance (1ms);
-        }
-        advance (1s);
-        lease_access::heartbeat (runtime, clock_now.load ());
-        ASSERT_TRUE (lease_access::cleanup_submitted (runtime, auto_connect_wait));
+        // The owner recorded this discard itself, so the release wait does not apply (§6.1): the
+        // reclaim clock never moved and no observation was needed.
         EXPECT_TRUE (std::holds_alternative<authority_missing_t> (
           store ().read_authority_core (actor_authority_key ("early")).result ().value ()));
+        EXPECT_EQ (0u, location_reclaim_test_access_t::observations (store ()));
         scheduler->run_all ();
         runtime.stop ();
         ASSERT_TRUE (close_executor (executor));

@@ -5549,3 +5549,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
       TIMEOUT 60)
   endforeach()
 endif()
+
+# TEMPORARY REVERTS B
+if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
+  set(REVERTB_NAMES 00-provider 00-aggregate 00-header 00-format 00-memory 00-runtime 00-runtime-tests 01-claim-store-id 02-settle-store-id 03-floor-marker-store-id 04-capacity-store-id 05-create-missing 06-create-lost-reply 07-id-length 08-remembered-id-recreated 09-reserve-requester 10-reserve-own-token 11-memory-reserve 12-memory-prepare 13-memory-seal 14-prepare-inventory 15-preparing-claim 16-seal 17-runtime-lease 18-wait-monotonic-only 19-wait-store-only 20-wait-length 21-wait-first-observation 22-forget-observations 34-old-marker-message 35-old-marker-accepted 36-marker-before-store-id 37-marker-value 38-marker-race 39-marker-before-conversion 40-failed-write-is-repeated 41-own-floor-after-conflict 42-writes-before-the-format 43-store-id-without-marker 44-acknowledgment-conditions 45-wait-is-not-restarted 33-memory-discarded-waits 23-discarded-waits 24-own-execution-waits 25-memory-own-execution-waits 26-missing-descriptor-waits 27-isolation-expiry 28-isolation-first-page 29-isolation-monotonic 30-isolation-store-time 31-isolation-live-holder 32-isolation-marker-time)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/revert-tmp-b/reverts.cmake)
+endif()

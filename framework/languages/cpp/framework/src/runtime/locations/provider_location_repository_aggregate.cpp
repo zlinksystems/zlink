@@ -424,7 +424,8 @@ task_t<bool> provider_location_repository_t::seal_relocation_inventory (
     const auto inventory = aggregate_inventory::build_tree (participants);
     if (inventory.root.at (location_record_fields::digestSha256) != digest)
         co_return false;
-    co_return co_await write_inventory (fence, participants, inventory, writing_owner_conditions ());
+    co_return co_await write_inventory (fence, participants, inventory,
+                                        writing_owner_conditions ());
 }
 
 task_t<std ::optional<std ::vector<aggregate_participant_t>>>

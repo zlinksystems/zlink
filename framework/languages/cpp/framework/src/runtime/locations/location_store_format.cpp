@@ -72,6 +72,23 @@ void unreadable_actor_authority (std::string_view actor_id)
 namespace
 {
 const store_key_t store_id_key{"store-id"};
+const store_key_t format_key{"zlink:v12:format"};
+constexpr std::string_view single_store = "single-store";
+// Framework 0.36 and earlier left this value. Their hosts do not follow the Store ID.
+constexpr std::string_view before_single_store = "converted";
+
+void validate_marker (const std::vector<std::byte> &bytes)
+{
+    const std::string_view value (reinterpret_cast<const char *> (bytes.data ()), bytes.size ());
+    if (value == before_single_store)
+        throw framework_exception_t (
+          framework_error_kind_t::protocol_error,
+          "The Location Store was used by Framework 0.36 or earlier. Stop every "
+          "server, empty the store, and start again.");
+    if (value != single_store)
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "The Location Store format is unrecognized");
+}
 
 std::optional<store_id_t> decode_store_id (const store_read_result_t &read)
 {
@@ -113,9 +130,17 @@ task_t<store_id_t> read_or_create_store_id (location_store_t &store)
     for (;;) {
         if (const auto current = co_await read_store_id (store))
             co_return *current;
+        // An old Store has no ID. It must be refused before this writes one there, so the batch also
+        // requires the marker that was judged.
+        const auto marker = co_await store.read (format_key);
+        store_condition_t judged = store_missing_condition_t{format_key};
+        if (const auto *found = std::get_if<store_found_t> (&marker)) {
+            validate_marker (found->value.bytes);
+            judged = store_value_condition_t{format_key, found->value.bytes};
+        }
         const auto candidate = new_store_id ();
         store_write_request_t create{
-          {store_missing_condition_t{store_id_key}},
+          {store_missing_condition_t{store_id_key}, std::move (judged)},
           {store_put_t{
             store_id_key, {candidate.bytes.begin (), candidate.bytes.end ()}, std::nullopt}}};
         const auto result = co_await await_result (store.write (std::move (create)));
@@ -154,14 +179,12 @@ class provider_location_repository_t::store_format_t
 
         const auto floor = co_await ensure_floor ();
         co_await move_capacity ();
-        const auto marker = co_await put_missing (format_key, to_bytes (converted));
+        const auto marker = co_await put_missing (format_key, to_bytes (single_store));
         validate_marker (marker);
         co_return floor;
     }
 
   private:
-    inline static const store_key_t format_key{"zlink:v12:format"};
-    static constexpr std::string_view converted = "converted";
     static constexpr std::string_view legacy_capacity = "zlink:v11:capacity:";
 
     [[noreturn]] static void invalid_format (std::string message)
@@ -224,12 +247,6 @@ class provider_location_repository_t::store_format_t
     {
         const auto *found = std::get_if<store_found_t> (&row);
         return found ? migration_generation (found->value.bytes) : 1;
-    }
-
-    static void validate_marker (const std::vector<std::byte> &bytes)
-    {
-        if (to_string (bytes) != converted)
-            invalid_format ("The Location Store format is unrecognized");
     }
 
     task_t<std::optional<std::uint64_t>> read_completed_floor ()
@@ -1252,17 +1269,17 @@ class provider_location_repository_t::store_format_t
 
     task_t<std::vector<std::byte>> put_missing (store_key_t key, std::vector<std::byte> bytes)
     {
-        const auto request =
-          in_store (_store_id, {{store_missing_condition_t{key}},
-                                {store_put_t{key, bytes, std::nullopt}}});
+        const auto request = in_store (
+          _store_id, {{store_missing_condition_t{key}}, {store_put_t{key, bytes, std::nullopt}}});
         for (;;) {
             const auto result = co_await write (request);
             if (applied (result))
                 co_return bytes;
+            // After a conflict or a lost response the stored value counts.
             const auto current = co_await read (key);
             if (const auto *found = std::get_if<store_found_t> (&current))
                 co_return found->value.bytes;
-            // An unavailable write with no durable result fails this startup.
+            // The write left no value, so its error ends this attempt. The heartbeat starts the next.
             (void) result.value ();
         }
     }
