@@ -25,19 +25,17 @@ import {
 import { ZLinkConfigurationException } from '../configuration';
 import type { ZLinkRuntimeMetrics } from '../diagnostics';
 import { runWithOutboundFlow } from '../diagnostics/flow-context';
-import {
-  flowIfEnabled,
-  isRelocationDebugEnabled,
-  traceNodeRequestDeadline,
-  type ZLinkMessageFlowTracer
-} from '../diagnostics';
+import { flowIfEnabled, isRelocationDebugEnabled, traceNodeRequestDeadline } from '../diagnostics';
+import { isPayloadEncodeFailure, markPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind,
   ZLinkRuntimeMessageFlowOutcome as ZLinkMessageFlowOutcome,
   type ZLinkRuntimeMessageFlowResult
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
-import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-outbound-operations';
+import { hasOwnFailureRecord, requestTerminalResult } from './channel-outbound-operations';
+import type { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
+import { reportSpotEncodeFailure } from './spot-encode-failure';
 import { OperationKind } from '../foundation/service-runtime-contracts';
 import { ServiceStaleGenerationError } from '../foundation/service-stateful-registry';
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
@@ -326,7 +324,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     ) => ZLinkSubmitResult,
     private readonly metrics?: ZLinkRuntimeMetrics,
     private readonly flowCreationEnabled: () => boolean = () => true,
-    private readonly outboundFlow: () => ZLinkMessageFlowTracer | undefined = () => undefined,
+    private readonly dispatchErrors: () => ZLinkDispatchErrorReporter | undefined = () => undefined,
     private readonly requests = new RequestRuntime(),
     private readonly diagnosticLease?: ZLinkDiagnosticLease
   ) {}
@@ -407,6 +405,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     const parts = this.encodeMessage(
       ZLinkChannelMessageKind.Command,
       meshName,
+      targetNodeRid,
       packetName,
       message,
       undefined,
@@ -557,7 +556,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
                 diagnosticLease
               );
             }
-            if (!isRemoteChannelErrorReply(error))
+            if (!hasOwnFailureRecord(error))
               this.traceNodeRequest(
                 ZLinkMessageFlowOutcome.ReplyReceived,
                 requestTerminalResult(error, signal),
@@ -582,6 +581,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
           parts = this.encodeMessage(
             ZLinkChannelMessageKind.Request,
             meshName,
+            targetNodeRid,
             packetName,
             request,
             timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
@@ -645,7 +645,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     error?: unknown
   ): void {
     if (!this.flowCreationEnabled()) return;
-    flowIfEnabled(this.outboundFlow(), outcome, result)?.trace({
+    flowIfEnabled(this.dispatchErrors()?.flow, outcome, result)?.trace({
       outcome,
       result,
       surface: ZLinkDispatchErrorSurface.Node,
@@ -680,13 +680,15 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     const node = this.requireMeshNode(meshName);
     const parts = this.encodeMessage(
       ZLinkChannelMessageKind.Command,
-      channelName,
+      meshName,
+      undefined,
       packetName,
       message,
       undefined,
       metadata,
       undefined,
-      node.acceptsPackedChannelFrames === true
+      node.acceptsPackedChannelFrames === true,
+      channelName
     );
     const operation = `MeshNode '${meshName}' send to channel '${channelName}'`;
     try {
@@ -797,13 +799,15 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         try {
           parts = this.encodeMessage(
             ZLinkChannelMessageKind.Request,
-            channelName,
+            meshName,
+            undefined,
             packetName,
             request,
             timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
             metadata,
             undefined,
-            node.acceptsPackedChannelFrames === true
+            node.acceptsPackedChannelFrames === true,
+            channelName
           );
         } catch (error) {
           requestOperation.fail(error);
@@ -877,6 +881,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
       const encoded = this.encodeMessage(
         ZLinkChannelMessageKind.Command,
         spotRouteTarget.routerChannelId,
+        spotRouteTarget,
         options.packetName,
         message,
         undefined,
@@ -990,6 +995,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
           const encoded = this.encodeMessage(
             ZLinkChannelMessageKind.Request,
             meshName,
+            spotRouteTarget,
             requestName,
             request,
             options.timeoutMs,
@@ -1151,6 +1157,7 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         const parts = this.encodeMessage(
           ZLinkChannelMessageKind.Request,
           meshName,
+          spotRouteTarget,
           packetName,
           payload,
           options.timeoutMs
@@ -1246,29 +1253,54 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     return table;
   }
 
+  /** `target` is the node or Spot of a direct call; `channelName` names a channel call. */
   private encodeMessage(
     kind: ZLinkChannelMessageKind,
-    channelName: string,
+    meshName: string,
+    target: string | ZLinkSpotRouteTarget | undefined,
     packetName: string | undefined,
     message: unknown,
     timeoutMs?: number,
     metadata?: ReadonlyMap<string, string>,
     correlationId?: string,
-    forService = false
+    forService = false,
+    channelName?: string
   ): readonly MessageLike[] {
-    return encodeChannelEnvelopeParts(
-      kind,
-      channelName,
-      packetName,
-      message,
-      timeoutMs,
-      undefined,
-      this.codecs,
-      correlationId,
-      this.flowCreationEnabled(),
-      metadata,
-      forService
-    );
+    try {
+      return encodeChannelEnvelopeParts(
+        kind,
+        channelName ?? meshName,
+        packetName,
+        message,
+        timeoutMs,
+        undefined,
+        this.codecs,
+        correlationId,
+        this.flowCreationEnabled(),
+        metadata,
+        forService
+      );
+    } catch (error) {
+      if (typeof target === 'object') {
+        reportSpotEncodeFailure(this.dispatchErrors(), error, kind, target, packetName, message);
+      } else {
+        this.dispatchErrors()?.reportEncodeFailure(error, message, packetName, {
+          surface:
+            channelName === undefined
+              ? ZLinkDispatchErrorSurface.Node
+              : ZLinkDispatchErrorSurface.RouteMeshChannel,
+          messageKind:
+            kind === ZLinkChannelMessageKind.Request
+              ? ZLinkDispatchMessageKind.Request
+              : ZLinkDispatchMessageKind.Send,
+          meshName,
+          channelName,
+          targetRid: target,
+          correlationId
+        });
+      }
+      throw error;
+    }
   }
 
   private decodeMeshReply<TReply>(
@@ -1414,11 +1446,12 @@ function mapMeshSubmissionError(error: unknown, operation: string): unknown {
   ) {
     return error;
   }
-  return new ZLinkFrameworkException(
+  const failure = new ZLinkFrameworkException(
     ZLinkFrameworkErrorKind.InternalFailure,
     `${operation} failed.`,
     error
   );
+  return isPayloadEncodeFailure(error) ? markPayloadEncodeFailure(failure) : failure;
 }
 
 export function meshRequestFailure(
