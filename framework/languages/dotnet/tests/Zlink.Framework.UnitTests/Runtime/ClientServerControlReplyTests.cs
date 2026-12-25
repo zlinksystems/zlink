@@ -325,13 +325,25 @@ public sealed class ClientServerControlReplyTests
 
     private static void SampleThisProcess()
     {
-        var start = new ProcessStartInfo("sudo", $"-n sample {Environment.ProcessId} 2")
+        if (!OperatingSystem.IsMacOS())
         {
-            RedirectStandardOutput = true,
-        };
-        using var sample = Process.Start(start)!;
-        Console.WriteLine(sample.StandardOutput.ReadToEnd());
-        sample.WaitForExit();
+            Console.WriteLine($"sample skipped on {Environment.OSVersion}");
+            return;
+        }
+        try
+        {
+            var start = new ProcessStartInfo("sudo", $"-n sample {Environment.ProcessId} 2")
+            {
+                RedirectStandardOutput = true,
+            };
+            using var sample = Process.Start(start)!;
+            Console.WriteLine(sample.StandardOutput.ReadToEnd());
+            sample.WaitForExit();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"sample failed: {ex.Message}");
+        }
     }
 
     [Theory]
