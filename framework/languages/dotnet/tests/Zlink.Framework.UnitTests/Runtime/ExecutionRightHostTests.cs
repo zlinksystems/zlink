@@ -1126,9 +1126,10 @@ public sealed class ExecutionRightHostTests
                 if (isRelease)
                 {
                     Volatile.Write(ref releasing, 1);
+                    var released = await next(batch, ct);
                     releaseEntered.TrySetResult();
                     await allowRelease.Task.WaitAsync(ct);
-                    return await next(batch, ct);
+                    return released;
                 }
                 if (
                     Volatile.Read(ref releasing) != 0
@@ -1160,9 +1161,16 @@ public sealed class ExecutionRightHostTests
         var cleanupTask = runtime.CleanupOwnerForDrainAsync(CancellationToken.None).AsTask();
         await releaseEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // Simulate the heartbeat observing a missing lease while drain cleanup is releasing.
+        // The Delete has already applied (lease is Missing) before CleanupOwnerForDrainAsync
+        // clears _ownerToken or cancels the heartbeat. Drive two renewals so the first observes
+        // Missing (clearing _ownerToken) and the second would re-claim if suppression were absent.
+        Assert.IsType<ZLinkStoreReadResult.Missing>(
+            await backing.ReadAsync(ZLinkProviderLocationRepository.OwnerKey(ownerId))
+        );
         time.Advance(options.OwnerLeaseRenewInterval);
-        _ = await runtime.RenewOwnerLeaseOnceAsync();
+        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+        time.Advance(options.OwnerLeaseRenewInterval);
+        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
 
         allowRelease.SetResult();
         await cleanupTask.WaitAsync(TimeSpan.FromSeconds(5));

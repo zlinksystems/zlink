@@ -59,7 +59,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private volatile bool _otherObjectHostsInSameMesh = true;
     private bool _started;
     private bool _ownerCleanedForDrain;
-    private bool _suppressLeaseClaim;
+    private volatile bool _suppressLeaseClaim;
     private int _disposeState;
     private Task? _disposeTask;
 
@@ -1022,6 +1022,13 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     switch (task.Result)
                     {
                         case ZLinkOwnerLeaseClaimResult.Claimed claimed:
+                            if (_suppressLeaseClaim)
+                            {
+                                _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
+                                    Task.Run(() => ReleaseSuppressedClaimAsync(claimed.Token).AsTask())
+                                );
+                                return;
+                            }
                             _executionRight.LeaseClaimed(
                                 attempt,
                                 claimed.Token,
@@ -1139,7 +1146,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         var scanCts = CancellationTokenSource.CreateLinkedTokenSource(heartbeatToken);
         Volatile.Write(ref _objectHostScanCts, scanCts);
         _objectHostScanTask = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
-            ScanAllObjectHostsOutsideTimeoutAsync(scanCts).AsTask()
+            Task.Run(() => ScanAllObjectHostsOutsideTimeoutAsync(scanCts).AsTask())
         );
     }
 
@@ -1364,28 +1371,33 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         if (!installed)
         {
             // Shutdown started while this claim was in flight; release it before returning.
-            using var releaseDeadline = new CancellationTokenSource(
-                _options.OwnerLeaseRenewTimeout,
-                _time
-            );
-            try
-            {
-                _ = await ObserveStoreAsync(
-                        () => _store.ReleaseOwnerLeaseAsync(token, releaseDeadline.Token),
-                        "release"
-                    )
-                    .AsTask()
-                    .WaitAsync(releaseDeadline.Token)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                RecordStoreFailure(exception.Message);
-            }
+            await ReleaseSuppressedClaimAsync(token).ConfigureAwait(false);
             return null;
         }
         _executionRight.LeaseClaimed(attempt, token, leaseExpiresAt, storeNow);
         return new ZLinkOwnerLeaseRenewResult.Renewed(leaseExpiresAt, storeNow);
+    }
+
+    private async ValueTask ReleaseSuppressedClaimAsync(ZLinkLocationOwnerToken token)
+    {
+        using var releaseDeadline = new CancellationTokenSource(
+            _options.OwnerLeaseRenewTimeout,
+            _time
+        );
+        try
+        {
+            _ = await ObserveStoreAsync(
+                    () => _store.ReleaseOwnerLeaseAsync(token, releaseDeadline.Token),
+                    "release"
+                )
+                .AsTask()
+                .WaitAsync(releaseDeadline.Token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            RecordStoreFailure(exception.Message);
+        }
     }
 
     private async ValueTask ReleaseClaimIfConfirmedAfterCancellationAsync(
