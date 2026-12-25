@@ -1870,8 +1870,9 @@ public sealed class ExecutionRightHostTests
         var repository = new ZLinkProviderLocationRepository(store, time);
         var options = new ZLinkLocationOptions();
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
-        await runtime.StartAsync(RoutingId.From("stale-mesh-listing-host"));
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
 
+        var firstOwner = runtime.OwnerToken;
         var oldEpoch = runtime.ExecutionRight.CurrentStoreEpoch;
         var oldStoreId = runtime.ExecutionRight.CurrentStoreId;
         var otherDescriptor = new ZLinkMeshNodeDescriptor(
@@ -1892,24 +1893,23 @@ public sealed class ExecutionRightHostTests
             State = ZLinkFrameworkRuntimeState.Serving,
         };
 
-        // Replace the Store so storeEpoch and storeId advance.
+        // Replace the Store (new empty Store ID, owner row, and counter) so storeEpoch and storeId advance.
         await backing.WriteAsync(
             new(
                 [],
                 [
-                    new ZLinkStoreMutation.Put(
-                        ZLinkProviderLocationRepository.StoreIdKey,
-                        ZLinkStoreId.Create().ToBytes(),
-                        null
+                    new ZLinkStoreMutation.Delete(ZLinkProviderLocationRepository.StoreIdKey),
+                    new ZLinkStoreMutation.Delete(
+                        ZLinkProviderLocationRepository.OwnerKey(firstOwner.OwnerId)
                     ),
+                    new ZLinkStoreMutation.Delete(ZLinkProviderLocationRepository.OwnerCounterKey),
                 ]
             )
         );
         time.Advance(options.OwnerLeaseRenewInterval);
-        _ = await runtime.RenewOwnerLeaseOnceAsync();
-        if (!runtime.IsOwnerAdmissionOpen)
-            Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
         Assert.NotEqual(oldEpoch, runtime.ExecutionRight.CurrentStoreEpoch);
+        Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
 
         // Stale pre-replacement mesh-a listing with another host must be ignored.
         runtime.ReportMeshNodesListed("mesh-a", [otherDescriptor], oldEpoch, oldStoreId);
@@ -1966,6 +1966,8 @@ public sealed class ExecutionRightHostTests
         await using var runtime = new ZLinkLocationRuntime(options, repository, time);
 
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
+        var firstOwner = runtime.OwnerToken;
+        var oldEpoch = runtime.ExecutionRight.CurrentStoreEpoch;
         runtime.ReportSameMeshObjectHosts(false);
 
         gateNextMeshScan = true;
@@ -1978,16 +1980,17 @@ public sealed class ExecutionRightHostTests
             new(
                 [],
                 [
-                    new ZLinkStoreMutation.Put(
-                        ZLinkProviderLocationRepository.StoreIdKey,
-                        ZLinkStoreId.Create().ToBytes(),
-                        null
+                    new ZLinkStoreMutation.Delete(ZLinkProviderLocationRepository.StoreIdKey),
+                    new ZLinkStoreMutation.Delete(
+                        ZLinkProviderLocationRepository.OwnerKey(firstOwner.OwnerId)
                     ),
+                    new ZLinkStoreMutation.Delete(ZLinkProviderLocationRepository.OwnerCounterKey),
                 ]
             )
         );
         time.Advance(options.OwnerLeaseRenewInterval);
-        _ = await runtime.RenewOwnerLeaseOnceAsync();
+        Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
+        Assert.NotEqual(oldEpoch, runtime.ExecutionRight.CurrentStoreEpoch);
 
         // Complete the old scan with an empty descriptor list; it must not disable rule 3.
         releaseScan.TrySetResult();
