@@ -1,0 +1,8 @@
+build
+F=$( (ls test/contract/*.test.js | grep -iE 'relocat|spot|subscri|publish|multicast|mailbox|follow|session-seal'; grep -lE 'setSubscription|SpotMessageFollowIngress' test/contract/*.test.js) | sort -u | grep -vE "${SKIP:-redis|contract/sample-}")
+echo "files $(echo "$F" | wc -l)"
+N20=$(node20)
+one() { "$2/node" --experimental-websocket --test --test-concurrency=4 $F > $OUT/$1.log 2>&1; local c=$?; echo "related $1 $($2/node -v) rc=$c"; count $OUT/$1.log; failures $OUT/$1.log; grep -E -A40 '^not ok' $OUT/$1.log | cut -c1-300 | head -200; }
+one n22 $(dirname $(which node))
+one n20 $N20
+for v in m6a m6b m6c; do npm run verify:$v-runtime > $OUT/$v.log 2>&1; echo "$v rc=$?"; count $OUT/$v.log; grep -E 'error TS|^\s*✖|^not ok' $OUT/$v.log | head -20; done

@@ -2048,27 +2048,27 @@ export class DefaultZLinkSpotManager {
       throw new ZLinkConfigurationException('MeshNode Spot record is missing the owner Spot RID.');
     }
     if (record.kind === ReceiveKind.SpotMulticast) {
-      const activation = this.activations.activationForClose(meshName, spotId);
-      if (activation?.actorDispatch === undefined) {
-        throw new ZLinkConfigurationException(
-          `MeshNode Spot multicast target '${String(spotId)}' is not active.`
-        );
-      }
-      if (record.topic === null || record.topic.length === 0) {
-        throw new ZLinkConfigurationException(
-          'MeshNode Spot multicast record is missing its topic.'
-        );
-      }
-      const dispatch = () =>
-        activation.actorDispatch!.dispatchSubscriptionRecord(
-          record.topic!,
-          record.parts,
-          record.sourceNodeRid as unknown as RoutingId | null,
-          record.applicationMetadata,
-          record.spotTargetAdmission,
-          record.publishTurn
-        );
       try {
+        const activation = this.activations.activationForClose(meshName, spotId);
+        if (activation?.actorDispatch === undefined) {
+          throw new ZLinkConfigurationException(
+            `MeshNode Spot multicast target '${String(spotId)}' is not active.`
+          );
+        }
+        if (record.topic === null || record.topic.length === 0) {
+          throw new ZLinkConfigurationException(
+            'MeshNode Spot multicast record is missing its topic.'
+          );
+        }
+        const dispatch = () =>
+          activation.actorDispatch!.dispatchSubscriptionRecord(
+            record.topic!,
+            record.parts,
+            record.sourceNodeRid as unknown as RoutingId | null,
+            record.applicationMetadata,
+            record.spotTargetAdmission,
+            record.publishTurn
+          );
         await (admit === undefined ? dispatch() : admit(dispatch));
       } finally {
         // A publish that ended without a handler turn is no longer the Spot's work.

@@ -2853,8 +2853,9 @@ class MailboxClaim implements RawClaim {
         decoded = decodeMultipartRecord(this.runtime, record);
       } catch (error) {
         record.applicationJob?.close();
+        // A publish that ends here is no longer the Spot's work, so no relocation takes it over.
+        (record.stateful as ServiceStatefulMailboxData | undefined)?.publishTurn?.take();
         if (error instanceof ServiceWireProtocolError) {
-          (record.stateful as ServiceStatefulMailboxData | undefined)?.publishTurn?.take();
           this.runtime.mailbox.releaseClaimedPayload(record);
           continue;
         }
@@ -2864,6 +2865,7 @@ class MailboxClaim implements RawClaim {
         // Earlier records therefore still belong to this failed batch.
         for (const decoded of records) {
           for (const part of decoded.parts) part.close();
+          decoded.publishTurn?.take();
           decoded.releaseRetainedIngress?.();
         }
         throw error;

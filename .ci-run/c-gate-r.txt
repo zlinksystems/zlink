@@ -1,0 +1,16 @@
+(cd ../../.. && git fetch -q --depth 1 origin +refs/heads/main:refs/remotes/origin/main); N20=$(node20)
+build
+npm run typecheck > $OUT/tc.log 2>&1; echo "typecheck rc=$?"; grep -E "error TS" $OUT/tc.log | head -20
+npm run lint > $OUT/lint.log 2>&1; echo "lint rc=$?"; grep -E "error|warning" $OUT/lint.log | head
+(cd ../../..; bash scripts/format/format.sh --check node > $OUT/fmt.log 2>&1; echo "format rc=$?"; grep -i warn $OUT/fmt.log | head)
+timeout 150 node --test test/contract/private-member-access.test.js > $OUT/pr.log 2>&1; echo "private rc=$?"; count $OUT/pr.log; grep -iE "allowlist|unlisted|stale|fatal" $OUT/pr.log | head -20
+new() { timeout 300 $2/node --experimental-websocket --test $NEW > $OUT/new.$1.log 2>&1; echo "new tests $1 $($2/node -v) rc=$?"; count $OUT/new.$1.log; grep -E '^ *not ok' $OUT/new.$1.log; grep -E -A45 '^not ok' $OUT/new.$1.log | cut -c1-240 | head -220; }
+new n22 $(dirname $(which node)); new n20 $N20
+node $MUT check; 
+for m in $(node $MUT list r) $(node $MUT list p2_); do
+  node $MUT $m on; timeout 100 node --test $NEW > $OUT/$m.log 2>&1; echo "== $m rc=$?"; node $MUT $m off; count $OUT/$m.log; grep -E '^ *not ok' $OUT/$m.log | sed 's/not ok [0-9]* - //' | sort -u | cut -c1-140 | head -14
+done
+grep -q '^not ok' $OUT/new.n22.log $OUT/new.n20.log && { echo "no repeat: new tests fail"; exit 1; }
+rep() { local bad=0; for i in $(seq 20); do timeout 200 $2/node --experimental-websocket --test $NEW > $OUT/r.$1.$i 2>&1 || { bad=$((bad+1)); echo "$1 run $i failed"; [ $bad -le 3 ] && grep -E -A30 '^not ok' $OUT/r.$1.$i | cut -c1-240 | head -60; }; done
+  echo "repeat $1 $($2/node -v): 20 runs, $bad failed; pass $(cat $OUT/r.$1.* | grep -hE '^(ℹ|#) pass' | awk '{s+=$3} END{print s}') fail $(cat $OUT/r.$1.* | grep -hE '^(ℹ|#) fail' | awk '{s+=$3} END{print s}') cancelled $(cat $OUT/r.$1.* | grep -hE '^(ℹ|#) cancelled' | awk '{s+=$3} END{print s}')"; }
+rep n22 $(dirname $(which node)) & rep n20 $N20 & wait
