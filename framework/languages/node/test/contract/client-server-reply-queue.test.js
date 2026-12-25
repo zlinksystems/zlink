@@ -16,6 +16,10 @@ const {
 const {
   decodeChannelReply
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+const {
+  ApplicationJobQueue,
+  resolveApplicationJobQueueConfiguration
+} = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { ownCompletions } = require('./helpers/completion-poller');
 
@@ -49,7 +53,11 @@ function fakeQueue(t, answer) {
       };
     },
     retainReply: (parts) =>
-      parts.map((part) => ({ data: () => part, close: () => closed.push(String(part)) })),
+      parts.map((part) => ({
+        data: () => part,
+        size: () => part.byteLength,
+        close: () => closed.push(String(part))
+      })),
     setWritableHandler(handler) {
       writable = handler;
     },
@@ -58,11 +66,17 @@ function fakeQueue(t, answer) {
       return routeGeneration === 1n;
     }
   };
-  const queue = new ClientServerReplyQueue('work', { report: (event) => reports.push(event) });
+  const jobs = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const queue = new ClientServerReplyQueue(
+    'work',
+    { report: (event) => reports.push(event) },
+    jobs
+  );
   t.after(() => queue.close());
   const receivedAt = new Date('2026-01-01T00:00:00Z');
   return {
     queue,
+    jobs,
     attempts,
     sent,
     closed,
@@ -366,4 +380,29 @@ test('A ROUTER ends only the connection with the given route generation', async 
     await new Promise((resolve) => setTimeout(resolve, 2));
   assert.equal(router.disconnectRoute(routingId, routeGeneration + 1n), false);
   assert.equal(router.disconnectRoute(routingId, routeGeneration), true);
+});
+
+test('A waiting reply counts as job memory, not as a job, until it leaves or is replaced', async (t) => {
+  let full = true;
+  const fake = fakeQueue(t, () => (full ? FULL : ACCEPT));
+  const waiting = 4096 + 2 * Buffer.byteLength('reply-1');
+  fake.submit(1);
+  fake.submit(2, { deadline: '2026-01-01T00:00:01Z' });
+  assert.equal(fake.jobs.jobMemoryBytes, 2 * waiting);
+  assert.equal(fake.jobs.snapshot().queuedApplicationJobs, 0n);
+  fake.advance(4_000);
+  await fake.rounds();
+  const counted = fake.jobs.jobMemoryBytes;
+  full = false;
+  await fake.queue.whenEmpty();
+  const replacement = fake.sent.find(({ replyToken }) => replyToken === 2).part;
+  assert.equal(counted, waiting + 4096 + 2 * replacement.byteLength);
+  assert.equal(fake.jobs.jobMemoryBytes, 0);
+
+  full = true;
+  fake.submit(3);
+  fake.submit(4, { deadline: '2026-01-01T00:00:01Z' });
+  assert.equal(fake.jobs.jobMemoryBytes, waiting + 4096 + 2 * replacement.byteLength);
+  fake.queue.close();
+  assert.equal(fake.jobs.jobMemoryBytes, 0);
 });

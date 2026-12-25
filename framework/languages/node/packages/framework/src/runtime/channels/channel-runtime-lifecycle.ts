@@ -604,7 +604,8 @@ export class ZLinkChannelRuntimeLifecycle {
         isAcceptingWork: () => this.options.sockets.isClientServerServerAcceptingWork(channelName),
         rejectionErrorKind: () => this.options.sockets.clientServerServerRejectionKind(),
         peerAddress: (routingId) =>
-          this.options.sockets.clientServerPeerAddress(channelName, routingId)
+          this.options.sockets.clientServerPeerAddress(channelName, routingId),
+        replyMemory: this.options.applicationJobQueue
       });
       this.clientServerReplies.push(dispatcher.replies);
       const spotRouteBridge = this.createSpotRouteBridgeForRouter(channelName, router);

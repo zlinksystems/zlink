@@ -59,6 +59,7 @@ import { codecsForFrameworkPacket } from './channel-framework-packets';
 import {
   ClientServerReplyQueue,
   whenReplySent,
+  type ClientServerReplyMemory,
   type ClientServerReplyRequest,
   type ClientServerReplyRouter,
   type ZLinkWaitingReply
@@ -94,6 +95,7 @@ export interface ZLinkChannelRequestDispatcherOptions {
   readonly isAcceptingWork?: () => boolean;
   readonly rejectionErrorKind?: () => ZLinkFrameworkErrorKind;
   readonly peerAddress?: (routingId: unknown) => string | undefined;
+  readonly replyMemory?: ClientServerReplyMemory;
 }
 
 type PreparedHandler<T> = T & { readonly decodePayload: ZLinkChannelPayloadDecoder };
@@ -143,7 +145,11 @@ export class ZLinkChannelRequestDispatcher {
   private readonly sendHandlers;
 
   constructor(private readonly options: ZLinkChannelRequestDispatcherOptions) {
-    this.replies = new ClientServerReplyQueue(options.channelName, options.dispatchErrors);
+    this.replies = new ClientServerReplyQueue(
+      options.channelName,
+      options.dispatchErrors,
+      options.replyMemory
+    );
     this.handlers = prepareHandlers(options.handlers, options.codecs);
     this.sendHandlers =
       options.sendHandlers === undefined

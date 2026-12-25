@@ -52,6 +52,12 @@ export interface ClientServerReplyRequest {
   readonly receivedAtMs: number;
 }
 
+/** Counts the bytes of waiting replies as job memory. */
+export interface ClientServerReplyMemory {
+  addReplyMemory(payloadBytes: number): void;
+  releaseReplyMemory(payloadBytes: number): void;
+}
+
 /** A reply whose end the queue decides after `submit` returned. */
 export class ZLinkWaitingReply {
   /** The caller sets it; it runs when Core takes the reply that the caller submitted. */
@@ -59,6 +65,8 @@ export class ZLinkWaitingReply {
   /** The queue recorded the end of this reply itself. */
   recorded = false;
   replaced = false;
+  /** What job memory holds for this reply; undefined while it does not wait. */
+  countedBytes: number | undefined;
   next: ZLinkWaitingReply | undefined;
   readonly expiresAtMs: number;
   // A waiting reply must not keep the request payload that its dispatch holds.
@@ -124,7 +132,8 @@ export class ClientServerReplyQueue {
 
   constructor(
     private readonly channelName: string,
-    private readonly dispatchErrors: ZLinkDispatchErrorReporter
+    private readonly dispatchErrors: ZLinkDispatchErrorReporter,
+    private readonly memory?: ClientServerReplyMemory
   ) {}
 
   /**
@@ -185,6 +194,7 @@ export class ClientServerReplyQueue {
     else connection.tail.next = reply;
     connection.tail = reply;
     connection.count += 1;
+    this.countBytes(reply, partsBytes(reply.parts));
     if (!reply.replaced && reply.expiresAtMs < connection.nextExpiryMs)
       connection.nextExpiryMs = reply.expiresAtMs;
     if (this.router !== undefined) return;
@@ -210,6 +220,7 @@ export class ClientServerReplyQueue {
         if (!this.settle(reply)) break;
         connection.head = reply.next;
         connection.count -= 1;
+        this.countBytes(reply, undefined);
         connection.stalledSinceMs = nowMs;
         this.progressed = true;
       }
@@ -294,8 +305,10 @@ export class ClientServerReplyQueue {
   }
 
   private dropAll(connection: WaitingConnection, reason: ZLinkRuntimeDispatchErrorReason): void {
-    for (let reply = connection.head; reply !== undefined; reply = reply.next)
+    for (let reply = connection.head; reply !== undefined; reply = reply.next) {
       this.drop(reply, reason);
+      this.countBytes(reply, undefined);
+    }
     connection.head = undefined;
   }
 
@@ -356,6 +369,14 @@ export class ClientServerReplyQueue {
     );
     reply.replaced = true;
     closeParts(replaced);
+    if (reply.countedBytes !== undefined) this.countBytes(reply, partsBytes(reply.parts));
+  }
+
+  private countBytes(reply: ZLinkWaitingReply, bytes: number | undefined): void {
+    const counted = reply.countedBytes;
+    reply.countedBytes = bytes;
+    if (bytes !== undefined) this.memory?.addReplyMemory(bytes);
+    if (counted !== undefined) this.memory?.releaseReplyMemory(counted);
   }
 
   private drop(
@@ -418,6 +439,15 @@ function expiresAtMs(request: ClientServerReplyRequest): number {
 function submitFailureResult(error: unknown): number | undefined {
   const result = (error as { readonly result?: unknown } | null | undefined)?.result;
   return typeof result === 'number' ? result : undefined;
+}
+
+function partsBytes(parts: readonly MessageLike[]): number {
+  let bytes = 0;
+  for (const part of parts) {
+    if (typeof part === 'string') bytes += Buffer.byteLength(part);
+    else bytes += 'byteLength' in part ? part.byteLength : part.size();
+  }
+  return bytes;
 }
 
 function closeParts(parts: readonly MessageLike[]): void {

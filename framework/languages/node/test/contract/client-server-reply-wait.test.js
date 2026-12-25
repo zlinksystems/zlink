@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const net = require('node:net');
 const path = require('node:path');
 const test = require('node:test');
 const { Worker } = require('node:worker_threads');
@@ -125,8 +126,8 @@ test('ClientServer Server and Client in one process finish large replies request
   );
 });
 
-/** Holds `count` large replies for a Client that does not read, and another Client. */
-async function startWaitingReplies(t, count, options) {
+/** Holds `count` large replies until `release()`, for a Client that does not read. */
+async function startHeldReplies(t, count, options) {
   const release = deferred();
   const allStarted = deferred();
   const order = [];
@@ -141,7 +142,13 @@ async function startWaitingReplies(t, count, options) {
   const ask = await startClient(t, endpoint);
   await allStarted.promise;
   await reader.pause();
-  release.resolve();
+  return { host, reader, ask, order, release: release.resolve };
+}
+
+/** The same with the replies released, so all but the first ones wait for room. */
+async function startWaitingReplies(t, count, options) {
+  const { host, reader, ask, order, release } = await startHeldReplies(t, count, options);
+  release();
   assert.deepEqual(await ask(-1), { id: -1 });
   assert.deepEqual(reader.replies, []);
   return { host, reader, ask, order };
@@ -172,6 +179,7 @@ test('Shutdown drops the replies that still wait at its deadline and records eac
   await host.shutdown({ deadlineMs: 300 });
   const records = report.mock.calls.map((call) => call.arguments[0]);
   assert.ok(records.length > 0 && records.length <= 16);
+  assert.equal(host.applicationJobQueue.jobMemoryBytes, 0);
   for (const { reason, action } of records)
     assert.deepEqual([reason, action], ['shutdown', 'drop']);
 });
@@ -214,7 +222,7 @@ test('A connection that takes no reply for 60 seconds is ended and its Client co
   let passedMs = 0;
   t.mock.method(performance, 'now', () => realNow() + passedMs);
   const report = t.mock.method(ZLinkDispatchErrorReporter.prototype, 'report');
-  const { reader, ask } = await startWaitingReplies(t, 16);
+  const { host, reader, ask } = await startWaitingReplies(t, 16);
   // A reply that still leaves starts the 60 seconds again.
   while (report.mock.callCount() === 0) {
     passedMs += 60_000;
@@ -222,8 +230,100 @@ test('A connection that takes no reply for 60 seconds is ended and its Client co
   }
   for (const { arguments: [record] } of report.mock.calls)
     assert.deepEqual([record.reason, record.action], ['stale_target', 'drop']);
+  assert.equal(host.applicationJobQueue.jobMemoryBytes, 0);
   assert.deepEqual(await ask(-2), { id: -2 });
   reader.resume();
   await reader.done;
   assert.equal((await reader.ask()).failed, undefined);
+});
+
+/** One waiting large reply is over this limit. */
+function limitJobMemory(host) {
+  host.applicationJobQueue.configureJobMemoryLimit(BigInt(REPLY_BYTES) * 20n);
+}
+
+async function unusedEndpoint() {
+  const server = net.createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  server.close();
+  await once(server, 'close');
+  return `tcp://127.0.0.1:${port}`;
+}
+
+/** Two hosts, each a Client of the other. They start again if another process took a port first. */
+async function startHostPair(t, handler) {
+  for (;;) {
+    const endpoints = [await unusedEndpoint(), await unusedEndpoint()];
+    try {
+      return await Promise.all(
+        endpoints.map((bind, index) =>
+          startHost(t, {
+            [`work-${index}`]: {
+              server: { bind },
+              requestHandlers: [{ packetName: 'Ask', handler }]
+            },
+            [`work-${1 - index}`]: { client: { manualConnections: [endpoints[1 - index]] } }
+          })
+        )
+      );
+    } catch (error) {
+      if (error.name !== 'BindError') throw error;
+    }
+  }
+}
+
+async function until(predicate) {
+  while (!predicate()) await new Promise((resolve) => setTimeout(resolve, 2));
+}
+
+test('Replies that alone fill job memory leave when their Client reads, and new requests are received again', async (t) => {
+  const { host, reader, ask, order, release } = await startHeldReplies(t, 16);
+  const jobs = host.applicationJobQueue;
+  limitJobMemory(host);
+  release();
+  await until(() => jobs.jobMemoryBytes > REPLY_BYTES && jobs.snapshot().capacityWaiters > 0n);
+  let answered = false;
+  const next = ask(-1).then((reply) => {
+    answered = true;
+    return reply;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(answered, false);
+  reader.resume();
+  await reader.done;
+  assert.deepEqual(reader.replies, allReplies(order));
+  assert.deepEqual(await next, { id: -1 });
+  await until(() => jobs.jobMemoryBytes === 0);
+});
+
+test('Two hosts that are Client and Server of each other finish while waiting replies fill both job memories', async (t) => {
+  const hosts = await startHostPair(t, { handle: replyTogether(32) });
+  const queues = hosts.map(({ host }) => host.applicationJobQueue);
+  let bothFull = false;
+  for (const [index, { host }] of hosts.entries()) {
+    limitJobMemory(host);
+    const { addReplyMemory } = queues[index];
+    t.mock.method(queues[index], 'addReplyMemory', function (bytes) {
+      addReplyMemory.call(this, bytes);
+      bothFull ||= queues.every((queue) => queue.jobMemoryBytes > REPLY_BYTES);
+    });
+  }
+  const replies = await Promise.all(
+    hosts.flatMap(({ host, registration }, index) => {
+      const client = new framework.DefaultZLinkChannelClient(registration, host.channelTransport);
+      return Array.from({ length: 16 }, (_, id) =>
+        client
+          .requestToChannel(`work-${1 - index}`, new Ask(id))
+          .timeout(UNREACHED_TIMEOUT_MS)
+          .submit()
+      );
+    })
+  );
+  assert.deepEqual(
+    replies.map((reply) => reply.body.length),
+    Array(32).fill(REPLY_BYTES)
+  );
+  assert.equal(bothFull, true);
+  for (const queue of queues) assert.equal(queue.jobMemoryBytes, 0);
 });
