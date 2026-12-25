@@ -231,33 +231,24 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
     }
 
     [Fact]
-    public void ChannelReplyGate_BoundsEachSubmitByTheTimeLeftUntilItsEarliestDeadline()
+    public void ChannelReplyGate_LeavesTheTimeUntilItsEarliestDeadline()
     {
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = context.CreateRouterSocket();
-        var unchanged = router.Options.SendTimeout;
         var clock = new ControllableTimeProvider();
         var clockReads = 0;
         clock.TimestampRead = () => clockReads++;
         var gate = new ZLinkChannelReplyGate();
 
-        Assert.True(gate.TryLimitSubmitWait(router));
-        Assert.Equal(unchanged, router.Options.SendTimeout);
+        Assert.Null(gate.Remaining);
 
         gate.LimitDeadline(TimeSpan.FromMilliseconds(200), clock);
         gate.LimitDeadline(TimeSpan.FromMilliseconds(500), clock);
         Assert.Equal(0, clockReads);
-        router.Options.SendTimeout = TimeSpan.FromMilliseconds(50);
-        Assert.True(gate.TryLimitSubmitWait(router));
-        Assert.Equal(TimeSpan.FromMilliseconds(50), router.Options.SendTimeout);
 
-        router.Options.SendTimeout = null;
         clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(190));
-        Assert.True(gate.TryLimitSubmitWait(router));
-        Assert.Equal(TimeSpan.FromMilliseconds(10), router.Options.SendTimeout);
+        Assert.Equal(TimeSpan.FromMilliseconds(10), gate.Remaining);
 
         clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(10));
-        Assert.False(gate.TryLimitSubmitWait(router));
+        Assert.Equal(TimeSpan.Zero, gate.Remaining);
     }
 
     [Fact]

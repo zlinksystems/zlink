@@ -528,11 +528,14 @@ final class ZLinkSameTargetActivationTest {
     @Test
     void firstOfTwoSimultaneousTypesWins() throws Exception {
         var turns = new HoldableExecutor();
-        var registry = twoTypeRegistry(new ZLinkStateLane(turns), Runnable::run);
+        var lane = new ZLinkStateLane(turns);
+        var registry = twoTypeRegistry(lane, Runnable::run);
         try {
             turns.hold();
-            var room = activateType(registry, "room", CompletableFuture.completedFuture(null));
-            var hall = activateType(registry, "hall", CompletableFuture.completedFuture(null));
+            lane.runAsync(() -> {});
+            // Both have chosen their type before either has claimed the Spot ID.
+            var room = claimOnBusyLane(registry, "room");
+            var hall = claimOnBusyLane(registry, "hall");
             turns.release();
             assertTypeRefused(hall);
             assertEquals("room", room.get(3, TimeUnit.SECONDS).stableType());
@@ -540,6 +543,35 @@ final class ZLinkSameTargetActivationTest {
             turns.release();
             registry.closeAll();
         }
+    }
+
+    /** Returns once the caller waits for the lane, which its own thread does. */
+    private static CompletableFuture<ZLinkJavaInstanceSpotRegistry.Activation> claimOnBusyLane(
+            ZLinkJavaInstanceSpotRegistry registry, String type) {
+        var result = new CompletableFuture<ZLinkJavaInstanceSpotRegistry.Activation>();
+        var caller =
+                Thread.ofPlatform()
+                        .daemon()
+                        .start(
+                                () ->
+                                        activateType(
+                                                        registry,
+                                                        type,
+                                                        CompletableFuture.completedFuture(null))
+                                                .whenComplete(
+                                                        (value, failure) -> {
+                                                            if (failure == null)
+                                                                result.complete(value);
+                                                            else
+                                                                result.completeExceptionally(
+                                                                        failure);
+                                                        }));
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (caller.getState() != Thread.State.WAITING) {
+            assertTrue(System.nanoTime() < until, "the caller must wait for the lane");
+            Thread.onSpinWait();
+        }
+        return result;
     }
 
     @Test
@@ -960,6 +992,68 @@ final class ZLinkSameTargetActivationTest {
             assertEquals(4, released.get());
         } finally {
             application.release();
+            registry.closeAll();
+        }
+    }
+
+    /** The turn that registers the Spot also completes its activation. */
+    @Test
+    void operationClaimedRightAfterRegistrationSubmitsBeforeItReturns() {
+        var laneTasks = new ConcurrentLinkedDeque<Runnable>();
+        var registered = new AtomicInteger();
+        var scheduled = new ArrayList<Integer>();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(
+                        new ZLinkStateLane(laneTasks::add), Runnable::run);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                new SubmittingHandler() {
+                    @Override
+                    CompletionStage<Void> activate(Supplier<CompletionStage<Void>> submitFirst) {
+                        submitFirst.get();
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> activate(
+                            String stableType,
+                            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                            ZLinkBackendSpot backendSpot,
+                            long deadlineUnixMs,
+                            java.util.function.BiFunction<
+                                            ZLinkBackendSpot,
+                                            CompletableFuture<Void>,
+                                            CompletionStage<Void>>
+                                    enqueueFirst,
+                            boolean request,
+                            JoinAdmission admitJoined) {
+                        enqueueFirst.apply(backendSpot, new CompletableFuture<>());
+                        return admitJoined.admit(
+                                registered::incrementAndGet,
+                                () -> CompletableFuture.completedFuture(null));
+                    }
+                });
+        try {
+            for (int operation = 1; operation <= 2; operation++) {
+                int submitted = operation;
+                registry.activate(
+                        "spot",
+                        "room",
+                        route(),
+                        Long.MAX_VALUE,
+                        (spot, admission) -> {
+                            scheduled.add(submitted);
+                            return CompletableFuture.completedFuture(null);
+                        });
+                if (operation == 1) {
+                    assertEquals(0, registered.get());
+                    laneTasks.remove().run();
+                    assertEquals(1, registered.get());
+                }
+            }
+            assertEquals(List.of(1, 2), scheduled);
+        } finally {
             registry.closeAll();
         }
     }

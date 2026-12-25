@@ -172,7 +172,6 @@ final class ZLinkNewActorEntryCandidateTest {
             throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var mesh =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")
@@ -200,7 +199,6 @@ final class ZLinkNewActorEntryCandidateTest {
             ZLinkInMemoryProviderLocationStore store, String... endpoints) throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var mesh =
                 options.addRouteMesh(MESH)
                         .listen("tcp://127.0.0.1:0")

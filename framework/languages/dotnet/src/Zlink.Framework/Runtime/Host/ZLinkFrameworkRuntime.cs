@@ -618,6 +618,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 {
                     if (bundle.ClientServerServer is { } identity)
                         await identity.WaitForAcceptedWorkAsync().ConfigureAwait(false);
+                    // A reply that waits for room is not final yet
+                    // (client-server channel section 6, step 4).
+                    if (bundle.ReplyGate.Replies is { } replies)
+                        await replies.WhenEmpty().ConfigureAwait(false);
                 }
             }
             await DrainAcceptedTargetAttemptsAsync(CancellationToken.None).ConfigureAwait(false);

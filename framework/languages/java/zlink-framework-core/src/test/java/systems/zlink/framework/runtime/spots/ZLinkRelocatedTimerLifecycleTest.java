@@ -1329,7 +1329,7 @@ final class ZLinkRelocatedTimerLifecycleTest {
                             .spotTimerExecutor(scheduler)
                             .spotHandlerExecutor(serial)
                             .spotTimerStateLaneFactory(() -> new ZLinkStateLane(serial));
-            if (locationStore != null) construction.spotLocationStore(locationStore);
+            if (locationStore != null) construction.hostLocationStore(locationStore);
             if (activationClock != null) construction.spotActivationClock(activationClock);
             framework =
                     ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(

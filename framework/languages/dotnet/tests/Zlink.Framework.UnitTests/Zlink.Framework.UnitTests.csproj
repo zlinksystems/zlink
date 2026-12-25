@@ -241,6 +241,9 @@
         <Compile Include="Runtime/ClientServerSentRequestShutdownTests.cs"/>
         <Compile Include="Runtime/RouteMeshSentRequestShutdownTests.cs"/>
         <Compile Include="Runtime/ClientServerShutdownReplyTimeoutTests.cs"/>
+        <Compile Include="Runtime/ClientServerReplyRecordLog.cs"/>
+        <Compile Include="Runtime/ClientServerReplyQueueTests.cs"/>
+        <Compile Include="Runtime/ClientServerReplyWaitTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/SingleDealerFoundationTests.cs"/>
         <Compile Include="Runtime/SingleDealerServerTests.cs"/>
@@ -329,6 +332,7 @@
         <Compile Include="Runtime/LocationRuntimeTests.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.RecoveryAdmission.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.DiscardedAuthority.cs"/>
+        <Compile Include="Runtime/LocationRuntimeTests.IsolationRenewalOrder.cs"/>
         <Compile Include="Runtime/LocationStoreOperationMetricsTests.cs"/>
         <Compile Include="Runtime/MaintenanceRuntimeTests.cs"/>
         <Compile Include="Runtime/LogicalMulticastSubmitTests.cs"/>
@@ -354,6 +358,7 @@
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AggregatePrepareReconciliation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AttemptReplacement.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.AuthorityIsolation.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.IsolationDeferredAcknowledgment.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.OneMiBCreationRequest.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.CapacityReservation.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.FormatMigration.cs"/>

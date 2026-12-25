@@ -48,7 +48,6 @@ final class ZLinkRelocationPublicationFailureTest {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);
         options.addRelocationStore(new InMemoryRelocationStore());
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         if (fault == Fault.STORE_REPLY_LOST_WITH_RECONCILIATION_TIMEOUT) {
             // The held reconciliation read ends at this timeout.
             options.configureLocations().setOwnerLeaseRenewTimeout(Duration.ofSeconds(2));

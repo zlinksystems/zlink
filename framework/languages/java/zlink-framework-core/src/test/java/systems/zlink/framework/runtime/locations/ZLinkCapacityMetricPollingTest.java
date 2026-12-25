@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
@@ -145,6 +146,12 @@ final class ZLinkCapacityMetricPollingTest {
         try (var fixture = new Fixture(false, false)) {
             var descriptor = fixture.descriptor();
             var otherHost = new ZLinkProviderLocationRepository(fixture.store.delegate);
+            assertInstanceOf(
+                    ZLinkOwnerLeaseClaimed.class,
+                    otherHost
+                            .claimOwnerLease("other-host", java.time.Duration.ofMinutes(1))
+                            .toCompletableFuture()
+                            .get(10, TimeUnit.SECONDS));
             var reservation = reserve(otherHost, descriptor, "remote");
             assertEquals(0, fixture.metrics.observable(RESERVED, TAGS));
             int reads = fixture.store.capacityReads.get();
@@ -269,7 +276,6 @@ final class ZLinkCapacityMetricPollingTest {
             options.addRelocationStore(
                     new systems.zlink.framework.runtime.InMemoryRelocationStore());
             options.configureLocations().setPollingInterval(Duration.ofHours(1));
-            options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
             options.addRouteMesh(MESH)
                     .listen("tcp://127.0.0.1:0")
                     .setRoutingId(RoutingId.from("capacity-poll-node"))

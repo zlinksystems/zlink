@@ -233,12 +233,12 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
     }
 
     private CompletionStage<Void> startClientServers() {
-        clientServers.setOwner(runtime.ownerTokenSnapshot());
+        clientServers.setOwner(runtime.descriptorPublicationOwnerToken());
         return clientServers.start();
     }
 
     private CompletionStage<Void> startFanout() {
-        fanout.setOwner(runtime.ownerTokenSnapshot());
+        fanout.setOwner(runtime.descriptorPublicationOwnerToken());
         return fanout.start();
     }
 

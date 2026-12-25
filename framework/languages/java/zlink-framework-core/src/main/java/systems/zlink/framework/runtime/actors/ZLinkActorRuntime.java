@@ -75,16 +75,19 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecord
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime.Creation;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
+import systems.zlink.framework.runtime.messaging.ZLinkRequestDeadline;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.spots.SpotHandle;
@@ -910,7 +913,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             String selectedMesh,
             Duration timeout) {
         requireActorId(actorId);
-        locations.ensureOwnerAdmissionOpen();
         if (draining || relocating) {
             return CompletableFuture.failedFuture(
                     new ZLinkFrameworkException(
@@ -1187,7 +1189,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 responseSink,
                 true,
                 0,
-                Long.MAX_VALUE);
+                Long.MAX_VALUE,
+                null);
     }
 
     private CompletionStage<ZLinkActor> activateLocalActor(
@@ -1200,7 +1203,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             Consumer<ZLinkActorCreateResponse> responseSink,
             boolean releaseLocationOnReject,
             long reservedObjectGeneration,
-            long deadlineUnixMs) {
+            long deadlineUnixMs,
+            Creation creation) {
         Message nativeCreateRequest = messageFromRequest(createRequest);
         ZLinkBackendActorRef actorRef;
         try {
@@ -1217,8 +1221,11 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             throw new ZLinkConfigurationException("duplicate actor id: " + actorId);
         }
         DefaultActorContext context = new DefaultActorContext(actorRef);
-        return ZLinkObjectCreationDeadline.invokeApplication(
-                        deadlineUnixMs, () -> createFactory(factoryType).create(context))
+        CompletionStage<ZLinkActor> made =
+                ZLinkObjectCreationDeadline.invokeApplication(
+                        deadlineUnixMs, () -> createFactory(factoryType).create(context));
+        // §5.1: once the right ends, the next creation of the ID does not wait for this factory.
+        return (creation == null ? made : creation.stepUntilLost(made))
                 .thenCompose(
                         actor -> {
                             try {
@@ -1241,18 +1248,24 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                             }
                             CompletableFuture<ZLinkActorCreateResponse> responseStage =
                                     new CompletableFuture<>();
-                            return submitActorDispatch(
-                                            actor.context().actorId(),
-                                            () ->
-                                                    createdNotifier
-                                                            .notify(
-                                                                    actorRef.nodeRid(),
-                                                                    actor,
-                                                                    createRequest,
-                                                                    createContext,
-                                                                    deadlineUnixMs)
-                                                            .thenAccept(responseStage::complete))
-                                    .thenCompose(ignored -> responseStage)
+                            CompletionStage<ZLinkActorCreateResponse> notified =
+                                    submitActorDispatch(
+                                                    actor.context().actorId(),
+                                                    () ->
+                                                            createdNotifier
+                                                                    .notify(
+                                                                            actorRef.nodeRid(),
+                                                                            actor,
+                                                                            createRequest,
+                                                                            createContext,
+                                                                            deadlineUnixMs)
+                                                                    .thenAccept(
+                                                                            responseStage
+                                                                                    ::complete))
+                                            .thenCompose(ignored -> responseStage);
+                            // §5.1: once the right ends, the next creation of the ID does not
+                            // wait for this callback.
+                            return (creation == null ? notified : creation.stepUntilLost(notified))
                                     .thenApply(
                                             response -> {
                                                 ZLinkActorCreateResponse effective =
@@ -1264,12 +1277,36 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                     discardLocalActor(
                                                             actor.context().actorId(),
                                                             releaseLocationOnReject,
-                                                            0L,
+                                                            reservedObjectGeneration,
                                                             AuthorityEnd.ABSENT);
                                                     throw new ActorCreateRejected(
                                                             effective.reply());
                                                 }
                                                 return actor;
+                                            })
+                                    .exceptionallyCompose(
+                                            error -> {
+                                                Throwable cause = unwrap(error);
+                                                if (cause instanceof ActorCreateRejected) {
+                                                    return CompletableFuture.failedFuture(cause);
+                                                }
+                                                return retireFailedActivation(
+                                                                actorId, actorRef, actor, context)
+                                                        .handle(
+                                                                (ignored, cleanupFailure) -> {
+                                                                    if (cleanupFailure != null) {
+                                                                        Throwable cleanupCause =
+                                                                                unwrap(
+                                                                                        cleanupFailure);
+                                                                        if (cleanupCause != cause) {
+                                                                            cause.addSuppressed(
+                                                                                    cleanupCause);
+                                                                        }
+                                                                    }
+                                                                    return cause;
+                                                                })
+                                                        .thenCompose(
+                                                                CompletableFuture::failedFuture);
                                             });
                         })
                 .whenComplete(
@@ -1280,13 +1317,53 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         });
     }
 
+    /**
+     * Retires only this activation without waiting for an in-flight creation callback to settle.
+     */
+    private CompletionStage<Void> retireFailedActivation(
+            String actorId,
+            ZLinkBackendActorRef actorRef,
+            ZLinkActor actor,
+            DefaultActorContext context) {
+        context.state.endAuthority(AuthorityEnd.ABSENT);
+        return ZLinkHandlerStages.completeAll(
+                        List.of(
+                                context::disconnectBoundSessionForDestroy,
+                                () -> removeActorSessionRouteForContext(context),
+                                () -> actorRegistry.removeAsync(actorId, actor),
+                                () -> dispatches.removeAsync(actorId, context),
+                                () -> spotNode.destroyActor(actorRef, defaultRequestTimeout)))
+                .handle((ignored, cleanupFailure) -> cleanupFailure)
+                .thenCompose(
+                        cleanupFailure ->
+                                context.clearRetiredState()
+                                        .handle(
+                                                (ignored, clearFailure) -> {
+                                                    if (cleanupFailure != null) {
+                                                        if (clearFailure != null
+                                                                && clearFailure != cleanupFailure) {
+                                                            cleanupFailure.addSuppressed(
+                                                                    clearFailure);
+                                                        }
+                                                        throw new CompletionException(
+                                                                unwrap(cleanupFailure));
+                                                    }
+                                                    if (clearFailure != null) {
+                                                        throw new CompletionException(
+                                                                unwrap(clearFailure));
+                                                    }
+                                                    return null;
+                                                }));
+    }
+
     CompletionStage<ZLinkActorCreateResult> createReservedActor(
             String actorId,
             String actorType,
             ZLinkMessage createRequest,
             long objectGeneration,
             long authorityOwnerGeneration,
-            long deadlineUnixMs) {
+            long deadlineUnixMs,
+            Creation creation) {
         requireActorId(actorId);
         if (objectGeneration <= 0 || authorityOwnerGeneration <= 0) {
             throw new IllegalArgumentException("reserved Actor generations must be positive");
@@ -1320,7 +1397,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                     response::set,
                                     false,
                                     objectGeneration,
-                                    deadlineUnixMs)
+                                    deadlineUnixMs,
+                                    creation)
                             .thenApply(
                                     actor -> {
                                         spotNode.rememberActorAuthority(
@@ -2322,7 +2400,16 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         ZLinkActor actor = context.actor();
         var lane = dispatches.relocationLaneAsync(actorId);
         var discarded = lane.thenCompose(ZLinkSerialExecutionQueue::discardApplications);
-        var retired = lane.thenCompose(ignored -> dispatches.removeAsync(actorId));
+        var retired = lane.thenCompose(ignored -> dispatches.removeAsync(actorId, context));
+        // The Actor has ended only when the handler that already runs has ended as well.
+        var ended =
+                discarded.thenCompose(
+                        ignored ->
+                                lane.thenCompose(
+                                        queue ->
+                                                queue.awaitQuiescence(
+                                                        ZLinkSerialExecutionQueue.Quiescence
+                                                                .APPLICATION)));
         CompletionStage<Void> disconnected =
                 ZLinkHandlerStages.fromStageSupplier(context::disconnectBoundSessionForDestroy);
         // Detach local state before waiting for transport or Session completion.
@@ -2342,8 +2429,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                 : spotNode.destroyActor(
                                                         actorRef, defaultRequestTimeout),
                                 () -> disconnected));
-        return CompletableFuture.allOf(
-                discarded.toCompletableFuture(), detached.toCompletableFuture());
+        return CompletableFuture.allOf(ended.toCompletableFuture(), detached.toCompletableFuture());
     }
 
     public CompletionStage<Void> discardLocalMembers(ZLinkSpot<?> spot) {
@@ -4009,7 +4095,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         BINARY_CONTENT_TYPE,
                         null,
                         Map.of(),
-                        null);
+                        null,
+                        request ? ZLinkServiceOperationIds.next() : null,
+                        request ? ZLinkRequestDeadline.after(defaultRequestTimeout) : null);
         List<Message> parts =
                 ZLinkActorSpotRoutePackets.createActorPacketParts(
                         actorRef, header, payload, null, null, acceptedJournalRecord);
@@ -5334,29 +5422,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             this.execution =
                     locations.executionAsync(
                             actorRef.actorId(),
-                            state::steady,
+                            () ->
+                                    state.steady()
+                                            || !state.moving()
+                                                    && dispatches.hasUncertainClosing(
+                                                            actorRef.actorId(), this),
                             this::relocating,
-                            snapshot ->
-                                    dispatches
-                                            .relocationLaneAsync(state.actorId())
-                                            .thenCompose(
-                                                    lane ->
-                                                            lane.enqueueLifecycleBarrier(
-                                                                    () -> {
-                                                                        spotNode
-                                                                                .rememberActorAuthority(
-                                                                                        state
-                                                                                                .actorRef(),
-                                                                                        snapshot
-                                                                                                .authorityOwnerGeneration(),
-                                                                                        snapshot
-                                                                                                .ownerLeaseGeneration(),
-                                                                                        spotNode
-                                                                                                .localNodeGeneration());
-                                                                        return CompletableFuture
-                                                                                .completedFuture(
-                                                                                        null);
-                                                                    })),
                             () ->
                                     state.spot() == null
                                             ? null

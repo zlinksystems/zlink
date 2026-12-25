@@ -18,6 +18,7 @@
 #include <cerrno>
 #include <map>
 #include <stdexcept>
+#include <stop_token>
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
 #include <thread>
 #endif
@@ -32,6 +33,8 @@ namespace zlink::framework::detail::backend
 // BACKPRESSURED requests stay registered until completion (including after late
 // admission) in a single deadline-ordered multimap with at most one scheduled
 // owner visit at the earliest pending deadline.
+// A deadline withdraws a request that still waits for admission before it reports
+// the terminal. A stopped caller withdraws it too; an admitted request goes on.
 struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_index_t>
 {
     using clock_t = std::chrono::steady_clock;
@@ -56,6 +59,17 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
     struct entry_t;
     using map_t = std::multimap<time_point_t, std::shared_ptr<entry_t>>;
 
+    struct cancellation_t
+    {
+        std::weak_ptr<entry_t> entry;
+        void operator() () const noexcept
+        {
+            if (const auto pending = entry.lock ())
+                pending->withdrawal.withdraw (
+                  detail::make_cancellation_exception ("request was cancelled"));
+        }
+    };
+
     struct entry_t
     {
         map_t::iterator position;
@@ -63,6 +77,8 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         std::unique_ptr<sink_base_t> sink;
         std::shared_ptr<std::atomic_size_t> pending;
         bool pending_active = false;
+        request_withdrawal_t withdrawal;
+        std::optional<std::stop_callback<cancellation_t>> cancellation;
     };
 
     ~dealer_deadline_index_t () noexcept
@@ -90,32 +106,69 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
     }
 
     template <typename TCallback>
-    std::shared_ptr<entry_t>
-    register_pending (time_point_t deadline,
-                      TCallback callback,
-                      std::shared_ptr<std::atomic_size_t> deferred_pending = {})
+    std::pair<std::shared_ptr<entry_t>, map_t::node_type>
+    prepare (time_point_t deadline,
+             TCallback callback,
+             std::shared_ptr<std::atomic_size_t> deferred_pending = {})
     {
         auto entry = std::make_shared<entry_t> ();
         entry->sink = std::make_unique<sink_t<TCallback>> (std::move (callback));
         entry->pending = std::move (deferred_pending);
+        map_t scratch;
+        scratch.emplace (deadline, entry);
+        return {std::move (entry), scratch.extract (scratch.begin ())};
+    }
 
+    // Registers an entry after its observer has suspended (or already finished).
+    // Inserting the extracted node does not allocate; stop_callback is attached
+    // outside _mutex.
+    void watch (const std::shared_ptr<entry_t> &entry,
+                map_t::node_type node,
+                time_point_t deadline,
+                const std::stop_token &wait_owner)
+    {
         std::shared_ptr<deadline_state_t> schedule_visit;
         {
             std::lock_guard lock (_mutex);
-            entry->position = _entries.emplace (deadline, entry);
+            if (!entry->sink)
+                return;
+            entry->position = _entries.insert (std::move (node));
             entry->in_map = true;
             if (!_scheduled_visit || deadline < _scheduled_at) {
+                auto next_visit = std::make_shared<deadline_state_t> ();
                 if (_scheduled_visit)
                     _scheduled_visit->cancelled.store (true, std::memory_order_release);
-                schedule_visit = std::make_shared<deadline_state_t> ();
-                _scheduled_visit = schedule_visit;
+                schedule_visit = next_visit;
+                _scheduled_visit = std::move (next_visit);
                 _scheduled_at = deadline;
             }
         }
-        if (schedule_visit)
-            schedule_owner_visit (deadline, std::move (schedule_visit));
+        if (schedule_visit) {
+            try {
+                schedule_owner_visit (deadline, schedule_visit);
+            }
+            catch (...) {
+                std::lock_guard lock (_mutex);
+                if (_scheduled_visit == schedule_visit) {
+                    _scheduled_visit.reset ();
+                    _scheduled_at = time_point_t::max ();
+                }
+                throw;
+            }
+        }
+        if (wait_owner.stop_possible ())
+            entry->cancellation.emplace (wait_owner, cancellation_t{entry});
+    }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    template <typename TCallback>
+    std::shared_ptr<entry_t> register_pending (time_point_t deadline, TCallback callback)
+    {
+        auto [entry, node] = prepare (deadline, std::move (callback));
+        watch (entry, std::move (node), deadline, {});
         return entry;
     }
+#endif
 
     void on_admitted (const std::shared_ptr<entry_t> &entry) noexcept
     {
@@ -147,8 +200,12 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
 
     void expire_due (const std::shared_ptr<deadline_state_t> &visit)
     {
-        std::vector<std::unique_ptr<sink_base_t>> expired;
-        std::vector<std::shared_ptr<entry_t>> dropped_refs;
+        struct expired_t
+        {
+            std::shared_ptr<entry_t> entry;
+            std::unique_ptr<sink_base_t> sink;
+        };
+        std::vector<expired_t> expired;
         std::shared_ptr<deadline_state_t> next_visit;
         time_point_t next_at{};
         {
@@ -173,9 +230,8 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
                 entry->in_map = false;
                 _entries.erase (it);
                 release_pending_locked (*entry);
-                if (auto sink = std::move (entry->sink))
-                    expired.push_back (std::move (sink));
-                dropped_refs.push_back (std::move (entry));
+                auto sink = std::move (entry->sink);
+                expired.push_back ({std::move (entry), std::move (sink)});
             }
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
             _last_expire_inspected.store (inspected, std::memory_order_release);
@@ -189,10 +245,13 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         }
         if (next_visit)
             schedule_owner_visit (next_at, std::move (next_visit));
-        dropped_refs.clear ();
-        for (auto &sink : expired) {
-            sink->invoke (detail::boundary_failure<raw_request_completion_t> (
+        for (auto &[entry, sink] : expired) {
+            if (!sink)
+                continue;
+            const auto failure = std::make_exception_ptr (detail::make_boundary_exception (
               detail::boundary_error_t::timed_out, "request deadline expired"));
+            entry->withdrawal.withdraw (failure);
+            sink->invoke (detail::result_access_t::failure<raw_request_completion_t> (failure));
         }
     }
 
@@ -327,6 +386,7 @@ void observe_dealer_request_completion (
   runtime::mesh::service_liveness_registry_t::connection_t admission,
   std::shared_ptr<task_completion_source_t<void>> admitted,
   std::chrono::steady_clock::time_point deadline,
+  const std::stop_token &wait_owner,
   physical_request_credit_t credit,
   bool count_only_when_admitted)
 {
@@ -342,29 +402,49 @@ void observe_dealer_request_completion (
         return;
     }
 
+    using withdrawal_ptr_t = std::shared_ptr<request_withdrawal_t>;
+    const auto watch_or_fail = [&] (const std::shared_ptr<dealer_deadline_index_t::entry_t> &entry,
+                                    dealer_deadline_index_t::map_t::node_type &&node) {
+        try {
+            deadline_index->watch (entry, std::move (node), deadline, wait_owner);
+        }
+        catch (...) {
+            const auto failure = std::current_exception ();
+            entry->withdrawal.withdraw (failure);
+            deadline_index->complete (
+              entry, detail::result_access_t::failure<raw_request_completion_t> (failure));
+        }
+    };
     if (count_only_when_admitted) {
         auto deferred_pending = credit.release_and_take ();
-        auto entry = deadline_index->register_pending (deadline, std::move (completion),
-                                                       std::move (deferred_pending));
+        auto prepared =
+          deadline_index->prepare (deadline, std::move (completion), std::move (deferred_pending));
+        auto entry = std::move (prepared.first);
         observe_request_completion (
           std::move (stages),
           [deadline_index, entry] (result_t<raw_request_completion_t> result) mutable {
               deadline_index->complete (entry, std::move (result));
           },
           std::move (admission), std::move (admitted), {}, {},
-          [deadline_index, entry] () noexcept { deadline_index->on_admitted (entry); });
+          request_waiting_t{
+            withdrawal_ptr_t (entry, &entry->withdrawal),
+            [deadline_index, entry] () noexcept { deadline_index->on_admitted (entry); }});
+        watch_or_fail (entry, std::move (prepared.second));
         return;
     }
 
-    auto entry = deadline_index->register_pending (deadline, std::move (completion));
+    auto prepared = deadline_index->prepare (deadline, std::move (completion));
+    auto entry = std::move (prepared.first);
+    auto waiting = request_waiting_t{withdrawal_ptr_t (entry, &entry->withdrawal)};
     observe_request_completion (
       std::move (stages),
-      [deadline_index = std::move (deadline_index), entry = std::move (entry),
+      [deadline_index, entry,
        credit = std::move (credit)] (result_t<raw_request_completion_t> result) mutable {
           credit.release ();
           deadline_index->complete (entry, std::move (result));
       },
-      std::move (admission), std::move (admitted));
+      std::move (admission), std::move (admitted), {}, {}, std::move (waiting));
+    watch_or_fail (entry, std::move (prepared.second));
 }
 
 
@@ -519,7 +599,7 @@ try {
           [source] (result_t<raw_request_completion_t> completion) {
               source->complete (std::move (completion));
           },
-          std::move (admission), admitted, expires_at, std::move (credit),
+          std::move (admission), admitted, expires_at, wait_owner, std::move (credit),
           count_only_when_admitted);
     }
     catch (const zlink::submit_error_t &error) {
@@ -585,7 +665,7 @@ void raw_dealer_port_t::request_message (
           [finish = std::move (finish)] (result_t<raw_request_completion_t> result) mutable {
               finish (result);
           },
-          std::move (admission), std::move (admitted), expires_at, std::move (credit),
+          std::move (admission), std::move (admitted), expires_at, wait_owner, std::move (credit),
           count_only_when_admitted);
     }
     catch (const zlink::submit_error_t &error) {
