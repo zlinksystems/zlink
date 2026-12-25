@@ -53,6 +53,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private string _ownerId = Guid.NewGuid().ToString("n");
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _ownOwnerIds =
         new(StringComparer.Ordinal);
+    private readonly object _objectHostListingGate = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<
         string,
         bool
@@ -63,6 +64,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private bool _lastNotifiedOpen;
     private volatile bool _otherObjectHostsInSameMesh = true;
     private bool _started;
+    private bool _lifecycleActive;
     private bool _ownerCleanedForDrain;
     private volatile bool _suppressLeaseClaim;
     private int _disposeState;
@@ -222,21 +224,25 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         ZLinkStoreId? expectedStoreId
     )
     {
-        if (
-            _executionRight.CurrentStoreEpoch != expectedStoreEpoch
-            || _executionRight.CurrentStoreId != expectedStoreId
-        )
-            return;
         var hasOther = NamesOtherObjectHost(descriptors);
-        _listedObjectHosts[meshName] = hasOther;
-        _otherObjectHostsInSameMesh = _listedObjectHosts.Values.Any(static present => present);
+        lock (_objectHostListingGate)
+        {
+            if (
+                _executionRight.CurrentStoreEpoch != expectedStoreEpoch
+                || _executionRight.CurrentStoreId != expectedStoreId
+            )
+                return;
+            _listedObjectHosts[meshName] = hasOther;
+            _otherObjectHostsInSameMesh = _listedObjectHosts.Values.Any(static present => present);
+        }
         if (hasOther)
             _executionRight.OtherObjectHostsListed(true, expectedStoreEpoch, expectedStoreId);
     }
 
     internal void ReportSameMeshObjectHosts(bool hasOtherObjectHost)
     {
-        _otherObjectHostsInSameMesh = hasOtherObjectHost;
+        lock (_objectHostListingGate)
+            _otherObjectHostsInSameMesh = hasOtherObjectHost;
         if (hasOtherObjectHost)
             _executionRight.OtherObjectHostsListed(true);
     }
@@ -308,6 +314,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     _ownerToken = null;
                     _ownerCleanedForDrain = false;
                     _suppressLeaseClaim = false;
+                    _lifecycleActive = true;
                     return true;
                 })
                 .ConfigureAwait(false);
@@ -336,6 +343,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             await _lane
                 .RunAsync(() =>
                 {
+                    _lifecycleActive = false;
                     _ownerToken = null;
                     _ownerDeadlineTimer?.Dispose();
                     _ownerDeadlineTimer = null;
@@ -374,6 +382,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             var stop = await _lane
                 .RunAsync(() =>
                 {
+                    _lifecycleActive = false;
                     _ownerDeadlineTimer?.Dispose();
                     _ownerDeadlineTimer = null;
                     if (!_started)
@@ -635,6 +644,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             await _lane
                 .RunAsync(() =>
                 {
+                    _lifecycleActive = false;
                     _ownerDeadlineTimer?.Dispose();
                     _ownerDeadlineTimer = null;
                 })
@@ -1282,9 +1292,12 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     private void OnStoreReplaced()
     {
-        _listedObjectHosts.Clear();
-        _otherObjectHostsInSameMesh = true;
         _executionRight.StoreReplaced();
+        lock (_objectHostListingGate)
+        {
+            _listedObjectHosts.Clear();
+            _otherObjectHostsInSameMesh = true;
+        }
         StoreReplaced?.Invoke();
         _ = _lane.RunAsync(() =>
         {
@@ -1297,9 +1310,12 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     private async ValueTask HandleStoreReplacedAsync()
     {
-        _listedObjectHosts.Clear();
-        _otherObjectHostsInSameMesh = true;
         _executionRight.StoreReplaced();
+        lock (_objectHostListingGate)
+        {
+            _listedObjectHosts.Clear();
+            _otherObjectHostsInSameMesh = true;
+        }
         StoreReplaced?.Invoke();
         await _lane
             .RunAsync(() =>
@@ -1349,7 +1365,11 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     {
         _ = _lane.RunAsync(() =>
         {
-            if (Volatile.Read(ref _disposeState) != 0 || validUntil is not { } due)
+            if (
+                Volatile.Read(ref _disposeState) != 0
+                || !_lifecycleActive
+                || validUntil is not { } due
+            )
             {
                 _ownerDeadlineTimer?.Dispose();
                 _ownerDeadlineTimer = null;
@@ -1364,6 +1384,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                     timer = _time.CreateTimer(
                         _ =>
                         {
+                            if (Volatile.Read(ref _disposeState) != 0)
+                                return;
                             var judgment = _executionRight.Current;
                             if (_executionRight.PendingConfirmation is { RenewalNeeded: true })
                                 WakeHeartbeat();

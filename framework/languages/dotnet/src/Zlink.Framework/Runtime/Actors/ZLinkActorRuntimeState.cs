@@ -363,6 +363,12 @@ internal sealed class ZLinkActorRuntimeState(
         Volatile.Write(ref _createdAttempt, createdAttempt);
     }
 
+    internal void ClearExecutionIncarnation()
+    {
+        Volatile.Write(ref _executionTerm, NoExecutionTerm);
+        Volatile.Write(ref _createdAttempt, 0);
+    }
+
     internal ZLinkObjectExecutionStatus ExecutionStatus
     {
         get
@@ -1374,6 +1380,7 @@ internal sealed class ZLinkActorRuntimeState(
         Activation = null;
         Context = null;
         Actor = null;
+        ClearExecutionIncarnation();
         ClearActorMetric();
         ActorType = null;
         IsConfigured = false;
@@ -1746,6 +1753,7 @@ internal sealed class ZLinkActorRuntimeState(
                         Context = null;
                         NativeActorRef = null;
                         IsConfigured = false;
+                        ClearExecutionIncarnation();
                         Interlocked.Exchange(ref _contextInvalidated, 0);
                     }
                     else if (Actor is null && ContextInvalidated && _actorCreationTask is null)
@@ -1758,6 +1766,7 @@ internal sealed class ZLinkActorRuntimeState(
                         Context = null;
                         NativeActorRef = null;
                         IsConfigured = false;
+                        ClearExecutionIncarnation();
                         Interlocked.Exchange(ref _contextInvalidated, 0);
                     }
 

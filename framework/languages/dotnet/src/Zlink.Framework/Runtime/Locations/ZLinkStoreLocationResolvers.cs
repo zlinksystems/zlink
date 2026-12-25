@@ -131,6 +131,11 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
             .RunAsync(() =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (
+                    _runtime is not null
+                    && _runtime.ExecutionRight.CurrentStoreEpoch != scannedStoreEpoch
+                )
+                    return;
                 var current = _meshObservations.GetValueOrDefault(meshName);
                 if (current?.Read > read)
                     return;
