@@ -23,7 +23,9 @@ const {
 const CHANNEL_KIND_REQUEST = 1;
 const CHANNEL_KIND_COMMAND = 3;
 const recordEnvelope = require('../../packages/framework/dist/runtime/foundation/record-envelope');
-const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
+const {
+  ZLinkBufferMessage
+} = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
 
 function makeSilentErrorReporter() {
@@ -46,10 +48,8 @@ test('server receive loop decodes each application record once and reuses permit
   const decodeSpy = t.mock.method(recordEnvelope, 'decodeRecord');
   const BATCH = 64;
   const TOTAL = BATCH * 2;
-  // The queue admits one batch at a time, so the second batch can only be admitted with
-  // permits the first batch released. With room for both batches the bound below would
-  // depend on whether the first batch's handlers had finished before the second batch was
-  // read (macOS CI took 89 distinct permits once).
+  // The second batch arrives after the first one's handlers finished, so the permits that the
+  // first batch returned are there for it.
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: BigInt(BATCH) }, () => 1n)
   );
@@ -66,7 +66,7 @@ test('server receive loop decodes each application record once and reuses permit
     return rotation;
   });
 
-  const records = [];
+  const messages = [];
   for (let i = 0; i < TOTAL; i += 1) {
     const parts = encodeChannelEnvelopeParts(
       CHANNEL_KIND_COMMAND,
@@ -81,14 +81,13 @@ test('server receive loop decodes each application record once and reuses permit
       undefined,
       'record'
     );
-    records.push(makeFakeRecord([ZLinkBufferMessage.fromOwned(parts[0])], `peer-${i % 4}`, null));
+    messages.push(makeFakeRecord([ZLinkBufferMessage.fromOwned(parts[0])], `peer-${i % 4}`, null));
   }
 
+  const records = messages.splice(0, BATCH);
+
   let handled = 0;
-  let allDoneResolve;
-  const allDone = new Promise((resolve) => {
-    allDoneResolve = resolve;
-  });
+  let batchDone;
   const { reporter } = makeSilentErrorReporter();
   const dispatcher = new ZLinkChannelRequestDispatcher({
     channelName: 'orders',
@@ -101,7 +100,7 @@ test('server receive loop decodes each application record once and reuses permit
           handler: {
             handle() {
               handled += 1;
-              if (handled === TOTAL) allDoneResolve();
+              if (handled % BATCH === 0) batchDone();
             }
           }
         }
@@ -124,6 +123,7 @@ test('server receive loop decodes each application record once and reuses permit
     },
     waitForReadable(signal) {
       if (signal.aborted) return Promise.resolve(false);
+      if (records.length > 0) return Promise.resolve(true);
       return new Promise((resolve) => {
         waiterResolve = resolve;
         signal.addEventListener('abort', () => resolve(false), { once: true });
@@ -144,8 +144,16 @@ test('server receive loop decodes each application record once and reuses permit
     poller,
     queue
   );
+  const firstDone = new Promise((resolve) => (batchDone = resolve));
   const running = loop.run();
-  await allDone;
+  await firstDone;
+  // The handlers that ran in this turn return their permits before the next one.
+  await new Promise(setImmediate);
+  assert.ok(distinctPermits.size <= BATCH);
+  const secondDone = new Promise((resolve) => (batchDone = resolve));
+  records.push(...messages);
+  waiterResolve?.(true);
+  await secondDone;
   await loop.stop();
   await running;
 
@@ -264,8 +272,16 @@ test('0x01 control record goes to infrastructure handler while malformed 0x02 re
   await loop.stop();
   await running;
 
-  assert.equal(controlSeen.length, 1, '0x01 control record must be routed to infrastructureHandler');
-  assert.equal(replies.length, 1, 'malformed 0x02 request with correlationId must receive ProtocolError reply');
+  assert.equal(
+    controlSeen.length,
+    1,
+    '0x01 control record must be routed to infrastructureHandler'
+  );
+  assert.equal(
+    replies.length,
+    1,
+    'malformed 0x02 request with correlationId must receive ProtocolError reply'
+  );
   assert.throws(
     () => decodeChannelReply(replies[0].msgs, undefined, undefined, undefined, true),
     (err) => err.kind === ZLinkFrameworkErrorKind.ProtocolError
