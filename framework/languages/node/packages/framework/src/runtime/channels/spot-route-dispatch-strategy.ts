@@ -18,7 +18,9 @@ import {
 import { codecsForFrameworkPacket } from './channel-framework-packets';
 import { throwIfAborted } from '../abort';
 import type { ZLinkChannelSocketRegistry } from './channel-socket-registry';
+import type { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import { ZLinkSourceSpotRouter } from './source-spot-router';
+import { reportSpotEncodeFailure } from './spot-encode-failure';
 import { ZLinkSpotRouteTargetResolver } from './spot-route-target-resolver';
 import { ZLinkSpotNodeRouteTransport } from './spot-node-route-transport';
 import { ZLinkRouterSocketSpotRouteTransport } from './router-socket-spot-route-transport';
@@ -60,6 +62,7 @@ export interface ZLinkSpotRouteDispatchStrategyOptions {
   readonly spotRouteBridges: ReadonlyMap<string, ZLinkBackendSpotRouteBridge>;
   readonly localSpotRouteDispatcher?: ZLinkLocalSpotRouteDispatcher;
   readonly flowCreationEnabled?: () => boolean;
+  readonly dispatchErrors?: () => ZLinkDispatchErrorReporter;
 }
 
 export class ZLinkSpotRouteDispatchStrategy {
@@ -73,7 +76,8 @@ export class ZLinkSpotRouteDispatchStrategy {
   constructor(private readonly options: ZLinkSpotRouteDispatchStrategyOptions) {
     this.sourceSpotRouter = new ZLinkSourceSpotRouter(
       options.registration.requestTimeoutMs,
-      options.requests
+      options.requests,
+      options.dispatchErrors
     );
     this.targets = new ZLinkSpotRouteTargetResolver(options.registration);
     this.spotNodeTransport = new ZLinkSpotNodeRouteTransport(
@@ -143,18 +147,14 @@ export class ZLinkSpotRouteDispatchStrategy {
       );
       return;
     }
-    const parts = encodeChannelEnvelopeParts(
+    const parts = this.encodeEnvelope(
       ZLinkChannelMessageKind.Command,
-      spotRouteTarget.routerChannelId,
+      spotRouteTarget,
       packetName,
       message,
       undefined,
-      undefined,
-      codecsForFrameworkPacket(packetName, this.options.codecs),
-      undefined,
-      this.options.flowCreationEnabled?.() ?? true,
       metadata
-    ) as readonly Message[];
+    );
     if (
       this.targets.hasNamedSpotNode(spotRouteTarget.routerChannelId) &&
       (await this.spotNodeTransport.send(spotRouteTarget, parts))
@@ -253,18 +253,14 @@ export class ZLinkSpotRouteDispatchStrategy {
       );
     }
     const codecs = codecsForFrameworkPacket(packetName, this.options.codecs);
-    const parts = encodeChannelEnvelopeParts(
+    const parts = this.encodeEnvelope(
       ZLinkChannelMessageKind.Request,
-      spotRouteTarget.routerChannelId,
+      spotRouteTarget,
       packetName,
       request,
       timeoutMs,
-      undefined,
-      codecs,
-      undefined,
-      this.options.flowCreationEnabled?.() ?? true,
       metadata
-    ) as readonly Message[];
+    );
     if (this.targets.hasNamedSpotNode(spotRouteTarget.routerChannelId)) {
       const namedSpotNodeRequest = this.spotNodeTransport.request<TReply>(
         spotRouteTarget,
@@ -327,6 +323,40 @@ export class ZLinkSpotRouteDispatchStrategy {
       requestOperation,
       receiver
     );
+  }
+
+  private encodeEnvelope(
+    kind: ZLinkChannelMessageKind,
+    target: ZLinkSpotRouteTarget,
+    packetName: string | undefined,
+    message: unknown,
+    timeoutMs: number | undefined,
+    metadata: ReadonlyMap<string, string> | undefined
+  ): readonly Message[] {
+    try {
+      return encodeChannelEnvelopeParts(
+        kind,
+        target.routerChannelId,
+        packetName,
+        message,
+        timeoutMs,
+        undefined,
+        this.options.codecs,
+        undefined,
+        this.options.flowCreationEnabled?.() ?? true,
+        metadata
+      ) as readonly Message[];
+    } catch (error) {
+      reportSpotEncodeFailure(
+        this.options.dispatchErrors?.(),
+        error,
+        kind,
+        target,
+        packetName,
+        message
+      );
+      throw error;
+    }
   }
 
   routeRequestFromSpotToSpot<TReply>(

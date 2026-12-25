@@ -177,7 +177,7 @@ import {
   type ZLinkStoreLocationResolvers
 } from '../locations';
 import {
-  encodeFrameworkCreationPayload,
+  encodeOutboundCreationPayload,
   readFrameworkCreationPayload
 } from '../messaging/creation-payload-codec';
 import {
@@ -496,7 +496,7 @@ export class ZLinkFrameworkRuntimeHost
       (meshName, sourceNodeRid, parts) => this.submitLocalMeshRoute(meshName, sourceNodeRid, parts),
       this.metrics,
       () => this.flowCreationEnabled(),
-      () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
+      () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       this.requests,
       this.diagnosticLease
     );
@@ -2562,9 +2562,13 @@ export class ZLinkFrameworkRuntimeHost
         if (placement === undefined) {
           throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
         }
-        const requestPayload = encodeFrameworkCreationPayload(
+        const requestPayload = encodeOutboundCreationPayload(
           call.request,
-          this.options.registration.messageSerializers
+          this.options.registration.messageSerializers,
+          this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
+          ZLinkDispatchErrorSurface.SpotActor,
+          actorId,
+          call.meshName
         );
         return await placement.create(
           actorId,
@@ -3141,6 +3145,7 @@ export class ZLinkFrameworkRuntimeHost
       local,
       coordinator,
       factories,
+      dispatchErrors: this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       resolver: () => this.createLocationSpotRouteResolver(),
       forgetReadyRoute: (spot, snapshot) => {
         coordinator.forgetReadyRoute(spot.spotId, snapshot);
@@ -3185,6 +3190,7 @@ export class ZLinkFrameworkRuntimeHost
       currentEntrySpotTurn: (actor) => this.spotNodeRuntime?.currentEntrySpotTurn(actor),
       registration: this.options.registration,
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
+      dispatchErrors: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
       routeTransport: this.routeTransport,
       streamBindingRuntime: this.streamBindingRuntime,
       spotManager: () => this.spotManager,

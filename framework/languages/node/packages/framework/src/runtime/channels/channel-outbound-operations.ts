@@ -45,14 +45,19 @@ import {
 } from '../backend/node/node-backend-adapter-support';
 import { requirePublicFanoutTopic } from './fanout-service-wire';
 import { ZLinkChannelDispatchServices } from './channel-dispatch-services';
-import { codecsForFrameworkPacket } from './channel-framework-packets';
 import { ZLinkChannelSocketRegistry } from './channel-socket-registry';
 import { ZLinkFrameworkErrorKind, ZLinkFrameworkException } from '../../contracts';
 import { ZLinkRouteDisconnectedError } from './route-disconnected-error';
+import { isPayloadEncodeFailure } from '../diagnostics/encode-failure';
 import { currentFlowContext, runWithFlow, runWithOutboundFlow } from '../diagnostics/flow-context';
 
 const EMPTY_OUTBOUND_METADATA: ReadonlyMap<string, string> = new Map();
 const ignoreLateReplyError = (): void => {};
+const OUTBOUND_ENVELOPE_KINDS = Object.freeze({
+  [ZLinkDispatchMessageKind.Request]: ZLinkChannelMessageKind.Request,
+  [ZLinkDispatchMessageKind.Send]: ZLinkChannelMessageKind.Command,
+  [ZLinkDispatchMessageKind.Publish]: ZLinkChannelMessageKind.Publish
+});
 
 export class ZLinkChannelOutboundOperations {
   private readonly pendingCounters = new Map<string, { count: number }>();
@@ -101,16 +106,11 @@ export class ZLinkChannelOutboundOperations {
   ): ZLinkSubmitResult | Promise<ZLinkSubmitResult> {
     const dealer = this.sockets.clientDealerForOutbound(channelName);
     const flowEnabled = this.dispatchServices.flowCreationEnabled();
-    const payload = encodeChannelRecordBufferAtDeadline(
-      ZLinkChannelMessageKind.Command,
+    const payload = this.encodeClientServerRecord(
+      ZLinkDispatchMessageKind.Send,
       channelName,
       packetName,
       message,
-      undefined,
-      undefined,
-      this.codecs,
-      undefined,
-      flowEnabled,
       metadata
     );
     let submission: import('../backend/raw-binding-port').ZLinkRawSendSubmission;
@@ -235,17 +235,14 @@ export class ZLinkChannelOutboundOperations {
             : performance.now() + timeoutMs;
       const deadlineUnixMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
       correlationId = newChannelCorrelationId();
-      const payload = encodeChannelRecordBufferAtDeadline(
-        ZLinkChannelMessageKind.Request,
+      const payload = this.encodeClientServerRecord(
+        ZLinkDispatchMessageKind.Request,
         channelName,
         packetName,
         request,
+        metadata ?? EMPTY_OUTBOUND_METADATA,
         deadlineUnixMs,
-        undefined,
-        this.codecs,
-        correlationId,
-        flowEnabled,
-        metadata ?? EMPTY_OUTBOUND_METADATA
+        correlationId
       );
       this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
         surface: ZLinkDispatchErrorSurface.Channel,
@@ -394,7 +391,7 @@ export class ZLinkChannelOutboundOperations {
         throw error;
       }
     } catch (error) {
-      if (!isRemoteChannelErrorReply(error)) traceTerminal(requestTerminalResult(error, signal));
+      if (!hasOwnFailureRecord(error)) traceTerminal(requestTerminalResult(error, signal));
       if (existing !== undefined && existing.isPending()) {
         const pending = this.requests.run<TReply>(
           existing,
@@ -458,20 +455,14 @@ export class ZLinkChannelOutboundOperations {
   ): ZLinkSubmitResult {
     requirePublicFanoutTopic(topic);
     const publisher = this.sockets['publisher'](channelName);
-    const parts = encodeChannelEnvelopeParts(
-      ZLinkChannelMessageKind.Publish,
+    const parts = this.encodeEnvelope(
+      ZLinkDispatchMessageKind.Publish,
       channelName,
       packetName,
       event,
-      undefined,
-      topic,
-      this.codecs,
-      undefined,
-      // Spec 27 §5: every Classic-fanout branch carries the origin flow pair
-      // while tracing is enabled; Off suppresses envelope flow fields (§4).
-      this.dispatchServices.flowCreationEnabled(),
-      metadata
-    ) as readonly Message[];
+      metadata,
+      topic
+    );
     publisher.publish(topic, parts);
     return publishResult(ZLinkSubmitStatus.Submitted);
   }
@@ -500,20 +491,14 @@ export class ZLinkChannelOutboundOperations {
     throwIfAborted(signal);
     requirePublicFanoutTopic(topic);
     const publisher = this.sockets['publisher'](channelName);
-    const parts = encodeChannelEnvelopeParts(
-      ZLinkChannelMessageKind.Publish,
+    const parts = this.encodeEnvelope(
+      ZLinkDispatchMessageKind.Publish,
       channelName,
       packetName,
       event,
-      undefined,
-      topic,
-      this.codecs,
-      undefined,
-      // Spec 27 §5: every Classic-fanout branch carries the origin flow pair
-      // while tracing is enabled; Off suppresses envelope flow fields (§4).
-      this.dispatchServices.flowCreationEnabled(),
-      metadata
-    ) as readonly Message[];
+      metadata,
+      topic
+    );
     throwIfAborted(signal);
     publisher.publish(topic, parts);
     return publishResult(ZLinkSubmitStatus.Submitted);
@@ -539,18 +524,15 @@ export class ZLinkChannelOutboundOperations {
     metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA
   ): Promise<ZLinkSubmitResult> {
     const router = this.sockets.routeRouter(routerChannelId);
-    const parts = encodeChannelEnvelopeParts(
-      ZLinkChannelMessageKind.Command,
+    const parts = this.encodeEnvelope(
+      ZLinkDispatchMessageKind.Send,
       routerChannelId,
       packetName,
       message,
+      metadata,
       undefined,
-      undefined,
-      codecsForFrameworkPacket(packetName, this.codecs),
-      undefined,
-      this.dispatchServices.flowCreationEnabled(),
-      metadata
-    ) as readonly Message[];
+      targetNodeRid
+    );
     try {
       await router.send(targetNodeRid, parts);
     } catch (error) {
@@ -643,8 +625,7 @@ export class ZLinkChannelOutboundOperations {
               return value;
             },
             (error) => {
-              if (!isRemoteChannelErrorReply(error))
-                traceTerminal(requestTerminalResult(error, signal));
+              if (!hasOwnFailureRecord(error)) traceTerminal(requestTerminalResult(error, signal));
               throw error;
             }
           );
@@ -658,18 +639,17 @@ export class ZLinkChannelOutboundOperations {
             );
           }
           correlationId = newChannelCorrelationId();
-          const parts = encodeChannelEnvelopeParts(
-            ZLinkChannelMessageKind.Request,
+          const parts = this.encodeEnvelope(
+            ZLinkDispatchMessageKind.Request,
             routerChannelId,
             packetName,
             request,
-            timeoutMs,
+            metadata,
             undefined,
-            codecsForFrameworkPacket(packetName, this.codecs),
-            correlationId,
-            this.dispatchServices.flowCreationEnabled(),
-            metadata
-          ) as readonly Message[];
+            targetNodeRid,
+            timeoutMs,
+            correlationId
+          );
           this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
             surface: ZLinkDispatchErrorSurface.RouteMeshChannel,
             messageKind: ZLinkDispatchMessageKind.Request,
@@ -708,6 +688,89 @@ export class ZLinkChannelOutboundOperations {
     } catch (error) {
       if (!isRemoteChannelErrorReply(error)) traceTerminal(requestTerminalResult(error, signal));
       return Promise.reject(error);
+    }
+  }
+
+  private encodeClientServerRecord(
+    messageKind: ZLinkDispatchMessageKind.Request | ZLinkDispatchMessageKind.Send,
+    channelName: string,
+    packetName: string | undefined,
+    message: unknown,
+    metadata: ReadonlyMap<string, string>,
+    deadlineUnixMs?: number,
+    correlationId?: string
+  ): Buffer {
+    try {
+      return encodeChannelRecordBufferAtDeadline(
+        messageKind === ZLinkDispatchMessageKind.Request
+          ? ZLinkChannelMessageKind.Request
+          : ZLinkChannelMessageKind.Command,
+        channelName,
+        packetName,
+        message,
+        deadlineUnixMs,
+        undefined,
+        this.codecs,
+        correlationId,
+        this.dispatchServices.flowCreationEnabled(),
+        metadata
+      );
+    } catch (error) {
+      this.dispatchServices
+        .outboundDispatchErrors()
+        .reportEncodeFailure(error, message, packetName, {
+          surface: ZLinkDispatchErrorSurface.Channel,
+          messageKind,
+          channelName,
+          correlationId
+        });
+      throw error;
+    }
+  }
+
+  /** Encodes a Classic fanout publish (`topic`) or a message to one route member. */
+  private encodeEnvelope(
+    messageKind:
+      | ZLinkDispatchMessageKind.Request
+      | ZLinkDispatchMessageKind.Send
+      | ZLinkDispatchMessageKind.Publish,
+    channelName: string,
+    packetName: string | undefined,
+    message: unknown,
+    metadata: ReadonlyMap<string, string> | undefined,
+    topic?: string,
+    targetRid?: string,
+    timeoutMs?: number,
+    correlationId?: string
+  ): readonly Message[] {
+    try {
+      return encodeChannelEnvelopeParts(
+        OUTBOUND_ENVELOPE_KINDS[messageKind],
+        channelName,
+        packetName,
+        message,
+        timeoutMs,
+        topic,
+        this.codecs,
+        correlationId,
+        // Spec 27 §5: every Classic-fanout branch carries the origin flow pair
+        // while tracing is enabled; Off suppresses envelope flow fields (§4).
+        this.dispatchServices.flowCreationEnabled(),
+        metadata
+      ) as readonly Message[];
+    } catch (error) {
+      // The reporter gives a publish the Classic fanout surface.
+      this.dispatchServices
+        .outboundDispatchErrors()
+        .reportEncodeFailure(error, message, packetName, {
+          surface: ZLinkDispatchErrorSurface.RouteMeshChannel,
+          messageKind,
+          channelName,
+          topic,
+          targetRid,
+          correlationId
+        });
+      throw error;
     }
   }
 
@@ -761,6 +824,11 @@ export function isRemoteChannelErrorReply(error: unknown): boolean {
     'origin' in error &&
     (error as { readonly origin?: unknown }).origin !== undefined
   );
+}
+
+/** The peer recorded an error reply, and `encode_error` records a payload never sent. */
+export function hasOwnFailureRecord(error: unknown): boolean {
+  return isRemoteChannelErrorReply(error) || isPayloadEncodeFailure(error);
 }
 
 function classifyClientServerSubmitFailure(

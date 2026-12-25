@@ -357,7 +357,7 @@ test(`node direct request records one source flow with sent and reply terminal (
   const transport = new ZLinkRuntimeRouteTransport(
     () => undefined, undefined,
     () => ({ meshNode: () => node, meshCompletionTable: () => table }),
-    undefined, undefined, undefined, undefined, () => true, () => tracer
+    undefined, undefined, undefined, undefined, () => true, () => ({ flow: tracer })
   );
 
   assert.deepEqual(await deliver(transport.request('mesh', 'target', 'Probe', { value: 1 }, 1000)), { ok: true });
