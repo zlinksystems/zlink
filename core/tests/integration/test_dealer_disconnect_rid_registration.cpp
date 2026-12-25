@@ -651,6 +651,100 @@ void run_reconnecting_second_candidate_case (bool tcp_)
     TEST_ASSERT_EQUAL_INT (ENOENT, req_errno.load (std::memory_order_acquire));
 }
 
+void run_accept_only_rid_disconnect_case (bool tcp_, bool two_peers_)
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *router1 = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *router2 = two_peers_ ? test_context_socket (ZLINK_SOCKET_ROUTER) : NULL;
+    configure_dealer (dealer);
+    const int no_reconnect = -1;
+    configure_router (router1, "peer-1");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_option (router1, ZLINK_OPT_RECONNECT_IVL,
+                                             &no_reconnect, sizeof (no_reconnect)));
+    if (router2) {
+        configure_router (router2, "peer-2");
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_set_option (router2, ZLINK_OPT_RECONNECT_IVL,
+                                                 &no_reconnect, sizeof (no_reconnect)));
+    }
+
+    zlink_socket_monitor_open_options_t options = {};
+    options.events = ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_SEND_FLOW_PAUSED;
+    monitor = zlink_socket_monitor_open (dealer, &options);
+    TEST_ASSERT_NOT_NULL (monitor);
+
+    char endpoint[256];
+    if (tcp_)
+        bind_loopback_ipv4 (dealer, endpoint, sizeof (endpoint));
+    else {
+        snprintf (endpoint, sizeof (endpoint), "inproc://dealer-accept-only-rid-%d",
+                  two_peers_ ? 2 : 1);
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (dealer, endpoint));
+    }
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (router1, endpoint));
+    if (router2)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (router2, endpoint));
+    wait_ready_and_paused (two_peers_ ? 2 : 1, 0);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_socket_set_receive_flow_state (router1, ZLINK_RECEIVE_FLOW_PAUSED));
+    if (router2)
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_socket_set_receive_flow_state (router2, ZLINK_RECEIVE_FLOW_PAUSED));
+    wait_ready_and_paused (0, two_peers_ ? 2 : 1);
+
+    int token_context = 0;
+    zlink_completion_id_t wait_id = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED,
+                           send_payload (dealer, 'w', ZLINK_SEND_FLAGS_DONTWAIT,
+                                         &token_context, &wait_id));
+    TEST_ASSERT_NOT_EQUAL (0, wait_id);
+
+    zlink_routing_id_t peer1_rid = {};
+    peer1_rid.size = 6;
+    memcpy (peer1_rid.data, "peer-1", 6);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect_rid (dealer, &peer1_rid));
+
+    bool got_record_before_last = false;
+    zlink_completion_t unexpected = {};
+    if (two_peers_) {
+        got_record_before_last = take_record (dealer, keep_alive_ms, &unexpected);
+        if (got_record_before_last)
+            zlink_completion_close (&unexpected);
+
+        zlink_routing_id_t peer2_rid = {};
+        peer2_rid.size = 6;
+        memcpy (peer2_rid.data, "peer-2", 6);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect_rid (dealer, &peer2_rid));
+    }
+
+    zlink_completion_t terminal = {};
+    const bool got_terminal =
+      !got_record_before_last && take_record (dealer, wait_ms, &terminal);
+    const zlink_completion_t terminal_copy = terminal;
+    if (got_terminal)
+        zlink_completion_close (&terminal);
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (monitor));
+    monitor = NULL;
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (router1);
+    if (router2)
+        test_context_socket_close_zero_linger (router2);
+
+    TEST_ASSERT_FALSE (got_record_before_last);
+    TEST_ASSERT_TRUE (got_terminal);
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, terminal_copy.kind);
+    TEST_ASSERT_EQUAL_UINT64 (wait_id, terminal_copy.completion_id);
+    TEST_ASSERT_EQUAL_PTR (&token_context, terminal_copy.user_context);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SEND_NOT_FOUND, terminal_copy.send_result);
+    TEST_ASSERT_EQUAL_INT (ENOENT, terminal_copy.send_terminal_errno);
+    TEST_ASSERT_EQUAL_UINT (0, terminal_copy.peer_rid.size);
+}
+
 void test_tcp_rid_registration ()
 {
     run_single_case (true, true);
@@ -691,6 +785,22 @@ void test_inproc_multi_endpoint_wait_resume ()
 {
     run_two_active_candidates_case (false, false);
 }
+void test_tcp_accept_only_rid_disconnect ()
+{
+    run_accept_only_rid_disconnect_case (true, false);
+}
+void test_inproc_accept_only_rid_disconnect ()
+{
+    run_accept_only_rid_disconnect_case (false, false);
+}
+void test_tcp_accept_only_multi_peer_rid_disconnect ()
+{
+    run_accept_only_rid_disconnect_case (true, true);
+}
+void test_inproc_accept_only_multi_peer_rid_disconnect ()
+{
+    run_accept_only_rid_disconnect_case (false, true);
+}
 }
 
 int main ()
@@ -707,5 +817,9 @@ int main ()
     RUN_TEST (test_inproc_pending_endpoint_wait_state);
     RUN_TEST (test_tcp_multi_endpoint_wait_resume);
     RUN_TEST (test_inproc_multi_endpoint_wait_resume);
+    RUN_TEST (test_tcp_accept_only_rid_disconnect);
+    RUN_TEST (test_inproc_accept_only_rid_disconnect);
+    RUN_TEST (test_tcp_accept_only_multi_peer_rid_disconnect);
+    RUN_TEST (test_inproc_accept_only_multi_peer_rid_disconnect);
     return UNITY_END ();
 }

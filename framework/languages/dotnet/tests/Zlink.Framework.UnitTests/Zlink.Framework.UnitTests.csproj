@@ -63,6 +63,7 @@
         <Compile Include="Runtime/ActorRemoteDestroyAcceptanceTests.cs"/>
         <Compile Include="Runtime/BoundSessionDisconnectTests.cs"/>
         <Compile Include="Runtime/LocationStoreFormatMigrationTests.cs"/>
+        <Compile Include="Runtime/LocationStoreFormatMarkerTests.cs"/>
         <Compile Include="Runtime/OrderedBoundSessionPushTests.cs"/>
         <Compile Include="Runtime/BoundSessionRelayPushOrderTests.cs"/>
         <Compile Include="Runtime/CompressedSessionRelayTests.cs"/>

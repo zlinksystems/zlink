@@ -585,6 +585,10 @@ provider.
 - If a key that hadn't expired at the read expires before the apply because of a Store time update, a `Version` condition on that key becomes `Conflict`.
 - If a condition key changes between the read and the apply, the result is `Applied` or `Conflict` according to the condition decided again, and if `Conflict`, the mutation is zero.
 - A batch of 2,048 unique keys and encoded 4 MiB applies as one commit with the §9.2 settings while three Location servers update normally, and meanwhile another provider's owner lease renewal finishes within 3 s.
+- When several providers concurrently submit more `SumAtMost`/`Add` batches on the same counter than its limit allows, the stored value equals the sum of the batches that received `Applied` and doesn't exceed the limit. The `Put`s of a batch that received `Conflict` aren't stored. This is checked in a run without result loss or timeout.
+- If one of several batches submitted concurrently to the same instance names a counter that isn't a canonical decimal, only that batch is `Corrupt`, and the batches that use other counters are `Applied`.
+- In a language whose public SPI can cancel one batch, cancelling one of several batches submitted concurrently to the same
+  instance doesn't cancel the others, and each ends with its own result.
 - Even if Store time is updated several times between the read and the apply, if the condition keys are unchanged and haven't expired, the commit is `Applied` and the returned `StoreNow` is the Store time at the read.
 
 **Failure**

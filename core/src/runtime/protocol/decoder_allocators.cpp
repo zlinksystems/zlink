@@ -287,6 +287,32 @@ unsigned char *zlink::shared_message_memory_allocator::allocate ()
     return _buf + sizeof (shared_message_memory_buffer_header_t);
 }
 
+unsigned char *zlink::shared_message_memory_allocator::allocate_after (
+  const unsigned char *used_end_, std::size_t needed_)
+{
+    // A block no message holds is read from its start again, and a new read
+    // size needs another block: allocate () decides both.
+    if (_buf && _allocated_size == clamp_allocation_size (_allocation_size, _max_size)
+        && buffer_header (_buf)->references.get () > 1) {
+        unsigned char *const first = data ();
+        const uintptr_t used =
+          reinterpret_cast<uintptr_t> (used_end_) - reinterpret_cast<uintptr_t> (first);
+        const std::size_t visible = _buf_size < _allocated_size ? _buf_size : _allocated_size;
+        if (used <= visible) {
+            const std::size_t rest = visible - static_cast<std::size_t> (used);
+            // Only a message of max_vsm_size bytes or more takes a record.
+            const std::size_t records_left = static_cast<std::size_t> (
+              reinterpret_cast<zlink::msg_t::content_t *> (first + _allocated_size) + _max_counters
+              - _msg_content);
+            if (rest > needed_ && rest / zlink::msg_t::max_vsm_size <= records_left) {
+                _buf_size = visible;
+                return first + used;
+            }
+        }
+    }
+    return allocate ();
+}
+
 int zlink::shared_message_memory_allocator::allocate_message (msg_t *msg_,
                                                               std::size_t size_)
 {

@@ -48,7 +48,7 @@ Process 종료, 응답 누락, 중복 응답, 알 수 없는 ID와 잘못된 JSO
 | --------- | ------------------------------------------------------------ | ----------------------------------------- |
 | `create`  | `store`, `options`                                           | `{ "kind": "created" }`                   |
 | `read`    | `store`, `key`                                               | `found` 또는 `missing`                    |
-| `write`   | `store`, `request.conditions`, `request.mutations`           | `applied` 또는 `conflict`                 |
+| `write`   | `store`, `request.conditions`, `request.mutations`           | `applied`, `conflict` 또는 `corrupt`      |
 | `scan`    | `store`, `request.prefix`, `request.limit`, `request.cursor` | `page` 또는 `expired`                     |
 | `cancel`  | 진행 중인 요청 ID인 `target`                                 | `{ "kind": "cancelled", "active": true }` |
 | `dispose` | `store`                                                      | `{ "kind": "disposed" }`                  |
@@ -60,20 +60,22 @@ Process 종료, 응답 누락, 중복 응답, 알 수 없는 ID와 잘못된 JSO
 그 operation의 성공이나 commit을 확정하지 않는다. 완료한 요청을 취소하면 `active: false`다.
 `dispose`는 공개 수명 종료 경로를 기다린 뒤 instance 이름을 해제한다.
 
-Condition은 `{kind: "missing", key}`, `{kind: "version", key, version}` 또는
-`{kind: "value", key, bytesBase64}`다. Mutation은 `{kind: "delete", key}` 또는
-`{kind: "put", key, bytesBase64, retentionMs?}`다. 실행기는 동일 key를 condition과 mutation에서
-중복 사용하는 등 유효하지 않은 public 입력도 보낼 수 있다. Adapter는 이를 provider에 전달한다.
+Condition은 `{kind: "missing", key}`, `{kind: "version", key, version}`,
+`{kind: "value", key, bytesBase64}` 또는 `{kind: "sumAtMost", keys, delta, limit}`다.
+Mutation은 `{kind: "delete", key}`, `{kind: "put", key, bytesBase64, retentionMs?}` 또는
+`{kind: "add", key, delta}`다. `delta`와 `limit`은 signed 64-bit 정수 decimal 문자열이다.
+실행기는 동일 key를 condition과 mutation에서 중복 사용하는 등 유효하지 않은 public 입력도 보낼 수 있다. Adapter는 이를 provider에 전달한다.
 
 ```json
 {"v":1,"id":"r1","ok":true,"result":{"kind":"found","value":{"bytesBase64":"AP8=","version":"opaque-version","expiresAtMs":"101235","storeNowMs":"100000"}}}
 {"v":1,"id":"r2","ok":true,"result":{"kind":"missing","storeNowMs":"101235"}}
 {"v":1,"id":"w2","ok":true,"result":{"kind":"conflict","storeNowMs":"101235"}}
+{"v":1,"id":"w3","ok":true,"result":{"kind":"corrupt","storeNowMs":"101235"}}
 {"v":1,"id":"s1","ok":true,"result":{"kind":"page","value":{"storeNowMs":"100000","items":[{"key":"a","value":{"bytesBase64":"AP8=","version":"opaque-version","expiresAtMs":null,"storeNowMs":"100000"}}],"nextCursor":"opaque-cursor"}}}
 {"v":1,"id":"s2","ok":true,"result":{"kind":"expired"}}
 ```
 
-정상 SPI 결과는 `found`, `missing`, `applied`, `conflict`, `page`, `expired`다. Page의 각 item은
+정상 SPI 결과는 `found`, `missing`, `applied`, `conflict`, `corrupt`, `page`, `expired`다. Page의 각 item은
 key와 found의 `value` 모양을 사용한다. 마지막 page의 `nextCursor`는 `null`이다.
 
 ## 오류와 취소

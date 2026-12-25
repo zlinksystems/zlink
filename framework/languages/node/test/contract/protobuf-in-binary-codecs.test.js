@@ -1,0 +1,262 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const plainMsgpack = require('@msgpack/msgpack');
+const protobufjs = require('protobufjs');
+const connector = require('../../packages/stream-connector/dist');
+const msgpack = require('../../packages/framework-codec-msgpack/dist');
+const protobuf = require('../../packages/framework-codec-protobuf/dist');
+const {
+  createMessagePackSerializer
+} = require('../../packages/framework-codec-msgpack/dist/server/framework.cjs');
+const { createPbjsFixture } = require('./helpers/pbjs-fixture');
+
+const { root } = protobufjs.parse(`
+  syntax = "proto3";
+  message Kept { repeated uint32 ids = 1; string text = 2; }
+  message Note { string text = 1; }
+  message Outer { Kept body = 1; repeated Kept items = 2; map<string, Kept> named = 3; }
+`);
+const Kept = root.lookupType('Kept').ctor;
+const Note = root.lookupType('Note').ctor;
+const Outer = root.lookupType('Outer').ctor;
+const fields = { ids: [1, 2], text: 'kept' };
+
+class Carrier {
+  constructor(body) {
+    this.text = 'carrier';
+    this.body = body;
+  }
+}
+
+const inside = {
+  field: (message) => ({ body: message }),
+  'class field': (message) => new Carrier(message),
+  'list value': (message) => [message],
+  'list field': (message) => ({ items: [null, message] }),
+  map: (message) => ({ items: { key: message } }),
+  'Map value': (message) => ({ items: new Map([['key', message]]) }),
+  'Map key': (message) => ({ items: new Map([[message, 'value']]) }),
+  'Set value': (message) => ({ items: new Set([message]) }),
+  'object inside Map': (message) => ({ items: new Map([['key', { body: message }]]) }),
+  'Map field': (message) => ({ items: Object.assign(new Map(), { body: message }) }),
+  'Set field': (message) => ({ items: Object.assign(new Set(), { body: message }) }),
+  'two levels deep': (message) => ({ outer: { inner: { body: message } } })
+};
+const anywhere = { 'value itself': (message) => message, ...inside };
+
+function refusedEncode(codec) {
+  return new RegExp(
+    `^${codec} does not accept Protobuf message '(?:zlink\\.codec\\.generated\\.)?Kept'\\. ` +
+      'If it is inside another value, send it as the message itself\\. ' +
+      'If it is the whole value, send it with the Protobuf codec\\.$',
+    'u'
+  );
+}
+const messagePackRefusal = refusedEncode('MessagePack codec');
+const protobufRefusal = refusedEncode('Protobuf Stream codec');
+const messagePackDecodeRefusal =
+  /^MessagePack codec cannot decode Protobuf message 'Kept'\. The payload or reply arrived as MessagePack; its sender must send the message itself with the Protobuf codec\.$/u;
+
+function assertRefused(action, message, label) {
+  assert.throws(
+    action,
+    (error) => {
+      assert.ok(error instanceof TypeError, label);
+      assert.match(error.message, message, label);
+      return true;
+    },
+    label
+  );
+}
+
+function generatedClasses(t) {
+  const generate = createPbjsFixture(t);
+  const staticKept = (name, options) => require(generate(name, options)).zlink.codec.generated.Kept;
+  return {
+    reflection: Kept,
+    'static with toJSON': staticKept('binary-kept.js', []),
+    'static without toJSON': staticKept('binary-kept-no-convert.js', ['--no-convert'])
+  };
+}
+
+test('MessagePack refuses every generated class in every position', (t) => {
+  const encoders = {
+    'stream codec': (value) => msgpack.zlinkStreamMessagePackCodec.encode(value),
+    'server serializer': (value) => createMessagePackSerializer().serialize(value)
+  };
+  for (const [className, Message] of Object.entries(generatedClasses(t))) {
+    for (const [shape, wrap] of Object.entries(anywhere)) {
+      for (const [encoder, encode] of Object.entries(encoders)) {
+        assertRefused(
+          () => encode(wrap(new Message(fields))),
+          messagePackRefusal,
+          `${className} / ${shape} / ${encoder}`
+        );
+      }
+    }
+  }
+});
+
+test('MessagePack refuses to decode into a generated class', () => {
+  const payload = plainMsgpack.encode(fields);
+  const encoded = { codec: connector.ZlinkStreamCodec.MessagePack, payload };
+  const serializer = createMessagePackSerializer();
+  for (const decode of [
+    () => msgpack.zlinkStreamMessagePackCodec.decode(encoded, Kept),
+    () => msgpack.fromMsgPack({ ...encoded, messageType: Kept }),
+    () => serializer.deserialize(serializer.serialize(fields), Kept)
+  ]) {
+    assertRefused(decode, messagePackDecodeRefusal);
+  }
+});
+
+test('MessagePack values without a Protobuf message keep their bytes', () => {
+  const cyclicMap = new Map();
+  cyclicMap.set(cyclicMap, cyclicMap);
+  const cyclicSet = new Set();
+  cyclicSet.add(cyclicSet);
+  const values = [
+    null,
+    'text',
+    7,
+    [1, null, 'two'],
+    fields,
+    new Carrier({ nested: [fields] }),
+    { at: new Date(1000), bytes: Uint8Array.of(1, 2, 3) },
+    new Map([['key', 'value']]),
+    new Set(['value']),
+    { map: new Map([['key', { nested: 1 }]]), set: new Set([1, 2]) },
+    cyclicMap,
+    cyclicSet
+  ];
+  const serializer = createMessagePackSerializer();
+  for (const value of values) {
+    const expected = plainMsgpack.encode(value);
+    assert.deepEqual([...msgpack.toMsgPack(value).payload], [...expected]);
+    assert.deepEqual([...serializer.serialize(value).data()], [...expected]);
+    assert.deepEqual(msgpack.fromMsgPack(msgpack.toMsgPack(value)), plainMsgpack.decode(expected));
+  }
+  const decoded = msgpack.zlinkStreamMessagePackCodec.decode(msgpack.toMsgPack(fields), Carrier);
+  assert.deepEqual(decoded, fields);
+});
+
+test('the Protobuf Stream codec refuses a generated class inside another value', (t) => {
+  const codec = protobuf.createZlinkStreamProtobufCodec(Note);
+  const encoders = {
+    codec: (value) => codec.encode(value),
+    toProto: (value) => protobuf.toProto(value, Note)
+  };
+  for (const [className, Message] of Object.entries(generatedClasses(t))) {
+    for (const [shape, wrap] of Object.entries(inside)) {
+      for (const [encoder, encode] of Object.entries(encoders)) {
+        assertRefused(
+          () => encode(wrap(new Message(fields))),
+          protobufRefusal,
+          `${className} / ${shape} / ${encoder}`
+        );
+      }
+    }
+  }
+});
+
+test('a message that is the whole value keeps its Protobuf bytes and its own messages', () => {
+  const codec = protobuf.createZlinkStreamProtobufCodec(Note);
+  const outer = new Outer({
+    body: new Kept(fields),
+    items: [new Kept(fields)],
+    named: { key: new Kept(fields) }
+  });
+  for (const [message, Message] of [
+    [new Kept(fields), Kept],
+    [outer, Outer]
+  ]) {
+    const bytes = Message.encode(message).finish();
+    assert.deepEqual([...codec.encode(message).payload], [...bytes]);
+    assert.deepEqual([...codec.encode(message, Message).payload], [...bytes]);
+    // A reflection type is not the constructor of its messages.
+    assert.deepEqual([...protobuf.toProto(message, Message.$type).payload], [...bytes]);
+    assert.deepEqual(codec.decode(codec.encode(message), Message), Message.decode(bytes));
+  }
+});
+
+test('a value of the type that encodes it keeps the messages that type writes', () => {
+  class Own {
+    constructor(body) {
+      this.body = body;
+    }
+    static encode(value) {
+      return Kept.encode(value.body);
+    }
+    static decode(bytes) {
+      return new Own(Kept.decode(bytes));
+    }
+  }
+  const own = new Own(new Kept(fields));
+  const expected = [...Kept.encode(fields).finish()];
+  assert.deepEqual([...protobuf.toProto(own, Own).payload], expected);
+  const codec = protobuf.createZlinkStreamProtobufCodec(Note);
+  assert.deepEqual([...codec.encode(own).payload], expected);
+});
+
+test('a value without a Protobuf message is still encoded with the default type', () => {
+  const codec = protobuf.createZlinkStreamProtobufCodec(Note);
+  const expected = [...Note.encode({ text: 'plain' }).finish()];
+  const cyclic = { text: 'plain' };
+  cyclic.self = cyclic;
+  const cyclicMap = new Map();
+  cyclicMap.set(cyclicMap, cyclicMap);
+  const cyclicSet = new Set();
+  cyclicSet.add(cyclicSet);
+  for (const value of [
+    { text: 'plain' },
+    { text: 'plain', bytes: Uint8Array.of(1), list: [null, { deep: 1 }] },
+    { text: 'plain', map: new Map([['key', 'value']]), set: new Set(['value']) },
+    { text: 'plain', map: cyclicMap, set: cyclicSet },
+    cyclic
+  ]) {
+    assert.deepEqual([...codec.encode(value).payload], expected);
+  }
+  for (const value of [new Map([['key', 'value']]), new Set(['value'])]) {
+    assert.deepEqual([...codec.encode(value).payload], [...Note.encode(value).finish()]);
+  }
+});
+
+for (const [name, codec, refusal] of [
+  ['MessagePack', msgpack.zlinkStreamMessagePackCodec, messagePackRefusal],
+  ['Protobuf', protobuf.createZlinkStreamProtobufCodec(Note), protobufRefusal]
+]) {
+  test(`Connector send and request with the ${name} codec fail with the refusal and write nothing`, async () => {
+    const frames = [];
+    const client = connector.zlinkStreamConnectorFactory.create({
+      endpoint: 'ws://127.0.0.1:19000',
+      codec,
+      transportFactory: {
+        async connect() {
+          return {
+            async write(frame) {
+              frames.push(frame);
+            },
+            async read() {},
+            async close() {}
+          };
+        }
+      }
+    });
+    try {
+      await client.connect();
+      for (const wrap of Object.values(inside)) {
+        for (const operation of ['send', 'request']) {
+          assert.throws(
+            () => client[operation](wrap(new Kept(fields))),
+            (failure) => failure instanceof TypeError && refusal.test(failure.message)
+          );
+        }
+      }
+      assert.equal(frames.length, 0);
+    } finally {
+      await client.close();
+    }
+  });
+}

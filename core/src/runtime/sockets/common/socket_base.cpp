@@ -531,13 +531,6 @@ int zlink::socket_base_t::xselect_routed_submit_pipe (pipe_t **pipe_out_,
     return -1;
 }
 
-int zlink::socket_base_t::xcommit_request_submit_pipe (pipe_t *pipe_)
-{
-    LIBZLINK_UNUSED (pipe_);
-    errno = ENOTSUP;
-    return -1;
-}
-
 int zlink::socket_base_t::xsend_selected_pipe (
   pipe_t *pipe_, msg_t *msg_, int flags_, bool request_only_,
   pipe_message_admission_t *admission_out_, pipe_write_observer_fn observer_,

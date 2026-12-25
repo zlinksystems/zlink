@@ -895,11 +895,13 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 if (spotRetire != null) {
                     publication.thenRun(this::renewReplyRowsAfterLeasePublication);
                 }
+                publication.thenRun(this::reconcileUncertainClosingsAfterLeasePublication);
                 return publication;
             }
             return state == ZLinkFrameworkRuntimeState.PREPARING
                     ? preparing.get()
                     : recoverOwnerLeaseDescriptors(state)
+                            .thenRun(this::reconcileUncertainClosingsAfterLeasePublication)
                             .exceptionallyCompose(this::stopPublishingAfterCollision);
         };
     }
@@ -916,6 +918,39 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
                 .log(java.util.logging.Level.SEVERE, "MeshNode RID collision after rejoin", cause);
         return CompletableFuture.completedFuture(null);
+    }
+
+    private void reconcileUncertainClosingsAfterLeasePublication() {
+        CallServices services = callServices;
+        if (services == null || closeGate.closing() || hostStop.draining()) {
+            return;
+        }
+        if (services.actors() != null) {
+            services.actors()
+                    .reconcileUncertainDestroys()
+                    .exceptionally(
+                            failure -> {
+                                Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
+                                        .log(
+                                                java.util.logging.Level.WARNING,
+                                                "Uncertain Actor destroy reconciliation failed",
+                                                unwrapCompletionFailure(failure));
+                                return null;
+                            });
+        }
+        if (services.spots() != null) {
+            services.spots()
+                    .reconcileUncertainCloses()
+                    .exceptionally(
+                            failure -> {
+                                Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
+                                        .log(
+                                                java.util.logging.Level.WARNING,
+                                                "Uncertain Spot close reconciliation failed",
+                                                unwrapCompletionFailure(failure));
+                                return null;
+                            });
+        }
     }
 
     private void renewReplyRowsAfterLeasePublication() {

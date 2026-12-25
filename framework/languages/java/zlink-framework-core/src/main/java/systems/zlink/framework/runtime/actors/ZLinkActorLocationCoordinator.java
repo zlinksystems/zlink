@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteInte
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationClosingRace;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.ActorRouteFence;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -434,9 +435,77 @@ final class ZLinkActorLocationCoordinator {
 
     CompletionStage<Void> publishActorClosing(
             String actorType, ActorRef actor, long nodeGeneration) {
-        return lifecycle == null
-                ? CompletableFuture.completedFuture(null)
-                : lifecycle.publishActorClosing(actorType, actor, nodeGeneration);
+        if (lifecycle == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return lifecycle
+                .publishActorClosing(actorType, actor, nodeGeneration)
+                .exceptionallyCompose(
+                        failure ->
+                                lifecycle
+                                        .readActorDestroyAuthority(actor.actorId(), () -> false)
+                                        .exceptionallyCompose(
+                                                readFailure ->
+                                                        CompletableFuture.failedFuture(
+                                                                new ZLinkRelocationClosingRace
+                                                                        .UncertainCommitFailure(
+                                                                        failure, readFailure)))
+                                        .thenCompose(
+                                                read -> {
+                                                    if (isActorClosingAuthority(
+                                                                    actor, nodeGeneration, read)
+                                                            && read
+                                                                    instanceof
+                                                                    ZLinkAuthoritySnapshot) {
+                                                        // Lost CAS response whose authority is
+                                                        // already Closing for this incarnation.
+                                                        return CompletableFuture.completedFuture(
+                                                                null);
+                                                    }
+                                                    return CompletableFuture.failedFuture(failure);
+                                                }));
+    }
+
+    CompletionStage<ZLinkRelocationClosingRace.UncertainClosingOutcome> resolveActorClosing(
+            ActorRef actor, long nodeGeneration) {
+        if (lifecycle == null) {
+            return CompletableFuture.completedFuture(
+                    ZLinkRelocationClosingRace.UncertainClosingOutcome.STILL_UNCERTAIN);
+        }
+        return ZLinkRelocationClosingRace.resolveUncertainClosing(
+                        () -> lifecycle.readActorDestroyAuthority(actor.actorId(), () -> false),
+                        read -> isActorClosingAuthority(actor, nodeGeneration, read),
+                        read ->
+                                ZLinkRelocationClosingRace.isReadySameIncarnation(
+                                        systems.zlink.framework.locations.ZLinkPlacementObjectKind
+                                                .ACTOR,
+                                        actor.actorId(),
+                                        actor.objectGeneration(),
+                                        actor.meshName(),
+                                        actor.nodeRid(),
+                                        nodeGeneration,
+                                        snapshot ->
+                                                snapshot.requireActor(actor.actorId())
+                                                                .currentSpotKind()
+                                                        == 1,
+                                        read))
+                .thenApply(ZLinkRelocationClosingRace.UncertainClosingResolution::outcome);
+    }
+
+    private static boolean isActorClosingAuthority(
+            ActorRef actor,
+            long nodeGeneration,
+            systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult read) {
+        return ZLinkRelocationClosingRace.isClosingOrMissing(
+                systems.zlink.framework.locations.ZLinkPlacementObjectKind.ACTOR,
+                actor.actorId(),
+                actor.objectGeneration(),
+                actor.meshName(),
+                actor.nodeRid(),
+                nodeGeneration,
+                false,
+                snapshot -> snapshot.requireActor(actor.actorId()).currentSpotKind() == 1,
+                read);
     }
 
     CompletionStage<Void> releaseActorExact(String actorType, ActorRef actor) {

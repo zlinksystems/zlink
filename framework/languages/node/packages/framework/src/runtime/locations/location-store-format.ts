@@ -37,7 +37,11 @@ import {
 
 const FORMAT_KEY = storeKey('zlink:v12:format');
 export const GENERATION_FLOOR_KEY = storeKey('zlink:v12:generation-floor');
-const CONVERTED = Buffer.from('converted');
+const SINGLE_STORE = Buffer.from('single-store');
+// Framework 0.36 and earlier wrote this marker.
+const EARLIER_VERSION = Buffer.from('converted');
+const EARLIER_VERSION_ERROR =
+  'The Location Store was used by Framework 0.36 or earlier. Stop every server, empty the store, and start again.';
 const AGGREGATE_CHILD_PREFIX = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'aggregate-';
 const LEGACY_CAPACITY = PROVIDER_STORAGE_NAMESPACE_PREFIX + 'capacity:';
 const LEGACY_OBJECT_COUNTER = storeKey(PROVIDER_STORAGE_NAMESPACE_PREFIX + 'object-counter');
@@ -72,7 +76,7 @@ export class ZLinkLocationStoreFormat {
     if (raced !== undefined) return raced;
     const floor = await this.ensureFloor();
     await this.moveCapacity();
-    this.validateMarker(await this.putMissing(FORMAT_KEY, CONVERTED));
+    this.validateMarker(await this.putMissing(FORMAT_KEY, SINGLE_STORE));
     return floor;
   }
 
@@ -90,9 +94,12 @@ export class ZLinkLocationStoreFormat {
   }
 
   private validateMarker(bytes: Uint8Array): void {
-    if (!CONVERTED.equals(bytes)) {
-      throw new ZLinkConfigurationException('The Location Store format is unrecognized.');
-    }
+    if (SINGLE_STORE.equals(bytes)) return;
+    throw new ZLinkConfigurationException(
+      EARLIER_VERSION.equals(bytes)
+        ? EARLIER_VERSION_ERROR
+        : 'The Location Store format is unrecognized.'
+    );
   }
 
   private async settleAggregates(): Promise<bigint | undefined> {
