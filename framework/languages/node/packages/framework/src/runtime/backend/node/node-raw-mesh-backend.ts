@@ -1443,6 +1443,13 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     });
   }
 
+  rememberRelocatedOwner(
+    owner: import('../../foundation/service-stateful-runtime').ServiceRelocatedOwner,
+    durationMs: number
+  ): void {
+    this.requireStateful().rememberRelocatedOwner(owner, durationMs);
+  }
+
   setActorJoinIngressRouter(
     route: import('../../foundation/service-stateful-runtime').ZLinkActorJoinIngressRouter
   ): void {

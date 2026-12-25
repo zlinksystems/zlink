@@ -28,7 +28,7 @@ class tcp_transport_t : public i_asio_transport
     //  i_asio_transport interface
     bool open (boost::asio::io_context &io_context, fd_t fd) ZLINK_OVERRIDE;
     bool is_open () const ZLINK_OVERRIDE;
-    void close () ZLINK_OVERRIDE;
+    void close (const connection_close_t &how_) ZLINK_OVERRIDE;
 
     void async_read_some (unsigned char *buffer,
                           std::size_t buffer_size,
