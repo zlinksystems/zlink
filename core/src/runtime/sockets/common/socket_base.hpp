@@ -1328,10 +1328,23 @@ class socket_base_t : public own_t,
                  transport_lane_t transport_lane_ = transport_lane_application,
                  uint64_t transport_pair_id_ = 0,
                  uint64_t transport_pair_generation_ = 0);
+    //  Queues the event of a state change. The caller holds monitor.sync since
+    //  before that change, so the queue keeps the order of the changes. After
+    //  releasing the lock, the caller runs wait_worker_capacity().
+    void commit_monitor_event_locked (
+      const endpoint_uri_pair_t &endpoint_uri_pair_,
+      const unsigned char *routing_id_,
+      size_t routing_id_size_,
+      const uint64_t values_[],
+      uint64_t values_count_,
+      uint64_t type_,
+      uint32_t internal_flags_,
+      transport_lane_t transport_lane_,
+      uint64_t transport_pair_id_,
+      uint64_t transport_pair_generation_);
     // Socket event data dispatch
     static void monitor_task_main (void *arg_);
     void pump_monitor_events ();
-    void enqueue_monitor_event (const monitor_event_record_t &record_);
     bool build_monitor_event_record (monitor_event_record_t *out_,
                                      uint64_t event_,
                                      const uint64_t values_[],

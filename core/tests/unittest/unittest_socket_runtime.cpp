@@ -406,6 +406,7 @@ void test_socket_monitor_runtime_hwm_backpressures_reliable_events ()
     std::thread producer ([&] {
         producer_started.store (true, std::memory_order_release);
         runtime.enqueue_worker_event (second, NULL);
+        runtime.wait_worker_capacity ();
         producer_completed.store (true, std::memory_order_release);
     });
     while (!producer_started.load (std::memory_order_acquire))

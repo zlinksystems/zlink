@@ -275,6 +275,13 @@ class socket_command_runtime_t
     std::atomic<int> recv_ticks;
 };
 
+#ifdef ZLINK_BUILD_TESTS
+//  Runs on the producer thread right before its record enters the queue.
+typedef void (*monitor_enqueue_test_hook_fn) (void *userdata_);
+void test_set_monitor_enqueue_hook (monitor_enqueue_test_hook_fn hook_,
+                                    void *userdata_);
+#endif
+
 struct socket_monitor_runtime_t
 {
     socket_monitor_runtime_t () :
@@ -318,8 +325,14 @@ struct socket_monitor_runtime_t
     bool copy_worker_event (socket_monitor_event_record_t *out_);
     void retry_worker_events (control_runtime_t *runtime_);
     void complete_worker_event ();
+    //  Never waits. A full lossy queue drops the record. A reliable queue
+    //  keeps it, and its producer then waits in wait_worker_capacity().
     void enqueue_worker_event (const socket_monitor_event_record_t &record_,
                                control_runtime_t *runtime_);
+    //  Holds the producer of a reliable monitor until the queue is back within
+    //  its byte budget or the monitor stops. Never call it with sync held:
+    //  stopping the monitor needs that lock.
+    void wait_worker_capacity ();
     uint64_t retire_task ();
     void stop_task ();
 
