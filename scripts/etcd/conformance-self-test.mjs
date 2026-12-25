@@ -449,11 +449,13 @@ function fakeCounterHarness({
   exceedLimit = false,
   writeConflictPut = false,
   driftCounter = false,
+  onlyFirstApplied = false,
   corruptAll = false,
   corruptMutates = false,
 } = {}) {
   const rows = new Map();
   const now = new Date(1000);
+  let appliedCount = 0;
   const read = async (k) => {
     const bytes = rows.get(k.value);
     if (!bytes) return { kind: "missing", storeNow: now };
@@ -498,7 +500,10 @@ function fakeCounterHarness({
           (acc, k) => acc + BigInt(rows.get(k.value)?.toString("utf8") || "0"),
           0n,
         );
-        if (!exceedLimit && sum + c.delta > c.limit) {
+        if (
+          (onlyFirstApplied && appliedCount > 0) ||
+          (!exceedLimit && sum + c.delta > c.limit)
+        ) {
           if (writeConflictPut) {
             for (const m of req.mutations)
               if (m.kind === "put") rows.set(m.key.value, Buffer.from(m.bytes));
@@ -507,6 +512,7 @@ function fakeCounterHarness({
         }
       }
     }
+    appliedCount++;
     const putVersions = [];
     for (const m of req.mutations) {
       if (m.kind === "add") {
@@ -544,6 +550,7 @@ test("concurrent counter limit catches providers that exceed limit, store confli
   await cases["etcd.concurrent-counter-limit"](good.h, good.f);
   for (const [name, options] of [
     ["exceed-limit", { exceedLimit: true }],
+    ["only-first-applied", { onlyFirstApplied: true }],
     ["write-conflict-put", { writeConflictPut: true }],
     ["drift-counter", { driftCounter: true }],
   ]) {
@@ -576,20 +583,47 @@ test("concurrent corrupt counter isolation catches providers that corrupt health
 
 function fakeCancelHarness({
   victimOutcome = "unknown",
+  ignoreCancel = false,
   cancelSiblings = false,
   writeVictimBeforeNone = false,
+  bundle = false,
   language = "node",
 } = {}) {
   const rows = new Map();
   const now = new Date(1000);
-  let resolveEntered, resolveReleased;
-  const entered = new Promise((r) => {
-    resolveEntered = r;
-  });
-  const released = new Promise((r) => {
-    resolveReleased = r;
-  });
+  const gates = new Map();
+  const keyNames = ["cancel/victim", "cancel/other-applied", "cancel/other-conflict"];
+  const createGate = () => {
+    let resolveEntered, resolveReleased;
+    const entered = new Promise((r) => {
+      resolveEntered = r;
+    });
+    const released = new Promise((r) => {
+      resolveReleased = r;
+    });
+    return {
+      entered,
+      released,
+      resolveEntered,
+      release: () => resolveReleased(),
+    };
+  };
+  let sharedGate = bundle ? createGate() : null;
   let aborted = false;
+  const abortListeners = [];
+  const notifyAbort = () => {
+    aborted = true;
+    while (abortListeners.length) abortListeners.shift()();
+  };
+  const waitRelease = (keyName) =>
+    bundle ? sharedGate.released : gates.get(keyName).released;
+  const enter = (keyName) => {
+    if (bundle) {
+      for (const name of keyNames) gates.get(name)?.resolveEntered();
+    } else {
+      gates.get(keyName)?.resolveEntered();
+    }
+  };
   const read = async (k) => {
     const bytes = rows.get(k.value);
     if (!bytes) return { kind: "missing", storeNow: now };
@@ -603,13 +637,23 @@ function fakeCancelHarness({
     };
   };
   const write = async (req, signal) => {
-    const isVictim = req.mutations.some((m) => m.key.value === "cancel/victim");
+    const keyName = req.mutations.find((m) => m.kind === "put")?.key.value;
+    const isVictim = keyName === "cancel/victim";
     if (isVictim) {
-      signal?.addEventListener("abort", () => {
-        aborted = true;
-      });
-      resolveEntered();
-      await released;
+      signal?.addEventListener("abort", notifyAbort, { once: true });
+      if (signal?.aborted) notifyAbort();
+      enter(keyName);
+      if (ignoreCancel) {
+        await waitRelease(keyName);
+      } else {
+        await Promise.race([
+          waitRelease(keyName),
+          new Promise((resolve) => {
+            if (aborted) resolve();
+            else abortListeners.push(resolve);
+          }),
+        ]);
+      }
       if (aborted) {
         if (victimOutcome === "applied") {
           rows.set("cancel/victim", Buffer.from("victim"));
@@ -635,12 +679,23 @@ function fakeCancelHarness({
         });
       }
     } else {
-      await released;
-      if (cancelSiblings && aborted) {
-        throw Object.assign(new Error("sibling cancelled"), {
-          category: "store-failure",
-          commit: "unknown",
-        });
+      enter(keyName);
+      if (cancelSiblings) {
+        await Promise.race([
+          waitRelease(keyName),
+          new Promise((resolve) => {
+            if (aborted) resolve();
+            else abortListeners.push(resolve);
+          }),
+        ]);
+        if (aborted) {
+          throw Object.assign(new Error("sibling cancelled"), {
+            category: "store-failure",
+            commit: "unknown",
+          });
+        }
+      } else {
+        await waitRelease(keyName);
       }
     }
     for (const c of req.conditions) {
@@ -669,7 +724,18 @@ function fakeCancelHarness({
       },
       proxy: async () => ({
         endpoint: "http://127.0.0.1:2",
-        arm: () => ({ entered, release: () => resolveReleased() }),
+        arm: ({ key }) => {
+          const name = Buffer.from(key).toString("utf8");
+          const gate = createGate();
+          gates.set(name, gate);
+          return {
+            entered: gate.entered,
+            release: () => {
+              gate.release();
+              if (bundle) sharedGate.release();
+            },
+          };
+        },
       }),
       store: () => store,
     },
@@ -681,13 +747,21 @@ function fakeCancelHarness({
   };
 }
 
-test("concurrent cancel isolation accepts spec-permitted cancel outcomes and catches sibling cancellation", async () => {
-  for (const victimOutcome of ["unknown", "none", "applied"]) {
-    const good = fakeCancelHarness({ victimOutcome });
+test("concurrent cancel isolation accepts spec-permitted held cancel outcomes and catches ignored or sibling cancellation", async () => {
+  for (const [victimOutcome, bundle] of [
+    ["unknown", false],
+    ["none", false],
+    ["unknown", true],
+    ["none", true],
+  ]) {
+    const good = fakeCancelHarness({ victimOutcome, bundle });
     await cases["etcd.concurrent-cancel-isolation"](good.h, good.f);
   }
   for (const [name, options] of [
+    ["ignore-cancel", { ignoreCancel: true }],
     ["cancel-siblings", { cancelSiblings: true }],
+    ["cancel-siblings-bundled", { cancelSiblings: true, bundle: true }],
+    ["victim-applied", { victimOutcome: "applied" }],
     ["victim-conflict", { victimOutcome: "conflict" }],
     ["none-but-written", { victimOutcome: "none", writeVictimBeforeNone: true }],
     ["cpp-not-applicable", { language: "cpp" }],
@@ -898,6 +972,28 @@ test("gRPC proxy preserves exact wire bytes, selects semantic boundaries, forwar
     const result = await call(auth, authBytes);
     assert.equal(auth.responseDeserialize(result).token, "test-token");
     assert.deepEqual(received.at(-1).bytes, authBytes);
+    const keyB = Buffer.from("n\0m\0b");
+    const gateA = proxy.arm({ boundary: "apply-before", key });
+    const gateB = proxy.arm({ boundary: "apply-before", key: keyB });
+    const bundledCount = received.length;
+    let bundledDone = false;
+    const bundled = call(
+      txn,
+      txn.requestSerialize({
+        success: [{ request_put: { key } }, { request_put: { key: keyB } }],
+      }),
+    ).then((v) => {
+      bundledDone = true;
+      return v;
+    });
+    await Promise.all([gateA.entered, gateB.entered]);
+    gateA.release();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(bundledDone, false);
+    assert.equal(received.length, bundledCount);
+    gateB.release();
+    await bundled;
+    assert.equal(received.length, bundledCount + 1);
     const lost = proxy.arm({ boundary: "txn-response", key });
     const pending = call(
       txn,

@@ -654,8 +654,8 @@ cases["etcd.concurrent-counter-limit"] = async (h, f) => {
     );
     if (result.kind === "applied") appliedSum += deltas[i];
   }
-  assert.ok(appliedSum > 0n, "at least one batch must apply");
-  assert.ok(appliedSum <= limit, `applied sum ${appliedSum} exceeds ${limit}`);
+  // With limit 3 and four +1 requests in [1,2,1,1,1,2], +1 can conflict only at sum 3, so every order ends at 3.
+  assert.equal(appliedSum, limit, `applied sum ${appliedSum} must equal ${limit}`);
   assert.ok(
     results.some((r) => r.kind === "conflict"),
     "at least one batch must conflict",
@@ -664,7 +664,7 @@ cases["etcd.concurrent-counter-limit"] = async (h, f) => {
   const text = Buffer.from(stored.bytes).toString("utf8");
   assert.match(text, /^(0|[1-9][0-9]*)$/);
   assert.equal(BigInt(text), appliedSum);
-  assert.ok(BigInt(text) <= limit);
+  assert.equal(BigInt(text), limit);
   for (const [i, result] of results.entries()) {
     if (result.kind === "applied") {
       assert.deepEqual(
@@ -754,11 +754,18 @@ cases["etcd.concurrent-cancel-isolation"] = async (h, f) => {
     "cpp",
     "cpp does not expose per-batch public cancellation",
   );
-  await h.put(f, "cancel/existing", Buffer.from("keep"));
   const proxy = await h.proxy(h.cluster.endpoints[0]);
-  const gate = proxy.arm({
+  const victimGate = proxy.arm({
     boundary: "apply-before",
     key: f.keys.metadata(Buffer.from("cancel/victim")),
+  });
+  const appliedGate = proxy.arm({
+    boundary: "apply-before",
+    key: f.keys.metadata(Buffer.from("cancel/other-applied")),
+  });
+  const conflictGate = proxy.arm({
+    boundary: "apply-before",
+    key: f.keys.metadata(Buffer.from("cancel/other-conflict")),
   });
   const store = h.store(f.namespace, [proxy.endpoint], 30000);
   const stop = new AbortController();
@@ -772,30 +779,82 @@ cases["etcd.concurrent-cancel-isolation"] = async (h, f) => {
   );
   otherApplied.catch(() => {});
   const otherConflict = store.write({
-    conditions: [{ kind: "missing", key: key("cancel/existing") }],
+    conditions: [{ kind: "missing", key: key("cancel/conflict-key") }],
     mutations: putRequest("cancel/other-conflict", Buffer.from("conflict"))
       .mutations,
   });
   otherConflict.catch(() => {});
+  let siblingSettled = null;
+  otherApplied.then(
+    () => {
+      siblingSettled ??= "other-applied resolved while held";
+    },
+    (error) => {
+      siblingSettled ??= `other-applied rejected while held: ${error.message}`;
+    },
+  );
+  otherConflict.then(
+    () => {
+      siblingSettled ??= "other-conflict resolved while held";
+    },
+    (error) => {
+      siblingSettled ??= `other-conflict rejected while held: ${error.message}`;
+    },
+  );
+  let victimOutcome;
   try {
-    await untilGate(gate, victim);
+    await Promise.all([
+      untilGate(victimGate, victim),
+      untilGate(appliedGate, otherApplied),
+      untilGate(conflictGate, otherConflict),
+    ]);
+    // Write the conflict key outside the proxy so otherConflict fails compare, retries, and returns conflict.
+    await h.put(f, "cancel/conflict-key", Buffer.from("winner"));
     stop.abort();
+    let cancelTimer;
+    try {
+      victimOutcome = await Promise.race([
+        victim.then(
+          (value) => ({ status: "fulfilled", value }),
+          (reason) => ({ status: "rejected", reason }),
+        ),
+        new Promise((_, reject) => {
+          cancelTimer = setTimeout(
+            () =>
+              reject(
+                new assert.AssertionError({
+                  message: "victim did not settle after cancellation while held",
+                }),
+              ),
+            5000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(cancelTimer);
+    }
+    assert.equal(siblingSettled, null, siblingSettled);
   } finally {
-    gate.release();
+    victimGate.release();
+    appliedGate.release();
+    conflictGate.release();
   }
-  const [victimResult, appliedResult, conflictResult] =
-    await Promise.allSettled([victim, otherApplied, otherConflict]);
-  if (victimResult.status === "fulfilled") {
-    assert.equal(victimResult.value.kind, "applied");
-  } else {
-    assert.equal(victimResult.reason.category, "store-failure");
-    assert.ok(
-      ["none", "unknown"].includes(victimResult.reason.commit),
-      `unexpected commit status: ${victimResult.reason.commit}`,
-    );
-    if (victimResult.reason.commit === "none")
-      await missing(f.store, "cancel/victim");
-  }
+  assert.equal(
+    victimOutcome.status,
+    "rejected",
+    `expected victim store-failure while held, got ${victimOutcome.value?.kind}`,
+  );
+  assert.equal(victimOutcome.reason.category, "store-failure");
+  assert.ok(
+    ["none", "unknown"].includes(victimOutcome.reason.commit),
+    `unexpected commit status: ${victimOutcome.reason.commit}`,
+  );
+  if (victimOutcome.reason.commit === "none")
+    await missing(f.store, "cancel/victim");
+  const [appliedResult, conflictResult] = await Promise.allSettled([
+    otherApplied,
+    otherConflict,
+  ]);
   assert.equal(
     appliedResult.status,
     "fulfilled",
