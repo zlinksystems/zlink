@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Bean
 import systems.zlink.framework.actors.ZLinkActor
 import systems.zlink.framework.handlers.ZLinkSpotRequest
 import systems.zlink.framework.kotlin.*
-import systems.zlink.framework.locations.redis.*
+import systems.zlink.framework.locations.etcd.*
 import systems.zlink.framework.spots.*
 import systems.zlink.framework.spring.*
 
@@ -16,21 +16,18 @@ import systems.zlink.framework.spring.*
 @SpringBootApplication(proxyBeanMethods = false)
 class Program {
     @Bean
-    fun framework(
-        config: NodeConfig,
-        locations: ZLinkRedisLocationStore,
-        relocations: ZLinkRedisRelocationStore,
-    ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations, relocations)
-        options.addHandlersFromPackageOf<Program>()
-        options
-            .addRouteMesh(Names.MESH)
-            .listen(config.meshEndpoint)
-            .setRoutingIdPrefix(config.id)
-            .objects()
-            .server()
-            .addSpotFactory<Dungeon>(Names.DUNGEON) { recreateOnRelocation() }
-    }
+    fun framework(config: NodeConfig, locations: ZLinkEtcdLocationStore) =
+        ZLinkFrameworkConfigurer { options ->
+            configure(options, locations)
+            options.addHandlersFromPackageOf<Program>()
+            options
+                .addRouteMesh(Names.MESH)
+                .listen(config.meshEndpoint)
+                .setRoutingIdPrefix(config.id)
+                .objects()
+                .server()
+                .addSpotFactory<Dungeon>(Names.DUNGEON) { recreateOnRelocation() }
+        }
 }
 
 // A game instance is a User Spot, not an actor-free Framework Instance Spot.

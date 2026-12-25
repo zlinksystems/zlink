@@ -346,8 +346,7 @@ raw_stateful_dispatch_t::raw_stateful_dispatch_t (
 }
 
 template <class Take>
-auto raw_stateful_dispatch_t::admit_accepted_ingress (const object_ref_t &owner,
-                                                      turn_record_t &turn,
+auto raw_stateful_dispatch_t::admit_accepted_ingress (turn_record_t &turn,
                                                       pending_delivery_t &pending,
                                                       Take &take,
                                                       stateful_error_t collision_error,
@@ -363,15 +362,16 @@ auto raw_stateful_dispatch_t::admit_accepted_ingress (const object_ref_t &owner,
     }
     // The state lane places the turn in the same turn that takes its original, so a cut
     // of the owner's seal is wholly before or after both (relocation flow §4.2).
-    return [this, &owner, &turn, &pending, &take, &admission,
-            collision_error] (const relocation_seal_binding_t *binding) {
+    return [this, &turn, &pending, &take, &admission, collision_error] (
+             const relocation_seal_binding_t *binding, const object_ref_t &accepted_owner) {
         stateful_object_runtime_t::admitted_turn_t admitted;
         if (!take (binding, pending, admitted.after_cut)) {
             admitted.error = stateful_error_t::not_found;
             return admitted;
         }
+        pending.owner = accepted_owner;
         admitted.error =
-          register_accepted_ingress (owner, turn, pending, collision_error, admission);
+          register_accepted_ingress (accepted_owner, turn, pending, collision_error, admission);
         if (admitted.error == stateful_error_t::none)
             admitted.turn = std::move (turn);
         return admitted;
@@ -386,22 +386,28 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::commit_accepted_ingress (
   Take take,
   stateful_error_t collision_error,
   ingress_admission_t &admission,
-  const committed_target_ingress_t *committed_target)
+  const committed_target_ingress_t *committed_target,
+  object_ref_t *accepted_owner_out)
 {
-    const auto &accepted_owner = committed_target ? committed_target->target : owner;
+    const auto &fallback_owner = committed_target ? committed_target->target : owner;
     if (committed_target)
-        pending.owner = accepted_owner;
+        pending.owner = fallback_owner;
     stateful_object_runtime_t::enqueue_outcome_t outcome;
     try {
         outcome = co_await _objects->enqueue_admitted (
-          owner,
-          admit_accepted_ingress (accepted_owner, turn, pending, take, collision_error, admission),
-          false, committed_target);
+          owner, admit_accepted_ingress (turn, pending, take, collision_error, admission), false,
+          committed_target);
     }
     catch (...) {
         outcome.error = stateful_error_t::backpressured;
     }
-    co_return finish_accepted_ingress (accepted_owner, std::move (outcome), admission);
+    const auto resolved_owner =
+      outcome.error == stateful_error_t::none && !outcome.owner.key.empty () ? outcome.owner
+                                                                             : fallback_owner;
+    const auto finished = finish_accepted_ingress (resolved_owner, std::move (outcome), admission);
+    if (finished == stateful_error_t::none && accepted_owner_out)
+        *accepted_owner_out = resolved_owner;
+    co_return finished;
 }
 
 stateful_error_t
@@ -1006,12 +1012,10 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
     const auto enqueued = co_await commit_accepted_ingress (
       owner, turn_record_t{0, {}, application_payload_bytes, std::move (frozen)},
       pending_delivery_t{owner, std::move (accepted_frozen), {}, request, {}, {}}, take,
-      stateful_error_t::conflict, admission, accepted_authority->committed_target.get ());
-    if (enqueued == stateful_error_t::none) {
-        if (accepted_owner && accepted_authority->committed_target)
-            *accepted_owner = accepted_authority->committed_target->target;
+      stateful_error_t::conflict, admission, accepted_authority->committed_target.get (),
+      accepted_owner);
+    if (enqueued == stateful_error_t::none)
         co_return enqueued;
-    }
     // A turn the owner did not accept is answered once by whoever holds its original: the
     // admission that took it, or this ingress when the owner refused before the take.
     std::optional<mesh::service_mailbox_record_t> rejected;
@@ -1393,7 +1397,8 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
   const object_ref_t &owner,
   turn_record_t turn,
   std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
-  const relocation_restore_identity_t *temporary)
+  const relocation_restore_identity_t *temporary,
+  object_ref_t *accepted_owner_out)
 {
     turn.accepted_owner.reset ();
     protocol::frozen_record_t frozen;
@@ -1434,10 +1439,16 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
     try {
         auto outcome = co_await _objects->enqueue_admitted (
           owner,
-          admit_accepted_ingress (owner, turn, pending, take, stateful_error_t::already_exists,
-                                  admission),
+          admit_accepted_ingress (turn, pending, take, stateful_error_t::already_exists, admission),
           !temporary, nullptr, temporary);
-        co_return finish_accepted_ingress (owner, std::move (outcome), admission);
+        const auto resolved_owner =
+          outcome.error == stateful_error_t::none && !outcome.owner.key.empty () ? outcome.owner
+                                                                                 : owner;
+        const auto finished =
+          finish_accepted_ingress (resolved_owner, std::move (outcome), admission);
+        if (finished == stateful_error_t::none && accepted_owner_out)
+            *accepted_owner_out = resolved_owner;
+        co_return finished;
     }
     catch (...) {
         co_return stateful_error_t::backpressured;

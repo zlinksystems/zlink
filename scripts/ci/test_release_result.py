@@ -288,6 +288,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(conditions, ['[ -z "${INPUT_REF}" ] && [ "${EVENT_NAME}" = "schedule" ]',
                                       '[ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]'])
 
+    def test_daily_schedule_batches_only_windows_cpp_tests_and_releases_stay_unbatched(self):
+        test_cpp = self.job_bodies("framework-release")["test-cpp"]
+        self.assertIn("windows_batch_kb: ${{ github.event_name == 'schedule' && 256 || 0 }}", test_cpp)
+
 
 class NodeNativeFilesTest(unittest.TestCase):
     def test_the_package_holds_the_files_of_every_platform_exactly_once(self):

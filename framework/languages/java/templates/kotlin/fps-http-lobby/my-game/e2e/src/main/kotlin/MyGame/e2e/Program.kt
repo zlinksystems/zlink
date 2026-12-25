@@ -43,17 +43,36 @@ fun main(args: Array<String>) = runBlocking {
                     val target = ScenarioTarget(server)
                     scenario(id, target)
                 } else {
-                    Nodes(
+                    val nodes =
+                        Nodes(
                             root,
                             if (id == "lobby") LOBBY_ROOM_CAPACITY else DEFAULT_ROOM_CAPACITY,
                             logDirectory = results.logs.resolve(id),
                         )
-                        .use { nodes ->
+                    val shutdown =
+                        Thread(
+                            {
+                                try {
+                                    nodes.close()
+                                } catch (failure: Exception) {
+                                    failure.printStackTrace(System.err)
+                                }
+                            },
+                            "e2e-shutdown",
+                        )
+                    Runtime.getRuntime().addShutdownHook(shutdown)
+                    try {
+                        nodes.use {
                             println("Logs: ${nodes.logs}")
                             nodes.start()
                             val target = nodes.target()
                             scenario(id, target)
                         }
+                    } finally {
+                        try {
+                            Runtime.getRuntime().removeShutdownHook(shutdown)
+                        } catch (_: IllegalStateException) {}
+                    }
                 }
             }
         }

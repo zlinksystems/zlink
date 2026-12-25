@@ -627,6 +627,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     )
     {
         var operation = first.Operation;
+        var creationTerm = catalog.Runtime.CurrentLocationExecutionTerm;
+        var createdAttempt = catalog.Runtime.CurrentLocationAttemptNumber;
         var reserve = await reservations
             .ReserveAsync(
                 new ZLinkObjectReservationRequest(
@@ -678,9 +680,26 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                     first.Ended
                 )
                 .ConfigureAwait(false);
+            prepared.Activation.SetExecutionIncarnation(creationTerm, createdAttempt);
+            if (
+                catalog.Runtime.CheckLocationExecutionTerm(creationTerm)
+                != ZLinkObjectExecutionStatus.Allowed
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Instance Spot '{operation.Target.TargetSpotId}' execution right changed before Ready write."
+                );
             readyPayload = EncodeAuthority(operation, ZLinkInstanceSpotAuthorityState.Ready);
             // The end of the operation and the Ready submission exclude each other.
             await first.TakeAsync().ConfigureAwait(false);
+            if (
+                catalog.Runtime.CheckLocationExecutionTerm(creationTerm)
+                != ZLinkObjectExecutionStatus.Allowed
+            )
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.Unavailable,
+                    $"Instance Spot '{operation.Target.TargetSpotId}' execution right changed before Ready write."
+                );
         }
         catch
         {

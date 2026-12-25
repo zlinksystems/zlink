@@ -127,6 +127,7 @@ export class ClientServerReplyQueue {
   private router: ClientServerReplyRouter | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private progressed = false;
+  private writableWatched = false;
   private closed = false;
   private emptyWaiters: Array<() => void> = [];
 
@@ -199,8 +200,8 @@ export class ClientServerReplyQueue {
       connection.nextExpiryMs = reply.expiresAtMs;
     if (this.router !== undefined) return;
     this.router = reply.router;
-    this.router.setWritableHandler?.(this.onWritable);
     this.progressed = true;
+    this.syncWritableWatch(true);
     this.schedule();
   }
 
@@ -238,15 +239,22 @@ export class ClientServerReplyQueue {
   private schedule(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
+    const watchWritable = this.connections.size > 0 && this.progressed;
+    this.syncWritableWatch(watchWritable);
     if (this.connections.size > 0) {
       this.timer = setTimeout(this.retry, RETRY_INTERVAL_MS);
       return;
     }
-    this.router?.setWritableHandler?.(undefined);
     this.router = undefined;
     const waiters = this.emptyWaiters;
     this.emptyWaiters = [];
     for (const resolve of waiters) resolve();
+  }
+
+  private syncWritableWatch(watchWritable: boolean): void {
+    if (watchWritable === this.writableWatched) return;
+    this.writableWatched = watchWritable;
+    this.router?.setWritableHandler?.(watchWritable ? this.onWritable : undefined);
   }
 
   /** Submits once. Returns false when the reply stays where it is. */

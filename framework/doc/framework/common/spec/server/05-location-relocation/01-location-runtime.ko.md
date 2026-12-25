@@ -614,6 +614,28 @@ select-one은 Store를 다시 읽지 않는다. [§5.1](#51-실행권을-판정�
 후보로 남는다. 다시 읽은 lease의 `ExpiresAt`이 늘었으면 그 값으로 바꾼다. **Store를 읽지 않으므로 select-one은 손상된 read 결과를 만나지 않는다** — 손상
 판정은 후보 집합을 만들 때 이미 끝나 있다.
 
+**이미 이어진 peer가 보낸 것을 받을 때도 같은 규칙으로 기억한 값을 쓴다.** 받는 쪽이 보낸 node의 owner 값(`OwnerId`,
+`LeaseGeneration`)을 쓰는 모든 경우에 적용한다. [§9.3](#93-source가-바뀐-뒤-끝난-request를-처리한다)의 source request 정보와
+[Session·Actor binding §4](../04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)의 bind가 그런 경우다.
+
+- Peer admission이 끝났을 때 그 peer의 값이 없으면 바로 이 절의 검증을 시작한다. Admission은 그 검증을 기다리지 않는다.
+- **기억한 값이 있으면 message 때문에 Store를 읽거나 진행 중인 읽기를 기다리지 않는다.** 기억한 값은 지금 이어진 peer와 mesh, Node RID,
+  lifecycle generation이 모두 같을 때만 쓴다.
+- `PollingInterval`마다 하는 descriptor 확인이 이어진 모든 peer의 descriptor와 owner lease를 검증하고, 성공하면 기억한 `ExpiresAt`을 새로
+  고친다. Automatic discovery를 쓰지 않는 수동 연결도 같다. 그래서 한동안 message가 없던 peer의 `ExpiresAt`도 오래되지 않는다.
+- 기억한 값은 다음 경우에만 버린다. 지난 시간이나 통신 실패로는 버리지 않는다. Store가 멈춘 동안에도 이어진 node 사이의 message를
+  [§5](#5-store-장애-중-실행권과-새-작업-수용)의 표대로 처리하기 위해서다.
+  - §5.1의 확인한 Store 시각이 `ExpiresAt`에 닿았다.
+  - Store의 확정 응답이 그 lease를 `Missing`이나 다른 token이라고 했다.
+  - 읽은 descriptor의 owner token이 기억한 값과 다르다. 이때는 새 token의 lease를 검증하기 전이라도 이전 값을 새 request와 bind에 쓰지 않는다.
+  - §5.1대로 Store가 바뀐 것을 알았다.
+- 값을 버려도 이미 수락한 request에 기록한 source 정보는 바꾸지 않는다. 기존 binding의 fence는
+  [Session·Actor binding §5](../04-session/02-session-actor-binding.ko.md#5-bind와-relay)를 따른다.
+- 기억한 값이 없으면 message는 그 peer의 검증을 시작하거나, 이미 진행 중이면 그 검증을 함께 기다린다. 다른 peer의 message는 기다리지 않는다.
+  검증은 이미 읽어 둔 그 peer의 descriptor가 있으면 그 descriptor의 lease만 읽는다. Lease가 다른 token이면 descriptor를 한 번 다시 읽어 검증한다.
+  읽지 못하거나 검증을 통과하지 못하면 `Unavailable`이다.
+- 자기 node의 owner 값은 Store에서 읽지 않는다. 이 host가 지금 가진 owner lease의 값을 쓴다.
+
 Lease가 살아 있다는 판정은 다음 세 조건을 모두 만족하는 것이다.
 
 1. Lease record의 owner ID가 descriptor가 기록한 owner ID와 같다.
@@ -754,7 +776,8 @@ Owner lease 갱신 한 번이 host 전체의 실행권을 갱신한다. 객체�
 
 - 이미 local queue가 받은 미시작 작업과 이미 queue에 들어간 timer tick은 보류한다. Gate가 다시 열리면 한 번 실행하며
   재생성하거나 재전송하지 않는다.
-- 닫혀 있는 동안 새로 들어온 operation은 queue에 받지 않고 `ShuttingDown`으로 끝낸다.
+- 닫혀 있는 동안 새로 들어온 operation은 queue에 받지 않고 `ShuttingDown`으로 끝낸다. 이때 이 host가 위치를 모르는 대상을 새로
+  찾거나 객체를 새로 만들려고 하면 그것도 `ShuttingDown`으로 끝난다. 위 표의 `Unavailable`은 상태가 열림일 때의 결과다.
 - Timer의 아직 queue에 넣지 않은 tick은 넣지 않고 보존하며, 다시 열린 뒤
   [Spot timer](../03-spot-actor/10-spot-timer.ko.md) 규칙에 따라 전달한다.
 - 보류는 operation의 deadline과 취소를 연장하지 않는다. 보류 중 deadline이 지나거나 취소되면 그 결과로
@@ -2148,8 +2171,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - `2^63-1` 다음 세대 발급은 항상 `GenerationExhausted`이며 Store를 변경하지 않는다.
 - 모든 Location host가 startup에서 §5의 시간 관계를 검사하며, 위반하면 startup error다.
 - Store를 10분 멈춰도 실행 중이던 Actor·Spot은 message와 timer를 계속 처리하고, 돌아온 뒤 같은 incarnation과 같은 token으로
-  이어진다. 그동안 새 객체 생성과 위치를 모르는 대상 찾기는 `Unavailable`이고 돌아온 뒤 성공한다. Store에 닿는 응답이 없는 경우와
-  연결이 거절되는 경우 모두 같다.
+  이어진다. 그동안 상태가 열림이면 새 객체 생성과 위치를 모르는 대상 찾기는 `Unavailable`이고 돌아온 뒤 성공한다. Store에 닿는
+  응답이 없는 경우와 연결이 거절되는 경우 모두 같다.
 - Store가 멈춘 지 `RouteCacheMaxAge`보다 오래 지나도, 멈추기 전에 위치를 읽은 다른 host의 Actor·Spot으로 보내는 message가 성공한다.
   그동안 Store 읽기는 renew interval마다 한 번을 넘지 않는다.
 - Host 하나만 Store에 닿지 못하고 다른 host와 이어져 있으면, 만료 뒤의 Store 시각이 실린 `livenessAck`를 받은 뒤 새 turn을 시작하지
@@ -2160,7 +2183,8 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 객체를 만들 수 있는 다른 host가 마지막 목록에 없으면 Store에 닿지 못해도 닫거나 폐기하지 않는다. 다른 MeshName에 그런 host가 있으면
   이 예외를 적용하지 않는다. 목록 읽기가 실패해도 앞의 목록을 비우지 않는다.
 - Store가 멈춘 뒤 owner isolation timeout이 지나 상대가 모두 끊겼다가 15초 안에 새 소식이 오면 객체를 폐기하지 않고, 그동안 새 작업만
-  `ShuttingDown`이다. 15초를 넘기면 폐기한다. 소식 없이 연결만 돌아온 peer는 상대로 세지 않는다.
+  `ShuttingDown`이다. 새 객체 생성과 위치를 모르는 대상 찾기도 여기에 든다. 15초를 넘기면 폐기한다.
+  소식 없이 연결만 돌아온 peer는 상대로 세지 않는다.
 - 마지막 성공 갱신의 요청 시작부터 10초에 시작해 응답을 잃은 갱신은 만료를 늦춰 본다. 10초를 넘겨 시작한 갱신은 늦춰 보지 않는다.
 - Process를 8초 넘게 멈췄다 깨우면 갱신 timer가 새 turn보다 먼저 돌든 나중에 돌든, 규칙 4의 확인이 끝날 때까지 새 turn을 시작하지 않는다.
   확인은 갱신의 결과가 나오고 적은 상대마다 새 ID의 ACK가 오거나 연결이 끊긴 때에 끝나고, 늦어도 처음 닫은 뒤 15초에 끝난다. 멈추기 전에 보낸
@@ -2179,6 +2203,18 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - Lease의 `ExpiresAt`을 읽은 위치 entry는, `RouteCacheMaxAge`가 지나고 재조회가 통신 실패여도 그 route로 보낸다. 같은 Store ID의 소식으로
   `ExpiresAt`에 닿은 Store 시각을 확인하면 entry를 제거하고 그 route로 보내지 않는다. 그 소식이 이미 끊긴 연결에서 왔어도 같다.
 - Store가 멈춘 동안에도 ready인 ClientServer·RouteMesh target은 select-one의 후보로 남는다.
+- 실행권이 열려 있는 동안, 멈추기 전에 owner 값을 검증한 peer가 보낸 request와 one-way는 Store가 멈춘 지 `PollingInterval`보다 오래 지나도 각각
+  한 번 실행된다. 자동으로 연결한 peer와 수동으로 연결한 peer가 같고, 그 전에 message를 한 번도 보내지 않은 peer도 같다. Message 때문에 늘어난
+  Store 읽기는 0건이고, 응답하지 않는 읽기를 기다리지 않는다.
+- Message가 없는 동안 peer가 같은 token을 갱신하고, 받는 host가 `PollingInterval`의 확인으로 새 `ExpiresAt`을 기억한 다음, 확인한 Store 시각이
+  옛 `ExpiresAt`과 새 `ExpiresAt` 사이로 나아간 뒤 Store가 멈춘다. 그 peer의 request는 실행된다.
+- 다른 Store ID의 소식으로는 기억한 owner 값을 버리지 않는다. 같은 Store ID의 소식이나 직접 받은 응답이 기억한 `ExpiresAt`에 닿으면 그 값을 쓰지
+  않는다. 그 뒤의 request는 다시 검증해 성공하면 수락하고, 실패하면 `Unavailable`로 끝낸다.
+- 검증한 값이 없는 peer의 request는 Store를 읽지 못하면 `Unavailable`이다. 같은 peer의 동시 request는 읽기 하나를 함께 기다리고, 그동안 다른
+  peer의 request는 처리된다.
+- 새 token의 descriptor를 본 뒤 그 lease 읽기가 늦어지면, 그동안 이전 값으로 bind를 수락하거나 새 control을 제출하지 않는다. RID가 같고 lifecycle이
+  다른 peer에게도 이전 값을 쓰지 않는다. 검증하면 새 값으로 받는다.
+- 자기 node가 보낸 request와 bind는 owner 값을 얻으려고 Store를 읽지 않는다.
 - Lease가 만료된 host는 이전 객체를 다시 열지 않는다. 같은 `OwnerId`로 새 claim을 하고 새 `LeaseGeneration`의 descriptor를 다시
   게시하며, 그 게시가 Store에 반영되기 전에는 새 Actor·Spot 생성과 message 수용이 거절된다.
 - 예기치 않게 Store가 비워지면, 살아 있던 host는 새 host보다 먼저 닿든 나중에 닿든 모든 객체를 폐기하고 새 `OwnerId`로 참여한다. 비워진

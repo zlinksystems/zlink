@@ -102,7 +102,7 @@ function fakeQueue(t, answer) {
     /** Lets the retry timer run at least once. */
     async rounds() {
       const before = attempts.length;
-      while (attempts.length === before && writable !== undefined)
+      while (attempts.length === before && queue.connections.size > 0)
         await new Promise((resolve) => setTimeout(resolve, 1));
     },
     submit(replyToken, { routingId = 'a', routeGeneration = 1n, deadline = null } = {}) {
