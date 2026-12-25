@@ -593,6 +593,68 @@ final class ZLinkSameTargetActivationTest {
         }
     }
 
+    /** The turn that registers the Spot also completes its activation. */
+    @Test
+    void operationClaimedRightAfterRegistrationSubmitsBeforeItReturns() {
+        var laneTasks = new ConcurrentLinkedDeque<Runnable>();
+        var registered = new AtomicInteger();
+        var scheduled = new ArrayList<Integer>();
+        var registry =
+                new ZLinkJavaInstanceSpotRegistry(
+                        new ZLinkStateLane(laneTasks::add), Runnable::run);
+        registry.register(
+                "room",
+                (id, generation) -> backendSpot(generation),
+                new SubmittingHandler() {
+                    @Override
+                    CompletionStage<Void> activate(Supplier<CompletionStage<Void>> submitFirst) {
+                        submitFirst.get();
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    public CompletionStage<Void> activate(
+                            String stableType,
+                            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
+                            ZLinkBackendSpot backendSpot,
+                            long deadlineUnixMs,
+                            java.util.function.BiFunction<
+                                            ZLinkBackendSpot,
+                                            CompletableFuture<Void>,
+                                            CompletionStage<Void>>
+                                    enqueueFirst,
+                            boolean request,
+                            JoinAdmission admitJoined) {
+                        enqueueFirst.apply(backendSpot, new CompletableFuture<>());
+                        return admitJoined.admit(
+                                registered::incrementAndGet,
+                                () -> CompletableFuture.completedFuture(null));
+                    }
+                });
+        try {
+            for (int operation = 1; operation <= 2; operation++) {
+                int submitted = operation;
+                registry.activate(
+                        "spot",
+                        "room",
+                        route(),
+                        Long.MAX_VALUE,
+                        (spot, admission) -> {
+                            scheduled.add(submitted);
+                            return CompletableFuture.completedFuture(null);
+                        });
+                if (operation == 1) {
+                    assertEquals(0, registered.get());
+                    laneTasks.remove().run();
+                    assertEquals(1, registered.get());
+                }
+            }
+            assertEquals(List.of(1, 2), scheduled);
+        } finally {
+            registry.closeAll();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void operationAfterAFailedActivationStartsItsOwn(boolean joins) throws Exception {

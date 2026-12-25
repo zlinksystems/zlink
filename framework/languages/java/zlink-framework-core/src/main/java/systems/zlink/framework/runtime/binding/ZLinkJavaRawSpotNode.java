@@ -33,6 +33,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMappi
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.completion.ZLinkTerminalWinner;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -70,11 +71,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -88,6 +91,8 @@ import java.util.logging.Logger;
  */
 final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaRawSpotNode.class.getName());
+    private static final CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>
+            NOTHING_TO_READ = CompletableFuture.completedFuture(Optional.empty());
     private final ZLinkJavaRawMeshNode owner;
     final ZLinkStateLane stateLane;
     private final Map<String, ZLinkJavaRawSpot> spots = new ConcurrentHashMap<>();
@@ -3567,79 +3572,142 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             .receiveInstance(
                                     sourceNodeRid, header, metadata, parts, reply, contentType);
             received.retainActivationMessage(header);
-            activateArrived(cold, envelope, received)
-                    .whenComplete(
-                            (activation, activationFailure) -> {
-                                if (activationFailure != null) {
-                                    received.close();
-                                    failure.accept(activationFailure);
-                                }
-                            });
+            var arrivalRefusal = instanceSpots.arrivalRefusal(envelope);
+            if (arrivalRefusal != null) {
+                received.close();
+                failure.accept(arrivalRefusal);
+                return true;
+            }
+            dispatchInArrivalOrder(
+                    cold.targetSpotId(),
+                    NOTHING_TO_READ,
+                    (ignored, refused) ->
+                            (refused == null
+                                            ? activateArrived(cold, envelope, received)
+                                            : CompletableFuture.failedFuture(refused))
+                                    .whenComplete(
+                                            (activation, activationFailure) -> {
+                                                if (activationFailure != null) {
+                                                    received.close();
+                                                    failure.accept(activationFailure);
+                                                }
+                                            }));
             return true;
         }
-        ZLinkInternalSpotNode.SpotAdmissionResolver resolver = spotAdmissionResolver;
-        if (resolver == null) {
-            return enqueueRemoteInstanceSpotAdmitted(
-                    sourceNodeRid, header, metadata, parts, contentType, reply, failure, null);
-        }
         var route = (ZLinkServiceM6BWireCodec.InstanceRouteFence) header.route();
-        resolver.resolve(
-                        route.targetSpotId(),
-                        route.authorityOwnerGeneration(),
-                        header.instanceIntent(),
-                        false,
-                        route)
-                .whenComplete(
-                        (rejection, admissionFailure) -> {
-                            if (admissionFailure != null || rejection != null) {
-                                ZLinkFrameworkMultipartView.closeAll(parts);
-                                failure.accept(
-                                        admissionFailure == null ? rejection : admissionFailure);
-                                return;
-                            }
-                            owner.resolveSourceAuthority(
-                                            sourceNodeRid, header.sourceNodeGeneration())
-                                    .whenComplete(
-                                            (source, readFailure) -> {
-                                                if (readFailure == null
-                                                        && source.isPresent()
-                                                        && enqueueRemoteInstanceSpotAdmitted(
+        ZLinkInternalSpotNode.SpotAdmissionResolver resolver = spotAdmissionResolver;
+        boolean unread = resolver == null;
+        if (unread && readyAuthority(route, header.followed()) == null) return false;
+        CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> read =
+                unread
+                        ? NOTHING_TO_READ
+                        : resolver.resolve(
+                                        route.targetSpotId(),
+                                        route.authorityOwnerGeneration(),
+                                        header.instanceIntent(),
+                                        false,
+                                        route)
+                                .thenCompose(
+                                        rejection ->
+                                                rejection == null
+                                                        ? owner.resolveSourceAuthority(
                                                                 sourceNodeRid,
-                                                                header,
-                                                                metadata,
-                                                                parts,
-                                                                contentType,
-                                                                reply,
-                                                                failure,
-                                                                source.orElseThrow())) {
-                                                    return;
-                                                }
-                                                ZLinkFrameworkMultipartView.closeAll(parts);
-                                                failure.accept(
-                                                        readFailure != null
-                                                                ? readFailure
-                                                                : ZLinkFrameworkErrorOrigin
-                                                                        .ownerFenceRefusal(
-                                                                                "Spot owner fence has changed: "
-                                                                                        + route
-                                                                                                .targetSpotId()));
-                                            });
-                        });
+                                                                header.sourceNodeGeneration())
+                                                        : CompletableFuture
+                                                                .<Optional<
+                                                                                ZLinkInternalMeshNode
+                                                                                        .PeerAuthorityFence>>
+                                                                        failedFuture(rejection))
+                                .toCompletableFuture();
+        dispatchInArrivalOrder(
+                route.targetSpotId(),
+                read,
+                (source, readFailure) -> {
+                    Throwable refusal;
+                    if (readFailure != null) {
+                        refusal = ZLinkJavaRawMeshNode.unwrap(readFailure);
+                    } else {
+                        var authority = readyAuthority(route, header.followed());
+                        if (authority != null && (unread || source.isPresent())) {
+                            try {
+                                admitReadyInstanceSpot(
+                                        authority,
+                                        sourceNodeRid,
+                                        header,
+                                        metadata,
+                                        parts,
+                                        contentType,
+                                        reply,
+                                        failure,
+                                        source.orElse(null));
+                                return;
+                            } catch (RuntimeException | Error admissionFailure) {
+                                refusal = admissionFailure;
+                            }
+                        } else {
+                            refusal =
+                                    ZLinkFrameworkErrorOrigin.ownerFenceRefusal(
+                                            "Spot owner fence has changed: "
+                                                    + route.targetSpotId());
+                        }
+                    }
+                    ZLinkFrameworkMultipartView.closeAll(parts);
+                    failure.accept(refusal);
+                });
         return true;
     }
 
     /**
-     * Claims the arrived message's place in the activation before anything asynchronous, so joined
-     * messages keep their arrival order (06-spot-address-messaging §4.2). Only the message that
-     * starts the activation reads the Location Store.
+     * Runs the messages of one Instance Spot on the application lane in their arrival order, in
+     * whatever order their reads end (00-foundation/04-interaction-model §4). Messages that start
+     * or join the activation use the same line as the ones for the Ready Spot.
+     */
+    private void dispatchInArrivalOrder(
+            String spotId,
+            CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> read,
+            BiConsumer<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>, Throwable> message) {
+        var order = owner.instanceSpotIngressOrder;
+        var place = order.arrive(spotId, false, read);
+        if (place == null) {
+            dispatchArrived(owner.applicationDispatch, read, message);
+            return;
+        }
+        // The message keeps its permit while it waits. Asking for a new one could let a later
+        // message pass it.
+        var applicationJob = ZLinkApplicationJobContext.transferToQueuedJob();
+        var dispatch = order.leaving(place, owner.applicationDispatch);
+        place.accepted()
+                .whenComplete(
+                        (ignored, refused) -> {
+                            try (var scope =
+                                    ZLinkApplicationJobContext.enterQueued(applicationJob)) {
+                                dispatchArrived(dispatch, place.accepted(), message);
+                            } finally {
+                                if (applicationJob != null) applicationJob.close();
+                            }
+                        });
+    }
+
+    private static void dispatchArrived(
+            Executor dispatch,
+            CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> read,
+            BiConsumer<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>, Throwable> message) {
+        try {
+            dispatch.execute(() -> read.whenComplete(message));
+        } catch (RuntimeException refused) {
+            message.accept(Optional.empty(), refused);
+        }
+    }
+
+    /**
+     * Claims the arrived message's place in the activation (06-spot-address-messaging §4.2). Only
+     * the message that starts the activation reads the Location Store.
      */
     private CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activateArrived(
             ZLinkServiceM6BWireCodec.InstanceColdActivation cold,
             ZLinkInstanceActivationRequest envelope,
             ZLinkBackendReceived received) {
         try {
-            var refusal = instanceSpots.arrivalRefusal(envelope);
-            if (refusal != null) return CompletableFuture.failedFuture(refusal);
             return instanceSpots.activate(
                     cold.targetSpotId(),
                     cold.stableType(),
@@ -3665,7 +3733,17 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         }
     }
 
-    private boolean enqueueRemoteInstanceSpotAdmitted(
+    private InstanceAuthority readyAuthority(
+            ZLinkServiceM6BWireCodec.InstanceRouteFence route, boolean followed) {
+        InstanceAuthority authority = instanceAuthorities.get(route.targetSpotId());
+        return authority == null
+                        || followed && !authority.route().spotFence().equals(route.spotFence())
+                ? null
+                : authority;
+    }
+
+    private void admitReadyInstanceSpot(
+            InstanceAuthority authority,
             RoutingId sourceNodeRid,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage header,
             MetadataFrame metadata,
@@ -3675,141 +3753,95 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             Consumer<Throwable> failure,
             ZLinkInternalMeshNode.PeerAuthorityFence sourceAuthority) {
         var route = (ZLinkServiceM6BWireCodec.InstanceRouteFence) header.route();
-        InstanceAuthority authority = instanceAuthorities.get(route.targetSpotId());
-        if (authority == null
-                || header.followed() && !authority.route().spotFence().equals(route.spotFence())) {
-            return false;
-        }
+        ZLinkBackendReceived received =
+                sourceAuthority == null
+                        ? reply.progress()
+                                .receiveInstance(
+                                        sourceNodeRid, header, metadata, parts, reply, contentType)
+                        : reply.progress()
+                                .receiveInstance(
+                                        sourceNodeRid,
+                                        header,
+                                        metadata,
+                                        parts,
+                                        reply,
+                                        contentType,
+                                        () ->
+                                                owner.encodeAcceptedInstanceSpot(
+                                                        sourceAuthority,
+                                                        header,
+                                                        route,
+                                                        metadata,
+                                                        parts),
+                                        (int)
+                                                Math.min(
+                                                        Integer.MAX_VALUE,
+                                                        ZLinkReceiveBatchBudget.bytesOf(
+                                                                parts,
+                                                                metadata.getSerializedSize(),
+                                                                ZLinkServiceFrozenRecordCodec
+                                                                        .instanceAcceptedRecordOverhead(
+                                                                                route))));
+        if (header.instanceIntent()) received.retainActivationMessage(header);
+        CompletionStage<Void> retained;
+        CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activation;
         try {
-            owner.executeApplication(
-                    () -> {
-                        ZLinkBackendReceived received =
-                                sourceAuthority == null
-                                        ? reply.progress()
-                                                .receiveInstance(
-                                                        sourceNodeRid,
-                                                        header,
-                                                        metadata,
-                                                        parts,
-                                                        reply,
-                                                        contentType)
-                                        : reply.progress()
-                                                .receiveInstance(
-                                                        sourceNodeRid,
-                                                        header,
-                                                        metadata,
-                                                        parts,
-                                                        reply,
-                                                        contentType,
-                                                        () ->
-                                                                owner.encodeAcceptedInstanceSpot(
-                                                                        sourceAuthority,
-                                                                        header,
-                                                                        route,
-                                                                        metadata,
-                                                                        parts),
-                                                        (int)
-                                                                Math.min(
-                                                                        Integer.MAX_VALUE,
-                                                                        ZLinkReceiveBatchBudget
-                                                                                .bytesOf(
-                                                                                        parts,
-                                                                                        metadata
-                                                                                                .getSerializedSize(),
-                                                                                        ZLinkServiceFrozenRecordCodec
-                                                                                                .instanceAcceptedRecordOverhead(
-                                                                                                        route))));
-                        if (header.instanceIntent()) received.retainActivationMessage(header);
-                        CompletionStage<Void> retained;
-                        try {
-                            retained =
-                                    instanceSpots.admitExisting(
-                                            authority.stableType(),
-                                            authority.route(),
-                                            header,
-                                            received,
-                                            current -> {
-                                                var staging = relocationStagingIngressHandler;
-                                                return staging != null
-                                                        && sourceAuthority != null
-                                                        && staging.handleReadyInstanceSpot(
+            retained =
+                    instanceSpots.admitExisting(
+                            authority.stableType(),
+                            authority.route(),
+                            header,
+                            received,
+                            current -> {
+                                var staging = relocationStagingIngressHandler;
+                                return staging != null
+                                        && sourceAuthority != null
+                                        && staging.handleReadyInstanceSpot(
+                                                sourceAuthority,
+                                                current,
+                                                () ->
+                                                        owner.encodeAcceptedInstanceSpot(
                                                                 sourceAuthority,
+                                                                header,
                                                                 current,
-                                                                () ->
-                                                                        owner
-                                                                                .encodeAcceptedInstanceSpot(
-                                                                                        sourceAuthority,
-                                                                                        header,
-                                                                                        current,
-                                                                                        metadata,
-                                                                                        parts),
-                                                                header.request() ? reply : null,
-                                                                failure,
-                                                                received::close,
-                                                                reply.progress()::peerAdmitted);
-                                            });
-                        } catch (RuntimeException | Error retainedFailure) {
-                            received.close();
-                            failure.accept(retainedFailure);
-                            return;
-                        }
-                        if (retained != null) {
-                            retained.whenComplete(
-                                    (ignored, retainedFailure) -> {
-                                        if (retainedFailure != null)
-                                            failure.accept(retainedFailure);
-                                    });
-                            return;
-                        }
-                        CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activation;
-                        try {
-                            activation =
-                                    instanceSpots.activate(
-                                            header.route().targetSpotId(),
-                                            authority.stableType(),
-                                            authority.route());
-                        } catch (Throwable activationFailure) {
-                            received.close();
-                            failure.accept(activationFailure);
-                            return;
-                        }
-                        activation.whenComplete(
-                                (value, activationFailure) -> {
-                                    if (activationFailure != null) {
-                                        received.close();
-                                        failure.accept(activationFailure);
-                                        return;
-                                    }
-                                    if (value == null) {
-                                        received.close();
-                                        failure.accept(
-                                                new IllegalStateException(
-                                                        "Instance Spot activation completed without"
-                                                                + " a Spot"));
-                                        return;
-                                    }
-                                    if (!(value.spot() instanceof ZLinkJavaRawSpot target)) {
-                                        received.close();
-                                        failure.accept(
-                                                new IllegalStateException(
-                                                        "Instance Spot activation returned an"
-                                                                + " invalid Spot"));
-                                        return;
-                                    }
-                                    target.enqueueRoute(received, null)
-                                            .whenComplete(
-                                                    (ignored, enqueueFailure) -> {
-                                                        if (enqueueFailure != null)
-                                                            failure.accept(enqueueFailure);
-                                                    });
-                                });
-                    });
-            return true;
-        } catch (RuntimeException dispatchFailure) {
-            ZLinkFrameworkMultipartView.closeAll(parts);
-            failure.accept(dispatchFailure);
-            return true;
+                                                                metadata,
+                                                                parts),
+                                                header.request() ? reply : null,
+                                                failure,
+                                                received::close,
+                                                reply.progress()::peerAdmitted);
+                            });
+            if (retained != null) {
+                retained.whenComplete(
+                        (ignored, retainedFailure) -> {
+                            if (retainedFailure != null) failure.accept(retainedFailure);
+                        });
+                return;
+            }
+            // The Spot is not registered yet. The message enters its queue in the activation,
+            // before
+            // the queue opens, as the cold messages do.
+            if (received.activationMessage().isEmpty()) received.retainActivationMessage(header);
+            activation =
+                    instanceSpots.activate(
+                            route.targetSpotId(),
+                            authority.stableType(),
+                            authority.route(),
+                            Long.MAX_VALUE,
+                            (spot, admission) ->
+                                    ((ZLinkJavaRawSpot) spot).enqueueRoute(received, admission));
+        } catch (RuntimeException | Error admissionFailure) {
+            received.close();
+            failure.accept(admissionFailure);
+            return;
         }
+        activation.whenComplete(
+                (ignored, activationFailure) -> {
+                    if (activationFailure != null) {
+                        received.close();
+                        failure.accept(activationFailure);
+                    }
+                });
     }
 
     private CompletionStage<Void> dispatchLocalOrdinaryActor(

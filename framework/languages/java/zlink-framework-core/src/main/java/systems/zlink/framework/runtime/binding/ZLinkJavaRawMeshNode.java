@@ -204,6 +204,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             new ZLinkIngressOrder<>();
     final ZLinkIngressOrder<Optional<AcceptedAuthorities>> spotIngressOrder =
             new ZLinkIngressOrder<>();
+    final ZLinkIngressOrder<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>
+            instanceSpotIngressOrder = new ZLinkIngressOrder<>();
     // Descriptor mutation and deferred-ready state are one C2 group.
     final ZLinkStateLane descriptorStateLane = new ZLinkStateLane();
     // User operation slots and their retention sweep form one C2 group.
@@ -211,7 +213,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private final ZLinkServiceM6AWireCodec wire = new ZLinkServiceM6AWireCodec();
     private final ZLinkServiceM6BWireCodec statefulWire = new ZLinkServiceM6BWireCodec();
     final ZLinkServiceLivenessRegistry liveness;
-    private final Executor applicationDispatch;
+    final Executor applicationDispatch;
     private final ZLinkServiceOperationRegistry operations;
     private final BiFunction<
                     ZLinkServiceNodeDescriptor, ZLinkStateLane, ZLinkServiceTopologyRegistry>
@@ -5885,6 +5887,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         });
                 actorIngressOrder.close(new IllegalStateException("MeshNode is closed"));
                 spotIngressOrder.close(new IllegalStateException("MeshNode is closed"));
+                instanceSpotIngressOrder.close(new IllegalStateException("MeshNode is closed"));
                 operations.close();
                 // Stop receiving queue transitions before the service port closes its
                 // ROUTER. The controller waits for any in-flight apply on this socket.

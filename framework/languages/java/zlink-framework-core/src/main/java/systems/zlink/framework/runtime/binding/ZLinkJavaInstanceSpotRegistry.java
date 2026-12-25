@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.binding;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.InstanceSpotActivationHandler;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
@@ -15,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -182,6 +184,11 @@ final class ZLinkJavaInstanceSpotRegistry {
                 null);
     }
 
+    /**
+     * Starts the activation or joins it. Messages arrive here on the application lane. The claim is
+     * made before this returns, and an operation that finds the Spot Ready submits its message
+     * before this returns, so the next task of that lane follows both.
+     */
     CompletionStage<Activation> activate(
             String spotId,
             String requestedType,
@@ -203,8 +210,8 @@ final class ZLinkJavaInstanceSpotRegistry {
                             "Instance Spot stable type does not match authority"));
         }
         ActivationOperation candidate = new ActivationOperation();
-        return ingressLane
-                .runAsync(
+        var claim =
+                ingressLane.awaitResult(
                         () -> {
                             var previous = activations.get(spotId);
                             // The callers of a failed activation can still be settling behind its
@@ -231,43 +238,44 @@ final class ZLinkJavaInstanceSpotRegistry {
                             }
                             activations.put(spotId, candidate);
                             return new Claim(previous, current, false);
-                        })
-                .thenComposeAsync(
-                        claim -> {
-                            if (claim.duplicate()) {
-                                received.close();
-                                return CompletableFuture.completedFuture(null);
-                            }
-                            var previous = claim.previous();
-                            var current = claim.current();
-                            CompletionStage<Activation> result =
-                                    activateRegistered(
-                                            spotId,
-                                            selected,
-                                            deadlineUnixMs,
-                                            authority,
-                                            enqueueFirst,
-                                            candidate,
-                                            current,
-                                            payloadBytes,
-                                            request);
-                            // Host stop waits for these terminals, so a restarted activation still
-                            // follows the one it replaced.
-                            CompletableFuture.allOf(
-                                            previous == null
-                                                    ? CompletableFuture.completedFuture(null)
-                                                    : previous.terminal,
-                                            result.handle((value, failure) -> null)
-                                                    .toCompletableFuture())
-                                    .whenComplete(
-                                            (value, failure) -> {
-                                                if (candidate.isCompletedExceptionally())
-                                                    activations.remove(spotId, candidate);
-                                                candidate.terminal.complete(null);
-                                            });
-                            return result;
-                        },
-                        applicationExecutor);
+                        });
+        if (claim.duplicate()) {
+            received.close();
+            return CompletableFuture.completedFuture(null);
+        }
+        var previous = claim.previous();
+        var current = claim.current();
+        if (current == null || !current.isDone()) {
+            // The activation retains the message, so its permit goes back
+            // (04-application-job-queue-and-backpressure §3).
+            var permit = ZLinkApplicationJobContext.transferQueuedOwnership();
+            if (permit != null) permit.close();
+        }
+        CompletionStage<Activation> result =
+                activateRegistered(
+                        spotId,
+                        selected,
+                        deadlineUnixMs,
+                        authority,
+                        enqueueFirst,
+                        candidate,
+                        current,
+                        payloadBytes,
+                        request);
+        // Host stop waits for these terminals, so a restarted activation still follows the one it
+        // replaced.
+        CompletableFuture.allOf(
+                        previous == null
+                                ? CompletableFuture.completedFuture(null)
+                                : previous.terminal,
+                        result.handle((value, failure) -> null).toCompletableFuture())
+                .whenComplete(
+                        (value, failure) -> {
+                            if (candidate.isCompletedExceptionally())
+                                activations.remove(spotId, candidate);
+                            candidate.terminal.complete(null);
+                        });
+        return result;
     }
 
     private CompletionStage<Activation> activateRegistered(
@@ -296,7 +304,7 @@ final class ZLinkJavaInstanceSpotRegistry {
         }
         if (current != null) {
             var result = new CompletableFuture<Activation>();
-            current.whenCompleteAsync(
+            BiConsumer<Activation, Throwable> join =
                     (value, failure) -> {
                         if (failure != null) {
                             candidate.completeExceptionally(failure);
@@ -325,8 +333,9 @@ final class ZLinkJavaInstanceSpotRegistry {
                                     if (terminalFailure == null) result.complete(value);
                                     else result.completeExceptionally(terminalFailure);
                                 });
-                    },
-                    applicationExecutor);
+                    };
+            if (current.isDone()) current.whenComplete(join);
+            else current.whenCompleteAsync(join, applicationExecutor);
             return result;
         }
         // Settled once, either by submitting the first message to the queue or by a failure that
@@ -465,8 +474,9 @@ final class ZLinkJavaInstanceSpotRegistry {
     /**
      * Waits until every joined operation has submitted its message to the closed queue. The {@code
      * ingressLane} turn that finds no further one also forgets the first operation, registers the
-     * Ready Spot and starts opening the queue. An operation claimed before that turn is therefore
-     * queued ahead of every later message.
+     * Ready Spot, starts opening the queue and completes the activation. An operation claimed
+     * before that turn is therefore queued ahead of every later message, and one claimed after it
+     * finds a completed activation.
      */
     private CompletionStage<Void> admitJoined(
             String spotId,
@@ -482,7 +492,9 @@ final class ZLinkJavaInstanceSpotRegistry {
                             if (tail != null && tail != submitted) return new JoinTurn(tail, null);
                             owner.first = null;
                             register.run();
-                            return new JoinTurn(null, openQueue.get());
+                            var opened = openQueue.get();
+                            owner.complete(ready);
+                            return new JoinTurn(null, opened);
                         })
                 .thenCompose(
                         turn -> {
@@ -540,8 +552,10 @@ final class ZLinkJavaInstanceSpotRegistry {
         }
         if (!current.isDone()) {
             // The Spot can be lost while its activation is still ending. A closed Spot must not
-            // stay as the result that later operations join.
-            current.whenComplete((ignored, failure) -> close(spotId, generation));
+            // stay as the result that later operations join. The activation can end inside an
+            // ingressLane turn, which must not close the Spot.
+            current.whenCompleteAsync(
+                    (ignored, failure) -> close(spotId, generation), applicationExecutor);
             return false;
         }
         Activation activation;
