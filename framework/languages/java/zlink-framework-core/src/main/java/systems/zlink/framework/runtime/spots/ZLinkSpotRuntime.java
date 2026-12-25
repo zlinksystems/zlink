@@ -1371,7 +1371,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
 
     @Override
     CompletionStage<Boolean> closeSpot(String spotId, long objectGeneration) {
-        return closeIntent(spotId, objectGeneration)
+        var caller =
+                ZLinkServiceOperationRegistry.<Boolean>prepareOperation(
+                        systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds
+                                .next());
+        closeIntent(spotId, objectGeneration)
                 .thenCompose(
                         target -> {
                             if (target.isEmpty()) {
@@ -1382,9 +1386,16 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     .requestUserSpotClose(
                                             close.intent().target().targetNodeRid(),
                                             close.intent(),
-                                            defaultRequestTimeout)
+                                            defaultRequestTimeout,
+                                            caller)
                                     .thenApply(ZLinkInternalMeshNode.UserSpotCloseResponse::closed);
+                        })
+                .whenComplete(
+                        (closed, failure) -> {
+                            if (failure == null) caller.complete(closed);
+                            else caller.completeExceptionally(failure);
                         });
+        return caller;
     }
 
     @Override
@@ -1529,7 +1540,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                         getOrCreate,
                                         Set.of(),
                                         false,
-                                        caller.completion()),
+                                        caller),
                                 deadline),
                 ignored -> {});
     }
@@ -1545,7 +1556,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             boolean getOrCreate,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
             boolean refreshCapacity,
-            CompletableFuture<?> terminal) {
+            ZLinkServiceOperationRegistry.Operation<?> terminal) {
         Supplier<CompletionStage<ZLinkMeshNodeDescriptor>> selectTarget =
                 new Supplier<>() {
                     private CompletionStage<ZLinkMeshNodeDescriptor> selection;
@@ -1808,7 +1819,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             Duration timeout,
             boolean getOrCreate,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
-            CompletableFuture<?> terminal) {
+            ZLinkServiceOperationRegistry.Operation<?> terminal) {
         var owner = new ZLinkLocationOwnerToken(target.ownerId(), target.leaseGeneration());
         byte[] creating =
                 userSpotAuthorities.encodeUser(
@@ -1906,7 +1917,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     .thenCompose(
                                             ignored ->
                                                     source.requestUserSpotCreate(
-                                                            target.rid(), intent, timeout))
+                                                            target.rid(),
+                                                            intent,
+                                                            timeout,
+                                                            terminal))
                                     .exceptionallyCompose(
                                             error -> {
                                                 if (unwrapCompletion(error)
@@ -5676,8 +5690,44 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             ZLinkBackendActorReceived headerPart,
             String actorId,
             Throwable error) {
+        replyActorDispatch(
+                dispatchLine,
+                packetHeader,
+                headerPart,
+                actorId,
+                () -> ActorPacketFrames.encodeError(packetHeader, error));
+    }
+
+    /** A dropped disconnect notification still succeeds, with no body (binding §7). */
+    void replyDroppedActorDisconnect(
+            SpotDispatchLine dispatchLine,
+            ActorPacketFrames.Header packetHeader,
+            ZLinkBackendActorReceived headerPart,
+            String actorId) {
+        replyActorDispatch(
+                dispatchLine,
+                packetHeader,
+                headerPart,
+                actorId,
+                () -> {
+                    try (Message payload = Message.from(new byte[0])) {
+                        return ActorPacketFrames.encodeReply(
+                                packetHeader,
+                                payload,
+                                packetHeader.packetName(),
+                                ZLinkStreamCodec.RAW);
+                    }
+                });
+    }
+
+    private void replyActorDispatch(
+            SpotDispatchLine dispatchLine,
+            ActorPacketFrames.Header packetHeader,
+            ZLinkBackendActorReceived headerPart,
+            String actorId,
+            Supplier<Message> reply) {
         byte[] frameBytes;
-        try (Message frame = ActorPacketFrames.encodeError(packetHeader, error)) {
+        try (Message frame = reply.get()) {
             frameBytes = frame.toByteArray();
         } catch (RuntimeException ex) {
             headerPart.close();

@@ -155,7 +155,7 @@ test('local session Actor SEND completes at FIFO admission', { timeout: 30000 },
   const frameClosures = [];
   const dispatch = runtime.spotNodeRuntime.dispatchEntryActorPacket.bind(runtime.spotNodeRuntime);
   runtime.spotNodeRuntime.dispatchEntryActorPacket = async (...args) => {
-    if (args[0] === 'local' && args[1] === actorId) {
+    if (args[0] === 'unpausable' && args[1] === actorId) {
       const closes = args[2].map((frame) => {
         const close = frame.close.bind(frame);
         const observed = { count: 0 };

@@ -2,6 +2,7 @@
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const framework = require('../../packages/framework/dist/internal');
 const {
   ZLinkRuntimeTaskErrorSink,
@@ -467,7 +468,8 @@ test('Instance initialization Close waits for first handler, durable cursor and 
   const job = ApplicationIngressRecordOwner.create(
     queue,
     await queue.acquire(undefined, 'remote'),
-    { close() {} }
+    { close() {} },
+    100
   );
   t.after(() => {
     for (const gate of Object.values(release)) gate.resolve();
@@ -512,8 +514,15 @@ test('Instance initialization Close waits for first handler, durable cursor and 
   });
   assert.equal(settled, false);
   assert.equal(closing, false);
+  // The first request is already in memory, so activation admits it without a new permit.
+  const memory = holdJobMemory(queue);
+  const baseline = queue.jobMemoryBytes;
   release.ready.resolve();
   const mailbox = await admitted.promise;
+  assert.equal(queue.snapshot().queuedApplicationJobs, 2n);
+  assert.equal(queue.jobMemoryBytes - baseline, 4096 + 200);
+  assert.equal(queue.snapshot().capacityWaitCount, 0n);
+  memory.releaseBeforeHandler();
   const handlerEntered = deferred();
   mailbox.stateful.onHandlerTurnStarted?.();
   const handler = manager.executeOnSpot(Instance, 'cold-ready', async () => {
