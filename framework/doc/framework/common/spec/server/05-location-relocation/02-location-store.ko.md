@@ -236,7 +236,8 @@ Provider instance의 등록 조건과 Framework root의 소유권은
 [Location runtime §2](01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)를 따른다.
 Framework가 instance 수명을 소유하는 구성에서는 Store를 사용하는 runtime과 background
 operation, Shutdown이 수명 보관자에게 인계한 provider 호출이 모두 끝난 뒤 정확히 한 번
-정리한다. 인계한 호출이 남아 있으면 그 정리는 마지막 수명 보관자가 이어받는다.
+정리한다. 인계한 호출이 남아 있으면 그 정리는 마지막 수명 보관자가 이어받는다. 여러 instance가 물리 connection을 공유할 때
+중복 정리를 막는 책임은 provider 구현에 있다.
 
 ## 8. Generation counter
 

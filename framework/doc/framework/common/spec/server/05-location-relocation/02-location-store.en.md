@@ -278,7 +278,8 @@ ownership follow
 In a configuration where the framework owns instance lifetime, it's disposed
 exactly once after every runtime and background operation using the Store, and
 every provider call that Shutdown handed to a lifetime keeper, finishes. If a handed-over
-call remains, the last lifetime keeper takes over that disposal.
+call remains, the last lifetime keeper takes over that disposal. When several instances share a physical
+connection, the provider implementation is responsible for preventing duplicate cleanup.
 
 ## 8. Generation Counters
 

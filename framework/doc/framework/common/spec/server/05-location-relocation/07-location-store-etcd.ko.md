@@ -231,6 +231,8 @@ Location 서버는 기록하지 않고 오류를 보고하며, provider는 모�
 반환한다. Store 시각을 다시 만들면 이전보다 작은 값에서 시작해 이미 기록된 만료 시각의 의미가 바뀔 수
 있으므로 같은 namespace에서 다시 초기화하지 않는다.
 
+Location 서버가 출력하는 오류와 log에는 비밀번호, 인증서 내용과 etcd 응답 본문을 담지 않는다.
+
 ## 5. Exact read
 
 Provider는 linearizable read-only transaction 하나에서 Store 시각 key, metadata key와 payload key를

@@ -269,6 +269,9 @@ provider returns a Store failure for every operation. Recreating Store time woul
 smaller value than before and could change the meaning of expiry times already recorded, so the
 same namespace isn't initialized again.
 
+Errors and logs that the Location server prints don't contain passwords, certificate contents, or etcd response
+bodies.
+
 ## 5. Exact Read
 
 The provider reads the Store time key, the metadata key, and the payload key together in one
