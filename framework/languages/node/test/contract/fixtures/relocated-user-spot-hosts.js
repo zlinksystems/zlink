@@ -234,7 +234,7 @@ function relocatedUserSpotHosts(t, { perActor = false, beat = false, stopSource 
       .pollingIntervalMs(20)
       .ownerLeaseRenewIntervalMs(100)
       .ownerLeaseTtlMs(5000)
-      .ownerLeaseFencingMarginMs(500)
+      .ownerLeaseFencingMarginMs(1_100)
       .ownerLeaseRenewTimeoutMs(500);
     if (stopSource)
       builder.configureLocations().routeCacheMaxAgeMs(1000).messageFollowDurationMs(6000);

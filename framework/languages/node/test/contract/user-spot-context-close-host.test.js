@@ -22,7 +22,7 @@ test('User Spot context Close commits and releases its authority through the hos
   }
   Injectable({ scope: Scope.TRANSIENT })(RoomSpot);
   const builder = nestjs.zlinkFramework().options({
-    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1 } }
+    locations: { useInMemoryStores: true, options: { ownerLeaseFencingMarginMs: 1_100 } }
   });
   builder
     .addRouteMesh('context-close')
@@ -102,7 +102,7 @@ for (const expire of [false, true]) {
       }
     }
     const builder = nestjs.zlinkFramework().addLocationStore(new ObservedStore());
-    builder.configureLocations().ownerLeaseFencingMarginMs(1);
+    builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
     builder
       .addRouteMesh('closing-create')
       .listen('tcp://127.0.0.1:0')

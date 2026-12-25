@@ -1,6 +1,7 @@
 import {
   zlinkRuntimeDefaultLocationOptions,
-  type ZLinkLocationOptionOverrides
+  type ZLinkLocationOptionOverrides,
+  type ZLinkResolvedLocationOptions
 } from '../../contracts/Locations/Options';
 import type { ZLinkDomainLocationStore as ZLinkLocationStore } from './domain-store-contract';
 import type { ZLinkOwnerLeaseTracker } from './lease-tracker';
@@ -21,7 +22,7 @@ export interface ZLinkAutoConnectLoopOptions {
 
 export class ZLinkAutoConnectLoop {
   private readonly reconciler: ZLinkAutoConnectReconciler;
-  private readonly options: Required<ZLinkLocationOptionOverrides>;
+  private readonly options: ZLinkResolvedLocationOptions;
   private readonly meshName: string;
   private readonly changeStampStore?: Pick<ZLinkLocationStore, 'getMeshNodeChangeStamp'>;
   private readonly leaseTracker?: ZLinkOwnerLeaseTracker;

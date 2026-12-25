@@ -25,7 +25,7 @@ test('Public User Spot creation exposes its generation as bigint', async (t) => 
   }
   Injectable({ scope: Scope.TRANSIENT })(GenerationSpot);
   const builder = nestjs.zlinkFramework().options({ locations: { useInMemoryStores: true } });
-  builder.configureLocations().ownerLeaseFencingMarginMs(1);
+  builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
   builder
     .addRouteMesh('generation-boundary-public')
     .listen('tcp://127.0.0.1:0')

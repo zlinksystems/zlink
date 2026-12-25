@@ -85,7 +85,6 @@ class Program {
         return ZLinkFrameworkConfigurer { options ->
             options.configureLocations()
             options.addLocationStore(SampleLocationStore.create(topology))
-            val location = topology.location()
             options.useCoroutineHandlers(Dispatchers.Default)
             options.addHandlersFromPackageOf<Program>()
             options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL)

@@ -66,7 +66,9 @@ test('owner lease claim preserves an error before a late provider commit', async
   const provider = {
     read: (key, signal) => inner.read(key, signal),
     scan: (request, signal) => inner.scan(request, signal),
-    async write(request) {
+    async write(request, signal) {
+      if (!request.mutations.some(({ key }) => key.value.startsWith('owner-lease\0')))
+        return inner.write(request, signal);
       pending = request;
       throw failure;
     }

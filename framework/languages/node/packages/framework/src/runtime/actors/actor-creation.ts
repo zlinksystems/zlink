@@ -3,12 +3,14 @@ import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
 } from '../framework-errors-internal';
-import type {
-  RoutingId,
-  Type,
-  ZLinkActor,
-  ZLinkActorCreateResponse,
-  ZLinkActorFactory
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  type RoutingId,
+  type Type,
+  type ZLinkActor,
+  type ZLinkActorCreateResponse,
+  type ZLinkActorFactory
 } from '../../contracts';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import { ZLinkMessage } from '../../contracts';
@@ -45,6 +47,7 @@ export class ZLinkActorCreationCoordinator {
     signal?: AbortSignal
   ): Promise<ZLinkActorCreationAttemptResult> {
     const lifecycle = this.options.locationLifecycle;
+    state.createdInTerm = captureLifecycleExecutionTerm(lifecycle);
     if (lifecycle !== undefined && claimLocation) {
       const nodeRid = this.resolveLocationNodeRid();
       const activation = await lifecycle.executeActorClaimThenActivate(
@@ -104,7 +107,9 @@ export class ZLinkActorCreationCoordinator {
     state: ZLinkActorRuntimeState,
     restore: ((actor: ZLinkActor) => Promise<void>) | undefined
   ): Promise<ZLinkActorCreationAttemptResult> {
-    void actorId;
+    const lifecycle = this.options.locationLifecycle;
+    const createdInTerm = captureLifecycleExecutionTerm(lifecycle);
+    state.createdInTerm = createdInTerm;
     const context = state.ensureContext(
       () =>
         new DefaultZLinkActorContext(
@@ -115,10 +120,27 @@ export class ZLinkActorCreationCoordinator {
           this.options.actorMeshNameProvider
         )
     );
-    const actor = await (await this.createFactory(actorType)).create(context);
-    attachTransferredActorContext(actor, context);
-    await restore?.(actor);
-    state.bindActor(actor, context);
+    let actor: ZLinkActor | undefined;
+    try {
+      actor = await (await this.createFactory(actorType)).create(context);
+      attachTransferredActorContext(actor, context);
+      await restore?.(actor);
+      if (
+        createdInTerm !== undefined &&
+        checkLifecycleExecutionTerm(lifecycle, createdInTerm) === 'lost'
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Actor '${actorId}' execution authority was discarded during transfer.`
+        );
+      }
+      state.bindActor(actor, context);
+    } catch (error) {
+      if (actor !== undefined && state.actor !== actor) {
+        await disposeLifecycleHandlers(actor, this.detachedTaskRunner);
+      }
+      throw error;
+    }
     const nativeActorNode =
       this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.();
     if (nativeActorNode !== undefined) {
@@ -209,6 +231,16 @@ export class ZLinkActorCreationCoordinator {
 
     try {
       signal?.throwIfAborted();
+      const createdInTerm = state.createdInTerm;
+      if (
+        createdInTerm !== undefined &&
+        checkLifecycleExecutionTerm(this.options.locationLifecycle, createdInTerm) === 'lost'
+      ) {
+        throw new ZLinkFrameworkException(
+          ZLinkFrameworkErrorKind.Unavailable,
+          `Actor '${actorId}' execution authority was discarded during creation.`
+        );
+      }
       this.options.admission?.requireActorCreate(actorId, state.meshName);
       state.bindActor(actor, context);
       if (nativeActorNode !== undefined) {
@@ -320,4 +352,18 @@ async function createProviderInstance<T>(
     return created;
   }
   return new (type as new () => T)();
+}
+
+function captureLifecycleExecutionTerm(lifecycle: unknown): number | undefined {
+  const candidate = lifecycle as { captureExecutionTerm?(): number | undefined } | undefined;
+  return candidate?.captureExecutionTerm?.();
+}
+
+function checkLifecycleExecutionTerm(
+  lifecycle: unknown,
+  createdInTerm: number
+): 'allowed' | 'paused' | 'lost' | undefined {
+  const candidate = lifecycle as
+    { checkExecutionTerm?(term: number): 'allowed' | 'paused' | 'lost' } | undefined;
+  return candidate?.checkExecutionTerm?.(createdInTerm);
 }

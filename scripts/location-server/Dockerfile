@@ -2,7 +2,8 @@
 FROM scratch
 COPY --chown=65532:65532 --chmod=0700 data/ /data/
 COPY --chmod=0755 zlink-location /zlink-location
-COPY --chmod=0644 location.json /etc/zlink-location/location.json
+# No --chmod: recent BuildKit versions give that mode to the new parent folders too. image.sh sets it.
+COPY location.json /etc/zlink-location/location.json
 COPY LICENSE THIRD-PARTY-NOTICES.txt /licenses/
 USER 65532:65532
 EXPOSE 2379

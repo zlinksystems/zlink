@@ -269,6 +269,7 @@ export class ZLinkSpotActivationLifecycle {
     });
     let instance: TSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const common = {
       meshName,
       spotId,
@@ -341,7 +342,8 @@ export class ZLinkSpotActivationLifecycle {
         handlers,
         externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0,
         nativeSpot,
-        metrics: this.options.metrics
+        metrics: this.options.metrics,
+        createdInTerm
       });
       const staged = activation;
       this.attachMeshDispatch(staged);
@@ -445,6 +447,7 @@ export class ZLinkSpotActivationLifecycle {
       addressTransport: this.options.addressTransport
     });
     let instance: TSpot | undefined;
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const context = createInstanceSpotContext({
       meshName,
       spotId,
@@ -483,7 +486,8 @@ export class ZLinkSpotActivationLifecycle {
       actorHandlers,
       handlers,
       executionBarrier: serialOwner?.executionBarrier,
-      externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0
+      externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0,
+      createdInTerm
     });
     try {
       if (serialOwner === undefined) serialExecutor.beginPreparation();
@@ -676,6 +680,7 @@ export class ZLinkSpotActivationLifecycle {
     let spot: ZLinkSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
     let lifecycleStarted = false;
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const context = createSpotContext({
       meshName,
       spotId,
@@ -734,7 +739,8 @@ export class ZLinkSpotActivationLifecycle {
         handlers,
         externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0,
         nativeSpot,
-        metrics: this.options.metrics
+        metrics: this.options.metrics,
+        createdInTerm
       });
       this.attachMeshDispatch(activation);
       lifecycleStarted = true;
@@ -810,6 +816,7 @@ export class ZLinkSpotActivationLifecycle {
   ): Promise<ZLinkLocalSpotCreateResult> {
     let spot: ZLinkSpot | undefined;
     let activation: ZLinkSpotActivation | undefined;
+    const createdInTerm = this.options.admission?.captureExecutionTerm();
     const context = createSpotContext({
       meshName,
       spotId,
@@ -863,7 +870,8 @@ export class ZLinkSpotActivationLifecycle {
       actorHandlers,
       handlers,
       externalActorCount: () => this.options.actorCountProvider?.(spotId) ?? 0,
-      metrics: this.options.metrics
+      metrics: this.options.metrics,
+      createdInTerm
     });
     return await this.runCreateLifecycle(
       activation,

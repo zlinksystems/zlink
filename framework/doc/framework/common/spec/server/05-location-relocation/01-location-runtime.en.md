@@ -1537,6 +1537,16 @@ otherwise with the original failure. When the request certainly wasn't submitted
 the source picks another candidate as in the first row of the table above. An operation that received `Rejected` isn't
 submitted to another target.
 
+This read never extends [the deadline of the call](../03-spot-actor/04-actor-model.en.md#62-create-and-getorcreate-input). It
+waits, from the moment the answer was lost, for the shorter of the renew timeout of the owner lease (3 seconds by default) and the time left for the call.
+
+| What happened meanwhile | Result of the call |
+|---|---|
+| The renew timeout expired first, or the Store could not be reached. | The original failure |
+| The deadline arrived. | `DeadlineExceeded`. The read is not started, and a read in progress is not waited for. |
+| The record that was read cannot be decoded. | `DataLost` |
+| The application canceled the call. | Cancellation. The read is not started, and a read in progress is not waited for. |
+
 **One operation never creates two objects.** A request that arrives late ends at the deadline check. If it arrives within the
 deadline, the first two conditions of `Reserve` stop it: when the earlier attempt is in progress or succeeded there is an
 authority, and when it was declined or the created object was already deleted there is a final result. The final result stays
@@ -1695,6 +1705,13 @@ preserved. An absent or expired route or a loop is `Unavailable`; a generation m
 `InvalidOperation`. The Message Follow route rejects packets and replies from a previous `ObjectGeneration`. This generation check confirms a move of the same incarnation rather than
 restricting a regular message's target. A runtime change to `MessageFollowDuration` applies to
 new relocations.
+
+**A message that the application on the previous owner node sends itself after the move follows the same rules, starting
+with the first one.** Its destination is chosen by the same sending rules, and the cache rules above, as for an
+application on another node.
+When that destination is the previous location on this node, the node forwards the message by the Message Follow rules
+above and does not end it as `Unavailable` only because it is no longer the owner. The forwarding step does not read the
+Store again to look for a route.
 
 **A Ready Instance Spot one-way (command 39, operation ID 0) is forwarded as command 55
 `instanceSpotFollow`.** The Spot forwarding commands 21 and 22 require a non-zero operation ID and a
@@ -2654,8 +2671,13 @@ store record golden fixture. Each item maps to one test.
   stays on the first.
 - When `Reserve` fails because of another request's authority record, the candidate isn't excluded and the record is read
   again: `Create` ends with `AlreadyExists` and `GetOrCreate` with `Existing`.
-- When only command 20 is lost for an Actor or User Spot, the source gets the stored `Created` or `Rejected` and doesn't
-  send the request again.
+- When the connection breaks before the deadline and only command 20 is lost for an Actor or User Spot, the source gets the
+  stored `Created` or `Rejected` and doesn't send the request again.
+- When command 20 is lost and the Store does not answer, the call ends with the original failure if the renew timeout expires
+  first, and with `DeadlineExceeded` at the deadline of the call if that comes first. If the final result record that was read
+  cannot be decoded, it ends with `DataLost`.
+- When the application cancels after command 20 was lost but before the read, the Store is not read. When it cancels during the
+  read, the call ends with the cancellation at once, and a late answer does not change the result.
 - When the request of a declined operation arrives again within the deadline and the response of its `Reserve` is lost too,
   the target doesn't resubmit and answers with the stored `Rejected`.
 - When a User Spot creation is declined, the first answer, the answer to the request that arrives again, and the answer the
@@ -2714,6 +2736,10 @@ store record golden fixture. Each item maps to one test.
   can be reached, an entry older than `RouteCacheMaxAge` isn't used without reading it again. An entry
   whose owner lease `ExpiresAt` has been reached by the confirmed Store time is never used. Delivery through the previous
   owner is at most 8 hops, with no cap on the retained amount (§7.3).
+- After a move is committed, the first send and the first request that the application on the previous owner node sends to
+  the previous location of a moved Actor or Spot each run once on the new owner when a valid Message Follow route for the
+  same `ObjectGeneration` exists. They also run on the new owner when the sending step read the new owner. Without a route
+  or after it expired the result is `Unavailable`; with another generation it is `InvalidOperation` (§7.3).
 - The target commit batch creates one result row per accepted request, the result CAS succeeds once per request, and
   delivery confirmation changes only on the original requester's answer or the end of the source lease. A second
   transition to a different terminal state and a CAS after the writer lease ended are rejected (§9.3).

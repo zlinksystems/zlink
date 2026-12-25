@@ -18,6 +18,8 @@ public record SampleTopology(
         String matchmakingRouterEndpoint,
         String sessionAStreamEndpoint,
         String sessionBStreamEndpoint,
+        String locationEndpoint,
+        String locationNamespace,
         String redisEndpoint,
         String redisKeyPrefix,
         String apiNode,
@@ -39,6 +41,8 @@ public record SampleTopology(
         matchmakingRouterEndpoint = value(matchmakingRouterEndpoint, "tcp://127.0.0.1:47128");
         sessionAStreamEndpoint = value(sessionAStreamEndpoint, "tcp://127.0.0.1:47114");
         sessionBStreamEndpoint = value(sessionBStreamEndpoint, "tcp://127.0.0.1:47125");
+        locationEndpoint = required(locationEndpoint, "locationEndpoint");
+        locationNamespace = required(locationNamespace, "locationNamespace");
         redisEndpoint = required(redisEndpoint, "redisEndpoint");
         redisKeyPrefix = value(redisKeyPrefix, "bingo:java:");
         apiNode = value(apiNode, "a");

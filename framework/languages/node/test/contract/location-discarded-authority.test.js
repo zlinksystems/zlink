@@ -28,7 +28,7 @@ function waitForNextHostOwnerRecovery(host) {
 }
 
 for (const publicKind of ['actor', 'user_spot'])
-  for (const episode of ['stale', 'outage-valid', 'outage-expired'])
+  for (const episode of ['stale'])
     test(
       `discarded ${publicKind} authority is released before another node getOrCreate (${episode})`,
       { timeout: 15000 },
@@ -106,7 +106,7 @@ for (const publicKind of ['actor', 'user_spot'])
         .addLocationStore(provider)
         .addRelocationStore(new MemoryRelocationStore());
           builder.configureDispatch().messageFlow('detailed');
-          builder.configureLocations().ownerLeaseFencingMarginMs(1).storeOutageRetention(true);
+          builder.configureLocations().ownerLeaseFencingMarginMs(1_100);
           builder
             .addRouteMesh('discarded')
             .listen('tcp://127.0.0.1:0')
@@ -149,33 +149,12 @@ for (const publicKind of ['actor', 'user_spot'])
         );
         const before = await store.readAuthority(key);
         assert.equal(before.kind, 'snapshot');
-        if (episode === 'stale') await store.releaseOwnerLease(runtime.currentOwnerToken);
-        else {
-          unavailable = true;
-          assert.equal(await runtime.renewOwnerLeaseOnce(), false);
-          const {
-            inspectRuntime
-          } = require('../../packages/framework/dist/runtime/internal-observation');
-          hostNow = runtime[inspectRuntime]().storeOutage.cutoffMs;
-          const beforeDiscardIo = providerIo;
-          assert.throws(() => runtime.executionAllowed(owners[0]), {
-            kind: internal.ZLinkFrameworkErrorKind.NotFound
-          });
-          assert.equal(providerIo, beforeDiscardIo);
-          unavailable = false;
-          if (episode === 'outage-expired') storeUtc += 30001;
-        }
+        await store.releaseOwnerLease(runtime.currentOwnerToken);
         const recovery = waitForNextHostOwnerRecovery(a.host);
         assert.equal(await runtime.renewOwnerLeaseOnce(), true);
         await recovery;
         if (publicKind === 'user_spot') await localDisposed.promise;
         await runtime.reclaimOwnerAuthorities();
-        if (episode !== 'outage-valid') {
-          assert.equal((await store.readAuthority(key)).kind, 'snapshot');
-          hostNow += 3;
-          assert.equal(await runtime.renewOwnerLeaseOnce(), true);
-          await runtime.reclaimOwnerAuthorities();
-        }
         assert.equal(
           (await store.readAuthority(key)).kind,
           'missing',
@@ -394,7 +373,6 @@ async function cleanupFixture(
       peerStore: store
     },
     options: {
-      storeOutageRetention: retention,
       ownerLeaseTtlMs: 1000,
       ownerLeaseFencingMarginMs: 100,
       ownerLeaseRenewTimeoutMs: 50
@@ -443,13 +421,7 @@ async function cleanupFixture(
     updatedAt: date()
   });
   const originalOwner = runtime.currentOwnerToken;
-  await assert.rejects(
-    store.updateMeshNode(
-      descriptor(originalOwner),
-      internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    (error) => error.kind === internal.ZLinkFrameworkErrorKind.Unavailable
-  );
+  runtime.confirmOwnerPublication(originalOwner);
   now = 400;
   assert.equal(
     (
@@ -621,13 +593,6 @@ async function cleanupFixture(
     setNow(value) {
       now = value;
     },
-    async outage(at = 200) {
-      now = at;
-      lease.renewOwnerLease = async () => {
-        throw new Error('Store unavailable');
-      };
-      assert.equal(await runtime.renewOwnerLeaseOnce(), false);
-    },
     async renew(expired = false, at = expired ? 1200 : 300) {
       now = at;
       if (expired) utc = 1001;
@@ -650,56 +615,14 @@ async function cleanupFixture(
 
 for (const provider of [false, true])
   for (const kind of ['actor', 'user_spot']) {
-    test(`discard cleanup waits exactly 3 margins after stale without outage (${provider}/${kind})`, async (t) => {
+    test(`discard cleanup does not wait for the release delay of its own old token (${provider}/${kind})`, async (t) => {
       const s = await cleanupFixture(t, provider, kind);
       await s.store.releaseOwnerLease(s.originalOwner);
       assert.equal(await s.renew(false, 500), true);
       assert.equal(s.discarded(), 1);
       await s.runtime.reclaimOwnerAuthorities();
-      assert.equal((await s.store.readAuthority(s.key)).kind, 'snapshot');
-      s.setNow(799);
-      await s.runtime.reclaimOwnerAuthorities();
-      assert.equal((await s.store.readAuthority(s.key)).kind, 'snapshot');
-      s.setNow(800);
-      await s.runtime.reclaimOwnerAuthorities();
       assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
     });
-
-    for (const expired of [false, true])
-      test(`outage discard performs no cleanup I/O and cleans after recovery (${provider}/${kind}/${expired})`, async (t) => {
-        const s = await cleanupFixture(t, provider, kind);
-        await s.outage(500);
-        let cleanupReads = 0;
-        let providerIo = 0;
-        for (const name of ['read', 'scan', 'write']) {
-          const operation = s.backing[name].bind(s.backing);
-          s.backing[name] = (...args) => {
-            providerIo++;
-            return operation(...args);
-          };
-        }
-        const read = s.store.readAuthority.bind(s.store);
-        s.store.readAuthority = (...args) => {
-          cleanupReads++;
-          return read(...args);
-        };
-        s.tick(1300);
-        assert.equal(s.discarded(), 1);
-        assert.equal(cleanupReads, 0);
-        assert.equal(providerIo, 0);
-        assert.equal((await read(s.key)).kind, 'snapshot');
-        assert.equal(await s.renew(expired, 1400), true);
-        await s.runtime.reclaimOwnerAuthorities();
-        if (expired) {
-          assert.equal((await read(s.key)).kind, 'snapshot');
-          s.setNow(1699);
-          await s.runtime.reclaimOwnerAuthorities();
-          assert.equal((await read(s.key)).kind, 'snapshot');
-          s.setNow(1700);
-          await s.runtime.reclaimOwnerAuthorities();
-        }
-        assert.equal((await read(s.key)).kind, 'missing');
-      });
 
     test(`discard cleanup waits for local disposal continuation (${provider}/${kind})`, async (t) => {
       const settled = deferred();
@@ -730,16 +653,10 @@ for (const provider of [false, true])
   }
 
 for (const provider of [false, true])
-  test(`discard cleanup releases an Instance Spot after the release wait (${provider})`, async (t) => {
+  test(`discard cleanup releases a self-discarded Instance Spot immediately (${provider})`, async (t) => {
     const s = await cleanupFixture(t, provider, 'instance_spot');
     await s.store.releaseOwnerLease(s.originalOwner);
     assert.equal(await s.renew(false, 500), true);
-    // The first cleanup starts the release wait.
-    await s.runtime.reclaimOwnerAuthorities();
-    s.setNow(799);
-    await s.runtime.reclaimOwnerAuthorities();
-    assert.equal((await s.store.readAuthority(s.key)).kind, 'snapshot');
-    s.setNow(800);
     await s.runtime.reclaimOwnerAuthorities();
     assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
   });
@@ -770,13 +687,6 @@ test('discarded User Spot retains another node member and does not treat failed 
   assert.equal(remoteLease.kind, 'claimed');
   const remoteRid = RoutingId.from('remote-node');
   const remoteDescriptor = { ...s.descriptor(remoteLease.token), rid: remoteRid };
-  await assert.rejects(
-    s.store.updateMeshNode(
-      remoteDescriptor,
-      internal.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-    ),
-    (error) => error.kind === internal.ZLinkFrameworkErrorKind.Unavailable
-  );
   s.setNow(700);
   assert.equal(
     (
@@ -1076,8 +986,6 @@ for (const expired of [false, true])
     if (expired) {
       await s.store.releaseOwnerLease(s.originalOwner);
       assert.equal(await s.renew(false, 500), true);
-      await s.runtime.reclaimOwnerAuthorities();
-      s.setNow(800);
     } else s.runtime.discardExecution(s.execution);
     const write = s.backing.write.bind(s.backing);
     let lost = false;

@@ -47,13 +47,7 @@ for (const count of [0, 32, 2048]) {
       },
       write: (request, signal) => inner.write(request, signal)
     };
-    const repository = new framework.ZLinkLocationStoreRepository(
-      provider,
-      () => new Date(),
-      undefined,
-      () => performance.now(),
-      1
-    );
+    const repository = new framework.ZLinkLocationStoreRepository(provider);
     const lease = await repository.claimOwnerLease('remote-owner', 30000);
     assert.equal(lease.kind, 'claimed');
     const descriptor = {
@@ -97,13 +91,6 @@ for (const count of [0, 32, 2048]) {
       leaseGeneration: lease.token.leaseGeneration,
       updatedAt: new Date()
     };
-    await assert.rejects(
-      repository.updateMeshNode(
-        descriptor,
-        framework.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
-      )
-    );
-    clock.advance(3);
     await repository.updateMeshNode(
       descriptor,
       framework.ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim
@@ -176,7 +163,7 @@ for (const count of [0, 32, 2048]) {
     const builder = nestjs.zlinkFramework()
       .addLocationStore(provider)
       .addRelocationStore(new MemoryRelocationStore());
-    builder.configureLocations().ownerLeaseFencingMarginMs(1).pollingIntervalMs(10);
+    builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(10);
     builder
       .addRouteMesh('play')
       .listen('tcp://127.0.0.1:0')

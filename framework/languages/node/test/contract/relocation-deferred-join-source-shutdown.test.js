@@ -144,7 +144,7 @@ for (const [name, holdPreserve, holdInitialRead = false] of [
         .addRelocationStore(relocationStore);
       if (role === 'source') builder.options({ metrics: { meterProvider } });
       builder.configureDispatch().messageFlow('normal');
-      builder.configureLocations().ownerLeaseFencingMarginMs(1).pollingIntervalMs(20);
+      builder.configureLocations().ownerLeaseFencingMarginMs(1_100).pollingIntervalMs(20);
       const route = builder.addRouteMesh(mesh).listen('tcp://127.0.0.1:0').routingId(role);
       route.channel(mesh).server();
       const objects = route.objects().server();
