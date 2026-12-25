@@ -249,8 +249,8 @@ export interface ServiceStatefulMailboxData {
   readonly isPending?: () => boolean;
   /** Carries the local operation deadline into the lifecycle dispatch lane. */
   readonly deadlineUnixMs?: bigint;
-  /** Valid ChannelHeader.deadline captured when a SpotRequest arrived. */
-  readonly sourceReadDeadlineUnixMs?: bigint;
+  /** Monotonic deadline (performance.now ms) derived from a valid ChannelHeader.deadline on arrival. */
+  readonly sourceReadDeadlineMs?: number;
   readonly activationRecord?: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>;
   readonly onTerminalCompletion?: () => void | Promise<void>;
   /** Optional command-28 application payload. */
@@ -4706,11 +4706,15 @@ export class ServiceStatefulRuntime {
     };
     if (signal.aborted) return false;
     if (ingress.requestSource !== undefined) return true;
-    const requestDeadlineUnixMs =
+    const requestDeadlineMs =
       stateful.receiveKind === ReceiveKind.SpotRequest
-        ? stateful.sourceReadDeadlineUnixMs
+        ? stateful.sourceReadDeadlineMs
         : undefined;
-    if (requestDeadlineUnixMs !== undefined && requestDeadlineUnixMs <= BigInt(Date.now())) {
+    const remainingMs =
+      requestDeadlineMs === undefined
+        ? this.defaultRequestTimeoutMs
+        : Math.ceil(requestDeadlineMs - performance.now());
+    if (requestDeadlineMs !== undefined && remainingMs <= 0) {
       return reject(
         createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
@@ -4722,9 +4726,7 @@ export class ServiceStatefulRuntime {
     try {
       const pending = this.acceptRequestSource(ingress, readStop.signal, !oneWay);
       if (pending === undefined) return true;
-      const deadline = operationDeadline(
-        requestDeadlineUnixMs ?? BigInt(Date.now() + this.defaultRequestTimeoutMs)
-      );
+      const deadline = relativeOperationDeadline(remainingMs);
       const abortOnSignal = () => readStop.abort(signal.reason);
       const abortOnDeadline = () => readStop.abort(deadline.signal.reason);
       signal.addEventListener('abort', abortOnSignal, { once: true });
@@ -4793,11 +4795,11 @@ export class ServiceStatefulRuntime {
         stateful.receiveKind === ReceiveKind.SpotRequest ||
         stateful.receiveKind === ReceiveKind.ActorSend ||
         stateful.receiveKind === ReceiveKind.ActorRequest);
-    const sourceReadDeadlineUnixMs =
+    const sourceReadDeadlineMs =
       needsSourcePreparation &&
       ingress.requestSource === undefined &&
       stateful.receiveKind === ReceiveKind.SpotRequest
-        ? readSpotRequestDeadlineUnixMs(payloadDescriptor, payloadFrame)
+        ? readSpotRequestDeadlineMonotonicMs(payloadDescriptor, payloadFrame)
         : undefined;
     const accepted = this.raw.mailbox.tryEnqueue({
       owner,
@@ -4817,7 +4819,7 @@ export class ServiceStatefulRuntime {
       stateful: {
         ...stateful,
         payloadDescriptor,
-        ...(sourceReadDeadlineUnixMs === undefined ? {} : { sourceReadDeadlineUnixMs })
+        ...(sourceReadDeadlineMs === undefined ? {} : { sourceReadDeadlineMs })
       },
       sourcePreparationOwner: needsSourcePreparation ? this : undefined,
       applicationJob
@@ -6999,24 +7001,78 @@ function instanceActivationOutcome(error: unknown): string {
   return 'rejected';
 }
 
-const RFC3339_DEADLINE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)$/i;
+const RFC3339_DEADLINE =
+  /^(\d{4})-(\d\d)-(\d\d)[Tt](\d\d):(\d\d):(\d\d)(?:\.(\d+))?(?:([Zz])|([+-])(\d\d):(\d\d))$/;
 
-function readSpotRequestDeadlineUnixMs(
+function parseStrictRfc3339Ms(value: string): number | undefined {
+  const match = RFC3339_DEADLINE.exec(value);
+  if (match === null) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) {
+    return undefined;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return undefined;
+  }
+  const frac = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, '0'));
+  let offsetMs = 0;
+  if (match[8] === undefined) {
+    const tzHour = Number(match[10]);
+    const tzMinute = Number(match[11]);
+    if (tzHour > 23 || tzMinute > 59) return undefined;
+    offsetMs = (match[9] === '+' ? 1 : -1) * (tzHour * 60 + tzMinute) * 60_000;
+  }
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second, frac) - offsetMs;
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function readSpotRequestDeadlineMonotonicMs(
   payloadDescriptor: ServiceStatefulMailboxData['payloadDescriptor'],
   payloadFrame: Buffer
-): bigint | undefined {
+): number | undefined {
   if (payloadDescriptor?.contentType !== SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE) return undefined;
   try {
     const headerBytes = decodeMultipartParts(payloadFrame, (part) => part).at(0);
     if (headerBytes === undefined) return undefined;
     const deadline = decodeChannelHeaderRecord(headerBytes).deadline;
-    if (typeof deadline !== 'string' || !RFC3339_DEADLINE.test(deadline)) return undefined;
-    const parsed = Date.parse(deadline);
-    if (!Number.isFinite(parsed) || parsed <= Date.now()) return undefined;
-    return BigInt(parsed);
+    if (typeof deadline !== 'string') return undefined;
+    const parsed = parseStrictRfc3339Ms(deadline);
+    if (parsed === undefined) return undefined;
+    const remainingMs = parsed - Date.now();
+    if (remainingMs <= 0) return undefined;
+    return performance.now() + remainingMs;
   } catch {
     return undefined;
   }
+}
+
+function relativeOperationDeadline(delayMs: number): {
+  readonly signal: AbortSignal;
+  close(): void;
+} {
+  const controller = new AbortController();
+  const expire = () =>
+    controller.abort(
+      createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
+        'Operation deadline exceeded.'
+      )
+    );
+  const timeout = delayMs <= 0 ? (expire(), undefined) : scheduleDeadline(expire, delayMs);
+  return {
+    signal: controller.signal,
+    close: () => timeout?.cancel()
+  };
 }
 
 function operationDeadline(deadlineUnixMs: bigint): InstanceActivationDeadline & { close(): void } {

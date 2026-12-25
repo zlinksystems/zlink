@@ -1515,6 +1515,8 @@ test(
   'a User Spot request whose valid ChannelHeader deadline passes while waiting skips the source read',
   { timeout: 2000 },
   async (t) => {
+    let monoNow = 10_000;
+    t.mock.method(performance, 'now', () => monoNow);
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
     const readA = deferred();
     const readC = deferred();
@@ -1541,7 +1543,9 @@ test(
     const ac = new AbortController();
     const firstPrep = f.runtime.prepareDispatch(f.queued[0], ac.signal);
     await settled();
-    t.mock.timers.tick(30);
+    // Advance monotonic clock past 25ms while stepping wall clock backward to prove monotonic enforcement.
+    monoNow += 30;
+    t.mock.timers.setTime(1_800_000_000_000 - 1_000);
     readA.resolve({
       ownerId: 'owner',
       leaseGeneration: 1n,
@@ -1578,7 +1582,8 @@ test(
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
     const readA = deferred();
     const readB = deferred();
-    const pendingReads = [readA, readB];
+    const readC = deferred();
+    const pendingReads = [readA, readB, readC];
     const f = fixture(t, {
       defaultRequestTimeoutMs: 40,
       requestSourceAcceptance: () => pendingReads.shift()?.promise
@@ -1594,6 +1599,11 @@ test(
       deadline: 'invalid-deadline'
     });
     await reqB.submitted;
+    const reqC = f.receiveUserRequest('C', {
+      spotId: 'user-a',
+      deadline: '2027-02-30T00:00:00Z'
+    });
+    await reqC.submitted;
 
     const ac = new AbortController();
     const firstPrep = f.runtime.prepareDispatch(f.queued[0], ac.signal);
@@ -1613,6 +1623,15 @@ test(
     t.mock.timers.tick(1);
     assert.equal(await secondPrep, false);
     assert.equal(reqB.replies.length, 1);
+
+    const thirdPrep = f.runtime.prepareDispatch(f.queued[2], ac.signal);
+    await settled();
+    t.mock.timers.tick(39);
+    await settled();
+    assert.equal(reqC.replies.length, 0);
+    t.mock.timers.tick(1);
+    assert.equal(await thirdPrep, false);
+    assert.equal(reqC.replies.length, 1);
   }
 );
 
