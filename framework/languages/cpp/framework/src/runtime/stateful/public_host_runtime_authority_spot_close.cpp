@@ -82,7 +82,7 @@ reincarnate_closing_authority (std::shared_ptr<location_repository_t> store,
     const auto exchanged = co_await await_result (std::move (exchange));
     if (!exchanged)
         co_return result_t<authority_snapshot_t>::failure (
-          exchanged.error_kind (),
+          detail::failure_kind (exchanged),
           exchanged.error () ? exchanged.error ()->what () : "Spot Reincarnate failed");
     const auto *stored = std::get_if<authority_stored_t> (&exchanged.value ());
     if (!stored)

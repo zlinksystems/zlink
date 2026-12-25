@@ -82,14 +82,15 @@ authority. The framework ensures a single authority by reserving, in the
 Location Store, both the object to create and the target node's capacity
 together. This record is called a placement reservation.
 
-When creating an Actor and User Spot via manager, versus creating an
-[Instance Spot](../00-foundation/02-glossary.en.md#entry-spot-user-spot-and-instance-spot)
-from its first message, the location requesting the reservation differs.
+**For all three kinds the selected target requests the reservation with itself as owner.** The source picks the target and
+sends what it needs; it reserves nothing. The reason and the exact conditions are in
+[Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot).
+What the source sends to the target depends on how the object is created.
 
-| Creation method | Who requests the reservation, and when |
+| Creation method | What the source sends to the target |
 |---|---|
-| Actor/User Spot manager create | The coordinator requests the reservation before sending the request over target transport. |
-| Instance Spot created via [Spot direct](../00-foundation/02-glossary.en.md#spot-direct)(specifying one global [Spot ID](../00-foundation/02-glossary.en.md#spot-id) — a globally unique logical address identifying a Spot — to send/request to that Spot) [cold activation](../00-foundation/02-glossary.en.md#cold-activation) | The source first sends the first message and creation info to the target. If the target has no currently usable Spot, the target requests the Location Store for permission to create this Spot itself. |
+| Actor/User Spot manager create | The creation request, in command 47 for a User Spot and command 49 for an Actor. |
+| [Instance Spot](../00-foundation/02-glossary.en.md#entry-spot-user-spot-and-instance-spot) created via [Spot direct](../00-foundation/02-glossary.en.md#spot-direct)(specifying one global [Spot ID](../00-foundation/02-glossary.en.md#spot-id) — a globally unique logical address identifying a Spot — to send/request to that Spot) [cold activation](../00-foundation/02-glossary.en.md#cold-activation) | The first message and the creation info. The target requests a reservation only when it has no currently usable Spot. |
 
 The common result of both methods is the same. The Location Store grants
 creation authority to only one target, and other targets don't start a
@@ -98,13 +99,10 @@ separate [factory](../00-foundation/02-glossary.en.md#factory).
 The unchanging name used to register an object factory and compare whether
 objects have the same type is called the stable type.
 
-Remote User Spot manager create sends a separate terminal service operation
-to that target after reservation. This operation fixes the source and
-target node lifecycle, global Spot key/[stable type](../00-foundation/02-glossary.en.md#stable-type),
-the provider-issued reservation, `StoreVersion`, and deadline. The target
-reads the `Reserved` allocation's `pendingCreation` directly from the
-Location Store, then runs factory/initialize/Commit. Location row polling or
-an application control packet isn't the terminal result.
+Remote Actor and User Spot manager create sends a separate terminal service operation to the target. This operation
+fixes the source and target node lifecycle, global key/[stable type](../00-foundation/02-glossary.en.md#stable-type), the
+creation request, and the deadline. The target runs the reservation, factory/initialize, and Commit in that order.
+Location row polling or an application control packet isn't the terminal result.
 
 Remote User Spot close is also a separate terminal service operation
 carrying the `SpotRef` being closed, owner generation/`StoreVersion`, and target
@@ -114,13 +112,12 @@ before admission.
 1. If a record of the same ID remains, the decision in
    [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas) comes first. The steps below start from
    `Missing`. The runtime fixes the global key, stable type, optional Mesh/placement,
-   and durable creation input, then selects a positive-node-wide-weight
+   and creation input, then selects a positive-node-wide-weight
    candidate satisfying role, type capability, and typed population
    capacity.
-2. For Actor/User Spot manager create, the coordinator calls `Reserve`. For
-   Instance Spot, the source first submits a first-message activation
-   envelope to a candidate target, and the target activation registry calls
-   `Reserve`.
+2. The source submits the creation request of an Actor or User Spot, or the first-message activation envelope of an
+   Instance Spot, to a candidate target, and the target calls `Reserve`. If the target can't create the object, the
+   source picks the next candidate or reads the current record again, depending on the answer.
 3. Store `Reserve` changes the object state from `Missing` to `Creating`,
    and fixes the allocation and typed capacity bundle needed to create that
    object on the target as `Reserved`, in the same transaction. This
@@ -142,9 +139,9 @@ before admission.
    create Ready or active capacity — it cleans up the Creating authority and
    reserved allocation/typed capacity bundle and publishes a `Rejected`
    result.
-7. On a callback exception or timeout, that target's `Abort` cleans up the Creating
-   authority and the `Reserved` allocation/typed capacity bundle and publishes a
-   `Failed` failure. A reservation left behind by node termination is cleaned up by
+7. On a callback exception, that target cleans up the Creating authority and the `Reserved` allocation/typed
+   capacity bundle and publishes a `Failed` failure. When the deadline or a shutdown cancels the callback, `Abort`
+   cleans up the same things and creates no terminal record. A reservation left behind by node termination is cleaned up by
    recovery cleanup's `Abort`, which creates no terminal record (the terminal-record
    paragraph below).
 
@@ -157,11 +154,8 @@ target, and cancellation are decided by checking the recorded `Creating`
 state and target owner lease together. Actor and Spot share this common
 reservation operation.
 
-An encoded creation request is at most 1 MiB. The framework records an
-unchangeable content reference and hash into the creation intent before
-reservation, and keeps it until the object becomes Ready or a failed
-creation is cleaned up. Only the target that obtained creation authority
-passes this request to the factory. Since factory execution and initialization
+An encoded creation request is at most 1 MiB. The source sends it to the target, and it isn't stored in the
+Location Store. Only the target that obtained creation authority passes this request to the factory. Since factory execution and initialization
 can run more than once per `(logical key, ObjectGeneration, attempt)`, they must
 safely handle re-execution with the same input.
 
@@ -192,7 +186,7 @@ retained terminal record to clean up or continue an interrupted attempt.
 `Missing`, `Creating`, and Store failure aren't stored in a negative cache.
 
 If multiple processes concurrently call `GetOrCreate` for the same
-ActorId, only the Location Store reservation CAS winner runs factory and
+ActorId, only the target whose `Reserve` succeeded runs factory and
 `OnCreateActor`. If the same Actor is Creating, other callers don't create a
 new reservation — they wait for the authority change.
 
@@ -216,7 +210,7 @@ capacity transition together. A `Rejected` terminal publish doesn't create
 Ready authority or active capacity — it cleans up Creating authority and
 reserved capacity. A terminal record is identified only when the source Node
 RID/lifecycle generation/`OperationId` all match, and is used only when the same
-operation arrives again. The `creation-operation-terminal-v1` semantic envelope —
+operation arrives again. The `creation-operation-terminal-v2` semantic envelope —
 with no request correlation or reply route — and its SHA-256 are preserved
 up to 5 minutes after the original deadline. When the same operation arrives
 again, the framework encodes a new command reply using that request's
@@ -1069,8 +1063,8 @@ The Session route contract is defined by
 - A creation reservation atomically fixes global key authority and
   pending capacity.
 - Even when the same Actor creation is requested concurrently, only the
-  reservation CAS winner runs factory and the creation callback, while the
-  loser waits for the authority change.
+  target whose `Reserve` succeeded runs factory and the creation callback, while
+  the other requests wait for the authority change.
 - A different operation receives `Existing` once Ready, and competes for a
   new reservation after cleanup — only a resend with the same source
   lifecycle/`OperationId` replays the terminal.

@@ -540,7 +540,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         messaging::request_failure_mapper_t{}.target_failure_code (failure)});
                 };
                 if (join_prepare && !*join_prepare) {
-                    reply_failed (join_prepare->error_kind ());
+                    reply_failed (detail::failure_kind (*join_prepare));
                 } else if (join_prepare && other_attempt) {
                     reply_failed (framework_error_kind_t::unavailable);
                 } else if (prepare_state == prepare_state_t::fresh) {

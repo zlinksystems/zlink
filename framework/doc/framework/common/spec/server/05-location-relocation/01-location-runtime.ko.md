@@ -322,7 +322,7 @@ Factory를 등록할 때 언어와 관계없이 같은 object type을 가리키�
 | 변경 충돌을 막는 값 | `StoreVersion`, `ObjectGeneration`, `AuthorityOwnerGeneration`, 현재 `OwnerId`와 `OwnerLeaseGeneration` |
 | 배치 정보 | `Reserved \| Active`, object 종류, stable type, target node 실행 세대와 종류별 수용 공간 |
 | Store가 읽은 시각 | `StoreNow` |
-| Framework 내부 데이터 | 최초 배치 요청, 생성 요청과 relocation 진행 상태 |
+| Framework 내부 데이터 | 최초 배치 요청, 생성 중인 예약의 `reservationId`와 relocation 진행 상태 |
 
 Key와 배치 정보는 Framework 내부 데이터에 다시 넣지 않는다. Provider는 저장한 bytes의
 의미를 해석하지 않는다.
@@ -344,7 +344,7 @@ Key와 배치 정보는 Framework 내부 데이터에 다시 넣지 않는다. P
 ### 3.4 여러 언어가 같은 record를 읽고 쓰는 방법
 
 MeshNode descriptor, owner lease, ClientServer server descriptor, fanout publisher
-descriptor, authority record(§4, §3.2, §3.3), creation terminal(§7), 생성 요청 record(§7)와 Store ID([§5.1](#51-실행권을-판정하고-다시-참여한다))는 언어가 달라도 같은
+descriptor, authority record(§4, §3.2, §3.3), creation terminal(§7)과 Store ID([§5.1](#51-실행권을-판정하고-다시-참여한다))는 언어가 달라도 같은
 key와 값으로 기록해야 다른 언어의 runtime이 그 record를 읽을 수 있다. Framework는 이를 "opaque record"라고 부른다.
 각 record의 key는 byte 그대로 고정한 문자열("logical key preimage")이며 Framework는 이것을 그대로 provider에 넘긴다. ClientServer server descriptor와 fanout
 publisher descriptor의 key가 참조하는, message를 보낼 Channel 범위를 식별하는 이름을
@@ -359,7 +359,6 @@ publisher descriptor의 key가 참조하는, message를 보낼 Channel 범위를
 | Fanout publisher descriptor | `fanout-publisher\0{ChannelName}\0{hex(RoutingId)}` |
 | Authority | `authority\0{actor \| spot}\0{Id}` |
 | Creation terminal | `creation-terminal\0{hex(SourceNodeRid)}\0{SourceHostGeneration}\0{hex(OperationId)}` |
-| Creation request | `creation-request\0{reservationId}` |
 | Authority isolation revision | `authority-isolation-revision` |
 | Authority isolation marker | `authority-isolation\0{actor \| spot}\0{Id}` |
 | Authority isolation acknowledgment | `authority-isolation-ack\0{actor \| spot}\0{Id}\0{hex(IsolationGeneration)}\0{OwnerId}\0{LeaseGeneration}` |
@@ -480,21 +479,16 @@ field는 다른 record의 generation field와 마찬가지로 JSON number가 아
 | `authorityOwnerGeneration` | Owner 변경을 구분하는 값이다(§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | 현재 owner의 `(OwnerId, LeaseGeneration)`이다(§3.1). |
 | `allocation` | 배치 정보(§3.3)다. dotnet `ZLinkPlacementAllocation`(내부 구현)에서 파생한다. `state`(`reserved \| active`), `objectKind`(`actor \| userSpot \| instanceSpot` — Entry Spot은 없다. Entry Spot의 Actor는 `actor`로 집계한다, §4), `stableType`, `descriptor`(`{meshName, routingIdHex}` — MeshNode descriptor key와 같은 모양), `descriptorLifecycleGeneration`(target MeshNode의 `lifecycleGeneration`과 CAS로 맞춰야 하는 값)과 `capacity`를 포함한다. `capacity`는 `{actors, spots, spotType}`이며 `actors`·`spots`는 이번 allocation이 확보한 정수 slot 수, `spotType`은 Spot이 아니면 `null`이고 Spot이면 `{objectKind, stableType, count}`다(§3.3의 "Spot slot 1과 해당 Spot 종류·stable type slot 1" — flat counter 하나로는 어떤 `(spotKind, stableType)` 조합을 확보했는지 표현할 수 없다). |
-| `pendingCreation` | 생성 진행 상태다(§7). 없으면 `null`이다. 있으면 `reservationId`를 포함한다. Actor와 User Spot 생성에서는 `requestContentReference`, `requestSha256`(hex, 64자)과 `requestEncodedSize`(정수)도 포함한다. `requestContentReference`의 값은 `record-v1` 하나이며, 생성 요청 bytes가 생성 요청 record(§7)에 있다는 뜻이다. 그 밖의 값은 인식하지 않는다. Instance Spot cold activation에서는 `reservationId`만 쓴다 — 최초 message를 저장하지 않기 때문이다(§7.1). Instance Spot의 `pendingCreation`에 다른 field가 있으면 아래의 읽을 수 없는 authority record다. |
+| `pendingCreation` | 생성 진행 상태다(§7). 없으면 `null`이다. 있으면 `reservationId` 하나만 가지며, Actor, User Spot과 Instance Spot이 같다. 생성 요청과 최초 message는 저장하지 않는다(§7, §7.1). 다른 field가 있으면 아래의 읽을 수 없는 authority record다. |
 | `aggregate` | 이 record가 참여 중인 aggregate 변경의 진행 정보다(§8.1). 없으면 field를 쓰지 않는다. 있으면 `aggregateId`(lowercase canonical UUID), `aggregateGeneration`(문자열 정수), `index`(JSON number, 참여 목록 안의 위치), `expectedStoreVersion`, `ownerTransition`(`preserve \| newOwner`), `targetAuthorityOwnerGeneration`(문자열 정수), `authorityPayloadSha256`·`membershipMutationSha256`(hex 64자)를 포함한다. |
 | `visibleStoreVersion` | Aggregate 준비 전의 공개 `StoreVersion`이다. Aggregate marker를 materialize하는 변경이 쓰고, 준비가 이 record를 다시 써도 바꾸지 않는다. Framework가 공개 `StoreVersion`으로 내놓는 값은 marker가 가리키는 aggregate 기록([§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식))의 `state`로 정한다. `preparing`·`prepared`이면 이 값을 내놓고, `committed`·`aborted`이면 이 record의 물리 `StoreVersion`을 내놓는다. `aborted`이면 marker를 무시하고 marker가 없는 authority로 읽는다. 이때 이 record의 relocation 단계를 어느 단계로 읽는지는 [§8.2](#82-단계마다-어느-node가-owner인지)가 정한다. `aggregate`가 없으면 field를 쓰지 않는다. |
 | `aggregate.relocation` | 이 authority record의 relocation 진행 정보다(§9.1). `relocationId`(lowercase canonical UUID), `phase`(`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256`(hex 64자), `applicationVersion`(문자열 정수)을 포함한다. `source`·`target`은 `nodeRid`, `nodeGeneration`, `ownerId`, `ownerLeaseGeneration`을 담고 `target`은 `attemptGeneration`도 담는다. `target`은 `preparing`·`captured`에서 `null`이고 `prepared`부터 전체 값을 갖는다. `aborted`는 abort 직전 phase의 `target`을 그대로 둔다. 그래서 `preparing`·`captured`에서 abort하면 `null`이고 `prepared` 이후에서 abort하면 전체 값이다. 64-bit 정수는 문자열로 쓴다. 이 목록이 field 전체이며, 목록에 없는 field(이전 형식의 `completion` 포함)가 있으면 읽지 않고 `DataLost`로 처리한다. |
 | `aggregate.relocation.coordinator.expectedStoreVersion` | 이동을 시작한 coordinator가 읽은 원래 authority StoreVersion이다. Opaque 문자열이며 같은 값인지만 비교한다. Phase CAS의 현재 expected StoreVersion과 구분한다. |
 
-Actor와 User Spot을 만드는 node는 생성 요청 record(§7)를 읽어 그 bytes의 길이가
-`requestEncodedSize`와 같고 SHA-256이 `requestSha256`과 같은지 확인한다. Record가 없거나 어느 하나라도
-다르거나 요청 내용(application envelope)을 해석할 수 없으면 factory를 실행하지 않고 그 생성을 실패로 기록한다. Record가 없는 것은 Store 불일치(Corrupt)가 아니라 그 생성의 실패다. 이 두 값이 요청 내용의 무결성을
-판정하므로 reference 문자열에는 별도의 checksum 구간을 두지 않는다.
-
 예약은 별도의 record가 아니라 이 record의 상태다. `allocation.state`가 `reserved`이고
 `pendingCreation`이 있는 구간이 하나의 예약이며, `pendingCreation.reservationId`가 그
-예약의 식별자다. 예약 전용 logical key를 두지 않으며, 다른 node가 만든 예약의 완료와
-취소도 이 record와 §7의 최종 결과 record만으로 판정한다. 예약 상태를 위 표의 field 밖에
+예약의 식별자다. 예약 전용 logical key를 두지 않으며, 다른 node가 만든 예약의
+해제도 이 record만으로 판정한다(§6.1). 예약 상태를 위 표의 field 밖에
 두지 않는다 — 한 언어만 읽는 field에 예약 정보를 담으면 다른 언어가 그 record를 갱신할 때
 그 정보가 남지 않는다. Aggregate·relocation 진행도 별도 lock record가 아니라 이 record의 상태다. 진행 여부와 commit 전 값은
 `aggregate`·`visibleStoreVersion` 두 field만으로 판정한다. Aggregate 기록, 이동 대상 목록과 participant 변경 bytes의 key와 본문 형식은 [§8.3](#83-aggregate-기록과-이동-대상-목록의-저장-형식)이 정한다.
@@ -1164,57 +1158,76 @@ Create call은 한 번만 제출할 수 있다. 제출할 때 위치 조회부�
 deadline을 사용한다. 같은 option을 중복 지정하거나 같은 call을 다시 제출하면
 `InvalidOperation`이다.
 
-생성 요청의 저장 크기는 최대 1 MiB다. Actor와 User Spot 요청은 Location Store의 생성 요청
-record에 저장한다. 생성 요청 record는 JSON이 아니라 요청 bytes를
-그대로 저장하며(§8.3 participant 변경 bytes와 같은 방식), key는 [§3.4](#34-여러-언어가-같은-record를-읽고-쓰는-방법)의
-opaque record 규칙을 따르는 logical key preimage `creation-request\0{reservationId}`다(`{reservationId}`는
-`pendingCreation.reservationId` 문자열 그대로). §8.3 aggregate key의 `{prefix}` 표기와는 다른 규칙이다.
-예약 batch는 생성 요청 record를 `Missing` 조건으로 쓴다 — 같은 key가 이미 있으면 batch 전체가 `Conflict`이고 아무것도
-쓰지 않는다.
-예약 batch가 authority record의 `pendingCreation`과 함께 쓰고, `pendingCreation`을 지우는 batch(commit·reject·abort·
-stale reclaim·owner 제거)가 함께 지운다. 그래서 수명은 `pendingCreation`과 같고 따로 정한 보관 기간이 없다.
-Actor·User Spot은 `requestContentReference` 값이 무엇이든(읽을 수 없거나 손상되어도) `pendingCreation`과 함께 지운다.
+생성 요청은 encode한 뒤 최대 1 MiB다. Source는 이것을 command 47·49의 application payload로 보내며 Location
+Store에 저장하지 않는다. Target이 생성 도중에 종료되면 아무도 그 생성을 이어 가지 않으므로 남겨 둘 까닭이 없다.
 
 ```mermaid
 sequenceDiagram
     participant S as Source
-    participant L as Location Store
     participant T as Target
+    participant L as Location Store
 
-    S->>L: 이전 결과와 현재 위치를 확인한다
-    S->>L: target 수용 공간과 Creating record를 확보한다
-    L-->>S: 생성 세대와 StoreVersion을 반환한다
-    S->>T: 확보한 record를 지정하여 생성을 요청한다
-    T->>L: record와 target host 실행 세대를 확인한다
+    S->>L: 현재 위치를 읽는다
+    S->>T: 생성 요청을 보낸다
+    T->>L: 자신을 owner로 Creating record와 수용 공간을 확보한다
+    L-->>T: 생성 세대와 StoreVersion을 반환한다
     T->>T: factory, initialization과 callback을 실행한다
     T->>L: Ready 또는 실패 결과와 공간 반환을 함께 기록한다
     T-->>S: 최종 결과를 반환한다
 ```
 
-Target은 `Serving` 상태이고 요청한 stable type을 등록했으며 owner lease와 남은 수용 공간이
-유효해야 한다. 새 Actor 생성의 Entry Spot 조건은 [Actor model §6.3](../03-spot-actor/04-actor-model.ko.md#63-mesh와-placement-target-선택)이 정한다. Framework는 weight가 0보다 큰 후보 중 하나를 고른다.
+**Source는 자리를 예약하지 않는다.** Source는 현재 record를 읽어 아래의 결과 표를 적용하고, `Missing`일 때만 weight가
+0보다 큰 후보 중 하나를 골라 요청을 보낸다. 새 Actor 생성의 Entry Spot 조건은
+[Actor model §6.3](../03-spot-actor/04-actor-model.ko.md#63-mesh와-placement-target-선택)이 정한다. Descriptor의 수용 공간 수는
+후보를 고르는 데만 쓰며, 자리가 있는지는 target의 `Reserve`가 정한다. 예약을 source가 하면 여러 source가 한 target의
+수용 공간 record를 함께 바꾸다 서로 `Conflict`를 낸다. Source와 target이 같은 node이면 command를 보내지 않고 같은
+절차를 그 node 안에서 실행한다.
 
-Location Store의 `Reserve`는 record가 없을 때만 `Creating` record와 사용할 수용 공간을 함께
-기록한다. 이때 `ObjectGeneration`과 `AuthorityOwnerGeneration`도 발급한다. Target 상태나
-수용 공간이 바뀌어 실패하면 그 host 실행 세대를 제외하고 deadline까지 다른 후보를 고를 수
-있다. 다른 요청이 먼저 record를 만들었다면 현재 record의 결과를 따르며 factory를 하나 더
-실행하지 않는다.
+**Target은 자신을 owner로 `Reserve`한다.** 요청 bytes를 memory에 두고 다음을 확인한 뒤 `Reserve`를 제출한다.
 
-Remote User Spot 생성은 command 47, Actor 생성은 command 49를 사용한다. Target은 source와
-target의 host 실행 세대, ID, type, 처음 확보한 record와 `StoreVersion`이 모두 같은지
-확인한다.
+- Command의 target node RID와 실행 세대가 자신과 같고, source의 RID와 실행 세대가 현재 연결된 peer와 같다.
+- `Serving` 상태이고 요청한 stable type을 등록했다. Actor는 그 type을 받는 Entry Spot도 있다.
+- Deadline이 지나지 않았다.
+
+`Reserve`는 다음을 한 batch로 처리한다. 조건이 하나라도 맞지 않으면 아무것도 쓰지 않는다. Instance Spot의 `Reserve`에는
+둘째 조건이 없다. 생성 결과를 저장하지 않기 때문이다.
+
+| 조건 | 쓰는 것 |
+|---|---|
+| Authority record가 `Missing`이다. | `Creating` record. `ObjectGeneration`과 `AuthorityOwnerGeneration`을 발급하고 `pendingCreation.reservationId`를 적는다. |
+| 같은 operation의 최종 결과 record가 `Missing`이다. | — |
+| Target의 owner lease가 유효하고 descriptor가 같은 실행 세대다. | — |
+| 남은 수용 공간이 있다. | Pending 수용 공간을 더한다. |
+
+`Reserve`에 성공한 target만 factory를 실행한다. 받은 요청을 factory에 넘기며, 생성 요청을 Store에서 읽지 않는다.
+
+**만들지 못한 target은 그 까닭을 답하고, 다음에 무엇을 할지는 source가 정한다.**
+
+| Target이 확인한 것 | 답 | Source가 하는 일 |
+|---|---|---|
+| 이 node에는 만들 수 없다. 수용 공간이 없거나, `Serving`이 아니거나, type이나 Entry Spot 조건이 맞지 않거나, 실행 세대가 다르다. | `Unavailable`, `routeNotConnected` | 그 host 실행 세대를 제외하고 deadline까지 다른 후보를 고른다. |
+| 자기 예약이 아닌 authority record가 있다. 또는 예약한 뒤 그 예약을 이어 갈 수 없게 됐다. | `Unavailable`, Actor는 `actorLocationStale`, User Spot은 `spotMoving` | 후보를 제외하지 않고 현재 record를 다시 읽어 결과 표를 적용한다. |
+| 같은 operation의 최종 결과가 이미 있다. | 저장된 그 결과 | 그 결과로 끝낸다. |
+| Deadline이 지났다. | `DeadlineExceeded` | 끝낸다. |
+
+- `routeNotConnected`는 이 operation의 예약이 Store에 없는 것을 확인했을 때만 쓴다. 예약한 뒤의 실패에는 쓰지 않는다.
+- 최종 결과를 기록하는 요청을 보낸 뒤에는, 그 요청이 반영되지 않은 것을 확인하기 전에 위의 `Unavailable`로 답하지
+  않는다. 이미 거절되거나 만들어진 생성을 source가 다시 시작하지 않게 한다.
+- 남은 후보가 없으면 source는 마지막에 받은 `Unavailable`로 끝낸다.
+
+**`Reserve`가 `Conflict`이거나 응답을 받지 못하면 target은 authority를 읽고, 이어서 같은 operation의 최종 결과를
+읽는다.** 최종 결과가 있으면 그 결과로 답한다. 없을 때만 읽은 authority를 §7.1의 규칙으로 판정하고, 다시 제출할 때도 위의
+조건을 모두 확인한다. 최종 결과를 보지 않으면 이미 거절된 생성은 authority가 `Missing`이라 deadline까지 다시 제출하게
+된다. Authority가 다른 예약이나 다른 owner의 record이면 `actorLocationStale`이나 `spotMoving`으로 답한다. Deadline 뒤에
+반영된 예약도 §7.1처럼 지운다.
 
 | Callback 결과 | Location Store에 함께 기록하는 결과 |
 |---|---|
-| 승인 | `Creating → Ready`, 확보한 공간을 사용 중으로 바꾼다. Actor는 `Created`를 기록한다. User Spot은 `Ready` authority 자체가 성공 기록이다 — 같은 생성 요청을 다시 받으면 authority가 `Ready`이고 그 ObjectGeneration이 예약한 값과 같을 때 `Created`로 답한다. |
+| 승인 | `Creating → Ready`, 확보한 공간을 사용 중으로 바꾸고 `Created`를 기록한다. Actor와 User Spot이 같다. |
 | Application 거절 | `Creating`을 삭제하고 공간을 반환하며 `Rejected`를 기록한다. |
 | Exception | `Creating`을 삭제하고 공간을 반환하며 typed `Failed`를 기록한다. |
 | Callback 전에 Framework 처리 실패 | 정확히 같은 생성 record를 취소하고 공간을 반환한다. 최종 application 결과는 만들지 않는다. |
 | Callback 실행 중 취소(operation deadline·종료) | 위 행과 같다. 취소는 생성 결과가 아니므로 `Failed`를 기록하지 않는다. |
-
-생성 요청이 가리키는 예약이 target의 authority record와 맞지 않으면(`pendingCreation`이 없거나 `reservationId`가 다르면)
-factory를 실행하지 않고 `Unavailable`로 끝낸다 — Actor는 `actorLocationStale`, User Spot은 `spotMoving` code다
-([Framework 오류 모델 §2](../00-foundation/07-framework-error-model.ko.md#2-공통-errorkind)). 예약이 이미 바뀐 일시 상태이기 때문이다.
 
 Actor 생성은 Entry Spot callback, User Spot 생성은 해당 User Spot callback이 결정한다.
 Application이 반환한 `Rejected`와 callback exception은 다른 결과다. Process가 중간에
@@ -1237,8 +1250,7 @@ Application이 반환한 `Rejected`와 callback exception은 다른 결과다. P
 다시 읽는다.
 
 응답이 유실되어도 같은 요청의 결과를 다시 확인할 수 있어야 한다. Framework는 source Node
-RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 사용한다. 생성 전에 같은
-식별자의 저장된 결과가 있는지 먼저 확인한다.
+RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 사용한다.
 
 | 저장한 최종 결과 | 계약 |
 |---|---|
@@ -1248,10 +1260,36 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 | 보관 기한 | 최초 deadline에서 5분 뒤까지다. Provider가 반환한 Store 시각을 사용한다. |
 | 재응답 | 같은 요청만 읽을 수 있다. 현재 connection의 correlation과 reply route로 응답을 새로 만든다. |
 
-Location Store는 `Ready` 변경과 최종 결과 기록을 한 번에 처리한다. 충돌이 발생하면 저장된
-결과를 다시 읽는다. **취소, timeout 또는 response loss만으로 생성이 실패했다고 판단하지
-않는다.** 현재 record와 같은 `OperationId`의 저장 결과를 다시 읽어 확인하며 원래 Create·GetOrCreate 요청을 다른 owner에게 제출하지 않는다. Remote 생성은 command 20의 `Existing | Created | Rejected`, 정확한 ref와 선택적인
-application reply를 받아야 완료된다. Create·GetOrCreate가 `Rejected` terminal을 받으면 같은 operation을 다른 owner에게 재제출하지 않는다.
+**최종 결과는 target만 쓴다.** Target은 `Ready` 변경이나 `Creating` 삭제와 같은 batch에서, 같은 operation의 최종
+결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은
+authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 순서를 바꾸면 두 읽기 사이에 반영된 결과를 놓친다.
+
+| 다시 읽은 것 | Target이 하는 일 |
+|---|---|
+| 최종 결과가 있다. | 그 결과로 답한다. |
+| 최종 결과가 없고, authority가 자기 `reservationId`의 `Creating`이다. | 수용 공간 record도 다시 읽고, authority에는 자기 예약의 `StoreVersion`을, 수용 공간에는 방금 읽은 version을 조건으로 걸어 이미 정한 결과를 다시 제출한다. Callback은 다시 실행하지 않는다. |
+| 최종 결과가 없고, authority가 그 밖의 상태다. | 이 예약은 이미 끝났고, 앞서 제출한 batch도 이제 반영될 수 없다. 다시 제출하지 않고 `actorLocationStale`이나 `spotMoving`으로 답한다. |
+
+같은 target의 다른 생성이 수용 공간 record를 먼저 바꾸면 이 batch는 `Conflict`가 된다. 그때 그만두면 owner lease가
+유효한 동안 `Creating`과 pending 공간이 남는다. 그래서 다시 제출하는 데에는 deadline을 두지 않으며, 이 예약이 끝난 것을
+확인하거나 target의 owner lease나 lifecycle이 끝날 때까지 한다. 뒤의 경우는 [§6.1](#61-read와-cas)의 해제를 따른다.
+최종 결과의 보관 기한이 지났으면 그 record 없이 나머지만 제출한다. 최종 결과 없이 예약만 취소하는 batch도 같은
+방법으로 끝낸다.
+
+Remote 생성에서 source는 command 20으로 받은 결과로 호출을 끝낸다. 성공 응답은 `Existing | Created | Rejected`와 정확한
+ref이고, application reply는 `Created`와 `Rejected`에만 있을 수 있다. `Failed`는 실패 응답이다. `Existing`은 이미 있는
+object의 ref를 돌려주는 답이며 저장하지 않는다.
+
+**취소, timeout 또는 response loss만으로 생성이 실패했다고 판단하지 않는다.** Source는 보낸 요청의 답을 잃으면 그 요청을
+다시 보내지 않고 다른 target에도 보내지 않는다. Target이 아직 처리하고 있는지 알 수 없기 때문이다. 같은 `OperationId`의
+최종 결과를 한 번 읽어, 있으면 그것으로 끝내고 없으면 원래의 실패로 끝낸다. 요청이 연결에 제출되지 않은 것이
+확실하면 답을 잃은 것이 아니므로 위 표의 첫 행처럼 다른 후보를 고른다. `Rejected`를 받은 operation은 다른 target에
+제출하지 않는다.
+
+**한 operation은 object를 둘 만들지 않는다.** 늦게 도착한 요청은 deadline 검사에서 끝난다. Deadline 안에 도착하면
+`Reserve`의 앞 두 조건이 막는다. 앞의 시도가 진행 중이거나 성공했으면 authority가 있고, 거절됐거나 만든 object가 이미
+지워졌으면 최종 결과가 있다. 최종 결과는 최초 deadline 뒤 5분까지 남는다. 생성하는 동안 같은 operation이 같은 target에
+다시 도착하면 §7.1처럼 한 번만 실행한다.
 
 ### 7.1 Message를 받은 node에서 Instance Spot을 처음 만든다
 
@@ -2133,7 +2171,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   `Delete`, 무효가 된 자기 옛 token을 가리키면 대기 없이 해제한다. 정리 응답이 불확정이면 §10으로 재확인한다. 각 batch에 §6.1의 필수
   condition과 index 변경이 포함되며, condition이 달라진 batch는 변경 없이 `Conflict`다.
 - Factory나 생성 callback이 실행되는 도중에 host가 폐기를 기록하면, 그 callback이 정상으로 끝나도 `Ready`가 기록되지 않고 기다리던
-  message의 handler 실행 횟수는 0이다. 생성 요청과 합류한 request는 `Unavailable`로 한 번 끝난다. 새 lease를 얻은 뒤 같은 ID를 다시 만들면
+  message의 handler 실행 횟수는 0이다. 생성 요청과 합류한 request는 만들 다른 후보가 없으면 `Unavailable`로 한 번 끝난다. 새 lease를 얻은 뒤 같은 ID를 다시 만들면
   새 incarnation이 생기고, 늦게 끝난 옛 callback은 그것을 바꾸지 않는다.
 - User Spot을 폐기하면 local member를 모두 정리한 뒤 Spot을 정리한다. Local member 수가 2,048을 넘어도 끝난다. 다른 host의 member row가
   남아 있는 동안 Spot authority를 바꾸지 않고 기다리며, 그 member가 leave하면 다음 renew interval에 끝난다. 다른 host의 Actor와 그 row는
@@ -2202,22 +2240,32 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 생성이 끝나면 `Ready`, 수용 공간과 최종 결과를 한 번에 기록하거나, record 삭제와 공간
   반환과 실패 결과를 한 번에 기록한다.
 - 같은 요청은 최초 deadline에서 5분 동안 저장한 최종 결과를 다시 읽을 수 있다.
-- 한 언어가 확보한 예약을 다른 언어의 target이 완료하거나 취소할 수 있으며, 그 사이 Store에는
-  authority record, 생성 요청 record와 최종 결과 record 외의 예약 record가 생기지 않는다.
-- `requestContentReference`가 `record-v1`이 아니거나, 생성 요청 record가 없거나, 그 bytes의 길이·SHA-256이
-  authority record의 값과 다르면 factory를 실행하지 않고 생성을 실패로 기록하며, 값이 모두 맞으면 실행한다.
-- Command 47·48은 source와 target 실행 세대, `OperationId`, 생성 record, `StoreVersion`과
-  object generation을 확인하고, command 20 결과는 한 번만 반환된다.
+- 한 언어의 source가 보낸 command 47·49로 다른 언어의 target이 예약하고 끝내며, 그 사이 Store에는 authority record와
+  최종 결과 record 외의 생성 record가 생기지 않는다.
+- 여러 source가 한 target에 동시에 만들 때 그 target의 수용 공간을 확보하는 batch는 모두 그 target이 제출한다.
+- 첫 후보에 자리가 없으면 source가 다음 후보에서 만들고, 첫 후보에는 예약과 pending 공간이 남지 않는다.
+- 다른 요청의 authority record 때문에 `Reserve`가 실패하면 후보를 제외하지 않고 다시 읽어, `Create`는 `AlreadyExists`,
+  `GetOrCreate`는 `Existing`으로 끝난다.
+- Actor와 User Spot에서 command 20만 잃으면 source는 저장된 `Created`와 `Rejected`를 받고, 요청을 다시 보내지 않는다.
+- 거절된 operation의 요청이 deadline 안에 다시 도착하고 그 `Reserve`의 응답까지 잃어도, target은 다시 제출하지 않고
+  저장된 `Rejected`로 답한다.
+- Callback이 끝난 뒤 같은 target의 다른 생성이 수용 공간 record를 먼저 바꿔 결과를 기록하는 batch가 `Conflict`가 돼도,
+  callback은 한 번만 실행되고 그 결과가 기록되며 `Creating`과 pending 공간이 남지 않는다.
+- 최종 결과가 저장된 operation의 요청이 deadline 안에 다른 target에 도착하면 factory를 실행하지 않고 그 결과로 답한다. 만든
+  object를 지운 뒤에도 같다.
+- Command 47·49는 source와 target 실행 세대와 `OperationId`를, command 48은 여기에 `StoreVersion`과 object
+  generation을 더해 확인하고, command 20 결과는 한 번만 반환된다.
 - `Creating` record와 공간 확보·사용·반환은 각각 하나의 Store 요청으로 처리되며, 같은 공간
   정보를 Framework 내부 bytes에 중복 저장하지 않는다.
 - Instance Spot 최초 생성에서 source는 owner를 미리 만들지 않고, 하나의 target만 factory를
   실행한다. 최초 message는 저장소에 쓰이지 않고 새 Spot에서 가장 먼저 실행된다(§7.1).
 - 최초 request가 취소되거나 deadline이 지난 뒤에 도착한 message도 `Ready` 전에는 실행되지 않는다(§7.1).
 - Activation 중에 같은 source의 같은 operation이 다시 도착하면 handler는 한 번만 실행된다(§7.1).
-- `Reserve`가 반영되고 응답만 잃으면 같은 target이 그 예약을 이어 가고 factory를 한 번만 실행한다(§7.1).
-- `Reserve`가 그 operation의 deadline과 그 뒤 한 번의 `Missing` 조회보다 늦게 반영돼도, owner lease와 lifecycle이 유효하면 target이 다음 owner lease 갱신 때 그 예약을 지우고 같은 ID의 Instance intent message가 다시 성공한다(§7.1).
-- Activation recovery 구간이 비어 있지 않은 authority record와, 생성 요청 field가 있는 Instance Spot의
-  `pendingCreation`은 `DataLost`로 끝난다(§3.4).
+- `Reserve`가 반영되고 응답만 잃으면 같은 target이 그 예약을 이어 가고 factory를 한 번만 실행한다(§7.1). Actor와 User
+  Spot도 같다.
+- `Reserve`가 그 operation의 deadline과 그 뒤 한 번의 `Missing` 조회보다 늦게 반영돼도, owner lease와 lifecycle이 유효하면 target이 다음 owner lease 갱신 때 그 예약과 pending 공간을 지우고 같은 ID의 다음 생성이 성공한다(§7.1). Actor와 User Spot도 같다.
+- Activation recovery 구간이 비어 있지 않은 authority record와, `pendingCreation`에 `reservationId` 외의 field가 있는
+  record는 `DataLost`로 끝난다(§3.4).
 - Instance Spot factory와 `RecreateOnRelocation`·`PreserveStateWith` factory를 등록한 host가 Location Store만으로
   시작하고, Actor·User Spot·Instance Spot을 다른 node로 옮긴다(§2).
 

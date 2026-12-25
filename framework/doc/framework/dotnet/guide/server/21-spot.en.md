@@ -112,7 +112,7 @@ shows the code that captures and restores that state.
 
 The calling node does not run the Spot, so it registers no factory. It picks the client role on
 that mesh instead, and registers the Location Store it reads locations from under the same
-prefix.
+namespace.
 
 ```csharp
 --8<-- "framework/languages/dotnet/tutorial/Client/Program.cs:location-store-client"

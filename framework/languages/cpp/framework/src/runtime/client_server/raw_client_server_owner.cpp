@@ -252,6 +252,17 @@ raw_client_server_server_t::poll (std::chrono::milliseconds timeout,
     return _port->poll (timeout, accept_application_receive);
 }
 
+bool raw_client_server_server_t::receive_pollin_differs (bool enabled)
+{
+    return _port && _port->pollin_differs (enabled);
+}
+
+void raw_client_server_server_t::set_receive_pollin_enabled (bool enabled)
+{
+    if (_port)
+        _port->set_pollin_enabled (enabled);
+}
+
 void raw_client_server_server_t::signal_activity () noexcept
 {
     if (_port)
@@ -722,23 +733,18 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     if (!received) {
         co_return client_server_pump_result_t::no_data;
     }
-    if (budget != nullptr) {
-        std::size_t bytes = 0;
-        if (received->is_single_part ())
-            bytes = received->first_part ().size ();
-        else
-            for (const auto &part : received->parts ())
-                bytes += part.size ();
+    const auto bytes = received->is_single_part () ? received->first_part ().size ()
+                                                   : sum_part_bytes (received->parts ());
+    if (budget != nullptr)
         budget->account (bytes);
-    }
     const bool capture_flow =
       dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
     auto validated = validate_inbound_record (*received, capture_flow, dispatch_options);
     if (validated.accepted) {
         protocol::retain_record_fields (received->parts (), validated.wire, true);
         co_return co_await enqueue_application_record (
-          std::move (*received), std::move (*validated.header), std::move (application_permit),
-          application_records, dispatch_options);
+          std::move (*received), std::move (*validated.header), bytes,
+          std::move (application_permit), application_records, dispatch_options);
     }
     if (application_records && !application_records->empty ())
         (void) co_await enqueue_application_records (*application_records, dispatch_options);
@@ -754,6 +760,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
 task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_application_record (
   detail::backend::raw_received_t received,
   messaging::envelope_header_t envelope,
+  std::size_t payload_bytes,
   std::shared_ptr<application_job_queue_t::permit_t> application_permit,
   std::vector<received_application_record_t> *application_records,
   const dispatch_options_t *dispatch_options)
@@ -775,7 +782,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     };
     record.envelope_header = std::move (envelope);
     received_application_record_t received_record{std::move (record),
-                                                  std::move (application_permit)};
+                                                  std::move (application_permit), payload_bytes};
     if (application_records) {
         application_records->push_back (std::move (received_record));
         co_return client_server_pump_result_t::application;
@@ -797,7 +804,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
             if (_mailbox.try_enqueue (std::move (received.record), [&received, dispatch_options] {
                     // From here the admitted record alone owns its permit.
                     if (received.permit)
-                        received.permit->mark_queued ();
+                        received.permit->mark_queued (received.payload_bytes);
                     if (dispatch_options) {
                         detail::message_flow_tracer_t flow (*dispatch_options);
                         auto &header = received.record.envelope_header;
@@ -866,6 +873,8 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
         }
         return results;
     });
+    if (_options.application_jobs)
+        _options.application_jobs->publish_pressure ();
     auto result = client_server_pump_result_t::application;
     for (std::size_t index = 0; index < results.size (); ++index) {
         if (results[index] == client_server_pump_result_t::backpressured) {

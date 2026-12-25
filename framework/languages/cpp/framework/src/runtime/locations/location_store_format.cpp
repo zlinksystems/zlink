@@ -1156,7 +1156,7 @@ class provider_location_repository_t::store_format_t
     static bool applied (const result_t<store_write_result_t> &result)
     {
         if (!result) {
-            if (result.error_kind () == framework_error_kind_t::unavailable)
+            if (detail::failure_kind (result) == framework_error_kind_t::unavailable)
                 return false;
             (void) result.value ();
         }
