@@ -1,0 +1,92 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp b/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
+index d6fe57a62ad..aa3b407fae6 100644
+--- a/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/location_repository.hpp
+@@ -969,7 +969,7 @@ class location_repository_t
+                       || std::holds_alternative<object_already_aborted_t> (result);
+         }
+         std::erase_if (discarded, [&] (const auto &item) {
+-            return item.reservation_id == stored ? deleted : item.stored;
++            return item.reservation_id == stored ? deleted : true;
+         });
+         co_return discarded;
+     }
+diff --git a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_service_start.cpp b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_service_start.cpp
+index 442f32939ea..c3f0399e246 100644
+--- a/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_service_start.cpp
++++ b/framework/languages/cpp/framework/src/runtime/mesh/mesh_node_host_service_start.cpp
+@@ -333,7 +333,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
+                     }
+                 };
+                 std::function<task_t<void> (discarded_reservation_t)> cleanup_reservation;
+-                if (_location_runtime)
++                if (false && _location_runtime)
+                     cleanup_reservation = _location_runtime->discarded_reservation_cleanup ();
+                 _nodes[index]->configure_instance_spot_operations (
+                   store, [this] { return current_location_owner (); },
+diff --git a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+index 7112d01d228..2c05a5faa23 100644
+--- a/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
++++ b/framework/languages/cpp/framework/src/runtime/spots/spot_runtime_relocation_readiness.cpp
+@@ -412,7 +412,7 @@ task_t<bool> spot_node_runtime_t::relocation_ready_async () const
+             // preparation holds the queue until that handler ends, so the Spot moves after it.
+             if (state->is_instance_spot () && !state->closed && state->close_reservation == 0
+                 && state->spot_serial_executor
+-                && state->spot_serial_executor->preparation_operation ())
++                && state->spot_serial_executor->preparation_operation () && false)
+                 return false;
+             if (!state->uses_application_readiness ())
+                 continue;
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
+index 99946f0473d..1069085cfdf 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
+@@ -57,7 +57,7 @@ discard_reservation (std::shared_ptr<activation_terminal_t> activation_terminal,
+     const auto aborted = co_await await_result (store->abort ({reservation.key, fence}));
+     const bool unconfirmed =
+       !aborted || std::holds_alternative<object_abort_conflict_t> (aborted.value ());
+-    if (unconfirmed && materializer->cleanup_reservation)
++    if (false && unconfirmed && materializer->cleanup_reservation)
+         co_await materializer->cleanup_reservation (std::move (reservation));
+     (void) aborted.value ();
+     discarded.value ();
+@@ -467,7 +467,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
+                 (void) co_await join_existing (current, std::move (current_ready));
+                 co_return;
+             }
+-            if (steady) {
++            if (steady && instance_materializer->relocation_policy
++                && instance_materializer->relocation_policy (request.target.stable_type)
++                     == zlink::framework::detail::factory_relocation_kind_t::disabled) {
+                 object_reserve_request_t release;
+                 release.key = {placement_object_kind_t::instance_spot, request.target.spot_id};
+                 release.intent.stable_type = request.target.stable_type;
+@@ -557,7 +559,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
+                     && detail::is_transient_error (reserve_result->error_kind ());
+         }
+         again =
+-          again && !settled () && std::chrono::system_clock::now () < reserve.operation_deadline;
++          false && again && !settled ()
++          && std::chrono::system_clock::now () < reserve.operation_deadline;
+     }
+     const bool holds_reservation =
+       *reserve_result && std::holds_alternative<object_reserved_t> (reserve_result->value ());
+@@ -644,8 +647,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
+     }
+     // The deadline and the Ready submission settle this activation once. After the
+     // submission the deadline can no longer end it, because Ready may already be stored.
+-    if ((deadline_settled && deadline_settled->exchange (true, std::memory_order_acq_rel))
+-        || settled ()) {
++    if (settled ()) {
+         const auto discarded = co_await await_result (discard ());
+         if (!discarded)
+             _options.mesh.runtime_failures->capture ([&] { discarded.value (); });
+@@ -671,7 +673,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
+     } else {
+         // Location runtime §10: a lost response is settled by reading the authority again.
+         const auto observed = co_await await_result (store->read_authority (authority_key));
+-        if (observed)
++        if (observed && false)
+             observe_ready (observed.value ());
+     }
+     if (!ready) {

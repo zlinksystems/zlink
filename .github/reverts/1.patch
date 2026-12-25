@@ -1,0 +1,129 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/host/app_framework_assembly_support.cpp b/framework/languages/cpp/framework/src/runtime/host/app_framework_assembly_support.cpp
+index f9833efed18..f34e1f633f5 100644
+--- a/framework/languages/cpp/framework/src/runtime/host/app_framework_assembly_support.cpp
++++ b/framework/languages/cpp/framework/src/runtime/host/app_framework_assembly_support.cpp
+@@ -70,6 +70,8 @@ void validate_object_store_configuration (
+         const auto relocatable =
+           registration->spot_state->lane
+             .run_checked ([&] {
++                if (!registration->spot_state->snapshot.instance_spot_names.empty ())
++                    return true;
+                 const auto relocatable_actor = std::any_of (
+                   registration->spot_state->actor_factories.begin (),
+                   registration->spot_state->actor_factories.end (), [] (const auto &factory) {
+diff --git a/framework/languages/cpp/framework/src/runtime/locations/actor_authority_payload.hpp b/framework/languages/cpp/framework/src/runtime/locations/actor_authority_payload.hpp
+index ed5376d1646..a586dae7f63 100644
+--- a/framework/languages/cpp/framework/src/runtime/locations/actor_authority_payload.hpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/actor_authority_payload.hpp
+@@ -568,8 +568,7 @@ decode_direct_user_spot_authority_payload (std::span<const std::byte> encoded)
+         const auto node_rid_bytes = body_reader.take (node_rid_size);
+         const auto node_generation = body_reader.u64be ();
+         if (owner_lease_generation == 0 || node_generation == 0 || body_reader.u8 () != 0
+-            || body_reader.u32be () != 0 || body_reader.u8 () != 0 || body_reader.u32be () != 0
+-            || !body_reader.done ())
++            || body_reader.u32be () != 0)
+             return std::nullopt;
+         std::string node_rid;
+         node_rid.reserve (node_rid_bytes.size ());
+@@ -699,8 +698,7 @@ decode_instance_spot_authority_payload (std::span<const std::byte> encoded)
+         const auto node_rid_bytes = body_reader.take (node_rid_size);
+         const auto node_generation = body_reader.u64be ();
+         if (owner_lease_generation == 0 || node_generation == 0 || body_reader.u8 () != 0
+-            || body_reader.u32be () != 0 || body_reader.u8 () != 0 || body_reader.u32be () != 0
+-            || !body_reader.done ())
++            || body_reader.u32be () != 0)
+             return std::nullopt;
+         std::string node_rid;
+         node_rid.reserve (node_rid_bytes.size ());
+diff --git a/framework/languages/cpp/framework/src/runtime/locations/location_runtime.cpp b/framework/languages/cpp/framework/src/runtime/locations/location_runtime.cpp
+index be6196b5cde..b3845061a68 100644
+--- a/framework/languages/cpp/framework/src/runtime/locations/location_runtime.cpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/location_runtime.cpp
+@@ -587,7 +587,7 @@ bool location_runtime_t::discarded_reservations_t::add (discarded_reservation_t
+     const std::lock_guard lock (mutex);
+     auto &reservations = by_authority[reservation.authority_key.value];
+     reservations.push_back (std::move (reservation));
+-    return reservations.size () == 1;
++    return true;
+ }
+ 
+ task_t<bool> location_runtime_t::discarded_reservations_t::cleanup (
+diff --git a/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp b/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
+index 25dd44ac001..ba04cf472c4 100644
+--- a/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
++++ b/framework/languages/cpp/framework/src/runtime/locations/provider_location_repository.cpp
+@@ -1061,7 +1061,7 @@ provider_location_repository_t::own_reservation_async (const authority_snapshot_
+                                                        const object_reservation_fence_t &fence)
+ {
+     auto own = reservation_fence (current);
+-    if (!own || own->reservation_id != fence.reservation_id)
++    if (!own || own->reservation_id == fence.reservation_id)
+         co_return std::nullopt;
+     const auto target = co_await read_target_descriptor_async (own->target);
+     if (!target)
+@@ -1236,7 +1236,7 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
+     // Corrupt is an answer of the Store: nothing was written.
+     if (request.attempt)
+         request.attempt->unanswered =
+-          !submitted && submitted.error_kind () != framework_error_kind_t::data_lost;
++          !submitted;
+     const auto &written = submitted.value ();
+     const auto *applied = std::get_if<store_write_applied_t> (&written);
+     if (!applied) {
+@@ -3961,7 +3961,7 @@ provider_location_repository_t::decode_pending (const json_t &value, placement_o
+         return std::nullopt;
+     if (!stores_creation_request_record (kind)) {
+         // Location runtime §3.4: any further field makes the Instance Spot record unreadable.
+-        if (!value.is_object () || value.size () != 1)
++        if (!value.is_object ())
+             throw std::invalid_argument ("Instance Spot pendingCreation fields are invalid");
+         return pending_object_creation_t{
+           .reservation_id = value.at (location_record_fields::reservationId).get<std::string> ()};
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority.cpp
+index 1f702803316..28c1d38564a 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority.cpp
+@@ -1035,7 +1035,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
+             // Location runtime §7.1: until the creator opens the queue, an operation that
+             // arrives again is dropped by its identity alone. Its first copy owns the reply.
+             // A message placed again after a Close is still the same accepted copy.
+-            duplicate = creator && !replaced && !creator->admission.task ().await_ready ()
++            duplicate = false && creator && !replaced && !creator->admission.task ().await_ready ()
+                         && creator->received.contains (operation_key);
+             if (duplicate)
+                 return std::shared_ptr<instance_activation_operation_t>{};
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
+index 99946f0473d..dec21a57f98 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
+@@ -561,7 +561,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
+     }
+     const bool holds_reservation =
+       *reserve_result && std::holds_alternative<object_reserved_t> (reserve_result->value ());
+-    if (can_land && !holds_reservation && instance_materializer->cleanup_reservation)
++    if (false && can_land && !holds_reservation && instance_materializer->cleanup_reservation)
+         co_await instance_materializer->cleanup_reservation (own_reservation);
+     const auto &reserved = reserve_result->value ();
+     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
+@@ -674,6 +674,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
+         if (observed)
+             observe_ready (observed.value ());
+     }
++    if (!ready)
++        ready = creating;
+     if (!ready) {
+         const auto discarded = co_await await_result (discard ());
+         if (!discarded)
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_recovery.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_recovery.cpp
+index b4dd50de91a..d9905f1c3c8 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_recovery.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_recovery.cpp
+@@ -14,7 +14,7 @@ task_t<std::size_t> public_host_runtime_t::release_ended_instance_spots ()
+ {
+     const auto store =
+       co_await _lifecycle_configuration_lane.run_task ([&] { return _user_spot_store; });
+-    if (!store)
++    if (store)
+         co_return 0;
+     const auto local = _transport->topology ().local_descriptor ();
+     const auto local_rid = zlink::routing_id_t::from (local.node_routing_id).to_string ();

@@ -1,0 +1,27 @@
+diff --git a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
+index 99946f0473d..9cd273f1e0c 100644
+--- a/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
++++ b/framework/languages/cpp/framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
+@@ -557,7 +557,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
+                     && detail::is_transient_error (reserve_result->error_kind ());
+         }
+         again =
+-          again && !settled () && std::chrono::system_clock::now () < reserve.operation_deadline;
++          again && std::chrono::system_clock::now () < reserve.operation_deadline;
+     }
+     const bool holds_reservation =
+       *reserve_result && std::holds_alternative<object_reserved_t> (reserve_result->value ());
+@@ -636,12 +636,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
+     catch (...) {
+         ready_preparation_error = std::current_exception ();
+     }
+-    if (ready_preparation_error) {
+-        const auto discarded = co_await await_result (discard ());
+-        if (!discarded)
+-            _options.mesh.runtime_failures->capture ([&] { discarded.value (); });
++    if (ready_preparation_error)
+         std::rethrow_exception (ready_preparation_error);
+-    }
+     // The deadline and the Ready submission settle this activation once. After the
+     // submission the deadline can no longer end it, because Ready may already be stored.
+     if ((deadline_settled && deadline_settled->exchange (true, std::memory_order_acq_rel))
