@@ -274,7 +274,8 @@ task_t<std::optional<row_t>> repository_t::update (row_t identity,
         store_write_request_t write{{store_version_condition_t{row_key, found->value.version},
                                      _locations.owner_condition (row.writer)},
                                     {store_put_t{row_key, bytes (encoded), retention}}};
-        auto result = co_await await_result (_locations._store.write (std::move (write)));
+        auto result = co_await await_result (
+          _locations._store.write_as (std::move (write), "compare_exchange"));
         if (result) {
             if (std::holds_alternative<store_write_applied_t> (result.value ()))
                 co_return std::move (row);
