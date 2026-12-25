@@ -11,7 +11,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
+#include <fstream>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <stop_token>
@@ -234,8 +237,37 @@ TEST (ActorMaintenanceJoin, ConsecutiveDeferredJoinsDoNotHoldTargetSpotDuringCap
     evidence.release_completion.complete (fw::result_t<void>::success ());
     {
         std::unique_lock lock (evidence.mutex);
-        ASSERT_TRUE (evidence.changed.wait_for (lock, wait_budget,
-                                                [&] { return evidence.completions.size () == 2; }));
+        const bool settled = evidence.changed.wait_for (
+          lock, wait_budget, [&] { return evidence.completions.size () == 2; });
+        if (!settled) {
+            std::cout << "OUT: completions=" << evidence.completions.size ()
+                      << " capture_pending=" << evidence.first_capture_pending << '\n';
+            for (std::size_t i = 0; i < evidence.completions.size (); ++i) {
+                const auto *failed =
+                  std::get_if<fw::actor_join_failed_t> (&evidence.completions[i]);
+                std::cout << "OUT: completion variant=" << evidence.completions[i].index ()
+                          << " failed_kind="
+                          << (failed ? static_cast<int> (failed->error_kind) : -1)
+                          << " owner=" << evidence.completion_owners[i] << '\n';
+            }
+            for (const auto *rid : {first_rid, third_rid, second_rid}) {
+                std::ifstream flow (std::string (rid) + ".flow");
+                std::deque<std::string> last;
+                for (std::string line; std::getline (flow, line);) {
+                    if (line.find ("oin") == std::string::npos
+                        && line.find ("reloc") == std::string::npos
+                        && line.find ("transfer") == std::string::npos)
+                        continue;
+                    last.push_back (line.substr (0, 500));
+                    if (last.size () > 14)
+                        last.pop_front ();
+                }
+                for (const auto &line : last)
+                    std::cout << "OUT: " << rid << ' ' << line << '\n';
+            }
+            std::cout << std::flush;
+        }
+        ASSERT_TRUE (settled);
         for (const auto &completion : evidence.completions) {
             const auto *failed = std::get_if<fw::actor_join_failed_t> (&completion);
             EXPECT_TRUE (std::holds_alternative<fw::actor_join_accepted_t> (completion))

@@ -26,7 +26,8 @@ task_t<void> spot_node_runtime_t::run_actor_join_admission_task (
 {
     join_result->joined.emplace (co_await runtime::await_result (runtime.run_actor_join_control (
       actor, control, join_spot_id, parts, request, remote_transfer, targets_entry_spot,
-      local_node_rid, *services, *serializers, &join_result->source_leave, deadline)));
+      local_node_rid, *services, *serializers, &join_result->source_leave, deadline,
+      &join_result->has_reply)));
 }
 
 bool spot_node_runtime_t::dispatch_mesh_record (
@@ -1125,11 +1126,19 @@ bool spot_node_runtime_t::dispatch_mesh_record (
       node_rid_t::from_string (std::string (control.current_actor.node_rid ().value ())),
       actor_type, std::string (control.current_actor.actor_id ().value ()),
       control.current_actor.object_generation ());
+    struct join_result_t
+    {
+        std::optional<result_t<actor_join_reply_t>> joined;
+        std::function<void (std::function<void (result_t<void>)>)> source_leave;
+        // A reply may have 0 bytes, so its size cannot tell that the Spot gave one.
+        bool has_reply = false;
+    };
+    auto join_result = std::make_shared<join_result_t> ();
     /* The Join runs as the target Spot's lifecycle item and owns the reply and
      * the record terminal from here (Spot-Actor membership: Join on the
      * lifecycle lane). The Spot lifecycle drain waits for it at shutdown. */
     auto reply = std::make_shared<std::function<void (result_t<actor_join_reply_t>)>> (
-      [reply_token = record.reply_token,
+      [reply_token = record.reply_token, join_result,
        deferred_terminal = defer_terminal ()] (result_t<actor_join_reply_t> joined) {
           if (!joined) {
               (void) runtime::host::actor_join_reply (
@@ -1139,9 +1148,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 {});
           } else {
               const std::vector<zlink::message_t> reply_parts =
-                joined.value ().reply.to_string ().empty ()
-                  ? std::vector<zlink::message_t>{}
-                  : std::vector<zlink::message_t>{joined.value ().reply};
+                join_result->has_reply ? std::vector<zlink::message_t>{joined.value ().reply}
+                                       : std::vector<zlink::message_t>{};
               (void) runtime::host::actor_join_reply (
                 reply_token,
                 result_t<runtime::host::actor_join_result_t>::success (
@@ -1156,12 +1164,6 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         if (auto owned = std::exchange (*reply, {}))
             owned (std::move (joined));
     };
-    struct join_result_t
-    {
-        std::optional<result_t<actor_join_reply_t>> joined;
-        std::function<void (std::function<void (result_t<void>)>)> source_leave;
-    };
-    auto join_result = std::make_shared<join_result_t> ();
     const bool remote_transfer =
       parts.size () >= 10 && owner.spot_id != join_dispatch_snapshot.local_node_rid;
     dispatch_wire_actor_join_admission (

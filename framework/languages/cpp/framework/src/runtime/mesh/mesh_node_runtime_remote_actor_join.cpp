@@ -94,8 +94,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::fail_remote_actor_join (
         runtime::invalidate_stale_spot_route (*s.route_resolver, s.target.spot_id, failed.error ());
     if (!s.completion_requested)
         co_return failed;
-    const auto delivered = co_await deliver_actor_join (s.actor, s.completion_operation_id_high,
-                                                        s.completion_operation_id_low, failed);
+    const auto delivered = co_await deliver_actor_join (
+      s.actor, s.completion_operation_id_high, s.completion_operation_id_low, failed, std::nullopt);
     co_return delivered ? failed
                         : detail::propagate_failure<actor_join_reply_t> (
                             delivered, "remote Actor Join failure completion callback failed");
@@ -213,8 +213,11 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
           actor_join_reply_t{1, s->actor, zlink::message_t::from (reply.value ().payload)});
         if (!s->completion_requested)
             co_return rejected;
+        // This packet has no field for the presence of a reply, so 0 bytes mean none.
         const auto delivered = co_await deliver_actor_join (
-          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
+          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected,
+          reply.value ().payload.empty () ? std::nullopt
+                                          : std::make_optional (rejected.value ().reply));
         co_return delivered ? rejected
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join rejected completion callback failed");
@@ -491,16 +494,14 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
         // direct-transfer chunks for the admission this reply approved.
         record_negotiated_receive_chunk_limit (s->actor, tail.receive_chunk_limit_bytes);
     }
-    auto application_reply = outcome.application_reply
-                               ? zlink::message_t::from (application_reply_payload)
-                               : zlink::message_t{};
     if (tail.join_result == runtime::protocol::actor_join_result_t::rejected) {
         const auto rejected = result_t<actor_join_reply_t>::success (
-          actor_join_reply_t{1, s->actor, application_reply});
+          actor_join_reply_t{1, s->actor, zlink::message_t::from (application_reply_payload)});
         if (!s->completion_requested)
             co_return rejected;
         const auto delivered = co_await deliver_actor_join (
-          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
+          s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected,
+          outcome.application_reply ? std::make_optional (rejected.value ().reply) : std::nullopt);
         co_return delivered ? rejected
                             : detail::propagate_failure<actor_join_reply_t> (
                                 delivered, "remote Actor Join completion callback failed");
