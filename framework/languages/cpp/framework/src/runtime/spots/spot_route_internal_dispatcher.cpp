@@ -124,9 +124,9 @@ task_t<result_t<void>> spot_route_internal_dispatcher_t::dispatch_send (
     (void) services;
     auto body = runtime::messaging::envelope_codec_t{}.decode_body (received.parts);
     if (!body) {
-        co_return result_t<void>::failure (body.error_kind (), body.error ()
-                                                                 ? body.error ()->what ()
-                                                                 : "actor route send body missing");
+        co_return result_t<void>::failure (detail::failure_kind (body),
+                                           body.error () ? body.error ()->what ()
+                                                         : "actor route send body missing");
     }
     try {
         if (header.message_name == spot_actor_commit_route_request_t::packet_name) {
@@ -149,7 +149,7 @@ task_t<result_t<void>> spot_route_internal_dispatcher_t::dispatch_send (
         auto actor_gateway = _actor_gateway;
         auto updated = actor_gateway.update_actor_ref (actor_ref);
         if (!updated) {
-            co_return result_t<void>::failure (updated.error_kind (),
+            co_return result_t<void>::failure (detail::failure_kind (updated),
                                                updated.error () ? updated.error ()->what ()
                                                                 : "actor ref update failed");
         }
@@ -657,7 +657,7 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
                             actor_gateway.update_actor_ref (committed.value ().actor);
                           if (!actor_ref_updated) {
                               complete (result_t<zlink::message_t>::failure (
-                                actor_ref_updated.error_kind (),
+                                detail::failure_kind (actor_ref_updated),
                                 actor_ref_updated.error () ? actor_ref_updated.error ()->what ()
                                                            : "remote actor ref update failed"));
                               return;
@@ -831,9 +831,9 @@ result_t<zlink::message_t> spot_route_internal_dispatcher_t::dispatch_request (
               zlink::message_t::from (request.payload));
             if (!dispatched) {
                 return result_t<zlink::message_t>::failure (
-                  dispatched.error_kind (), dispatched.error ()
-                                              ? dispatched.error ()->what ()
-                                              : "routed actor bound session send failed");
+                  detail::failure_kind (dispatched), dispatched.error ()
+                                                       ? dispatched.error ()->what ()
+                                                       : "routed actor bound session send failed");
             }
             return result_t<zlink::message_t>::success (detail::encoded_payload_to_raw (
               _serializers->get<actor_bound_session_route_reply_t> ().serialize (
