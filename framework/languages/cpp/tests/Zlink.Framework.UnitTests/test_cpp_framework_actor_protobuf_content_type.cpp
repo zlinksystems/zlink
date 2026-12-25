@@ -619,9 +619,8 @@ class ActorProtobufContentType : public testing::Test
   private:
     int _joins = 0;
 
-    fw::zlink_framework_options_t &configure (host_t &host,
-                                              const std::string &rid,
-                                              std::shared_ptr<lobby_counts_t> lobby_counts)
+    fw::zlink_framework_options_t &
+    configure (host_t &host, const std::string &rid, std::shared_ptr<lobby_counts_t> lobby_counts)
     {
         host.app.advanced ().services ().add_singleton<evidence_service_t> (
           std::make_unique<evidence_service_t> (evidence_service_t{evidence}));
@@ -634,11 +633,10 @@ class ActorProtobufContentType : public testing::Test
           .set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
           .listen ("tcp://127.0.0.1:0")
-          .add_entry_spot<lobby_t> (
-            [evidence = evidence, lobby_counts = std::move (lobby_counts)] (
-              fw::entry_spot_context_t context) {
-                return std::make_shared<lobby_t> (std::move (context), evidence, lobby_counts);
-            })
+          .add_entry_spot<lobby_t> ([evidence = evidence, lobby_counts = std::move (lobby_counts)] (
+                                      fw::entry_spot_context_t context) {
+              return std::make_shared<lobby_t> (std::move (context), evidence, lobby_counts);
+          })
           .add_spot_factory<room_t> (
             spot_type,
             [evidence = evidence] (fw::spot_context_t context) {
@@ -955,14 +953,13 @@ TEST_F (ActorProtobufContentType, MessageFollowForUnhostedActorDoesNotCreateEntr
       id, 1, zlink::routing_id_t::from (first_rid).to_bytes (), 1, 1, 1};
     fw::serializer_registry_t serializers;
     auto &gateway = caller_services.get_required<fw::detail::actor_gateway_runtime_t> ();
-    const auto result =
-      fw::detail::spot_node_runtime_t (registration->spot_state)
-        .relay_actor_packet (actor, gateway.actor_context (actor),
-                             fw::detail::stream_message_kind_t::send,
-                             note_t::descriptor ()->name (),
-                             zlink::message_t::from (std::string (filled)), caller_services,
-                             serializers, {}, &follow_fence)
-        .result_for (wait_budget);
+    const auto result = fw::detail::spot_node_runtime_t (registration->spot_state)
+                          .relay_actor_packet (actor, gateway.actor_context (actor),
+                                               fw::detail::stream_message_kind_t::send,
+                                               note_t::descriptor ()->name (),
+                                               zlink::message_t::from (std::string (filled)),
+                                               caller_services, serializers, {}, &follow_fence)
+                          .result_for (wait_budget);
     ASSERT_TRUE (result.has_value ());
     ASSERT_FALSE (result.value ());
     ASSERT_TRUE (result.value ().error ());
