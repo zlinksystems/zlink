@@ -6,8 +6,8 @@ import {
 import { ZlinkStreamCodec, ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import {
   protobufMessageTypes,
-  rejectProtobufDecode,
-  rejectProtobufEncode
+  rejectProtobufAt,
+  rejectProtobufDecode
 } from '@zlink-systems/stream-wire/internal/json';
 
 export const ZLINK_MESSAGEPACK_CONTENT_TYPE = ZlinkStreamContentType.MessagePack;
@@ -23,7 +23,7 @@ export const zlinkStreamMessagePackCodec: ZlinkStreamPayloadCodec = {
 /** The encoder asks its extension codec about every object it reaches (framework API §12). */
 class ProtobufRefusingExtensionCodec extends msgpack.ExtensionCodec {
   override tryToEncode(value: unknown, context: undefined): msgpack.ExtData | null {
-    rejectProtobufEncode(protobufMessageTypes.ofValue(value), 'MessagePack codec');
+    rejectProtobufAt(value, 'MessagePack codec');
     return super.tryToEncode(value, context);
   }
 }

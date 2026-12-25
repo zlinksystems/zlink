@@ -36,6 +36,10 @@ const inside = {
   'list value': (message) => [message],
   'list field': (message) => ({ items: [null, message] }),
   map: (message) => ({ items: { key: message } }),
+  'Map value': (message) => ({ items: new Map([['key', message]]) }),
+  'Map key': (message) => ({ items: new Map([[message, 'value']]) }),
+  'Set value': (message) => ({ items: new Set([message]) }),
+  'object inside Map': (message) => ({ items: new Map([['key', { body: message }]]) }),
   'two levels deep': (message) => ({ outer: { inner: { body: message } } })
 };
 const anywhere = { 'value itself': (message) => message, ...inside };
@@ -107,6 +111,10 @@ test('MessagePack refuses to decode into a generated class', () => {
 });
 
 test('MessagePack values without a Protobuf message keep their bytes', () => {
+  const cyclicMap = new Map();
+  cyclicMap.set(cyclicMap, cyclicMap);
+  const cyclicSet = new Set();
+  cyclicSet.add(cyclicSet);
   const values = [
     null,
     'text',
@@ -114,7 +122,12 @@ test('MessagePack values without a Protobuf message keep their bytes', () => {
     [1, null, 'two'],
     fields,
     new Carrier({ nested: [fields] }),
-    { at: new Date(1000), bytes: Uint8Array.of(1, 2, 3) }
+    { at: new Date(1000), bytes: Uint8Array.of(1, 2, 3) },
+    new Map([['key', 'value']]),
+    new Set(['value']),
+    { map: new Map([['key', { nested: 1 }]]), set: new Set([1, 2]) },
+    cyclicMap,
+    cyclicSet
   ];
   const serializer = createMessagePackSerializer();
   for (const value of values) {
@@ -190,12 +203,21 @@ test('a value without a Protobuf message is still encoded with the default type'
   const expected = [...Note.encode({ text: 'plain' }).finish()];
   const cyclic = { text: 'plain' };
   cyclic.self = cyclic;
+  const cyclicMap = new Map();
+  cyclicMap.set(cyclicMap, cyclicMap);
+  const cyclicSet = new Set();
+  cyclicSet.add(cyclicSet);
   for (const value of [
     { text: 'plain' },
     { text: 'plain', bytes: Uint8Array.of(1), list: [null, { deep: 1 }] },
+    { text: 'plain', map: new Map([['key', 'value']]), set: new Set(['value']) },
+    { text: 'plain', map: cyclicMap, set: cyclicSet },
     cyclic
   ]) {
     assert.deepEqual([...codec.encode(value).payload], expected);
+  }
+  for (const value of [new Map([['key', 'value']]), new Set(['value'])]) {
+    assert.deepEqual([...codec.encode(value).payload], [...Note.encode(value).finish()]);
   }
 });
 
