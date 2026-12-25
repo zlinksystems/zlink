@@ -414,11 +414,12 @@ void test_monitor_context_term_joins_active_callback ()
 
 namespace
 {
-// Stops the first producer right before its event enters the queue. Later
-// producers pass.
+// Stops the producer at stop_arrival_ right before its event enters the queue.
+// Other arrivals pass.
 struct enqueue_gate_t
 {
-    enqueue_gate_t () : arrivals (0), released (false)
+    explicit enqueue_gate_t (unsigned stop_arrival_ = 1) :
+        stop_arrival (stop_arrival_), arrivals (0), released (false)
     {
         zlink::test_set_monitor_enqueue_hook (on_enqueue, this);
     }
@@ -427,7 +428,7 @@ struct enqueue_gate_t
     {
         enqueue_gate_t *self = static_cast<enqueue_gate_t *> (arg_);
         std::unique_lock<std::mutex> lock (self->mutex);
-        if (++self->arrivals != 1)
+        if (++self->arrivals != self->stop_arrival)
             return;
         self->changed.notify_all ();
         self->changed.wait (lock, [self] { return self->released; });
@@ -435,7 +436,8 @@ struct enqueue_gate_t
     bool wait ()
     {
         std::unique_lock<std::mutex> lock (mutex);
-        return changed.wait_for (lock, observation_timeout, [this] { return arrivals != 0; });
+        return changed.wait_for (lock, observation_timeout,
+                                 [this] { return arrivals >= stop_arrival; });
     }
     void release ()
     {
@@ -445,41 +447,44 @@ struct enqueue_gate_t
     }
     std::mutex mutex;
     std::condition_variable changed;
+    unsigned stop_arrival;
     unsigned arrivals;
     bool released;
 };
 
-// A holder that keeps the lock fails every attempt; a passing one does not.
-bool monitor_lock_is_free (zlink::socket_monitor_runtime_t &worker_)
+struct change_twice_result_t
 {
-    for (int attempt = 0; attempt != 1000; ++attempt) {
-        if (worker_.sync.try_lock ()) {
-            worker_.sync.unlock ();
-            return true;
-        }
-        std::this_thread::sleep_for (std::chrono::microseconds (100));
-    }
-    return false;
-}
+    bool arrived;
+    bool lock_free;
+};
 
-// Changes the ready state twice. The first change is counted and its event is
-// not queued yet when the second change starts. If the second change can be
-// counted in that gap, it also gets its event into the queue first.
+// Changes the ready state twice. The first change stops before entering the
+// queue at stop_arrival_. If monitor.sync is free while it is stopped, record
+// the gap and let the second change run first so the reordering is observable.
 template <typename First, typename Second>
-bool change_twice (monitor_fixture_t &fixture_, First first_, Second second_)
+change_twice_result_t change_twice (monitor_fixture_t &fixture_,
+                                    First first_,
+                                    Second second_,
+                                    unsigned stop_arrival_ = 1)
 {
-    enqueue_gate_t gate;
+    enqueue_gate_t gate (stop_arrival_);
     std::thread first (first_);
     const bool arrived = gate.wait ();
-    const bool gap = arrived && monitor_lock_is_free (fixture_.core->test_monitor_worker ());
+    zlink::socket_monitor_runtime_t &worker = fixture_.core->test_monitor_worker ();
+    bool lock_free = false;
+    if (arrived && worker.sync.try_lock ()) {
+        lock_free = true;
+        worker.sync.unlock ();
+    }
     std::thread second (second_);
-    if (gap)
+    if (lock_free)
         second.join ();
     gate.release ();
     first.join ();
-    if (!gap)
+    if (!lock_free)
         second.join ();
-    return arrived;
+    const change_twice_result_t result = {arrived, lock_free};
+    return result;
 }
 
 zlink::endpoint_uri_pair_t ready_peer (const char *remote_)
@@ -493,36 +498,40 @@ const zlink_socket_monitor_event_mask_t connection_events =
 
 void test_monitor_simultaneous_disconnects_end_with_ready_count_zero ()
 {
-    monitor_fixture_t fixture (0, connection_events);
-    TEST_ASSERT_TRUE (fixture.configured);
-    zlink::socket_base_t *core = fixture.core;
-    const zlink::endpoint_uri_pair_t one = ready_peer ("tcp://one");
-    const zlink::endpoint_uri_pair_t two = ready_peer ("tcp://two");
-    core->event_connection_ready_changed (one, NULL, 0);
-    core->event_connection_ready_changed (two, NULL, 0);
-    uint64_t up[2] = {0, 0};
-    const bool connected = fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &up[0])
-                           && fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &up[1]);
-    const bool arrived =
-      change_twice (fixture, [&] { core->event_disconnected (one, 0, NULL, 0); },
-                    [&] { core->event_disconnected (two, 0, NULL, 0); });
-    uint64_t reason = 0;
-    uint64_t down[2] = {99, 99};
-    bool ordered = true;
-    for (int i = 0; i != 2; ++i) {
-        ordered = fixture.receive_kind (ZLINK_EVENT_DISCONNECTED, &reason) && ordered;
-        ordered = fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &down[i]) && ordered;
+    for (unsigned stop_arrival = 1; stop_arrival <= 2; ++stop_arrival) {
+        monitor_fixture_t fixture (0, connection_events);
+        TEST_ASSERT_TRUE (fixture.configured);
+        zlink::socket_base_t *core = fixture.core;
+        const zlink::endpoint_uri_pair_t one = ready_peer ("tcp://one");
+        const zlink::endpoint_uri_pair_t two = ready_peer ("tcp://two");
+        core->event_connection_ready_changed (one, NULL, 0);
+        core->event_connection_ready_changed (two, NULL, 0);
+        uint64_t up[2] = {0, 0};
+        const bool connected = fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &up[0])
+                               && fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &up[1]);
+        const change_twice_result_t result =
+          change_twice (fixture, [&] { core->event_disconnected (one, 0, NULL, 0); },
+                        [&] { core->event_disconnected (two, 0, NULL, 0); }, stop_arrival);
+        uint64_t reason = 0;
+        uint64_t down[2] = {99, 99};
+        bool ordered = true;
+        for (int i = 0; i != 2; ++i) {
+            ordered = fixture.receive_kind (ZLINK_EVENT_DISCONNECTED, &reason) && ordered;
+            ordered = fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &down[i]) && ordered;
+        }
+        const uint32_t remaining = core->test_monitor_ready_count ();
+        const bool closed = fixture.close ();
+        TEST_ASSERT_TRUE (connected);
+        TEST_ASSERT_EQUAL_UINT64 (2, up[1]);
+        TEST_ASSERT_TRUE (result.arrived);
+        TEST_ASSERT_FALSE_MESSAGE (result.lock_free,
+                                   "monitor.sync was released before enqueueing the event");
+        TEST_ASSERT_TRUE_MESSAGE (ordered, "a disconnect must precede its own ready count");
+        TEST_ASSERT_EQUAL_UINT32 (0, remaining);
+        TEST_ASSERT_EQUAL_UINT64 (1, down[0]);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE (0, down[1], "the last ready count is stale");
+        TEST_ASSERT_TRUE (closed);
     }
-    const uint32_t remaining = core->test_monitor_ready_count ();
-    const bool closed = fixture.close ();
-    TEST_ASSERT_TRUE (connected);
-    TEST_ASSERT_EQUAL_UINT64 (2, up[1]);
-    TEST_ASSERT_TRUE (arrived);
-    TEST_ASSERT_TRUE_MESSAGE (ordered, "a disconnect must precede its own ready count");
-    TEST_ASSERT_EQUAL_UINT32 (0, remaining);
-    TEST_ASSERT_EQUAL_UINT64 (1, down[0]);
-    TEST_ASSERT_EQUAL_UINT64_MESSAGE (0, down[1], "the last ready count is stale");
-    TEST_ASSERT_TRUE (closed);
 }
 
 void test_monitor_disconnect_during_new_connection_keeps_count_order ()
@@ -535,7 +544,7 @@ void test_monitor_disconnect_during_new_connection_keeps_count_order ()
     core->event_connection_ready_changed (one, NULL, 0);
     uint64_t up = 0;
     const bool connected = fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &up);
-    const bool arrived =
+    const change_twice_result_t result =
       change_twice (fixture, [&] { core->event_connection_ready_changed (two, NULL, 0); },
                     [&] { core->event_disconnected (one, 0, NULL, 0); });
     uint64_t reason = 0;
@@ -547,7 +556,9 @@ void test_monitor_disconnect_during_new_connection_keeps_count_order ()
     const uint32_t remaining = core->test_monitor_ready_count ();
     const bool closed = fixture.close ();
     TEST_ASSERT_TRUE (connected);
-    TEST_ASSERT_TRUE (arrived);
+    TEST_ASSERT_TRUE (result.arrived);
+    TEST_ASSERT_FALSE_MESSAGE (result.lock_free,
+                               "monitor.sync was released before enqueueing the event");
     TEST_ASSERT_TRUE_MESSAGE (ordered, "events left the order of the state changes");
     TEST_ASSERT_EQUAL_UINT64 (2, second_up);
     TEST_ASSERT_EQUAL_UINT32 (1, remaining);
@@ -571,7 +582,7 @@ void test_monitor_pipe_release_during_new_connection_keeps_count_order ()
     const bool connected = fixture.receive_kind (ZLINK_EVENT_CONNECTION_READY, &up);
     const zlink::endpoint_uri_pair_t other = ready_peer ("tcp://other");
     int disconnected = -1;
-    const bool arrived =
+    const change_twice_result_t result =
       change_twice (fixture, [&] { disconnected = zlink_disconnect (fixture.source, endpoint); },
                     [&] { core->event_connection_ready_changed (other, NULL, 0); });
     uint64_t down = 99;
@@ -584,7 +595,9 @@ void test_monitor_pipe_release_during_new_connection_keeps_count_order ()
     TEST_ASSERT_TRUE (connected);
     TEST_ASSERT_EQUAL_UINT64 (1, up);
     TEST_ASSERT_EQUAL_INT (0, disconnected);
-    TEST_ASSERT_TRUE_MESSAGE (arrived, "the released pipe reported no ready count");
+    TEST_ASSERT_TRUE_MESSAGE (result.arrived, "the released pipe reported no ready count");
+    TEST_ASSERT_FALSE_MESSAGE (result.lock_free,
+                               "monitor.sync was released before enqueueing the event");
     TEST_ASSERT_TRUE (ordered);
     TEST_ASSERT_EQUAL_UINT32 (1, remaining);
     TEST_ASSERT_EQUAL_UINT64 (0, down);
