@@ -282,7 +282,7 @@ task_t<std::optional<row_t>> repository_t::update (row_t identity,
                 data_lost ("Location Store reported a corrupt relocation reply write");
             continue;
         }
-        if (!detail::is_transient_error (result.error_kind ()))
+        if (!detail::is_transient_error (detail::failure_kind (result)))
             (void) result.value ();
         // Resolve the unknown outcome before the existing relay pump retries.
         const auto observed = co_await _locations._store.read (row_key);

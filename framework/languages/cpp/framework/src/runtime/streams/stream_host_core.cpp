@@ -206,9 +206,9 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
 
     auto encoded = _runtime.encode_frame (header, payload, byte_stream_unreliable);
     if (!encoded) {
-        throw framework_exception_t (encoded.error_kind (), encoded.error ()
-                                                              ? encoded.error ()->what ()
-                                                              : "STREAM frame encode failed");
+        throw framework_exception_t (detail::failure_kind (encoded),
+                                     encoded.error () ? encoded.error ()->what ()
+                                                      : "STREAM frame encode failed");
     }
     auto &encoded_frame = encoded.value ();
     const auto frame_bytes = encoded_frame.size ();
@@ -722,7 +722,7 @@ stream_host_service_t::listener_t::get_or_create_core_session (
               self->request_core_peer_disconnect (rid, "transport_error");
       });
     if (!connected) {
-        throw framework_exception_t (connected.error_kind (),
+        throw framework_exception_t (detail::failure_kind (connected),
                                      connected.error () ? connected.error ()->what ()
                                                         : "STREAM connected dispatch failed");
     }
@@ -1020,7 +1020,8 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
                     std::string ("result=") + (result ? "success" : "failure")
                       + (result
                            ? std::string ()
-                           : " kind=" + std::to_string (static_cast<int> (result.error_kind ()))
+                           : " kind="
+                               + std::to_string (static_cast<int> (detail::failure_kind (result)))
                                + " error="
                                + (result.error () ? result.error ()->what () : "unknown")),
                     &_runtime.dispatch_options_ref ());
@@ -1057,7 +1058,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
         trace_stream_host (
           "core-dispatch-rejected", _stream, header,
           "rid=" + rid.to_hex ()
-            + " kind=" + std::to_string (static_cast<int> (rejected->error_kind ()))
+            + " kind=" + std::to_string (static_cast<int> (detail::failure_kind (*rejected)))
             + " error=" + (rejected->error () ? rejected->error ()->what () : "unknown"),
           &_runtime.dispatch_options_ref ());
         report_packet_dispatch_error (header, *rejected);
@@ -1068,7 +1069,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
          * continuation only records the close intent; the Core loop
          * executes it outside every session lock, and
          * begin_core_session_close keeps the duplicate a no-op. */
-        if (rejected->error_kind () == framework_error_kind_t::protocol_error) {
+        if (detail::failure_kind (*rejected) == framework_error_kind_t::protocol_error) {
             send_core_error_frame (
               rid, current->stream, header, *rejected, [this, rid] (bool sent) {
                   request_core_peer_disconnect (rid, sent ? "protocol_error" : "transport_error");
