@@ -198,6 +198,22 @@ struct location_runtime_test_access_t
           .get ();
     }
 
+    static std::size_t pending_discarded_cleanups (location_runtime_t &runtime)
+    {
+        return runtime._lane
+          ->run_checked ([&] {
+              return std::count_if (
+                runtime._repository_operations->begin (), runtime._repository_operations->end (),
+                [] (const auto &pending) {
+                    return !pending->drained.task ().await_ready ()
+                           && std::dynamic_pointer_cast<location_runtime_t::discarded_authority_t> (
+                                pending)
+                                != nullptr;
+                });
+          })
+          .get ();
+    }
+
     static bool cleanup_submitted (location_runtime_t &runtime,
                                    std::chrono::milliseconds timeout,
                                    std::function<void ()> advance = {})

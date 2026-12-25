@@ -222,6 +222,11 @@ class provider_location_repository_t final : public location_repository_t
 
     enum class stale_authority_reclaim_result_t;
 
+    // The reservation that this Reserve submitted before and that is still valid.
+    task_t<std::optional<object_reserved_t>>
+    own_reservation_async (const authority_snapshot_t &current,
+                           const object_reservation_fence_t &fence);
+
     task_t<object_reserve_result_t> reserve_once (const object_reserve_request_t &request,
                                                   std::stop_token cancellation,
                                                   bool *retry_reclaim,
@@ -651,9 +656,11 @@ class provider_location_repository_t final : public location_repository_t
     static placement_allocation_t decode_allocation (const json_t &value,
                                                      const location_owner_token_t &owner);
 
-    static json_t encode_pending (const std::optional<pending_object_creation_t> &value);
+    static json_t encode_pending (const std::optional<pending_object_creation_t> &value,
+                                  placement_object_kind_t kind);
 
-    static std::optional<pending_object_creation_t> decode_pending (const json_t &value);
+    static std::optional<pending_object_creation_t> decode_pending (const json_t &value,
+                                                                    placement_object_kind_t kind);
 
     friend std::vector<std::byte> encode_authority (const authority_snapshot_t &value,
                                                     std::string_view visible_version);

@@ -106,7 +106,7 @@ using user_spot_close_begin_callback_t = std::function<task_t<service::spot_clos
   const spot_id_t &, std::uint64_t, std::uint64_t)>;
 struct instance_spot_retained_message_t
 {
-    std::shared_ptr<const runtime::protocol::instance_activation_recovery_t> original_activation;
+    std::shared_ptr<const runtime::protocol::instance_activation_message_t> original_activation;
     std::function<task_t<zlink::message_t> ()> resume_missing;
     mutable std::shared_ptr<task_completion_source_t<zlink::message_t>> completion;
 };
@@ -2083,10 +2083,11 @@ class spot_node_runtime_t
         {},
       const char *stop_deadline_message = nullptr,
       bool completion_requested = true);
-    void enqueue_actor_handoff_replay (const actor_ref_t &actor_ref,
-                                       std::vector<handoff_packet_t> backlog,
-                                       service_provider_t &services,
-                                       std::string transfer_id);
+    std::vector<runtime::serial_prefix_work_t>
+    actor_handoff_prefix (const actor_ref_t &actor_ref,
+                          std::vector<handoff_packet_t> backlog,
+                          service_provider_t services,
+                          const std::string &transfer_id);
     // Drains a source-side handoff after a pre-commit failure while the move
     // gate remains closed. Replay is posted before the gate is removed, so a
     // new dispatch cannot overtake the preserved packets.

@@ -50,12 +50,10 @@ struct activation_terminal_t
     }
 };
 
-protocol::instance_activation_recovery_t
-read_stored_instance_activation (const std::optional<std::vector<std::uint8_t>> &payload,
-                                 std::size_t expected_size,
-                                 const std::array<std::byte, 32> &expected_hash,
-                                 std::string_view spot_id,
-                                 const authority_key_t &key);
+// Identity of one operation of one source process.
+std::string wire_operation_key (const std::vector<std::uint8_t> &source,
+                                std::uint64_t source_generation,
+                                const protocol::wire_operation_id_t &operation);
 
 std::vector<std::byte> ready_user_spot_authority_payload (const stateful::object_ref_t &object,
                                                           const std::string &stable_type,
