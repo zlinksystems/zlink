@@ -59,30 +59,11 @@ record_user_spot_creation_terminal (
   const object_reservation_fence_t &fence,
   bool accepted,
   bool rejected,
-  const std::string &ready_mesh_name,
-  const std::vector<std::byte> &ready_payload,
-  const std::optional<protocol::application_payload_t> &reply = std::nullopt)
+  std::vector<std::byte> envelope,
+  const std::vector<std::byte> &ready_payload)
 {
-    const auto terminal_result = (accepted || rejected) ? protocol::pb::REQUEST_TERMINAL_RESULT_OK
-                                                        : protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
-    const auto failure_code = (accepted || rejected)
-                                ? std::optional<protocol::pb::FrameworkErrorCode>{}
-                                : std::make_optional (
-                                    protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
-    const auto creation_result =
-      accepted   ? std::make_optional (protocol::actor_create_result_t::created)
-      : rejected ? std::make_optional (protocol::actor_create_result_t::rejected)
-                 : std::nullopt;
-    std::optional<actor_ref_t> spot_identity;
-    if (accepted || rejected)
-        spot_identity = ::zlink::framework::detail::actor_ref_access_t::make (
-          fence.target.node_rid, ready_mesh_name, key.global_id, fence.object_generation);
     creation_terminal_publication_t publication{
-      operation,
-      (accepted || rejected)
-        ? mesh_node_host_service_detail::actor_terminal_envelope (
-            terminal_result, failure_code, creation_result, spot_identity, reply)
-        : mesh_node_host_service_detail::creation_failed_envelope (key.kind),
+      operation, std::move (envelope),
       messaging::request_deadline_utc_from_unix_ms (request.deadline_unix_ms)};
     object_creation_completion_t completion;
     if (accepted)
@@ -1318,7 +1299,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto settle_terminal =
                   [&] (bool accepted,
                        bool rejected,
-                       const std::optional<protocol::application_payload_t> &reply,
+                       std::vector<std::byte> envelope,
                        std::exception_ptr local_cause = {}) -> task_t<settle_outcome_t> {
                     const auto ready_payload =
                       accepted ? ready_user_spot_authority_payload (exact_ref, request.stable_type,
@@ -1331,13 +1312,13 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const auto settled = co_await settle_target_creation (
                       {ops, spot_authority_key (global_id), creating_snapshot, fence.reservation_id,
                        operation, [store, request, operation, key, fence, accepted, rejected,
-                                   ready_payload, reply] (
+                                   envelope, ready_payload] (
                                     const authority_snapshot_t &refreshed) -> task_t<bool> {
                            auto current_fence = fence;
                            current_fence.expected_store_version = refreshed.store_version;
                            const auto stored = co_await record_user_spot_creation_terminal (
                              *store, request, operation, key, current_fence, accepted, rejected,
-                             fence.target.mesh_name, ready_payload, reply);
+                             envelope, ready_payload);
                            co_return stored.has_value ();
                        }});
                     if (settled.outcome == settle_outcome_t::lease_ended) {
@@ -1458,9 +1439,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                           failure_mapper.target_failure_reply (materialization.exception ())
                             .value ());
                     } else {
-                        const auto settled =
-                          co_await settle_terminal (false, false, std::nullopt,
-                                                    materialization.exception ());
+                        const auto settled = co_await settle_terminal (
+                          false, false,
+                          mesh_node_host_service_detail::creation_failed_envelope (key.kind),
+                          materialization.exception ());
                         if (settled == settle_outcome_t::applied)
                             finish_in_flight (
                               false,
@@ -1474,11 +1456,39 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     continue;
                 }
                 auto &materialized = materialization.value ();
+                const auto spot_identity = ::zlink::framework::detail::actor_ref_access_t::make (
+                  fence.target.node_rid, fence.target.mesh_name, key.global_id,
+                  fence.object_generation);
+                // 01-location-runtime §7: check serialized terminal result (incl. reply) <=
+                // 1,048,576 bytes before submitting. Oversized approval OR rejection is treated
+                // identically to a callback exception: delete Creating, return capacity, discard
+                // object, record typed Failed once, and finish with InternalFailure.
+                auto prepared_terminal =
+                  mesh_node_host_service_detail::prepare_creation_terminal_envelope (
+                    key.kind, protocol::pb::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+                    materialized.accepted ? protocol::actor_create_result_t::created
+                                          : protocol::actor_create_result_t::rejected,
+                    spot_identity, materialized.application_reply);
+                if (prepared_terminal.oversized) {
+                    co_await preparation_terminal.finish (false);
+                    (void) _objects.abort_create (local.attempt);
+                    const auto settled = co_await settle_terminal (
+                      false, false, std::move (prepared_terminal.envelope));
+                    if (settled == settle_outcome_t::applied)
+                        finish_in_flight (
+                          false,
+                          static_cast<std::uint32_t> (
+                            protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                          static_cast<std::uint32_t> (
+                            protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
+                          protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
+                    continue;
+                }
                 if (!materialized.accepted) {
                     co_await preparation_terminal.finish (false);
                     (void) _objects.abort_create (local.attempt);
-                    const auto settled =
-                      co_await settle_terminal (false, true, materialized.application_reply);
+                    const auto settled = co_await settle_terminal (
+                      false, true, std::move (prepared_terminal.envelope));
                     if (settled == settle_outcome_t::applied)
                         finish_in_flight (
                           false,
@@ -1488,7 +1498,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     continue;
                 }
                 const auto settled =
-                  co_await settle_terminal (true, false, materialized.application_reply);
+                  co_await settle_terminal (true, false, std::move (prepared_terminal.envelope));
                 if (settled != settle_outcome_t::applied) {
                     co_await preparation_terminal.finish (false);
                     (void) _objects.abort_create (local.attempt);

@@ -12,8 +12,10 @@ namespace zlink::framework::runtime::mesh_node_host_service_detail
 namespace wire = protocol::service_wire;
 namespace proto = wire::pb;
 
-std::vector<std::byte>
-actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
+namespace
+{
+proto::CreationOperationTerminalV2
+build_creation_terminal (service::v1::RequestTerminalResult terminal_result,
                          std::optional<service::v1::FrameworkErrorCode> failure_code,
                          std::optional<protocol::actor_create_result_t> creation_result,
                          const std::optional<actor_ref_t> &actor,
@@ -51,6 +53,44 @@ actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
         auto &inline_payload = *terminal.mutable_payload ();
         inline_payload.assign (payload.begin (), payload.end ());
     }
+    return terminal;
+}
+} // namespace
+
+prepared_creation_terminal_t
+prepare_creation_terminal_envelope (placement_object_kind_t kind,
+                                    service::v1::RequestTerminalResult terminal_result,
+                                    std::optional<service::v1::FrameworkErrorCode> failure_code,
+                                    std::optional<protocol::actor_create_result_t> creation_result,
+                                    const std::optional<actor_ref_t> &actor,
+                                    const std::optional<protocol::application_payload_t> &reply)
+{
+    auto terminal =
+      build_creation_terminal (terminal_result, failure_code, creation_result, actor, reply);
+    const auto byte_size = terminal.ByteSizeLong ();
+    if (byte_size > kMaxCreationTerminalResultBytes
+        || byte_size > wire::BOUNDS.creationTerminalEnvelopeBytes)
+        return {creation_failed_envelope (kind), true};
+    if (const auto error = wire::validate (terminal)) {
+        if (reply && reply->payload_bytes ().size () > wire::BOUNDS.creationTerminalEnvelopeBytes)
+            return {creation_failed_envelope (kind), true};
+        throw std::invalid_argument (std::string (error->rule));
+    }
+    std::vector<std::byte> result (byte_size);
+    if (!terminal.SerializeToArray (result.data (), static_cast<int> (result.size ())))
+        throw std::invalid_argument ("creation terminal protobuf serialization failed");
+    return {std::move (result), false};
+}
+
+std::vector<std::byte>
+actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
+                         std::optional<service::v1::FrameworkErrorCode> failure_code,
+                         std::optional<protocol::actor_create_result_t> creation_result,
+                         const std::optional<actor_ref_t> &actor,
+                         const std::optional<protocol::application_payload_t> &reply)
+{
+    auto terminal =
+      build_creation_terminal (terminal_result, failure_code, creation_result, actor, reply);
     if (const auto error = wire::validate (terminal))
         throw std::invalid_argument (std::string (error->rule));
     std::vector<std::byte> result (terminal.ByteSizeLong ());

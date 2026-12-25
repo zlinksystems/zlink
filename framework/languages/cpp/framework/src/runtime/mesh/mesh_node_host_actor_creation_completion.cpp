@@ -27,6 +27,7 @@ using mesh_node_host_service_detail::actor_terminal_envelope;
 using mesh_node_host_service_detail::complete_actor_creation;
 using mesh_node_host_service_detail::creation_failed_envelope;
 using mesh_node_host_service_detail::make_target_reservation_ops;
+using mesh_node_host_service_detail::prepare_creation_terminal_envelope;
 using mesh_node_host_service_detail::target_actor_authority_payload;
 
 namespace
@@ -467,12 +468,38 @@ task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_cre
     if (!joined.value ().reply.is_empty ())
         terminal_reply = protocol::application_payload_t{stable_type, "application/octet-stream",
                                                          joined.value ().reply.to_bytes ()};
-    const auto envelope = actor_terminal_envelope (
-      service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
+    // 01-location-runtime §7: check serialized terminal result (incl. reply) <= 1,048,576 bytes
+    // before submitting. Oversized approval OR rejection is treated like a callback exception:
+    // delete Creating, return capacity, record typed Failed once, discard object, InternalFailure.
+    auto prepared_terminal = prepare_creation_terminal_envelope (
+      reserve_key.kind, service::v1::REQUEST_TERMINAL_RESULT_OK, std::nullopt,
       accepted ? protocol::actor_create_result_t::created
                : protocol::actor_create_result_t::rejected,
       created, terminal_reply);
-    const creation_terminal_publication_t publication{operation, envelope, operation_deadline};
+    if (prepared_terminal.oversized) {
+        const creation_terminal_publication_t failed_publication{
+          operation, std::move (prepared_terminal.envelope), operation_deadline};
+        const auto settled_failed = co_await settle_target_creation (
+          {ops, actor_authority_key (actor_id.value ()), creating_snapshot, fence.reservation_id,
+           operation, [store = _location_store, reserve_key, fence, failed_publication] (
+                        const authority_snapshot_t &refreshed) -> task_t<bool> {
+               auto current_fence = fence;
+               current_fence.expected_store_version = refreshed.store_version;
+               const auto outcome = co_await store->complete_creation (
+                 {reserve_key, current_fence, object_creation_failed_t{failed_publication}});
+               co_return std::holds_alternative<object_creation_completed_result_t> (outcome)
+                 || std::holds_alternative<object_creation_already_completed_result_t> (outcome);
+           }});
+        if (settled_failed.outcome == settle_outcome_t::lease_ended)
+            co_return detail::result_access_t::failure<actor_create_result_t> (
+              target_outcome_unconfirmed_exception_t ());
+        tracked.mark_creation_finished ();
+        co_return result_t<actor_create_result_t>::failure (
+          framework_error_kind_t::internal_failure,
+          "Actor creation terminal result exceeds 1 MiB limit");
+    }
+    const creation_terminal_publication_t publication{
+      operation, std::move (prepared_terminal.envelope), operation_deadline};
     std::shared_ptr<host::public_host_runtime_t> owner;
     for (const auto &local : _nodes)
         if (target.rid == local->native_node ().status ().routing_id ())

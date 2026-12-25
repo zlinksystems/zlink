@@ -3723,8 +3723,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_compile_features(test_cpp_framework_target_reservation PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_target_reservation)
   target_use_zlink_gtest_main(test_cpp_framework_target_reservation)
+  add_dependencies(test_cpp_framework_target_reservation zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_target_reservation PRIVATE zlink::framework)
   target_include_directories(test_cpp_framework_target_reservation PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src)

@@ -105,6 +105,28 @@ make_target_reservation_ops (std::shared_ptr<location_repository_t> store,
 std::optional<std::vector<std::uint8_t>>
 extract_creation_payload_frame (const std::vector<zlink::message_t> &parts);
 
+inline constexpr std::size_t kMaxCreationTerminalResultBytes = 1024u * 1024u;
+
+struct prepared_creation_terminal_t
+{
+    std::vector<std::byte> envelope;
+    bool oversized = false;
+};
+
+// Serializes the creation terminal result (including Application reply) and checks
+// the 1,048,576-byte limit before submitting to the Store (01-location-runtime §7).
+// When the serialized terminal exceeds the limit, returns oversized = true with the
+// typed Failed envelope for `kind` so callers treat it identically to a callback
+// exception (delete Creating, return capacity, discard object, record Failed once,
+// and finish with InternalFailure).
+prepared_creation_terminal_t
+prepare_creation_terminal_envelope (placement_object_kind_t kind,
+                                    service::v1::RequestTerminalResult terminal_result,
+                                    std::optional<service::v1::FrameworkErrorCode> failure_code,
+                                    std::optional<protocol::actor_create_result_t> creation_result,
+                                    const std::optional<actor_ref_t> &actor,
+                                    const std::optional<protocol::application_payload_t> &reply);
+
 std::vector<std::byte>
 actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
                          std::optional<service::v1::FrameworkErrorCode> failure_code,

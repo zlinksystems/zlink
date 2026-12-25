@@ -380,12 +380,18 @@ run_actor_create_target (std::shared_ptr<detail::mesh_node_runtime_t> node,
     if (!joined.value ().reply.is_empty ())
         application_reply.emplace (request.stable_type, "application/octet-stream",
                                    joined.value ().reply.to_bytes ());
-    // Wire v0.1.20: case_3 (Rejected) carries actor_id + actor_object_generation.
+    // 01-location-runtime §7: check serialized terminal result (incl. reply) <= 1,048,576 bytes
+    // before submitting. Oversized approval OR rejection is treated like a callback exception:
+    // delete Creating, return capacity, record typed Failed once, discard object, InternalFailure.
+    auto prepared_terminal = prepare_creation_terminal_envelope (
+      key.kind, terminal::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind, actor,
+      application_reply);
+    if (prepared_terminal.oversized) {
+        co_await settle_failure ();
+        co_return;
+    }
     const creation_terminal_publication_t publication{
-      operation,
-      actor_terminal_envelope (terminal::REQUEST_TERMINAL_RESULT_OK, std::nullopt, result_kind,
-                               actor, application_reply),
-      deadline_sys};
+      operation, std::move (prepared_terminal.envelope), deadline_sys};
     const auto settled = co_await settle_target_creation (
       {ops, actor_authority_key (request.actor_id), creating_snapshot, fence.reservation_id,
        operation, [native = node->native_node ().shared_from_this (), store, key, fence, accepted,
