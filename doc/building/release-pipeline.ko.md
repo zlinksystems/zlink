@@ -37,12 +37,12 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
 | Bindings 7언어 | `scripts/local-package/build-wsl.sh [cpp\|node\|java\|dotnet\|python\|go\|rust\|c]` (Windows `build-windows.ps1`); 언어별 테스트 `bindings/<lang>/tests/run_tests.sh` | `bindings-release.yml`·`release-dotnet.yml` 각 job의 "Build and test" 단계 | `.artifacts/wsl/{npm,nuget,maven,install}/` |
 | Framework C++ | `framework/languages/cpp/CMakePresets.json` preset, Windows `build-windows.ps1`(Ninja와 Visual Studio 2022의 컴파일러·vcpkg. `VCPKG_ROOT`가 없으면 개발자 셸의 설치 또는 `vswhere`가 찾은 설치를 사용한다); 샘플 `samples/<name>/run_sample.sh` | `framework-release.yml`이 source archive와 linux-x64·linux-arm64·macos-arm64·windows-x64 shared prebuilt archive를 만든다 | GitHub Release `framework-cpp/vA.B.C` |
 | Framework .NET | `dotnet build framework/languages/dotnet/Zlink.Framework.sln` (`ZLINK_LOCAL_PACKAGE_ROOT` 필요); 샘플 `samples/<name>/<name>.sln` | `framework-dotnet.yml`(검증), `release-dotnet.yml` target `framework`(pack·push) | nuget.org |
-| Framework JVM | `framework/languages/java/gradlew assemble` (테스트는 `test`); Central bundle `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java`(만들기), `publish-java`(서명·업로드) | Maven Central |
+| Framework JVM | `framework/languages/java/gradlew assemble` (테스트는 `test`); Central bundle `scripts/upload-central-bundle.sh` | `framework-release.yml` `build-java-udp-issuer`(`zlink-framework-core` JAR에 넣는 UDP issuer. linux-x64·linux-arm64·macos-arm64·windows-x64), `build-java`(만들기), `check-java-native`(그 JAR로 네 플랫폼에서 connect token 열기), `publish-java`(서명·업로드) | Maven Central |
 | Framework Node | `framework/languages/node`에서 `npm ci && npm run build`; http-client 로컬 tgz는 `scripts/local-package/http-client/build-wsl.sh node`; 게이트 `npm run verify:ci`, 릴리스 게이트 `verify:release` | `framework-node.yml`(검증), `framework-release.yml` `build-node`(pack), `publish-node`(publish) | npm |
 | 버전 동기화 | `scripts/local-package/sync-version.py --write` 또는 `build-wsl.sh --sync-versions` / `--verify-versions` | 각 릴리스 job이 태그·`VERSION`·manifest 일치를 검증 | — |
 | 통합 게이트 | `scripts/gate/{rebuild-dev,framework-gate,bindings-gate,cross-language-e2e}.sh <tag>` ([설명](../../scripts/gate/README.md)) | CI 워크플로우는 이 가운데 일부만 플랫폼 matrix로 수행. C++의 언어 사이 시험(`framework/languages/cpp/cross-language/run_cross_language_smoke.sh`), 예제 프로젝트 안의 시험, .NET `SampleRegressionTests`는 로컬 게이트에만 있다 | `zlink-work/gates/<tag>/` |
 | 성능 측정 | `scripts/perf/perf-ticket.sh submit …` (티켓 큐, `perf-queue-runner.sh`) | CI에서는 하지 않음 | `.artifacts/perf-queue/`, `doc/perf/perf/` |
-| CI 보조 | `.github/actions/msvc-env`(Windows MSVC 환경), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py`(Windows와 macOS의 Core 시험. 제외 목록은 `core/tests/ci-exclusions.txt`) | 워크플로우가 호출 | — |
+| CI 보조 | `.github/actions/msvc-env`(Windows MSVC 환경), `scripts/ci/dotnet-test.sh`, `scripts/ci/core-ctest.py`(Linux, Windows, macOS의 Core 시험. 제외 목록은 `core/tests/ci-exclusions.txt`) | 워크플로우가 호출 | — |
 | 워크플로우 | `.github/workflows/`: `build.yml`, `bindings-release.yml`, `release-dotnet.yml`, `framework-release.yml`, `framework-cpp.yml`, `framework-node.yml`, `framework-dotnet.yml`, `pr-verify.yml`, `docs.yml`, (legacy) `core-conan-release.yml` | — | — |
 
 ## 3. 배포 순서
@@ -151,6 +151,8 @@ C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만�
   `publish-java`가 그 jar를 다시 만들지 않고 게시한다. 한 플랫폼이라도 실패하면 게시하지 않는다.
   검증을 통과하면 사람 클릭 없이 공개된다. 상태는
   `POST https://central.sonatype.com/api/v1/publisher/status?id=<deployment>`로 조회한다.
+  framework는 `publish-java` 전에 `check-java-native`가 만들어진 `zlink-framework-core` JAR로 네 플랫폼에서 connect
+  token을 연다. 한 플랫폼이라도 실패하면 게시하지 않는다.
 - **nuget.org**: `NuGet/login@v1`이 발급한 단기 토큰으로 push한다. 정책 `zlink-dotnet-release`는
   워크플로우 파일명 `release-dotnet.yml`에 묶여 있어 다른 워크플로우에서는 push할 수 없다.
   패키지 ID는 `Zlink`·`Zlink.*`다(`Systems.` 접두어는 nuget.org에서 타인에게 예약돼 있다).
@@ -223,7 +225,7 @@ TicTacToe·ZoneWorld)은 평소의 CI에서 실행하지 않는다. 언어에 �
 | `framework-cpp-main-verify.yml` | 요청하면 `framework-cpp.yml`의 Linux job을 돌린다. main ref에서 성공하면 main vcpkg cache도 저장한다. 컴파일 결과는 러너의 디스크에 남는다 | Linux x64 |
 | `framework-dotnet.yml` | .NET framework unit·contract·stream connector 테스트 | 4 RID(win-x64·linux-x64·linux-arm64·osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 플랫폼(win-x64·linux-x64·linux-arm64·darwin-arm64) × Node 20/22 |
-| `pr-verify.yml` | Core ctest, Core 정적 라이브러리의 공개 표면, C++·Python binding smoke, Java framework unit·contract 테스트, Windows x64 정적 계약, Framework 소스 형식. 바뀐 파일을 쓰는 job만 돈다(아래) | ubuntu-24.04, Windows 정적 계약만 windows-2022 |
+| `pr-verify.yml` | Core ctest, Core 정적 라이브러리의 공개 표면, C++·Python binding smoke, Java framework unit·contract 테스트, Node framework 빌드·형 검사, .NET framework 빌드, Windows x64 정적 계약, Framework 소스 형식. 바뀐 파일을 쓰는 job만 돈다(아래) | ubuntu-24.04, Windows 정적 계약만 windows-2022 |
 | `build.yml` | Core 빌드·검증(릴리스 겸용) | 4 플랫폼 |
 | `framework-tutorial.yml` | tutorial·quickstart를 **publish된 패키지로, publish 뒤에** 검증한다. `framework-release.yml`·`release-dotnet.yml`이 registry index(npm view / Maven Central pom / nuget flatcontainer / GitHub Release asset, 최대 30분 대기)를 확인한 뒤 `workflow_call(language)`로 호출한다. C++는 태그 push에서만 호출한다. PR·main push로는 돌지 않는다 — 게시 전 API를 쓰는 변경은 릴리스 전까지 실패할 수밖에 없다(#997). 그 밖에는 수동 실행 | ubuntu-24.04 4언어 |
 | `framework-templates.yml` | 장르 템플릿 빌드와 Docker e2e. 요청할 때 `source=public`(게시 뒤 확인, §6)이나 `source=local`(이 커밋의 package)을 고른다 | ubuntu-24.04 5언어 |
@@ -236,6 +238,7 @@ TicTacToe·ZoneWorld)은 평소의 CI에서 실행하지 않는다. 언어에 �
 늘 돈다. job마다 쓰는 파일은 `scripts/ci/pr_verify_select.py`가 정하고, 고른 것과 건너뛴 것을 까닭과 함께 실행의 요약에 적는다. main에서 띄우거나, `full`을 켜거나, 바뀐 파일을 알 수
 없으면 모든 job이 돈다. `pr-verify.yml` 자체가 바뀌어도 모두 돈다. main에 push되면 저절로 돌고, 브랜치와 PR은
 요청할 때만 돈다. Core의 컴파일 결과는 main에서 돈 실행만 cache에 저장한다.
+Node와 .NET의 job은 checkout한 binding 소스로 빌드하고 Core library를 쓰지 않는다. 시험은 `framework-node.yml`과 `framework-dotnet.yml`이 돌린다.
 
 네 언어의 워크플로(`framework-cpp.yml`, `framework-dotnet.yml`, `framework-java.yml`, `framework-node.yml`)는
 Windows에서도 빌드하고 테스트한다. `pr-verify.yml`의 Java framework 테스트는 ubuntu job에서만

@@ -48,7 +48,8 @@ import { discoveryAvailabilityForRuntimeState } from '../foundation/runtime-stat
 import { ServiceDiscoveryRegistry } from '../foundation/service-discovery-registry';
 import {
   DEFAULT_SERVICE_PEER_TIMEOUT_MS,
-  DEFAULT_SERVICE_PROBE_INTERVAL_MS
+  DEFAULT_SERVICE_PROBE_INTERVAL_MS,
+  ServiceReadClock
 } from '../foundation/service-liveness-registry';
 import { decodeRoutingId, routingIdWireHex } from '../routing-id';
 import {
@@ -125,7 +126,9 @@ interface FanoutPublisherConnection {
   readonly physicalConnectionId: symbol;
   transportReady: boolean;
   ready: boolean;
+  /** On the read clock, which stands still while the receiver waits for a permit. */
   deadlineAt?: number;
+  readonly readClock: ServiceReadClock;
 }
 
 export class ZLinkChannelSocketRegistry {
@@ -1193,7 +1196,8 @@ export class ZLinkChannelSocketRegistry {
       callbacks,
       physicalConnectionId: Symbol(connectionId),
       transportReady: false,
-      ready: false
+      ready: false,
+      readClock: new ServiceReadClock()
     };
     this.ownedResources.add(subscriber);
     const created: (
@@ -1311,7 +1315,7 @@ export class ZLinkChannelSocketRegistry {
       connection.callbacks.onTerminated('protocol');
       return { consumed: true };
     }
-    connection.deadlineAt = nowMs + FANOUT_PEER_DEADLINE_MS;
+    connection.deadlineAt = connection.readClock.readTimeMs(nowMs) + FANOUT_PEER_DEADLINE_MS;
     if (!connection.ready) {
       connection.ready = true;
       connection.callbacks.onReady();
@@ -1319,6 +1323,10 @@ export class ZLinkChannelSocketRegistry {
     return classification.kind === 'beacon'
       ? { consumed: true }
       : { consumed: false, decodedHeader: classification.header };
+  }
+
+  fanoutReadClock(connectionId: string): ServiceReadClock | undefined {
+    return this.fanoutConnections.get(connectionId)?.readClock;
   }
 
   isFanoutConnectionReady(connectionId: string): boolean {
@@ -1419,7 +1427,11 @@ export class ZLinkChannelSocketRegistry {
       }
     }
     for (const [connectionId, connection] of [...this.fanoutConnections]) {
-      if (connection.deadlineAt === undefined || nowMs < connection.deadlineAt) continue;
+      if (
+        connection.deadlineAt === undefined ||
+        nowMs < connection.readClock.monotonicMs(connection.deadlineAt)
+      )
+        continue;
       connection.ready = false;
       connection.deadlineAt = undefined;
       connection.callbacks.onTerminated('deadline');

@@ -831,7 +831,10 @@ export class ZLinkChannelRuntimeLifecycle {
           taskRunner.errorSink.reportRuntimeTaskException(
             `subscriber:${state.channelName}:manual:${state.index}:dispatch`,
             error
-          )
+          ),
+        undefined,
+        undefined,
+        this.options.sockets.fanoutReadClock(connectionId)
       );
       state.openingToken = undefined;
       state.active = { token, loop };
@@ -957,7 +960,10 @@ export class ZLinkChannelRuntimeLifecycle {
         taskRunner.errorSink.reportRuntimeTaskException(
           `subscriber:${channelName}:automatic:${connectionId}:dispatch`,
           error
-        )
+        ),
+      undefined,
+      undefined,
+      this.options.sockets.fanoutReadClock(connectionId)
     );
     this.subscriberReceiveLoops.push(loop);
     void taskRunner.run(`subscriber:${channelName}:automatic:${connectionId}`, (signal) =>

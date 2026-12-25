@@ -68,13 +68,7 @@ async function writeSequence(store, kind) {
         key: { kind: spotKind, globalId: entrySpotId },
         intent: {
           stableType: 'lobby',
-          ...(spotKind === 'instance_spot'
-            ? {
-                requestContentReference: 'request:entry-spot-parity',
-                requestSha256: Buffer.alloc(32),
-                requestEncodedSize: 1n
-              }
-            : { requestBytes: Buffer.alloc(1) })
+          ...(spotKind === 'instance_spot' ? {} : { requestBytes: Buffer.alloc(1) })
         },
         target: placement,
         creatingPayload:

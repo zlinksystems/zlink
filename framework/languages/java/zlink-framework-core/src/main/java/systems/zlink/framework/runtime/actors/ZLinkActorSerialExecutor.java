@@ -44,6 +44,10 @@ public final class ZLinkActorSerialExecutor {
         return ZLinkSpotCloseCallAccess.enqueueActor(queue, operation, release, admission);
     }
 
+    public CompletionStage<Void> executeActorDisconnect(Supplier<CompletionStage<Void>> operation) {
+        return ZLinkSpotCloseCallAccess.enqueueActorDisconnect(queue, operation);
+    }
+
     public CompletionStage<Void> executeActor(
             WireRecord acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation,

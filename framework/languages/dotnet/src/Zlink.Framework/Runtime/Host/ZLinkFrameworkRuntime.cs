@@ -110,6 +110,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     private long _nextInstanceActivationSelection;
     private ZLinkRelocationTargetSelection _relocationTargetSelection;
 
+    /// <summary>RouteMesh channel and node requests, which no operation of this host covers.</summary>
+    internal ZLinkSentRequests SentMeshRequests { get; } = new();
+
     public ZLinkFrameworkRuntime(
         IServiceProvider services,
         IZLinkBackendAdapterFactory backendAdapterFactory,
@@ -629,6 +632,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 );
                 foreach (var client in clientServerClients)
                     await client.WaitForSentRequestsAsync().ConfigureAwait(false);
+                await SentMeshRequests.WaitAsync().ConfigureAwait(false);
             }
         }
     }

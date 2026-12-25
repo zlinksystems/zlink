@@ -2,6 +2,7 @@
 
 #include "runtime/streams/stream_host_service_internal.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/session_binding_diagnostics.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"

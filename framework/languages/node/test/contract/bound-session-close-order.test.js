@@ -88,7 +88,7 @@ for (const scenario of ['reply', 'push']) {
       };
       ZLinkSpotNodeRuntimeManager.prototype.dispatchEntryActorPacket = async function (...args) {
         const result = await dispatch.apply(this, args);
-        if (scenario === 'reply' && args[0] === 'local' && args[3]) {
+        if (scenario === 'reply' && args[0] === 'unpausable' && args[3]) {
           returned.resolve();
           await release.promise;
         }

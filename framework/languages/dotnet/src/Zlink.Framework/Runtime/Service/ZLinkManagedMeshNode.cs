@@ -8303,31 +8303,38 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return node.SubmitNativeTerminalReply(reply.Message(record));
         }
 
-        internal SubmitResult SubmitEncodedPayload(
-            ZLinkEnvelopeCodec.EncodedHeader header,
-            ReadOnlySpan<byte> body
-        )
+        // A failure here leaves the request unanswered, so an error reply can still be sent.
+        internal Message Encode(ZLinkEnvelopeCodec.EncodedHeader header, ReadOnlySpan<byte> body)
         {
             var payloadLength = ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(
                 header.Size,
                 body.Length
             );
             ZLinkApplicationPayloadEnvelopeCodec.EnsureRepresentableEncodedLength(payloadLength);
-            var payloadSize = checked((int)payloadLength);
-            if (Interlocked.CompareExchange(ref _replied, 1, 0) != 0)
-                return SubmitResult.InvalidState;
-
-            var (head, record) = AllocateRecord(payloadSize);
+            var (head, record) = AllocateRecord(checked((int)payloadLength));
             using var headOwner = head;
-            using var recordOwner = record;
-            ZLinkApplicationPayloadEnvelopeCodec.WriteMultipartPayload(
-                record.AsSpan()[ZLinkRecordCodec.PrefixSize..],
-                head.Size,
-                header,
-                body
-            );
-            return node.SubmitNativeTerminalReply(reply.Message(record));
+            try
+            {
+                ZLinkApplicationPayloadEnvelopeCodec.WriteMultipartPayload(
+                    record.AsSpan()[ZLinkRecordCodec.PrefixSize..],
+                    head.Size,
+                    header,
+                    body
+                );
+                return record;
+            }
+            catch
+            {
+                record.Dispose();
+                throw;
+            }
         }
+
+        // The caller keeps ownership of the record that Encode returned.
+        internal SubmitResult Submit(Message record) =>
+            Interlocked.CompareExchange(ref _replied, 1, 0) != 0
+                ? SubmitResult.InvalidState
+                : node.SubmitNativeTerminalReply(reply.Message(record));
 
         private (Message Head, Message Record) AllocateRecord(int? payloadSize)
         {
