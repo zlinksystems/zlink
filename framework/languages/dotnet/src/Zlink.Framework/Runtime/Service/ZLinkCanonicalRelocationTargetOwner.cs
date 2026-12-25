@@ -45,6 +45,9 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         CancellationToken cancellationToken
     ) => targetRuntime?.ConfirmSpotIngress(localNodeRid, request, cancellationToken);
 
+    public bool IsRelayedBySource(SpotRelocationIngress request) =>
+        targetRuntime?.IsRelayedBySource(localNodeRid, request) == true;
+
     public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         RoutingId authenticatedSourceNodeRid,

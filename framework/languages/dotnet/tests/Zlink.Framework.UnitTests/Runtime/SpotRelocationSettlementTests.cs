@@ -6,6 +6,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -74,6 +76,28 @@ public sealed class SpotRelocationSettlementTests
         move.ReleaseTargetWrite();
         await move.AssertTargetDiscardedAsync();
         await move.AssertSourceTookTheSpotBackAsync();
+    }
+
+    [Theory]
+    [InlineData(SpotKind.SpotWide)]
+    [InlineData(SpotKind.PerActor)]
+    public async Task Source_runs_its_copy_of_what_it_relayed_when_it_keeps_its_Spot(SpotKind kind)
+    {
+        await using var move = new Move(kind, TargetWrite.Commit);
+        await move.StartAsync();
+        await move.WaitForTargetWriteAsync();
+        await move.HoldAfterCutoverAsync("late");
+        // A source that relays before it reads the commit names the owner it still has.
+        var relayed = move.RelayRequestToTargetAsync();
+        move.Clock.Advance(move.Deadline);
+
+        await move.AssertSourceTookTheSpotBackAsync("source:held", "source:late");
+        move.ReleaseTargetWrite();
+        await move.AssertTargetDiscardedAsync();
+        await move.PassTargetRepliesAsync();
+        // An answer of the target would be the result of the request that the source still has.
+        Assert.False(relayed.IsCompleted);
+        await move.AssertSourceTookTheSpotBackAsync("source:held", "source:late");
     }
 
     [Fact]
@@ -425,7 +449,71 @@ public sealed class SpotRelocationSettlementTests
                 Source.Runtime.Registration.Locations.Options.OwnerLeaseTtl
             );
 
-        internal async Task AssertSourceTookTheSpotBackAsync()
+        internal async Task HoldAfterCutoverAsync(string value)
+        {
+            await _caller!
+                .Services.GetRequiredService<IZLinkSpotClient>()
+                .SendToSpot(_spotId, new SettlementStep(value))
+                .Async();
+            await WaitAsync(() => RelocationCommitIngressTests.PendingBytes(_activation!) != 0);
+        }
+
+        internal async Task RelayRequestToTargetAsync()
+        {
+            var source = RelocationCommitIngressTests.Node(Source.Runtime);
+            var target = RelocationCommitIngressTests.Node(Target.Runtime);
+            source.ObserveSpotAuthority(
+                Target.LocalNodeRid,
+                _spotId,
+                _initial!.ObjectGeneration,
+                target.Status().LifecycleGeneration,
+                _initial.AuthorityOwnerGeneration,
+                RelocationCommitIngressTests.OwnerLease(target)
+            );
+            var parts = RelocationCommitIngressTests.Parts(
+                new SettlementQuery(),
+                ZLinkMessageKind.Request
+            );
+            try
+            {
+                await source.RequestToSpotDirectAsync(
+                    "caller",
+                    Target.LocalNodeRid,
+                    _spotId,
+                    _initial.ObjectGeneration,
+                    parts,
+                    SendFlags.None,
+                    null,
+                    Limit,
+                    CancellationToken.None
+                );
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+            }
+        }
+
+        // The target answers this request after the records before it.
+        internal async Task PassTargetRepliesAsync()
+        {
+            var target = RelocationCommitIngressTests.Node(Target.Runtime);
+            await RelocationCommitIngressTests.RefuseAsync(
+                Source.Runtime,
+                Target.LocalNodeRid,
+                "absent",
+                1,
+                target.Status().LifecycleGeneration,
+                1,
+                RelocationCommitIngressTests.OwnerLease(target),
+                "absent"
+            );
+        }
+
+        internal Task AssertSourceTookTheSpotBackAsync() =>
+            AssertSourceTookTheSpotBackAsync("source:held");
+
+        internal async Task AssertSourceTookTheSpotBackAsync(params string[] steps)
         {
             var result = await Relocation.WaitAsync(Limit);
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, result.Outcome);
@@ -439,7 +527,7 @@ public sealed class SpotRelocationSettlementTests
             Assert.Equal("source", await AskAsync(Target));
             if (kind == SpotKind.Instance)
                 return;
-            Assert.Equal(["source:held"], Steps.Values);
+            Assert.Equal(steps, Steps.Values);
             var ticks = Steps.SourceTicks;
             await WaitAsync(() => Steps.SourceTicks > ticks);
         }
