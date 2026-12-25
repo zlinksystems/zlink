@@ -112,7 +112,9 @@ internal static partial class ZLinkServiceWireCodec
                         : new()
                         {
                             StoreId = ByteString.CopyFrom(storeTime.StoreId.ToBytes()),
-                            StoreTimeMs = checked((ulong)Math.Max(0, storeTime.StoreNow.ToUnixTimeMilliseconds())),
+                            StoreTimeMs = checked(
+                                (ulong)Math.Max(0, storeTime.StoreNow.ToUnixTimeMilliseconds())
+                            ),
                         },
                 },
             },
