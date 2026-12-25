@@ -1162,6 +1162,20 @@ ROUTER and STREAM use their routing maps for lookup. For STREAM,
 the current connected-pipe source routing id snapshot. If more than one pipe
 has the same routing id, the target is ambiguous and the call fails.
 
+This function ends only the connection that exists now. The connection
+registration made by `zlink_connect()`, its automatic reconnect intent, and its
+[connection state row](#zlink_socket_connection_attempts_snapshot) stay. When
+automatic reconnect is enabled, Core connects to the same address again. To remove the registration as well, call
+`zlink_disconnect(endpoint)`. A connection accepted through `zlink_bind()` has no
+local connection registration; the peer's registration decides whether it
+comes back.
+
+When the connection actually ends depends on the transport. Over TCP it ends
+after the output already accepted is handed to the transport, so a peer that
+does not read delays it. Over inproc termination starts without waiting for
+queued records to drain, and records still queued when the peer processes the
+termination are discarded.
+
 **Returns:** `ZLINK_CONNECT_OK` on success. Missing target maps to
 `ZLINK_CONNECT_NOT_FOUND`, duplicate routing id maps to
 `ZLINK_CONNECT_CONFLICT`, and lifecycle ownership conflict maps to
@@ -1294,8 +1308,8 @@ to release the reservation. The completion reservation limit above bounds the nu
 that have not ended.
 
 Besides the resource-recovery WRITABLE record above, a PAIR, DEALER, or
-ROUTER wait token ends in two ways: (a) explicit removal of the target (`zlink_disconnect_rid`, endpoint termination
-for that RID), which produces a WRITABLE record with
+ROUTER wait token ends in two ways: (a) explicit removal of the target (for ROUTER, `zlink_disconnect_rid` or endpoint termination
+for that RID; for DEALER, the rule below), which produces a WRITABLE record with
 `send_result == ZLINK_SEND_NOT_FOUND` and `send_terminal_errno == ENOENT`; (b)
 socket close or context termination, where Core releases the token internally and
 delivers no record. A peer
@@ -1308,6 +1322,14 @@ returned completes synchronously: target removal returns
 returns `ZLINK_SUBMIT_OUT_OF_MEMORY` with `ENOMEM`; another runtime failure
 returns `ZLINK_SUBMIT_INTERNAL_ERROR` with `EIO`. All carry ID `0`, produce no
 completion, and consume every input slot.
+
+The target of a DEALER is its whole set of candidate peers. A connected peer
+and an address registered with `zlink_connect()` are candidates, including an
+address that is reconnecting. An address therefore stays a candidate after
+`zlink_disconnect_rid()` ends the connection of a peer that has a connection
+registration. While at least one candidate is left after an explicit removal,
+neither a wait token nor a `NONE` wait ends. When an explicit removal leaves no
+candidate, both end at once with the target-removal results above.
 
 After admission with ID `0`, the payload follows the existing
 transport-delivery contract. Core creates no separate application-record copy,
@@ -1481,7 +1503,7 @@ not a capability for a later send target.
 |---|---|---|
 | Target write credit restored or valid reply | `ZLINK_SEND_ADMITTED`, errno 0 | `ZLINK_REQUEST_OK` or wire error-reply mapping |
 | Request reply timeout | not applicable | `ZLINK_REQUEST_TIMED_OUT` |
-| Explicit endpoint or logical RID removal | `ZLINK_SEND_NOT_FOUND`, `ENOENT` | `ZLINK_REQUEST_NOT_FOUND` |
+| Explicit endpoint or logical RID removal | `ZLINK_SEND_NOT_FOUND`, `ENOENT`. For DEALER, only when no candidate is left | `ZLINK_REQUEST_NOT_FOUND` |
 | Permanent peer-type rejection | not applicable; the wait token follows the common termination rules | `ZLINK_REQUEST_REJECTED` |
 | Malformed protocol | not applicable; the wait token follows the common termination rules | `ZLINK_REQUEST_PROTOCOL_ERROR` |
 | Allocation or runtime failure after acceptance | not applicable; Core retains no payload | `ZLINK_REQUEST_INTERNAL_ERROR` |
@@ -1698,6 +1720,20 @@ connection, options, send/receive/completion functions, return values, and
 - `zlink_disconnect_rid` produces `ZLINK_CONNECT_NOT_FOUND` for no target,
   `ZLINK_CONNECT_CONFLICT` for a duplicate routing ID, and
   `ZLINK_CONNECT_BUSY` for a lifecycle ownership conflict.
+- When a DEALER connected with `zlink_connect()` ends its peer with
+  `zlink_disconnect_rid()`, the connection state row stays, and a new send
+  arrives after the reconnect.
+- On a DEALER with one registered address, `zlink_disconnect_rid()` produces no
+  `NOT_FOUND` result for a wait token or a `NONE` wait. Ending with
+  `ZLINK_SEND_ADMITTED` or `ZLINK_SUBMIT_OK` after the reconnect is correct.
+- On a DEALER with one registered address, a peer that does not read, no send
+  capacity left, and `SNDTIMEO` set to `-1`, `zlink_disconnect()` produces one
+  WRITABLE record with `ZLINK_SEND_NOT_FOUND` and `ENOENT` for a wait token and
+  ends a `NONE` wait with `ZLINK_SUBMIT_NOT_FOUND` and `ENOENT`. SEND and
+  REQUEST behave the same.
+- On a DEALER with two registered addresses, when `zlink_disconnect()` removes
+  one, neither a wait token nor a `NONE` wait gets a `NOT_FOUND` result, even
+  while the remaining address is reconnecting.
 
 - Calling `zlink_bind` on the same address right after `zlink_unbind` (or `zlink_close` of
   the bound socket) returns succeeds on every supported transport, and a connect arriving

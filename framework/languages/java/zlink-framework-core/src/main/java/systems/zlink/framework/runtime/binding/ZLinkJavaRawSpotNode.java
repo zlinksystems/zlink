@@ -26,6 +26,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotRouteBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscription;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBoundSessionSequence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
@@ -3721,30 +3722,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             .receiveInstance(
                                     sourceNodeRid, header, metadata, parts, reply, contentType);
             received.retainActivationMessage(header);
-            instanceActivationValidator
-                    .apply(envelope)
-                    .thenCompose(
-                            authority ->
-                                    instanceSpots.activate(
-                                            cold.targetSpotId(),
-                                            cold.stableType(),
-                                            cold.deadlineUnixMs(),
-                                            () ->
-                                                    instanceSpots
-                                                            .reserve(envelope, authority)
-                                                            .thenApply(
-                                                                    route -> {
-                                                                        reconcileInstanceSpotAuthority(
-                                                                                cold.stableType(),
-                                                                                route);
-                                                                        return route;
-                                                                    }),
-                                            (spot, admission) ->
-                                                    ((ZLinkJavaRawSpot) spot)
-                                                            .enqueueRoute(received, admission),
-                                            pendingActivationBytes(received),
-                                            envelope.request(),
-                                            received))
+            activateArrived(cold, envelope, received)
                     .whenComplete(
                             (activation, activationFailure) -> {
                                 if (activationFailure != null) {
@@ -3803,6 +3781,42 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                             });
                         });
         return true;
+    }
+
+    /**
+     * Claims the arrived message's place in the activation before anything asynchronous, so joined
+     * messages keep their arrival order (06-spot-address-messaging §4.2). Only the message that
+     * starts the activation reads the Location Store.
+     */
+    private CompletionStage<ZLinkJavaInstanceSpotRegistry.Activation> activateArrived(
+            ZLinkServiceM6BWireCodec.InstanceColdActivation cold,
+            ZLinkInstanceActivationRequest envelope,
+            ZLinkBackendReceived received) {
+        try {
+            var refusal = instanceSpots.arrivalRefusal(envelope);
+            if (refusal != null) return CompletableFuture.failedFuture(refusal);
+            return instanceSpots.activate(
+                    cold.targetSpotId(),
+                    cold.stableType(),
+                    cold.deadlineUnixMs(),
+                    () -> instanceActivationValidator.apply(envelope),
+                    authority ->
+                            instanceSpots
+                                    .reserve(envelope, authority)
+                                    .thenApply(
+                                            route -> {
+                                                reconcileInstanceSpotAuthority(
+                                                        cold.stableType(), route);
+                                                return route;
+                                            }),
+                    (spot, admission) ->
+                            ((ZLinkJavaRawSpot) spot).enqueueRoute(received, admission),
+                    pendingActivationBytes(received),
+                    envelope.request(),
+                    received);
+        } catch (RuntimeException | Error failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
     }
 
     private boolean enqueueRemoteInstanceSpotAdmitted(
@@ -4412,6 +4426,35 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         return targets;
     }
 
+    /**
+     * Offers a publish to the relocation that opens the Spot on this node, whose backlog runs first
+     * (relocation flow §4.4).
+     */
+    boolean holdPublishForRelocation(ZLinkJavaRawSpot target, ZLinkBackendTopicMessage message) {
+        var staging = relocationStagingIngressHandler;
+        boolean held = true;
+        try {
+            held =
+                    staging != null
+                            && staging.handlePublish(
+                                    target.spotId(),
+                                    message.routingId().orElse(null),
+                                    () -> acceptedPublishRecord(message));
+        } finally {
+            if (held) message.parts().forEach(Message::close);
+        }
+        return held;
+    }
+
+    WireRecord acceptedPublishRecord(ZLinkBackendTopicMessage message) {
+        return ZLinkServiceFrozenRecordCodec.encodePublish(
+                owner.localAuthorityFence(),
+                message.channelName(),
+                message.topic(),
+                message.applicationMetadata(),
+                ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(message.parts()));
+    }
+
     /** Posts one Logical Multicast child to one Spot with its own copy of the payload. */
     static void enqueueLogicalMulticast(
             ZLinkJavaRawSpot target,
@@ -4421,14 +4464,15 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             MetadataFrame metadata,
             String contentType,
             List<Message> parts) {
-        target.enqueueTopic(
-                new systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage(
+        var message =
+                new ZLinkBackendTopicMessage(
                         Optional.of(sourceNodeRid),
                         channelName,
                         topic,
                         metadata,
                         ZLinkJavaRawSpot.copy(parts),
-                        contentType));
+                        contentType);
+        if (!target.holdPublishForRelocation(message)) target.enqueueTopic(message);
     }
 
     CompletionStage<Void> sendToSpot(
