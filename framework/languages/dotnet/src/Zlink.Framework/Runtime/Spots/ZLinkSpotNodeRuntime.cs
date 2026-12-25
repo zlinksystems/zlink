@@ -309,21 +309,22 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         if (
             registration.InstanceSpotFactories.Count > 0
             && frameworkRegistration.Locations.ResolveStore() is { } instanceLocationStore
-            && frameworkRegistration.Locations.ResolveRelocationStore() is { } relocationStore
             && locationLifecycle is not null
         )
         {
             _instanceSpotActivationTarget = new ZLinkInstanceSpotActivationTarget(
                 instanceLocationStore,
-                relocationStore,
                 _spots,
                 node,
                 registration,
                 () => locationLifecycle.OwnerToken,
                 _runtime.Flow,
-                frameworkRegistration.TimeProvider
+                frameworkRegistration.TimeProvider,
+                _stopSource.Token
             );
             node.SetInstanceSpotActivationTarget(_instanceSpotActivationTarget);
+            if (services.GetService<ZLinkLocationRuntime>() is { } locations)
+                locations.OwnerLeaseRenewed += _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
         }
         WireNodeRouteDispatch();
     }
@@ -480,14 +481,18 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                         using var ownership = backgroundOperation;
                         try
                         {
-                            var terminal = await activationTarget
-                                .ActivateAsync(
-                                    operation,
-                                    metadata,
-                                    payload,
-                                    request ? cancellationToken : shutdownToken
-                                )
-                                .ConfigureAwait(false);
+                            var terminal =
+                                await activationTarget
+                                    .ActivateAsync(
+                                        operation,
+                                        metadata,
+                                        payload,
+                                        request ? cancellationToken : shutdownToken
+                                    )
+                                    .ConfigureAwait(false)
+                                ?? throw new InvalidOperationException(
+                                    "A local operation ID was used twice."
+                                );
                             if (reply is not null)
                                 reply.TrySetResult(terminal);
                             else if (terminal.Result != RequestResult.Ok)
@@ -969,6 +974,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     {
         var failures = new ZLinkFailureCollector();
         failures.Capture(DetachManualConnections);
+        if (
+            _instanceSpotActivationTarget is not null
+            && _services.GetService<ZLinkLocationRuntime>() is { } locations
+        )
+            locations.OwnerLeaseRenewed -= _instanceSpotActivationTarget.OnOwnerLeaseRenewed;
         await CaptureAsync(async () =>
             {
                 try
@@ -1151,7 +1161,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         await TrackEntrySpotLocationAsync().ConfigureAwait(false);
         if (_instanceSpotActivationTarget is not null)
             await _instanceSpotActivationTarget
-                .RecoverAsync(_stopSource.Token)
+                .ReleaseEndedCreationsAsync(_stopSource.Token)
                 .ConfigureAwait(false);
         _entryOutbound ??= new ZLinkSpotOutboundTransport(_entrySpot, _stopSource.Token);
         if (Registration.EntrySpotType is null)
