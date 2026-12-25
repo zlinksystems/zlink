@@ -113,6 +113,18 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
         return node.port.send(node.router, target.targetNodeRid(), frames);
     }
 
+    /**
+     * Completes when every message that now waits in arrival order has been admitted or refused.
+     */
+    public static CompletableFuture<Void> waitingIngressSettled(ZLinkInternalMeshNode node) {
+        var raw = (ZLinkJavaRawMeshNode) node;
+        return CompletableFuture.allOf(
+                java.util.stream.Stream.concat(
+                                raw.spotIngressOrder.tails().stream(),
+                                raw.actorIngressOrder.tails().stream())
+                        .toArray(CompletableFuture[]::new));
+    }
+
     public static BooleanSupplier peerAdmissionSealed(ZLinkInternalMeshNode node) {
         return ((ZLinkJavaRawMeshNode) node).peerAdmissionSealed;
     }

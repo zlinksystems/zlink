@@ -249,6 +249,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         },
         meshNode: () => ({
           status: () => ({ routingId: 'source', lifecycleGeneration: 1n }),
+          freezeSpotRelocationIngress: async () => [],
           sealSpotMessageFollowIngress: () => ({}),
           commitSpotMessageFollowIngress: () => true,
           abortSpotMessageFollowIngress: () => {

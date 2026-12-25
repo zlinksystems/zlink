@@ -60,6 +60,21 @@ internal static class ZLinkClientCallCodec
         );
     }
 
+    // The same encoding for a message the application sends: a failure is recorded.
+    internal static IReadOnlyList<Message> EncodeOutboundParts<TMessage>(
+        ZLinkMessageFlowTracer flow,
+        in ZLinkOutboundMessage outbound,
+        ZLinkEnvelopeHeader header,
+        TMessage message,
+        ZLinkCodecRegistryBuilder codecs
+    ) =>
+        ZLinkOutboundEncoding.Encode(
+            flow,
+            outbound,
+            (header, message, codecs),
+            static state => EncodeEnvelopeParts(state.header, state.message, state.codecs)
+        );
+
     internal static IReadOnlyList<Message> EncodeClientServerRecord<TMessage>(
         ZLinkEnvelopeHeader header,
         TMessage message,

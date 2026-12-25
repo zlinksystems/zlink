@@ -423,6 +423,24 @@ if(NOT TARGET protobuf::protoc)
 endif()
 CMAKE
 done
+# CMakeDeps gives the include folders and libraries to applications of the deployed configuration
+# only. The archive has one configuration, so it serves the Debug and RelWithDebInfo ones too. CMake
+# takes the library of another configuration only when IMPORTED_CONFIGURATIONS names that one.
+"$python_command" - "$prefix/cmake" <<'PY'
+import pathlib
+import sys
+
+folder = pathlib.Path(sys.argv[1])
+for config in folder.glob("*.cmake"):
+    text = config.read_bytes()
+    config.write_bytes(text.replace(b"$<$<CONFIG:Release>:", b"$<1:"))
+macros = folder / "cmakedeps_macros.cmake"
+text = macros.read_bytes()
+location = b"PROPERTIES IMPORTED_LOCATION${config_suffix}"
+if location not in text:
+    raise SystemExit(f"{macros} does not set the library locations as expected")
+macros.write_bytes(text.replace(location, b"PROPERTIES IMPORTED_CONFIGURATIONS RELEASE " + location[11:]))
+PY
 
 # Preserve the Core archive's relative library symlinks as part of its runtime
 # closure. Core release packaging owns making those links relocatable.
@@ -458,6 +476,7 @@ cmake -S "$source_dir" -B "$build_dir" "${configure_args[@]}" \
 cmake --build "$build_dir" --parallel "$build_jobs"
 cmake --install "$build_dir"
 "$python_command" "$script_dir/collect-licenses.py" "$conan_dir/graph.json" "$prefix"
+"$python_command" "$script_dir/write-package-requirements.py" "$platform" "$prefix"
 
 libraries=(zlink_framework zlink_framework_locations_redis zlink_http_client zlink_stream_connector)
 # Check defined exports, not imports from other shipped libraries. A zlink type
@@ -685,9 +704,10 @@ if [[ -n "${issuer_file:-}" ]]; then
     exit 1
   }
 fi
-# Build and run the quickstart against the unpacked archive, as a consumer does: in a folder of its
-# own, so that a library the program only finds beside itself is missed here. The archive's own
-# paths reach 171 characters and MSVC opens at most 259, so it is unpacked near the top.
+# Build and run applications and the quickstart against the unpacked archive, as a consumer does: in a
+# folder of its own, so that a library the program only finds beside itself is missed here. The archive's
+# own paths reach 171 characters, and more where an OpenTelemetry header includes another through "..".
+# MSVC opens at most 259, so it is unpacked near the top.
 archive_verify_dir="$(mktemp -d "$output_dir/.XXXXXX")"
 quickstart_pids=()
 end_quickstart() {
@@ -705,6 +725,13 @@ if [[ "$platform" == macos-arm64 ]]; then
     codesign --verify --deep --strict "$binary"
   done < <(find "$archive_prefix/lib" -maxdepth 1 -type f -name '*.dylib' -print)
 fi
+# Applications of every configuration work, and an unsuitable toolchain gets the reason.
+CMAKE_BUILD_PARALLEL_LEVEL="$build_jobs" cmake \
+  "-DZLINK_TOOLCHAIN_PREFIX_PATH=$archive_prefix" \
+  "-DZLINK_TOOLCHAIN_BUILD_DIR=$work_dir/toolchain" \
+  "-DZLINK_TOOLCHAIN_CXX_COMPILER=$cxx_compiler" \
+  -P "$source_dir/tests/Zlink.Framework.PackageTests/toolchain_consumer.cmake"
+
 cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_COMPILER="$cxx_compiler" \
