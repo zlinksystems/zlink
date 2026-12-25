@@ -4425,13 +4425,23 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_stream_stop_deadline PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  target_link_libraries(test_cpp_framework_stream_stop_deadline PRIVATE zlink::framework)
+  target_link_libraries(test_cpp_framework_stream_stop_deadline PRIVATE
+    zlink::framework zlink::stream_connector)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_stream_stop_deadline
     COMMAND test_cpp_framework_stream_stop_deadline
     LABELS "framework-unit;framework-contract;stream;stream-session"
     TIER contract
     TIMEOUT 30)
+  foreach(output IN ITEMS queued read read-tls read-ws read-wss idle-clients)
+    string(REPLACE "-" "_" output_name "${output}")
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_stream_stop_${output_name}
+      COMMAND test_cpp_framework_stream_stop_deadline --${output}
+      LABELS "framework-unit;framework-contract;stream;stream-session"
+      TIER contract
+      TIMEOUT 30)
+  endforeach()
   zlink_framework_cpp_add_boost_headers(
     test_cpp_framework_stream_framework)
   target_include_directories(test_cpp_framework_stream_framework PRIVATE

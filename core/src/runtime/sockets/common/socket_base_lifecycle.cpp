@@ -621,16 +621,20 @@ int zlink::socket_base_t::process_commands (int timeout_,
                   primary_poller_drain_
                   && command_count < static_cast<size_t> (inbound_poll_rate));
                 flush_deferred_peer_controls ();
+                bool wake_submit_mailbox = false;
                 if (submit_progress_tracked) {
                     scoped_lock_t progress_lock (submit_progress.sync);
                     if (submit_progress.epoch.load (std::memory_order_acquire)
                         == submit_progress_epoch_before) {
                         submit_progress.epoch.fetch_add (
-                          1, std::memory_order_release);
+                          1, std::memory_order_seq_cst);
                         submit_progress.cv.broadcast ();
+                        wake_submit_mailbox = true;
                     }
                 } else
                     notify_submit_progress ();
+                if (wake_submit_mailbox)
+                    mailbox->wake_command_waiters_for_receive_progress ();
             }
 
             zlink_assert (errno == EAGAIN);
@@ -902,7 +906,13 @@ int zlink::socket_base_t::wait_submit_progress (
                     rc = -1;
                     break;
                 }
+#ifdef ZLINK_BUILD_TESTS
+                ++progress.test_sleepers;
+#endif
                 rc = progress.cv.wait (&progress.sync, wait_timeout);
+#ifdef ZLINK_BUILD_TESTS
+                --progress.test_sleepers;
+#endif
                 if (rc != 0)
                     break;
             }
@@ -957,6 +967,12 @@ void zlink::socket_base_t::notify_submit_progress ()
     }
     if (signal_public_command_wait_owner)
         static_cast<mailbox_t *> (_mailbox)->signal ();
+    else if (_mailbox)
+        // A zero-I/O-thread non-PAIR submitter sleeps on the mailbox CV
+        // instead of progress.cv; reuse the receive-progress wakeup so
+        // commandless transitions (e.g. disconnect_rid) wake it promptly.
+        static_cast<mailbox_t *> (_mailbox)
+          ->wake_command_waiters_for_receive_progress ();
 }
 
 #ifdef ZLINK_BUILD_TESTS
@@ -1487,6 +1503,11 @@ void zlink::socket_base_t::process_bind (pipe_t *pipe_)
     if (pipe_->has_completed_termination ())
         return;
     attach_pipe (pipe_);
+    if (!pipe_->is_session_pipe ()
+        && (pipe_->get_transport_pair_id () == 0
+            || pipe_->get_transport_lane () == transport_lane_completion)
+        && !is_terminating () && pipe_->is_lifecycle_active ())
+        emit_inproc_connection_ready (pipe_);
 }
 
 void zlink::socket_base_t::process_term (int linger_)

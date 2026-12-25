@@ -261,11 +261,11 @@ async function relocate(t, kind, afterPreserve, afterRelocation) {
   t.mock.method(
     runtime,
     'settleSourceAuthority',
-    async (envelope, primary, fence, _restoreDeadlineReached, ...rest) => {
+    async (envelope, primary, fence, _restoreDeadlineAtMs, ...rest) => {
       settlements += 1;
       const first = settlements === 1;
       if (first) await cutover.promise;
-      const decision = await settle(envelope, primary, fence, () => true, ...rest);
+      const decision = await settle(envelope, primary, fence, () => -Infinity, ...rest);
       if (first) {
         assert.equal(decision, 'source', 'the source Preserve must be stored first');
         await afterPreserve(late);
