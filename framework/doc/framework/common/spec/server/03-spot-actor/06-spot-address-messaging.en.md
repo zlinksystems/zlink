@@ -528,6 +528,13 @@ any particular value.
 - **Resubmission after timeout, cancellation, or disconnect follows
   [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).**
 
+<a id="ready-spot-arrival-order"></a>
+**Messages for a `Ready` Spot enter that Spot's queue in the order they arrived at the target.** This is
+the same for User Spots and Instance Spots. While the target reads the Location Store or prepares the
+local Spot again before it queues a message, a later message waits and doesn't overtake it. If the
+earlier message fails or its deadline passes in the meantime, only that message ends, and the next one
+is queued. Messages wait only for others to the same Spot. A message for another Spot doesn't wait.
+
 A one-way call only waits up to local outbound admission. Even if cold
 activation is needed, it doesn't wait for application handler execution.
 Here, outbound admission is the moment the activation envelope is accepted
@@ -786,6 +793,9 @@ item maps to one contract test.
 - Only the target that obtained creation authority records itself as owner
   and runs the factory, and the first message of cold activation is
   always processed first among the messages that Spot handles.
+- When two messages arrive one after the other for a `Ready` Spot and the Store read of the first
+  finishes later than that of the second, the handlers still run in arrival order. If the first
+  message fails, the second still runs. Messages for other Spots aren't delayed meanwhile.
 - A message isn't delivered to a local instance that doesn't match the
   Store's current authority. A target that didn't obtain creation
   authority doesn't create a separate instance.

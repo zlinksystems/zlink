@@ -444,6 +444,12 @@ Spot ID로 주소를 정한 message(direct call과 Instance intent의 cold activ
   오류로 끝낸다.** 재제출 경계는 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)가 정의한다.
 - **Timeout·cancellation·disconnect 뒤 재제출은 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)의 경계를 따른다.**
 
+<a id="ready-spot-arrival-order"></a>
+**`Ready`인 Spot으로 온 message는 target에 도착한 순서대로 그 Spot의 queue에 들어간다.** User Spot과 Instance Spot이 같다.
+Target이 message를 queue에 넣기 전에 Location Store를 읽거나 local Spot을 다시 준비하는 동안 뒤에 온 message는 앞 message를
+앞지르지 않고 기다린다. 앞 message가 그 사이에 실패하거나 deadline이 지나면 그 message만 끝내고 다음 message를 이어서 넣는다.
+기다림은 같은 Spot으로 온 message 사이에만 있다. 다른 Spot으로 온 message는 기다리지 않는다.
+
 One-way call은 local outbound admission까지만 기다린다. Cold activation이 필요해도 application
 handler 실행은 기다리지 않는다. 여기서 outbound admission은 activation envelope가 선택한
 target transport에 수락된 시점이며 reservation이나 Ready commit 완료를 뜻하지 않는다. One-way call의
@@ -654,6 +660,8 @@ Instance intent·`InMesh`, `SpotRef`, command 47·20·48의 wire tail, 반환값
   target에 제출한다.
 - 생성 권한을 얻은 target만 자신을 owner로 기록하고 factory를 실행하며, 그 Spot이 처리하는
   message 중 cold activation의 최초 message가 항상 먼저 처리된다.
+- `Ready`인 Spot으로 두 message가 잇달아 도착하고 앞 message의 Store 읽기가 뒤 message보다 늦게 끝나도, handler는 도착한
+  순서대로 실행된다. 앞 message가 실패하면 뒤 message는 이어서 실행된다. 그동안 다른 Spot의 message는 늦어지지 않는다.
 - Store의 현재 authority와 일치하지 않는 local Instance에는 message를 전달하지 않는다. 생성
   권한을 얻지 못한 target은 별도 instance를 만들지 않는다.
 
