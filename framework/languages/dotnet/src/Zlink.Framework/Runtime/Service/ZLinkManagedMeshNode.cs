@@ -5728,6 +5728,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 requestAdmission
             );
         }
+        if (readyRoute is not null)
+            spotTargetAdmission = AdmitBehindEntering(targetSpotId, readyRoute);
         var retained = CloneParts(parts);
         var record = new MeshReceiveRecord(
             request ? MeshRecordKind.SpotRequest : MeshRecordKind.SpotSend,
@@ -5758,7 +5760,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         "Spot requests require an absolute deadline."
                     )
                 : 0,
-            readyInstanceRoute: readyRoute
+            readyInstanceRoute: spotTargetAdmission is null ? readyRoute : null
         );
         record.ApplicationPayloadBytes = SumParts(retained, 1);
         EnqueueOwned(
@@ -5789,6 +5791,30 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ),
                 cancellationToken
             );
+
+    // Location runtime §7.1: messages enter in arrival order, so one on the Ready route stays behind
+    // those that still read the authority. Null when there is none, which is the usual case.
+    private SpotTargetAdmission? AdmitBehindEntering(
+        string spotId,
+        Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute
+    ) =>
+        Volatile.Read(ref _instanceSpotActivationTarget)?.Entering(spotId) is { } entering
+            ? AdmitBehind(entering, readyInstanceRoute)
+            : null;
+
+    private static SpotTargetAdmission AdmitBehind(
+        Task entering,
+        Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute
+    ) =>
+        new(
+            async () =>
+            {
+                await entering.ConfigureAwait(false);
+                return true;
+            },
+            static () => { },
+            ReadyInstanceRoute: readyInstanceRoute
+        );
 
     private bool TryAcceptStagedInstanceSpotSend(
         ZLinkManagedSpot spot,
@@ -9341,11 +9367,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
 
         var payloadOwner = ownership.TakeApplicationOwner();
+        // Taken here, so a later message on the Ready route finds it.
+        var turn = target.Enter(operation.Target.TargetSpotId);
         var scheduled = false;
         try
         {
             scheduled = RunRoutedOperation(async () =>
             {
+                using var place = turn;
                 // The activation target holds the message until the Spot is Ready.
                 // Transfer it from the native view when the activation work starts.
                 var activationPayload = new ReadOnlyMemory<byte>[payload.Count];
@@ -9357,7 +9386,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         target,
                         metadata,
                         activationPayload,
-                        nativeReply
+                        nativeReply,
+                        turn
                     )
                     .ConfigureAwait(false);
             });
@@ -9365,7 +9395,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         finally
         {
             if (!scheduled)
+            {
                 payloadOwner.Dispose();
+                turn?.Dispose();
+            }
         }
     }
 
@@ -9374,14 +9407,21 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         IInstanceSpotActivationTarget target,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
-        ReplyOperation? nativeReply
+        ReplyOperation? nativeReply,
+        IInstanceSpotTurn? turn
     )
     {
         InstanceSpotActivationTerminal? terminal;
         try
         {
             terminal = await target
-                .ActivateAsync(operation, metadata, payload, _stop?.Token ?? CancellationToken.None)
+                .ActivateAsync(
+                    operation,
+                    metadata,
+                    payload,
+                    _stop?.Token ?? CancellationToken.None,
+                    turn
+                )
                 .ConfigureAwait(false);
             if (terminal is null)
                 return;
@@ -9672,6 +9712,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 }
                 return false;
             }
+            if (instanceReadyRoute)
+                spotTargetAdmission ??= AdmitBehindEntering(
+                    stateful.TargetSpotId,
+                    stateful.ReadyInstanceRoute
+                );
             owner = MailboxKey.ForSpot(spot!, MeshReadyDomains.Application);
             kind = request ? MeshRecordKind.SpotRequest : MeshRecordKind.SpotSend;
             operationKind = MeshOperationKind.SpotRequest;

@@ -6302,7 +6302,8 @@ public sealed partial class StatefulServiceRuntimeTests
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         )
         {
             entered.SetResult();
@@ -6335,7 +6336,8 @@ public sealed partial class StatefulServiceRuntimeTests
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         )
         {
             Arrivals.Enqueue(payload[0].Span[0]);
@@ -6357,7 +6359,8 @@ public sealed partial class StatefulServiceRuntimeTests
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         )
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -6381,7 +6384,8 @@ public sealed partial class StatefulServiceRuntimeTests
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         ) =>
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
@@ -6411,7 +6415,8 @@ public sealed partial class StatefulServiceRuntimeTests
             InstanceSpotActivationOperation operation,
             Pb.MetadataFrame? metadata,
             IReadOnlyList<ReadOnlyMemory<byte>> payload,
-            CancellationToken cancellationToken
+            CancellationToken cancellationToken,
+            IInstanceSpotTurn? turn = null
         )
         {
             Interlocked.Increment(ref _count);

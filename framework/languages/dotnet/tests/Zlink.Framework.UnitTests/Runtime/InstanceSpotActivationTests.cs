@@ -37,6 +37,36 @@ public sealed class InstanceSpotActivationTests
         Assert.Single(host.State.InitializedGenerations);
     }
 
+    [Fact]
+    public async Task A_message_keeps_the_place_it_took_on_arrival()
+    {
+        await using var host = await ActivationHost.StartAsync();
+        using var place = host.Enter();
+        using var next = host.Enter();
+        var second = host.Arrive("b", turn: next);
+        var first = host.Arrive("a", turn: place);
+
+        await AssertOkAsync(first, second);
+        Assert.Equal(["a", "b"], host.Handled);
+    }
+
+    [Fact]
+    public async Task A_place_that_is_given_up_passes_the_activation_on()
+    {
+        await using var host = await ActivationHost.StartAsync();
+        var initialization = host.HoldInitialization();
+        var first = host.Arrive("a");
+        await initialization.Entered;
+        var place = host.Enter();
+        var third = host.Arrive("c");
+        initialization.Release();
+        place.Dispose();
+
+        await AssertOkAsync(first, third);
+        Assert.Equal(["a", "c"], host.Handled);
+        Assert.Single(host.State.InitializedGenerations);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -471,6 +501,8 @@ internal sealed class ActivationHost : IAsyncDisposable
         );
     }
 
+    internal IInstanceSpotTurn Enter() => _target.Enter(SpotId);
+
     internal Task<InstanceSpotActivationTerminal?> Arrive(
         string marker,
         bool request = true,
@@ -478,6 +510,7 @@ internal sealed class ActivationHost : IAsyncDisposable
         RoutingId? source = null,
         string stableType = SpotCloseHost.InstanceType,
         TimeSpan? timeout = null,
+        IInstanceSpotTurn? turn = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -525,7 +558,8 @@ internal sealed class ActivationHost : IAsyncDisposable
                     ),
                     null,
                     parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray(),
-                    cancellationToken
+                    cancellationToken,
+                    turn
                 )
                 .AsTask();
         }

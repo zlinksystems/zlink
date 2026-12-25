@@ -336,16 +336,15 @@ internal sealed class ZLinkInstanceSpotOperationGate<T>
 {
     private readonly ConcurrentDictionary<string, Task<T?>> _last = new(StringComparer.Ordinal);
 
+    /// <summary>The turn of what arrived last for the Spot, or null when all turns ended.</summary>
+    internal Task? Last(string spotId) => _last.GetValueOrDefault(spotId);
+
     /// <summary>
-    /// Runs <paramref name="operation"/>, which reports its own failure, and then
-    /// <paramref name="settle"/> if nothing arrived behind it. An arrival after that decision
-    /// starts from nothing.
+    /// Takes the next turn at once. The returned function runs the operation, which reports its own
+    /// failure, and then <paramref name="settle"/> if nothing arrived behind it. An arrival after
+    /// that decision starts from nothing.
     /// </summary>
-    internal async Task RunAsync(
-        string spotId,
-        Func<T?, ValueTask<T?>> operation,
-        Func<T, ValueTask> settle
-    )
+    internal Func<Func<T?, ValueTask<T?>>, Task> Enter(string spotId, Func<T, ValueTask> settle)
     {
         var turn = new TaskCompletionSource<T?>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<T?>? before;
@@ -355,12 +354,25 @@ internal sealed class ZLinkInstanceSpotOperationGate<T>
                 ? !_last.TryAdd(spotId, turn.Task)
                 : !_last.TryUpdate(spotId, turn.Task, before)
         );
-        var left = await operation(before is null ? null : await before.ConfigureAwait(false))
-            .ConfigureAwait(false);
-        if (!_last.TryRemove(new KeyValuePair<string, Task<T?>>(spotId, turn.Task)))
-            turn.SetResult(left);
-        else if (left is not null)
-            await settle(left).ConfigureAwait(false);
+        return RunAsync;
+
+        async Task RunAsync(Func<T?, ValueTask<T?>> operation)
+        {
+            var left = await operation(before is null ? null : await before.ConfigureAwait(false))
+                .ConfigureAwait(false);
+            try
+            {
+                if (
+                    _last.TryRemove(new KeyValuePair<string, Task<T?>>(spotId, turn.Task))
+                    && left is not null
+                )
+                    await settle(left).ConfigureAwait(false);
+            }
+            finally
+            {
+                turn.SetResult(left);
+            }
+        }
     }
 
     /// <summary>
@@ -401,14 +413,21 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
     private readonly ZLinkInstanceSpotReservations reservations = new(authorityStore, owner);
     private readonly ZLinkInstanceSpotMonitoring monitoring = new();
 
+    public IInstanceSpotTurn Enter(string spotId) =>
+        new Turn(operationGate.Enter(spotId, static activation => activation.OpenAsync()));
+
+    public Task? Entering(string spotId) => operationGate.Last(spotId);
+
     /// <summary>Returns null for an operation that this activation has already received.</summary>
     public ValueTask<InstanceSpotActivationTerminal?> ActivateAsync(
         InstanceSpotActivationOperation operation,
         Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IInstanceSpotTurn? turn = null
     )
     {
+        var entered = (Turn)(turn ?? Enter(operation.Target.TargetSpotId));
         var operationKey =
             $"{operation.Target.TargetSpotId}\0{operation.SourceNodeRid.ToHex()}\0"
             + $"{operation.SourceNodeGeneration:x16}"
@@ -434,14 +453,22 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             // Runs beside the operations before this one, so its turn only takes the result.
             arrival.CheckSource(AcceptSourceAsync(arrival));
             // The turn can outlast the operation, for example while a failed activation cleans up.
-            _ = operationGate.RunAsync(
-                operation.Target.TargetSpotId,
-                activation => ProcessAsync(arrival, activation),
-                static activation => activation.OpenAsync()
-            );
+            entered.Run(activation => ProcessAsync(arrival, activation));
             var admitted = await arrival.Answer.ConfigureAwait(false);
             return admitted is null ? null : await admitted.ConfigureAwait(false);
         }
+    }
+
+    private sealed class Turn(Func<Func<Activation?, ValueTask<Activation?>>, Task> run)
+        : IInstanceSpotTurn
+    {
+        private Func<Func<Activation?, ValueTask<Activation?>>, Task>? _run = run;
+
+        internal void Run(Func<Activation?, ValueTask<Activation?>> operation) =>
+            _ = Interlocked.Exchange(ref _run, null)?.Invoke(operation);
+
+        // An operation that never started passes on what the one before it left.
+        public void Dispose() => Run(ValueTask.FromResult);
     }
 
     internal ZLinkInstanceSpotOperationSnapshot MonitoringSnapshot(string stableType) =>

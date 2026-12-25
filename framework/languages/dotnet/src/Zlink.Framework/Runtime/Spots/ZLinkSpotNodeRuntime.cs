@@ -471,6 +471,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             )
             : null;
         // Local relay acceptance precedes target activation and first dispatch.
+        var turn = activationTarget.Enter(target.TargetSpotId);
         try
         {
             if (
@@ -479,6 +480,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     async shutdownToken =>
                     {
                         using var ownership = backgroundOperation;
+                        using var place = turn;
                         try
                         {
                             var terminal =
@@ -487,7 +489,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                                         operation,
                                         metadata,
                                         payload,
-                                        request ? cancellationToken : shutdownToken
+                                        request ? cancellationToken : shutdownToken,
+                                        turn
                                     )
                                     .ConfigureAwait(false)
                                 ?? throw new InvalidOperationException(
@@ -516,6 +519,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         }
         catch
         {
+            turn?.Dispose();
             backgroundOperation.Dispose();
             throw;
         }
