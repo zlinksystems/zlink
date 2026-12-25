@@ -99,7 +99,8 @@ export class ZLinkChannelRuntimeManager {
       codecs,
       spotRouteBridges,
       localSpotRouteDispatcher: options.localSpotRouteDispatcher,
-      flowCreationEnabled: () => dispatchServices.flowCreationEnabled()
+      flowCreationEnabled: () => dispatchServices.flowCreationEnabled(),
+      dispatchErrors: () => dispatchServices.outboundDispatchErrors()
     });
     this.outbound = new ZLinkChannelOutboundOperations(
       this.sockets,
