@@ -348,8 +348,10 @@ decision.
 The error for `converted` says what to do: `The Location Store was used by Framework 0.36 or earlier. Stop every
 server, empty the store, and start again.` Some records that 0.36 wrote are not read by this version
 ([Location runtime §3.4](01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-record)), so the Store is emptied instead of
-converted. A node of 0.36 or earlier also stops at `single-store`, which it does not know, so the two versions
-never use one Store together.
+converted. A node of 0.36 or earlier also stops when it reads `single-store`, which it does not know. But when
+both versions start at the same time on an empty Store, a Java or Kotlin node of 0.36 can lose the write of this key, not
+check the value again, and run together with this version. So stop every node of 0.36 or earlier before starting this
+version.
 
 ## 9. Verification Requirements
 
