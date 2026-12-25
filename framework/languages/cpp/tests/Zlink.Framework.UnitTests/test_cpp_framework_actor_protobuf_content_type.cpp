@@ -5,6 +5,7 @@
 #include "../support/public_host_runtime_test_access.hpp"
 #include "runtime/actors/actor_client.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -435,7 +436,19 @@ class ActorProtobufContentType : public testing::Test
         owner.start ();
         ASSERT_TRUE (ready (owner));
         owner_services = owner.app.advanced ().services ().build_provider ();
-        configure (caller, first_rid, caller_lobby);
+        auto &caller_options = configure (caller, first_rid, caller_lobby);
+        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          caller_options.configure_dispatch (),
+          [rejections = caller_rejections,
+           count = caller_rejection_count] (const fw::message_dispatch_error_event_t &event) {
+              if (event.surface != fw::dispatch_error_surface_t::spot_actor
+                  || event.message_kind != fw::dispatch_message_kind_t::actor_send
+                  || event.action != fw::dispatch_error_action_t::drop
+                  || event.reason != fw::dispatch_error_reason_t::stale_target)
+                  return;
+              count->fetch_add (1, std::memory_order_acq_rel);
+              rejections->record (event.actor_id + ", " + event.packet_name);
+          });
         caller.start ();
         ASSERT_TRUE (ready (caller));
         caller_services = caller.app.advanced ().services ().build_provider ();
@@ -608,6 +621,9 @@ class ActorProtobufContentType : public testing::Test
 
     std::shared_ptr<evidence_t> evidence = std::make_shared<evidence_t> ();
     std::shared_ptr<evidence_t> arriving_joins = std::make_shared<evidence_t> ();
+    std::shared_ptr<evidence_t> caller_rejections = std::make_shared<evidence_t> ();
+    std::shared_ptr<std::atomic<int>> caller_rejection_count =
+      std::make_shared<std::atomic<int>> (0);
     std::shared_ptr<lobby_counts_t> owner_lobby = std::make_shared<lobby_counts_t> ();
     std::shared_ptr<lobby_counts_t> caller_lobby = std::make_shared<lobby_counts_t> ();
     std::shared_ptr<request_store_t> locations = std::make_shared<request_store_t> ();
@@ -963,7 +979,10 @@ TEST_F (ActorProtobufContentType, MessageFollowForUnhostedActorDoesNotCreateEntr
     ASSERT_TRUE (result.has_value ());
     ASSERT_FALSE (result.value ());
     ASSERT_TRUE (result.value ().error ());
-    EXPECT_EQ (fw::framework_error_kind_t::not_found, result.value ().error ()->kind ());
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, result.value ().error ()->kind ());
+    EXPECT_EQ (id + ", " + std::string (note_t::descriptor ()->name ()),
+               caller_rejections->next ());
+    EXPECT_EQ (1, caller_rejection_count->load (std::memory_order_acquire));
     EXPECT_EQ (0, caller_lobby->created.load ());
     EXPECT_EQ (0, caller_lobby->joined.load ());
 }

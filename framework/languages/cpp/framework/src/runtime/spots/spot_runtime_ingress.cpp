@@ -1040,8 +1040,10 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
     auto factory = std::move (materialization.factory);
     const auto initial_location = materialization.found_location;
     if (!initial_location && admitted_message_follow_target != nullptr) {
+        if (message_kind == stream_message_kind_t::send)
+            report_rejection ();
         co_return result_t<std::optional<zlink::message_t>>::failure (
-          framework_error_kind_t::not_found, "actor is not hosted on this node");
+          framework_error_kind_t::unavailable, "actor is not hosted on this node");
     }
 
     /* Same double-checked registration as the join paths. */
