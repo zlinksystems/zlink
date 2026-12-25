@@ -99,10 +99,11 @@ void test_remote_actor_leave_commits_before_source_callback (test_context_t &tes
                                          std::shared_ptr<void> (&actor, [] (void *) {}));
       })
       .get ();
-    gateway.on_join_entry_spot ([&] (const auto &, const auto &, auto, bool completion_requested) {
-        test.require (!completion_requested, "remote Entry re-entry must omit Join completion");
-        return join_completion->task ();
-    });
+    gateway.on_join_entry_spot (
+      [&] (const auto &, const auto &, const auto &, auto, bool completion_requested) {
+          test.require (!completion_requested, "remote Entry re-entry must omit Join completion");
+          return join_completion->task ();
+      });
     auto context = detail::spot_context_access_t::create (source);
     auto leaving = context.leave_actor (actor);
     const auto source_retained = node->lane

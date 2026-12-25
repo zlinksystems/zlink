@@ -91,8 +91,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         if (raw.bytes ().size () > location_store_limits::value_bytes)
             throw std::invalid_argument ("User Spot creation request exceeds 1 MiB");
         request_body = raw.to_bytes ();
-        if (request->typed ())
-            content_type = _serializers->content_type (request->_type);
+        content_type = request->content_type (*_serializers);
     }
     auto application_bytes = mesh_node_host_service_detail::encode_creation_intent (
       content_type, std::move (request_body));

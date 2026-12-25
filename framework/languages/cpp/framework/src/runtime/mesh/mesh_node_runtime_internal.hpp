@@ -52,19 +52,8 @@ struct mesh_node_runtime_t::remote_actor_join_state_t
     std::chrono::milliseconds timeout;
     std::optional<zlink::routing_id_t> bound_session_node_rid;
     std::optional<zlink::routing_id_t> bound_session_rid;
-    std::string application_packet_name;
     std::string application_content_type;
     std::shared_ptr<runtime::spot_address_resolver_t> route_resolver;
-
-    bool has_typed_application_payload () const noexcept
-    {
-        return !application_packet_name.empty () && !application_content_type.empty ();
-    }
-
-    bool has_incomplete_typed_application_payload () const noexcept
-    {
-        return application_packet_name.empty () != application_content_type.empty ();
-    }
 
     std::optional<spot_id_t> source_spot;
     std::uint64_t source_spot_generation = 0;

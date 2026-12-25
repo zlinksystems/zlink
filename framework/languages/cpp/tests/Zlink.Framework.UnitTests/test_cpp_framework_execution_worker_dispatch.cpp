@@ -581,13 +581,13 @@ int verify_workers_and_spot_gate ()
             zlink::framework::node_rid_t::from_string ("barrier-node"), "player", "barrier-actor",
             1);
         bool serializer_join_dispatched = false;
-        std::string serializer_join_packet_name;
+        std::string serializer_join_content_type;
         actor_gateway.on_join_spot (
-          [&] (const auto &actor, auto spot_id, const auto &, std::string packet_name, auto,
+          [&] (const auto &actor, auto spot_id, const auto &, std::string content_type,
                auto) -> zlink::framework::task_t<zlink::framework::detail::actor_join_reply_t> {
               if (spot_id == "serializer-target") {
                   serializer_join_dispatched = true;
-                  serializer_join_packet_name = std::move (packet_name);
+                  serializer_join_content_type = std::move (content_type);
               } else {
                   record_barrier_event ("production-join");
               }
@@ -606,10 +606,8 @@ int verify_workers_and_spot_gate ()
             deferred_queue.run ("serializer-bound-join", [&] { serializer_bound_join.defer (); });
             target_queue.drain ();
             const auto serializer = actor_serializers.get<std::string> ();
-            const auto expected_packet_name =
-              zlink::framework::detail::serializer_registry_access_t::request_plan (serializer)
-                ->message_name;
-            if (!serializer_join_dispatched || serializer_join_packet_name != expected_packet_name)
+            if (!serializer_join_dispatched
+                || serializer_join_content_type != serializer.content_type ())
                 return 37;
         }
         catch (...) {

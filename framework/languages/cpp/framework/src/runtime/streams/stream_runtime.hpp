@@ -222,7 +222,8 @@ class stream_runtime_t
     static void propagate_flow (stream_header_t &header);
     static result_t<void> validate_header (const stream_header_t &header);
     static result_t<message_t> decode_compressed_packet (const zlink::message_t &payload,
-                                                         const stream_state_t &state);
+                                                         const stream_state_t &state,
+                                                         stream_codec_t codec);
 
     stream_t open_session (std::string stream_name,
                            std::stop_token shutdown_cancellation = {},

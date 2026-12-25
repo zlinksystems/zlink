@@ -561,7 +561,7 @@ class actor_client_impl_t final : public actor_client_t,
         runtime::messaging::client_call_codec_t codec;
         auto header = codec.create_envelope (kind, detail::actor_message_channel_name,
                                              std::move (packet_name), timeout);
-        header.content_type = _serializers.content_type (message._type);
+        header.content_type = message.content_type (_serializers);
         header.correlation_id = _request_id_prefix + std::to_string (_request_id_seq.fetch_add (1));
         co_return co_await route->relay_application_actor (
           actor.native_ref, header, encode_payload (message, header, actor), timeout,
@@ -649,7 +649,7 @@ class actor_client_impl_t final : public actor_client_t,
               auto header =
                 codec.create_envelope (runtime::messaging::message_kind_t::request,
                                        detail::actor_message_channel_name, packet_name, timeout);
-              header.content_type = _serializers.content_type (request._type);
+              header.content_type = request.content_type (_serializers);
               header.correlation_id = std::move (request_id);
               header.metadata = std::move (metadata);
               auto parts =
@@ -717,7 +717,7 @@ class actor_client_impl_t final : public actor_client_t,
         auto header =
           codec.create_envelope (runtime::messaging::message_kind_t::command,
                                  detail::actor_message_channel_name, packet_name, timeout);
-        header.content_type = _serializers.content_type (message._type);
+        header.content_type = message.content_type (_serializers);
         header.metadata = metadata;
         auto parts = detail::encode_actor_packet (header, encode_payload (message, header, actor));
         try {

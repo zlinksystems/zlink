@@ -60,6 +60,21 @@ struct public_host_runtime_test_access_t
         return settlement ? settlement->_claim : std::weak_ptr<mesh::service_mailbox_claim_t>{};
     }
 
+    // Shows `observe` the payload of every actorJoin this host receives, then handles it as before.
+    static void observe_actor_join_requests (
+      public_host_runtime_t &host,
+      std::function<void (const std::optional<protocol::application_payload_t> &)> observe)
+    {
+        host._lifecycle_configuration_lane.run_sync ([&] {
+            host._actor_join_target =
+              [target = std::move (host._actor_join_target),
+               observe = std::move (observe)] (const auto &request, auto payload, auto complete) {
+                  observe (payload);
+                  target (request, std::move (payload), std::move (complete));
+              };
+        });
+    }
+
     static task_t<bool> dispatch_owner (public_host_runtime_t &host,
                                         stateful::object_ref_t owner,
                                         mesh::service_mailbox_t::application_dispatch_t dispatch)
