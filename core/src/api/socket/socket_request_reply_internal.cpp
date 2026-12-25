@@ -99,17 +99,7 @@ const unsigned char *fixed_routing_id_key_t::data () const
 
 size_t fixed_routing_id_key_t::hash () const
 {
-    size_t value = sizeof (size_t) == 8
-                     ? static_cast<size_t> (14695981039346656037ULL)
-                     : static_cast<size_t> (2166136261U);
-    const size_t prime = sizeof (size_t) == 8
-                           ? static_cast<size_t> (1099511628211ULL)
-                           : static_cast<size_t> (16777619U);
-    for (size_t i = 0; i != _size; ++i) {
-        value ^= static_cast<size_t> (_data[i]);
-        value *= prime;
-    }
-    return value;
+    return routing_id_hash (_data, _size);
 }
 
 bool fixed_routing_id_key_t::operator== (
