@@ -90,7 +90,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
         Assert.True(provider.BlockWrites);
         clock.Advance(TimeSpan.FromMinutes(1));
-        var restarted = new ZLinkProviderLocationRepository(inner, clock);
+        var restarted = await StartedRepositoryAsync(inner, clock);
         var next = AggregateRequest(abandoned.Participants, nextDescriptor, nextOwner);
         Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await restarted.PrepareAggregateAsync(next)
@@ -123,7 +123,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var inner = new ZLinkInMemoryProviderLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
         var repository = new ZLinkProviderLocationRepository(provider);
-        var competitor = new ZLinkProviderLocationRepository(inner);
+        var competitor = await StartedRepositoryAsync(inner);
         var request = await CreateRuntimeAggregateRequestAsync(repository);
         var key = AggregatePrefix(new(request.AggregateId, request.AggregateGeneration));
         var changed = request with
@@ -461,7 +461,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             foreach (var (before, after) in expected.Zip(actual))
             {
                 Assert.Equal(before.Value.ExpiresAt, after.Value.ExpiresAt);
-                Assert.Equal(before.Value.Bytes.ToArray(), after.Value.Bytes.ToArray());
+                // Each Store has its own random Store ID.
+                if (before.Key != ZLinkProviderLocationRepository.StoreIdKey)
+                    Assert.Equal(before.Value.Bytes.ToArray(), after.Value.Bytes.ToArray());
             }
         }
     }
@@ -526,7 +528,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.True(provider.BlockWrites);
         Assert.Equal(1, provider.DeleteBatchCalls);
         Assert.Equal(
-            2 * participantCount - (ZLinkLocationStoreLimits.MaximumUniqueKeys - 1),
+            2 * participantCount - (ZLinkLocationStoreLimits.MaximumUniqueKeys - 2),
             (await ScanKeysAsync(inner, prefix)).Count
         );
 
@@ -642,7 +644,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Assert.Contains(expectedError, error.Message);
         }
 
-        var after = await SnapshotAsync(inner);
+        // The host creates the Store ID before it reads the format (Location runtime §5.1).
+        var after = (await SnapshotAsync(inner))
+            .Where(pair => pair.Key != ZLinkProviderLocationRepository.StoreIdKey)
+            .ToArray();
         Assert.Equal(before.Select(pair => pair.Key), after.Select(pair => pair.Key));
         foreach (var (oldRow, newRow) in before.Zip(after))
         {

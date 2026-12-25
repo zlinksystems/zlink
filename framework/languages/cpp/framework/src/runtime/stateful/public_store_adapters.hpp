@@ -719,8 +719,7 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         }
         if (kind == object_kind_t::instance_spot) {
             auto payload = runtime::decode_instance_spot_authority_payload (source.payload);
-            if (!payload || payload->state != runtime::instance_spot_authority_state_t::ready
-                || payload->activation_recovery)
+            if (!payload || payload->state != runtime::instance_spot_authority_state_t::ready)
                 return std::nullopt;
             set_authority_owner_location (*payload, target);
             return runtime::encode_instance_spot_authority_payload (*payload);

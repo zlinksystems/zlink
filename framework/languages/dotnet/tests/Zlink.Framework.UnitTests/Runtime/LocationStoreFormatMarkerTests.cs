@@ -12,6 +12,7 @@ namespace Zlink.Framework.UnitTests.Runtime;
 // Location Store §8.1: the format marker decides before a host writes any key.
 public sealed class LocationStoreFormatMarkerTests
 {
+    private const string StoreId = "store-id";
     private const string OwnerCounter = "zlink:v11:owner-counter";
     private const string GenerationFloor = "zlink:v12:generation-floor";
     private static readonly JsonElement Fixture = LocationContentionFixture.ReadScenario(
@@ -84,8 +85,8 @@ public sealed class LocationStoreFormatMarkerTests
             else
             {
                 Assert.Equal("1", started.Single(row => row.Key == GenerationFloor).Value);
-                // The marker is in place before the first lease write.
-                Assert.Equal(new[] { GenerationFloor, Marker }, store.WrittenKeys.Take(2));
+                // The Store ID precedes the format keys, and all precede the first lease write.
+                Assert.Equal(new[] { StoreId, GenerationFloor, Marker }, store.WrittenKeys.Take(3));
             }
         }
         finally
@@ -177,7 +178,7 @@ public sealed class LocationStoreFormatMarkerTests
     [Fact]
     public async Task LeaseAttemptEndsWithTheStoreFailureOfAFormatWrite()
     {
-        var store = new RecordingStore { UnappliedWrites = int.MaxValue };
+        var store = new RecordingStore { UnappliedFormatWrites = int.MaxValue };
         // Cancels an attempt that sends more writes than this.
         using var limit = store.CancelAfter(writes: 8);
         var time = new ControllableTimeProvider();
@@ -192,15 +193,18 @@ public sealed class LocationStoreFormatMarkerTests
             repository.EnsureStoreFormatAsync(limit.Token).AsTask()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
-        Assert.Equal(new[] { GenerationFloor, GenerationFloor }, store.WrittenKeys);
+        Assert.Equal(new[] { StoreId, GenerationFloor, GenerationFloor }, store.WrittenKeys);
 
         Assert.False(await runtime.RenewOwnerLeaseOnceAsync(limit.Token));
         Assert.Equal(failure.Message, runtime.GetHealthSnapshot().LeaseError);
-        Assert.Equal(Enumerable.Repeat(GenerationFloor, 4), store.WrittenKeys);
-        Assert.Empty(await SnapshotAsync(store.Inner));
+        Assert.Equal(
+            new[] { StoreId, GenerationFloor, GenerationFloor, GenerationFloor, GenerationFloor },
+            store.WrittenKeys
+        );
+        Assert.All(await SnapshotAsync(store.Inner), row => Assert.Equal(StoreId, row.Key));
 
         // The next attempt goes on once the Store takes writes.
-        store.UnappliedWrites = 0;
+        store.UnappliedFormatWrites = 0;
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         var started = await SnapshotAsync(store.Inner);
         Assert.Equal(CurrentFormat, started.Single(row => row.Key == Marker).Value);
@@ -210,7 +214,7 @@ public sealed class LocationStoreFormatMarkerTests
     [Fact]
     public async Task HostStartsAfterOneFormatWriteWithoutAnAnswer()
     {
-        var store = new RecordingStore { UnappliedWrites = 1 };
+        var store = new RecordingStore { UnappliedFormatWrites = 1 };
 
         await using var host = Host(store);
         var hosted = FrameworkHostedService(host);
@@ -221,8 +225,8 @@ public sealed class LocationStoreFormatMarkerTests
             Assert.Equal(CurrentFormat, started.Single(row => row.Key == Marker).Value);
             Assert.Contains(started, row => row.Key == OwnerCounter);
             Assert.Equal(
-                new[] { GenerationFloor, GenerationFloor, Marker },
-                store.WrittenKeys.Take(3)
+                new[] { StoreId, GenerationFloor, GenerationFloor, Marker },
+                store.WrittenKeys.Take(4)
             );
         }
         finally
@@ -248,8 +252,8 @@ public sealed class LocationStoreFormatMarkerTests
             );
             stopped = await SnapshotAsync(store.Inner);
             Assert.Equal(format, stopped.Single(row => row.Key == Marker).Value);
-            // Nothing but the format keys was sent to the Store.
-            string[] formatKeys = [GenerationFloor, Marker];
+            // Nothing but the Store ID and format keys was sent to the Store.
+            string[] formatKeys = [StoreId, GenerationFloor, Marker];
             Assert.All(store.WrittenKeys, key => Assert.Contains(key, formatKeys));
         }
         // Stopping the host adds nothing.
@@ -313,14 +317,15 @@ public sealed class LocationStoreFormatMarkerTests
         private CancellationTokenSource? _limit;
         private int _writeLimit;
         private int _writes;
+        private int _formatWrites;
 
         public ZLinkInMemoryProviderLocationStore Inner { get; } = new();
 
         // The marker write reaches the Store and then throws.
         public bool FailAfterMarkerWrite { get; init; }
 
-        // Writes up to this count throw and store nothing.
-        public int UnappliedWrites { get; set; }
+        // Format key writes up to this count throw and store nothing.
+        public int UnappliedFormatWrites { get; set; }
 
         public CancellationTokenSource CancelAfter(int writes)
         {
@@ -359,15 +364,19 @@ public sealed class LocationStoreFormatMarkerTests
         )
         {
             var keys = request.Mutations.Select(KeyOf).ToArray();
+            var isFormatWrite = keys.Contains(GenerationFloor) || keys.Contains(Marker);
             int sent;
+            int formatSent = 0;
             lock (_writtenKeys)
             {
                 _writtenKeys.AddRange(keys);
                 sent = ++_writes;
+                if (isFormatWrite)
+                    formatSent = ++_formatWrites;
             }
             if (_limit is { } limit && sent > _writeLimit)
                 limit.Cancel();
-            if (sent <= UnappliedWrites)
+            if (isFormatWrite && formatSent <= UnappliedFormatWrites)
                 throw new IOException("The write did not return.");
             if (!keys.Contains(Marker))
                 return await Inner.WriteAsync(request, cancellationToken);

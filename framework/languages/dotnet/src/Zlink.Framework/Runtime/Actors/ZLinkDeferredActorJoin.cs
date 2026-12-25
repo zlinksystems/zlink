@@ -323,7 +323,15 @@ internal sealed class ZLinkDeferredActorJoin(
             if (relayed is not null)
                 try
                 {
-                    await relayed.SourceCleanup().ConfigureAwait(false);
+                    var settlement = await relayed.SourceCleanup().ConfigureAwait(false);
+                    if (
+                        settlement.Outcome == ZLinkSourceSettlement.SourcePreserved
+                        && completion is null
+                    )
+                        completion = new ZLinkActorJoinCompletion.Failed(
+                            _operationId,
+                            ZLinkFrameworkErrorKind.DeadlineExceeded
+                        );
                 }
                 catch (Locations.ZLinkAuthorityUnsettledAtStopException exception)
                     when (completion is null)

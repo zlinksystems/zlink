@@ -14,7 +14,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -56,9 +55,6 @@ TEST (InstanceSpotActivationFailureTerminal, UnreadableActiveAuthorityIsDataLost
     const auto owner = std::get<fw::owner_lease_claimed_t> (
                          store->claim_owner_lease ("data-lost-owner", 60s).result ().value ())
                          .token;
-    rt::in_memory_relocation_store_t blob_store;
-    auto blobs = std::make_shared<rt::provider_relocation_repository_t> (blob_store);
-    auto relocations = std::make_shared<rt::stateful::public_relocation_store_adapter_t> (blobs);
     auto target = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "data-lost",
                               .node_routing_id = rid.to_bytes (),
@@ -68,7 +64,7 @@ TEST (InstanceSpotActivationFailureTerminal, UnreadableActiveAuthorityIsDataLost
                .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
     int materializations = 0;
     target->configure_instance_spot_operations (
-      store, relocations, [owner] { return owner; },
+      store, [owner] { return owner; },
       {.prepare = [&] (const auto &, const auto &, auto &) -> fw::task_t<bool> {
            ++materializations;
            co_return false;
@@ -217,9 +213,6 @@ static void verify_activation_failure_terminal (bool local,
                  .result ()
                  .value ()
                  .status);
-    auto blob_store = std::make_shared<rt::in_memory_relocation_store_t> ();
-    auto blobs = std::make_shared<rt::provider_relocation_repository_t> (*blob_store);
-    auto relocations = std::make_shared<rt::stateful::public_relocation_store_adapter_t> (blobs);
     auto options = host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "terminal",
                               .node_routing_id = descriptor.rid.to_bytes (),
@@ -252,7 +245,7 @@ static void verify_activation_failure_terminal (bool local,
     const bool deadline_failure =
       failure == activation_failure_t::deadline || failure == activation_failure_t::initialization;
     target->configure_instance_spot_operations (
-      store, relocations, [owner] { return owner; },
+      store, [owner] { return owner; },
       host::instance_spot_activation_materializer_t{
         [&] (const auto &request, const auto &, auto &cleanup) -> zlink::framework::task_t<bool> {
             cleanup = [&] (bool) -> fw::task_t<void> {

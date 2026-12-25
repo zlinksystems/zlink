@@ -43,9 +43,26 @@ public final class Program {
             return;
         }
         boolean passed;
-        try (var host = new ServerHost(root, selected.size(), false)) {
+        var host = new ServerHost(root, selected.size(), false);
+        var shutdown =
+                new Thread(
+                        () -> {
+                            try {
+                                host.close();
+                            } catch (Exception failure) {
+                                failure.printStackTrace(System.err);
+                            }
+                        },
+                        "e2e-shutdown");
+        Runtime.getRuntime().addShutdownHook(shutdown);
+        try (host) {
             System.out.println("Logs: " + host.logs);
             passed = run(selected, host.start());
+        } finally {
+            try {
+                Runtime.getRuntime().removeShutdownHook(shutdown);
+            } catch (IllegalStateException ignored) {
+            }
         }
         System.exit(passed ? 0 : 1);
     }

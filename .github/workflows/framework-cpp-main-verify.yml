@@ -26,6 +26,8 @@ jobs:
       actions: write
       contents: read
     uses: ./.github/workflows/framework-cpp.yml
+    secrets:
+      ZLINK_RUNNER_STATUS_TOKEN: ${{ secrets.ZLINK_RUNNER_STATUS_TOKEN }}
     with:
       queue_checks_only: true
       # framework-cpp.yml cancels a run in progress in the same group; a unique key

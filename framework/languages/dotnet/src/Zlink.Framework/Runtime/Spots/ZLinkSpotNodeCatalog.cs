@@ -1854,7 +1854,12 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     private void PublishActivationLocked(ZLinkSpotActivation activation)
     {
-        lifecycle?.EnsureOwnerAdmissionOpen();
+        if (
+            lifecycle is not null
+            && lifecycle.CheckExecutionTerm(activation.ExecutionTerm)
+                != ZLinkObjectExecutionStatus.Allowed
+        )
+            throw lifecycle.RuntimeOwnerAdmissionClosed();
         lifecycle?.EnsureSpotAvailable(activation.SpotId);
         AddActivationLocked(activation);
     }

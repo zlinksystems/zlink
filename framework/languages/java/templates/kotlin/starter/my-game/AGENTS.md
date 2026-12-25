@@ -33,7 +33,7 @@ Every server process in this project is a stateful ZLink node. Before writing co
 
 Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/kotlin/guide/server/03-concepts/#10-stateful-game-nodes-and-the-http-lobby)
 
-This Kotlin starter (Kotlin 2.3.21 on a Java 25 toolchain) provides one Session node, Redis hosting, diagnostics, stdin control, and a connection e2e runner. It has no game state or game packets. [README](README.md) owns build, run, and deployment instructions.
+This Kotlin starter (Kotlin 2.3.21 on a Java 25 toolchain) provides one Session node, Location server hosting, diagnostics, stdin control, and a connection e2e runner. It has no game state or game packets. [README](README.md) owns build, run, and deployment instructions.
 
 ## Node responsibilities
 
@@ -103,7 +103,7 @@ Each fact has one state owner. When gameplay is added, replies inside an Actor h
 
 Run the README commands from this directory. For debugger attachment, use `--local` or `-Local` and inspect the node logs in the run log directory. The `connect` scenario owns the current smoke check; add gameplay scenarios without replacing it. Preserve received-result assertions and check failure exit codes as well as success.
 
-Use OS-assigned ports, unique Redis key prefixes, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
+Use OS-assigned ports, a separate Location server for each run, and unique Compose projects. Clean up only resources created by the run. A cleanup error or an intermittent failure is a failure; preserve the first logs before another run.
 
 `Program` prints the scenario failure first and then any failure from `Nodes.close`, which collects every cleanup error; either kind makes the exit code 1. Format Kotlin sources with ktfmt `--kotlinlang-style` from this directory only.
 

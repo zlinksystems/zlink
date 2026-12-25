@@ -333,6 +333,10 @@
         <Compile Include="Runtime/LocationRuntimeTests.RecoveryAdmission.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.DiscardedAuthority.cs"/>
         <Compile Include="Runtime/LocationRuntimeTests.IsolationRenewalOrder.cs"/>
+        <Compile Include="Runtime/LocationStoreIdTests.cs"/>
+        <Compile Include="Runtime/LocationTimeRulesTests.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.WriterLease.cs"/>
+        <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.IsolationReleaseTime.cs"/>
         <Compile Include="Runtime/LocationStoreOperationMetricsTests.cs"/>
         <Compile Include="Runtime/MaintenanceRuntimeTests.cs"/>
         <Compile Include="Runtime/LogicalMulticastSubmitTests.cs"/>
@@ -349,6 +353,8 @@
         <Compile Include="Runtime/ChannelNoEligibleMemberTests.cs"/>
         <Compile Include="Runtime/FanoutNoDropTests.cs"/>
         <Compile Include="Runtime/BlockingSubmitTests.cs"/>
+        <Compile Include="Runtime/ExecutionRightTests.cs"/>
+        <Compile Include="Runtime/ExecutionRightHostTests.cs"/>
         <Compile Include="Runtime/OwnerLeaseTrackerTests.cs"/>
         <Compile Include="Runtime/SpotNodeInitializerTests.cs"/>
         <Compile Include="Runtime/ProviderLocationRepositoryAuthorityTests.cs"/>
@@ -467,6 +473,7 @@
         <Compile Include="Runtime/ActorMembershipOwnershipTests.cs"/>
         <Compile Include="Runtime/CommittedJoinCallbackTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.cs"/>
+        <Compile Include="Runtime/RelocationLifecycleConformanceTests.cs"/>
         <Compile Include="Runtime/RelocationClosingRaceTests.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.ActorJoinPreparationExpiry.cs"/>
         <Compile Include="Runtime/RelocationBehaviorConformanceTests.CapturedActorRequest.cs"/>

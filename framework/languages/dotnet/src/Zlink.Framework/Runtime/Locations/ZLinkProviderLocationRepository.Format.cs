@@ -12,19 +12,56 @@ internal sealed partial class ZLinkProviderLocationRepository
     private static readonly ZLinkStoreKey GenerationFloorKey = Key("zlink:v12:generation-floor");
     private static readonly byte[] SingleStoreFormat = "single-store"u8.ToArray();
     private static readonly byte[] EarlierVersionFormat = "converted"u8.ToArray();
-    private ulong _generationFloor;
 
-    public async ValueTask EnsureStoreFormatAsync(CancellationToken cancellationToken)
+    public async ValueTask<ZLinkStorePreparationResult> PrepareStoreAsync(
+        CancellationToken cancellationToken
+    )
     {
-        if (Volatile.Read(ref _generationFloor) != 0)
-            return;
-
-        // Store §8.1: the marker decides before this host writes any key.
-        var format = await _provider.ReadAsync(FormatKey, cancellationToken).ConfigureAwait(false);
-        ulong floor;
-        if (format is ZLinkStoreReadResult.Found found)
+        try
         {
-            RequireSingleStoreFormat(found.Value.Bytes);
+            var store = await PreparedStoreAsync(cancellationToken).ConfigureAwait(false);
+            return new ZLinkStorePreparationResult.Ready(store.Id);
+        }
+        catch (StoreChangedException)
+        {
+            return new ZLinkStorePreparationResult.StoreChanged();
+        }
+    }
+
+    internal async ValueTask EnsureStoreFormatAsync(CancellationToken cancellationToken) =>
+        await RequirePreparedStoreAsync(cancellationToken).ConfigureAwait(false);
+
+    private async ValueTask<JoinedStore> RequirePreparedStoreAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await PreparedStoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (StoreChangedException error)
+        {
+            _provider.NotifyStoreChanged();
+            throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, error.Message);
+        }
+    }
+
+    private async ValueTask<JoinedStore> PreparedStoreAsync(CancellationToken cancellationToken)
+    {
+        if (_joinedStore is { GenerationFloor: not 0 } ready)
+            return ready;
+
+        // Store §8.1 / §8.2: the marker decides before this host writes any key, including store-id.
+        var format = await _provider.ReadAsync(FormatKey, cancellationToken).ConfigureAwait(false);
+        if (format is ZLinkStoreReadResult.Found foundFormat)
+            RequireSingleStoreFormat(foundFormat.Value.Bytes);
+        var store = await JoinStoreAsync(cancellationToken).ConfigureAwait(false);
+        if (store.GenerationFloor != 0)
+            return store;
+
+        ulong floor;
+        if (format is ZLinkStoreReadResult.Found)
+        {
             var storedFloor = await _provider
                 .ReadAsync(GenerationFloorKey, cancellationToken)
                 .ConfigureAwait(false);
@@ -45,7 +82,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                     .ConfigureAwait(false)
             );
         }
-        Volatile.Write(ref _generationFloor, floor);
+        store.GenerationFloor = floor;
+        return store;
     }
 
     private static void RequireSingleStoreFormat(ReadOnlyMemory<byte> marker)
@@ -103,7 +141,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .ConfigureAwait(false);
             if (applied)
                 return value;
-            // After a Conflict or a write without an answer the stored value decides.
+            // After a Conflict or a write without an answer the Store ID and stored value decide.
+            if (
+                failed is not null
+                && _joinedStore is { } joined
+                && !await IsStillJoinedAsync(joined, cancellationToken).ConfigureAwait(false)
+            )
+                throw new StoreChangedException();
             var current = await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
             if (current is ZLinkStoreReadResult.Found found)
                 return found.Value.Bytes;
@@ -322,15 +366,23 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // A Store that was emptied can accept every other condition of these batches.
+        var store = _joinedStore ?? throw new StoreChangedException();
         try
         {
             var result = await _provider
-                .WriteAsync(request, cancellationToken)
+                .WriteAsync(
+                    new([.. request.Conditions, store.Condition], request.Mutations),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             return result switch
             {
                 ZLinkStoreWriteResult.Applied => (true, null),
-                ZLinkStoreWriteResult.Conflict => (false, null),
+                ZLinkStoreWriteResult.Conflict => await IsStillJoinedAsync(store, cancellationToken)
+                    .ConfigureAwait(false)
+                    ? (false, null)
+                    : throw new StoreChangedException(),
                 _ => throw new ZLinkConfigurationException(
                     "The Location Store rejected a conversion batch."
                 ),

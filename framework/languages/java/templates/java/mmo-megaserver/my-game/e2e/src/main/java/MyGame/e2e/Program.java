@@ -46,11 +46,30 @@ public final class Program {
         }
         var logs = RunLogs.create(root);
         int passed = 0;
-        try (var nodes = new Nodes(root, logs)) {
-            if (!scenarios.isEmpty()) {
-                if (attach) nodes.attach(state);
-                else nodes.start();
-                passed = Scenarios.run(scenarios, nodes, logs);
+        try {
+            var nodes = new Nodes(root, logs);
+            var shutdown =
+                    new Thread(
+                            () -> {
+                                try {
+                                    nodes.close();
+                                } catch (Exception failure) {
+                                    failure.printStackTrace(System.err);
+                                }
+                            },
+                            "e2e-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdown);
+            try (nodes) {
+                if (!scenarios.isEmpty()) {
+                    if (attach) nodes.attach(state);
+                    else nodes.start();
+                    passed = Scenarios.run(scenarios, nodes, logs);
+                }
+            } finally {
+                try {
+                    Runtime.getRuntime().removeShutdownHook(shutdown);
+                } catch (IllegalStateException ignored) {
+                }
             }
         } catch (Exception error) {
             RunLogs.failure(logs, "cluster", error);

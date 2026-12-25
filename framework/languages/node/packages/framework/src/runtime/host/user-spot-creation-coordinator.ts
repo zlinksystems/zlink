@@ -1,3 +1,4 @@
+import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import {
@@ -82,6 +83,7 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
       }
     | undefined
   >;
+  readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly pollIntervalMs?: number;
   readonly cleanupTimeoutMs?: number;
   readonly remoteCreate?: (
@@ -406,7 +408,12 @@ export class ZLinkUserSpotCreationCoordinator {
     const key = record.reservation.reservationId;
     let admitted = this.localCreations.get(key);
     if (admitted === undefined) {
-      admitted = this.materializeRemoteCreate(record, materialize, discard, signal);
+      admitted =
+        this.options.admission !== undefined
+          ? this.options.admission.runMembershipOperation('User Spot create', () =>
+              this.materializeRemoteCreate(record, materialize, discard, signal)
+            )
+          : this.materializeRemoteCreate(record, materialize, discard, signal);
       this.localCreations.set(key, admitted);
       void admitted
         .finally(() => {
