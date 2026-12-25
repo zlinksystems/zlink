@@ -31,6 +31,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
             store,
             "golden:",
             fence,
+            await store.HoldOwnerLeaseAsync(),
             [participant],
             default
         );
@@ -142,14 +143,22 @@ public sealed class AggregateInventoryGoldenConformanceTests
                     store,
                     "golden:",
                     fence,
+                    await store.HoldOwnerLeaseAsync(),
                     participants,
                     default
                 )
             );
 
         var changed = participants[0] with { AuthorityPayload = new byte[] { 0xff } };
-        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
-            ZLinkAggregateInventory.SealAsync(store, "golden:", fence, [changed], default).AsTask()
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+            await ZLinkAggregateInventory.SealAsync(
+                store,
+                "golden:",
+                fence,
+                await store.HoldOwnerLeaseAsync(),
+                [changed],
+                default
+            )
         );
 
         var expected = Records(vector);
@@ -184,6 +193,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
             store,
             "golden:",
             fence,
+            await store.HoldOwnerLeaseAsync(),
             participants,
             default
         );
@@ -294,10 +304,15 @@ public sealed class AggregateInventoryGoldenConformanceTests
         var participants = new[] { Participants(vector)[0] with { MembershipMutation = mutation } };
         if (!accepted)
         {
-            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-                ZLinkAggregateInventory
-                    .SealAsync(store, "golden:", fence, participants, default)
-                    .AsTask()
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+                await ZLinkAggregateInventory.SealAsync(
+                    store,
+                    "golden:",
+                    fence,
+                    await store.HoldOwnerLeaseAsync(),
+                    participants,
+                    default
+                )
             );
             return;
         }
@@ -305,6 +320,7 @@ public sealed class AggregateInventoryGoldenConformanceTests
             store,
             "golden:",
             fence,
+            await store.HoldOwnerLeaseAsync(),
             participants,
             default
         );
@@ -402,7 +418,14 @@ public sealed class AggregateInventoryWriteTests
         var store = new RecordingStore();
         var fence = new ZLinkAggregateFence(Guid.NewGuid(), 1);
         var participants = Participants(2);
-        await ZLinkAggregateInventory.SealAsync(store, Prefix, fence, participants, default);
+        await ZLinkAggregateInventory.SealAsync(
+            store,
+            Prefix,
+            fence,
+            await store.HoldOwnerLeaseAsync(),
+            participants,
+            default
+        );
 
         var deleted = new[]
         {
@@ -424,7 +447,14 @@ public sealed class AggregateInventoryWriteTests
         );
 
         store.Writes.Clear();
-        await ZLinkAggregateInventory.SealAsync(store, Prefix, fence, participants, default);
+        await ZLinkAggregateInventory.SealAsync(
+            store,
+            Prefix,
+            fence,
+            await store.HoldOwnerLeaseAsync(),
+            participants,
+            default
+        );
         foreach (var key in deleted)
             Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(key));
         Assert.Empty(store.Writes);
@@ -446,6 +476,7 @@ public sealed class AggregateInventoryWriteTests
             store,
             Prefix,
             fence,
+            await store.HoldOwnerLeaseAsync(),
             Participants(participantCount, valueBytes),
             default
         );
@@ -484,6 +515,7 @@ public sealed class AggregateInventoryWriteTests
             store,
             Prefix,
             fence,
+            await store.HoldOwnerLeaseAsync(),
             Participants(10_100),
             default
         );
@@ -520,7 +552,14 @@ public sealed class AggregateInventoryWriteTests
     {
         var store = new RecordingStore { ConflictsToSeed = 2, ExpireNextScan = true };
         var fence = new ZLinkAggregateFence(Guid.NewGuid(), 1);
-        await ZLinkAggregateInventory.SealAsync(store, Prefix, fence, Participants(3), default);
+        await ZLinkAggregateInventory.SealAsync(
+            store,
+            Prefix,
+            fence,
+            await store.HoldOwnerLeaseAsync(),
+            Participants(3),
+            default
+        );
 
         Assert.Equal(
             new[] { 6, 5, 4 },
@@ -551,15 +590,27 @@ public sealed class AggregateInventoryWriteTests
         );
         if (corrupt)
         {
-            await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(() =>
-                plan.SealAsync(store, Prefix, fence, default).AsTask()
+            await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+                await plan.SealAsync(
+                    store,
+                    Prefix,
+                    fence,
+                    await store.HoldOwnerLeaseAsync(),
+                    default
+                )
             );
             Assert.Empty(store.Scans);
         }
         else
         {
-            await Assert.ThrowsAsync<ZLinkAggregateInventory.SealConflictException>(() =>
-                plan.SealAsync(store, Prefix, fence, default).AsTask()
+            await Assert.ThrowsAsync<ZLinkAggregateInventory.SealConflictException>(async () =>
+                await plan.SealAsync(
+                    store,
+                    Prefix,
+                    fence,
+                    await store.HoldOwnerLeaseAsync(),
+                    default
+                )
             );
             Assert.Single(store.Scans);
         }
@@ -591,6 +642,10 @@ public sealed class AggregateInventoryWriteTests
         internal bool ExpireNextScan { get; set; }
         internal bool ReturnCorrupt { get; init; }
         internal ReadOnlyMemory<byte> ConflictBytes { get; init; }
+
+        // Not one of the writes under test.
+        internal ValueTask<ZLinkStoreCondition.Value> HoldOwnerLeaseAsync() =>
+            _inner.HoldOwnerLeaseAsync();
 
         public ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,

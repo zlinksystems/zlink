@@ -362,7 +362,6 @@ public sealed class SingleDealerServerTests
             server.Store.HangNextRenew();
             server.Time.Advance(TimeSpan.FromSeconds(8.5));
             Assert.False(server.Locations.IsOwnerAdmissionOpen);
-            Assert.True(server.Locations.GetHealthSnapshot().AdmissionOpen);
             server.Locations.OwnerLeaseRenewed += _ => renewed.TrySetResult();
             releaseLane.Set();
             await registration;

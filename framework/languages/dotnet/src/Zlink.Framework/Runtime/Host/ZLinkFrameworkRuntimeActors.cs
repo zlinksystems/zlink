@@ -3592,7 +3592,9 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkMessage createRequest,
         ulong objectGeneration,
         ulong authorityOwnerGeneration,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        long? creationTerm = null,
+        long? createdAttempt = null
     )
     {
         var result = await _actorSessionManager
@@ -3602,7 +3604,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                 createRequest,
                 objectGeneration,
                 authorityOwnerGeneration,
-                cancellationToken
+                cancellationToken,
+                creationTerm,
+                createdAttempt
             )
             .ConfigureAwait(false);
         if (!result.Created)

@@ -230,6 +230,11 @@ struct public_host_runtime_test_access_t
         host._relocation_target_attempts[{1, 2, 1}] = std::move (attempt);
     }
 
+    static bool try_post_terminal_turn (public_host_runtime_t &host, std::function<void ()> work)
+    {
+        return host._relocation_session_terminal_lane.try_post (std::move (work));
+    }
+
     // Defined in actor_maintenance_join_host_access.cpp.
 
     static std::pair<std::shared_ptr<task_completion_source_t<void>>,

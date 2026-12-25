@@ -38,8 +38,11 @@ internal sealed class ZLinkSpotActivationFactory(
         string spotId,
         CancellationToken cancellationToken,
         IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null
-    ) =>
-        (
+    )
+    {
+        var creationTerm = runtime.CurrentLocationExecutionTerm;
+        var createdAttempt = runtime.CurrentLocationAttemptNumber;
+        var activation = (
             await CreateUserSpotAsync(
                     spotType,
                     nativeSpot,
@@ -51,6 +54,9 @@ internal sealed class ZLinkSpotActivationFactory(
                 )
                 .ConfigureAwait(false)
         ).Activation;
+        activation.SetExecutionIncarnation(creationTerm, createdAttempt);
+        return activation;
+    }
 
     private async ValueTask<ZLinkSpotActivationCreateResult> CreateUserSpotAsync(
         Type spotType,

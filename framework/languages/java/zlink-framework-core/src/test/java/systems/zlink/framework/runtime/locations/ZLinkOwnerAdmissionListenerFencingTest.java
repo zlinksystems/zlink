@@ -163,4 +163,40 @@ class ZLinkOwnerAdmissionListenerFencingTest {
             }
         }
     }
+
+    @Test
+    void everyListenerHearsEachChangeOnce() throws Exception {
+        AtomicLong now = new AtomicLong(1_000L);
+        ZLinkLocationRuntime runtime =
+                ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
+                        ZLinkRegisteredLocationStores.fromUnified(new ZLinkInMemoryLocationStore()),
+                        Duration.ofSeconds(30),
+                        ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                        ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
+                        now);
+        try (runtime) {
+            runtime.start(RoutingId.from("listener-node")).toCompletableFuture().join();
+            BlockingQueue<Boolean> first = new LinkedBlockingQueue<>();
+            BlockingQueue<Boolean> second = new LinkedBlockingQueue<>();
+            try (AutoCloseable early = runtime.addOwnerAdmissionListener(first::add)) {
+                assertEquals(Boolean.TRUE, first.poll(5, TimeUnit.SECONDS));
+
+                // The second registration is the first to see that the time has passed.
+                now.addAndGet(ZLinkTimerAdmissionTestRuntime.STALL.toNanos());
+                try (AutoCloseable late = runtime.addOwnerAdmissionListener(second::add)) {
+                    assertEquals(Boolean.FALSE, first.poll(5, TimeUnit.SECONDS));
+                    assertEquals(Boolean.FALSE, second.poll(5, TimeUnit.SECONDS));
+
+                    assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+                    assertEquals(Boolean.TRUE, first.poll(5, TimeUnit.SECONDS));
+                    assertEquals(Boolean.TRUE, second.poll(5, TimeUnit.SECONDS));
+
+                    // The next change is also the next notification of both.
+                    ZLinkTimerAdmissionTestRuntime.stall(runtime, now);
+                    assertEquals(Boolean.FALSE, first.poll(5, TimeUnit.SECONDS));
+                    assertEquals(Boolean.FALSE, second.poll(5, TimeUnit.SECONDS));
+                }
+            }
+        }
+    }
 }

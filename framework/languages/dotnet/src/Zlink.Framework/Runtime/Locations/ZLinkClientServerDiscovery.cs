@@ -225,7 +225,9 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
             {
                 if (server.IsDisposed)
                     return ZLinkLocationWriteResult.IgnoredStale;
-                var owner = _locationRuntime.AdmissionOwnerToken;
+                var owner = _locationRuntime.TryGetLiveOwnerToken(out var token)
+                    ? token
+                    : throw _locationRuntime.OwnerAdmissionClosed();
                 var snapshot = await server.Identity.ReadAsync().ConfigureAwait(false);
                 if (
                     intent == ZLinkLocationWriteIntent.Renew
@@ -306,9 +308,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         )
         {
             Identity = identity;
-            // The state OwnerAdmissionChanged reports, not the clock: a check that saw an
-            // expired deadline before that report would get no later report to undo it.
-            _announcedAdmission = () => locationRuntime.GetHealthSnapshot().AdmissionOpen;
+            // Reads the single ER.Current.IsOpen state reported by OwnerAdmissionChanged (#708).
+            _announcedAdmission = () => locationRuntime.IsOwnerAdmissionOpen;
             OnOwnerAdmissionChanged = _ => SyncOwnerAdmission();
         }
 

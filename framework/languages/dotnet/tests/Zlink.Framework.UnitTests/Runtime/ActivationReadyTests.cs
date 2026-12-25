@@ -89,6 +89,12 @@ public sealed class ActivationReadyTests
         var locations = provider.GetRequiredService<ZLinkLocationRuntime>();
         await locations.StartAsync(runtime.PrepareLocationNodeRoutingId(), CancellationToken.None);
         await runtime.StartAsync(CancellationToken.None);
+        await provider
+            .GetRequiredService<ZLinkLocationAutoConnectHost>()
+            .StartAsync(
+                await runtime.GetStartedStateForRoutingAsync(CancellationToken.None),
+                CancellationToken.None
+            );
         await using var scheduler = new ZLinkTimerScheduler();
         var node = runtime.GetSpotNodeRuntime("cancel-ready");
         var admission = new ZLinkActivationConcurrencyAdmission(1);

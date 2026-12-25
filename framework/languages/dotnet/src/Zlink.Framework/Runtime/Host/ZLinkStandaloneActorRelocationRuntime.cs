@@ -799,12 +799,12 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         && arrived.AuthorityOwnerGeneration > source.AuthorityOwnerGeneration
                         && (
                             arrived.ArrivedAt <= missingAt
-                            || leaseDeadline is not null && arrived.ArrivedAt < evidenceDeadline
+                            || arrived.ArrivedAt < evidenceDeadline
                         )
                     )
                         return new(ZLinkSourceSettlement.TargetCommitted, null);
 
-                    if (leaseDeadline is null || now >= evidenceDeadline)
+                    if (now >= evidenceDeadline)
                         return new(ZLinkSourceSettlement.SourceLeaseExpired, null);
                     wait = evidenceDeadline - clock.GetElapsedTime(0);
                     if (wait <= TimeSpan.Zero)
