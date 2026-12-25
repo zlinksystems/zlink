@@ -184,7 +184,12 @@ internal sealed class ZLinkInstanceSpotSendCall<TMessage>(
             }
         }
 
-        var call = new ZLinkRouteSpotSendCall<TMessage>(runtime, handle, message, _instanceIntent);
+        var call = new ZLinkRouteSpotSendCall<TMessage>(
+            runtime,
+            handle,
+            message,
+            _instanceIntent ? target.InstanceSpotType : null
+        );
         call.Metadata(ZLinkCallMetadata.Snapshot(_metadata));
         await call.Async().ConfigureAwait(false);
     }
@@ -436,7 +441,7 @@ internal sealed class ZLinkInstanceSpotRequestCall<TRequest>(
             runtime,
             handle,
             request,
-            _instanceIntent
+            _instanceIntent ? target.InstanceSpotType : null
         );
         call.Timeout(timeout);
         call.Metadata(ZLinkCallMetadata.Snapshot(_metadata));

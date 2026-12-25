@@ -361,11 +361,13 @@
         <Compile Include="Runtime/MessageFlowFailureTests.cs"/>
         <Compile Include="Runtime/MessageFlowFailureTests.Encode.cs"/>
         <Compile Include="Runtime/MessageFlowFailureTests.NodeSend.cs"/>
+        <Compile Include="Runtime/MessageFlowFailureTests.NodeReply.cs"/>
         <Compile Include="Runtime/MessageFollowSuppressionRegistryTests.cs"/>
         <Compile Include="Runtime/MessagePayloadOwnershipConvergenceTests.cs"/>
         <Compile Include="Runtime/MeshCompletionTableConvergenceTests.cs"/>
         <Compile Include="Runtime/CompletionDispatcherIsolationTests.cs"/>
         <Compile Include="Runtime/MeshNodeRouteDispatcherTests.cs"/>
+        <Compile Include="Runtime/MeshNodeRouteDispatcherTests.Reply.cs"/>
         <Compile Include="Runtime/MeshNodeRouteBatchAdmissionTests.cs"/>
         <Compile Include="Runtime/MeshNodeShutdownSealTests.cs"/>
         <Compile Include="Runtime/MeshNodeLifecycleStateTests.cs"/>
