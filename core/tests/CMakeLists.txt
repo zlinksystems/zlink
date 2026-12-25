@@ -141,6 +141,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_reconnect_ivl
   ${INTEGRATION_TEST_ROOT}/test_reconnect_options
   ${INTEGRATION_TEST_ROOT}/test_socket_disconnect_boundary
+  ${INTEGRATION_TEST_ROOT}/test_dealer_disconnect_rid_registration
   ${INTEGRATION_TEST_ROOT}/test_request_explicit_removal_not_found
   ${INTEGRATION_TEST_ROOT}/test_socket_disconnect_progress_without_app_poll
   ${INTEGRATION_TEST_ROOT}/test_connect_rid

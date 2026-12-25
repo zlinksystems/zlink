@@ -12,6 +12,10 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Fixed
+
+- On a DEALER socket, waiting send tokens and blocking `zlink_send()` / `zlink_request()` calls now share the candidate-set target (connected peers and registered `zlink_connect()` addresses): disconnecting the last candidate ends them with `NOT_FOUND` (`ENOENT`), disconnecting one endpoint while another candidate remains does not produce `NOT_FOUND`, and room opening on another candidate admits the blocked call (#1033).
+
 ### Changed
 
 - A SUB socket copies large messages less. In our benchmark, PUB/SUB over TCP received 65,536-byte messages 2.4 times as fast as before (#56).

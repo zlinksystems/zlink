@@ -569,6 +569,8 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         if (transport_validated_)
             update_inproc_connection_attempt (application, true);
         notify_send_writable (application);
+        if (options.type == ZLINK_CORE_SOCKET_DEALER)
+            notify_submit_progress ();
     }
     if (ready_application && ready_completion
         && ready_completion != ready_application)

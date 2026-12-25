@@ -201,6 +201,8 @@ void zlink::socket_base_t::request_correlation_released (pipe_t *pipe_)
 {
     if (has_send_correlation_wait_for_route (pipe_))
         publish_send_writable_correlation (pipe_);
+    if (options.type == ZLINK_CORE_SOCKET_DEALER)
+        notify_submit_progress ();
 }
 
 void zlink::socket_base_t::publish_send_writable_correlation (pipe_t *pipe_)
