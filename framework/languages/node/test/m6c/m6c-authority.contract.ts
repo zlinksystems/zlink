@@ -3335,7 +3335,14 @@ test('User Spot creation applies one deadline signal through factory and abort c
       error.kind === ZLinkFrameworkErrorKind.DeadlineExceeded &&
       internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.DeadlineExceeded
   );
-  assert.equal((await store.readAuthority(authorityKey('deadline-room'))).kind, 'missing');
+  // Target abort settlement continues in the background after the caller deadline returns (§7).
+  const settleDeadline = Date.now() + 1_000;
+  let observed = await store.readAuthority(authorityKey('deadline-room'));
+  while (observed.kind !== 'missing' && Date.now() < settleDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    observed = await store.readAuthority(authorityKey('deadline-room'));
+  }
+  assert.equal(observed.kind, 'missing');
 });
 
 test('User Spot abort settlement ends when the target owner lease ends', async () => {

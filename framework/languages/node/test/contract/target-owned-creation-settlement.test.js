@@ -2426,10 +2426,12 @@ test('local User Spot creation respects caller deadline and handles unconfirmed 
   assert.equal(outcome.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
   host.notifyEnded();
 
-  // Case 2: unconfirmed local outcome reads stored terminal or maps to plain Unavailable (never TargetOutcomeUnconfirmedError).
+  // Case 2: unconfirmed local outcome reads stored terminal once and maps missing terminal to plain Unavailable (never TargetOutcomeUnconfirmedError).
   const ownerRef = { value: owner };
   const stateRef = { value: ZLinkFrameworkRuntimeState.Serving };
   const host2 = makeTargetHost(ownerRef, stateRef, { value: TARGET_GEN });
+  let terminalReadsCase2 = 0;
+  const origReadTerminal = repo.readCreationTerminal.bind(repo);
   const unconfirmedStore = new Proxy(repo, {
     get(target, name) {
       if (name === 'completeCreation') {
@@ -2437,6 +2439,12 @@ test('local User Spot creation respects caller deadline and handles unconfirmed 
           ownerRef.value = undefined;
           host2.notifyEnded();
           throw new Error('store write unconfirmed');
+        };
+      }
+      if (name === 'readCreationTerminal') {
+        return async (op, sig) => {
+          terminalReadsCase2++;
+          return origReadTerminal(op, sig);
         };
       }
       const v = target[name];
@@ -2478,6 +2486,67 @@ test('local User Spot creation respects caller deadline and handles unconfirmed 
       err.kind === ZLinkFrameworkErrorKind.Unavailable &&
       !isTargetOutcomeUnconfirmedError(err)
   );
+  assert.equal(terminalReadsCase2, 1);
+
+  // Case 3: unconfirmed local outcome replays committed stored terminal via readCreationTerminal.
+  const ownerRef3 = { value: owner };
+  const host3 = makeTargetHost(
+    ownerRef3,
+    { value: ZLinkFrameworkRuntimeState.Serving },
+    { value: TARGET_GEN }
+  );
+  let terminalReadsCase3 = 0;
+  const origComplete = repo.completeCreation.bind(repo);
+  const committedThenLostStore = new Proxy(repo, {
+    get(target, name) {
+      if (name === 'completeCreation') {
+        return async (req, sig) => {
+          await origComplete(req, sig);
+          ownerRef3.value = undefined;
+          host3.notifyEnded();
+          throw new Error('store reply lost after commit');
+        };
+      }
+      if (name === 'readCreationTerminal') {
+        return async (op, sig) => {
+          terminalReadsCase3++;
+          return origReadTerminal(op, sig);
+        };
+      }
+      const v = target[name];
+      return typeof v === 'function' ? v.bind(target) : v;
+    }
+  });
+  const replayedCoord = new ZLinkUserSpotCreationCoordinator({
+    store: committedThenLostStore,
+    leaseTracker: {
+      async isOwnerTokenLive() {
+        return true;
+      }
+    },
+    targetHost: () => host3,
+    sourceNode: () => ({ nodeRid: TARGET_RID, nodeGeneration: TARGET_GEN }),
+    reservationTracker: new ZLinkUnconfirmedReservationTracker(),
+    target: async () => ({
+      meshName: MESH,
+      nodeRid: TARGET_RID,
+      nodeGeneration: TARGET_GEN,
+      owner,
+      isLocal: true
+    })
+  });
+  const replayed = await replayedCoord.getOrCreate(
+    {
+      spotId: 'room-local-unconfirmed-committed',
+      stableType: 'Room',
+      requestPayload: Buffer.from('r'),
+      timeoutMs: 2_000
+    },
+    async () => ({ state: ZLinkSpotCreateState.Created }),
+    async () => undefined
+  );
+  assert.equal(replayed.result.state, ZLinkSpotCreateState.Created);
+  assert.equal(terminalReadsCase3, 1);
 });
 
 test('reserveTargetCreation backs off retries so event loop timers run when Store fails immediately', async () => {
@@ -2545,5 +2614,8 @@ test('reserveTargetCreation backs off retries so event loop timers run when Stor
   assert.ok(error instanceof ZLinkFrameworkException);
   assert.equal(error.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
   assert.ok(ticks >= 15, `expected timers to run during backoff, got ${ticks}`);
-  assert.ok(attempts < 50, `expected bounded retries, got ${attempts}`);
+  assert.ok(
+    attempts <= 10,
+    `expected exponential backoff attempts <= 10 in 500ms, got ${attempts}`
+  );
 });
