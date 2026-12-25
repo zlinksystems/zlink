@@ -1,4 +1,5 @@
 using Zlink.Framework.Contracts.Spots;
+using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
@@ -8,6 +9,66 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed partial class StatefulServiceRuntimeTests
 {
+    // The Spot can close after the pump looked for it, or before it takes what the pump queued.
+    // The request is not left in a queue that nobody drains, whether or not the Spot was
+    // registered by then.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task Request_for_a_spot_that_closes_under_the_pump_is_answered(
+        bool registered,
+        bool queued
+    )
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var node = NewNode(context, "closing-under-pump");
+        const string spotId = "closing-under-pump-spot";
+        var spot = node.GetOrCreateReservedSpot(spotId, 1, 1, out _);
+        DrainAndDispose(node);
+        await using var pump = new ZLinkMeshDispatchPump(node, new ZLinkMeshCompletionTable());
+        var state = registered ? pump.RegisterSpot(spotId) : null;
+        if (!queued)
+            pump.RouteTargetRead = Close;
+        pump.EnsureStarted();
+
+        using var payload = Message.From(new byte[] { 42 });
+        var request = node.RequestToSpotDirectAsync(
+                ((ZLinkManagedSpot)node.EntrySpot()).SpotId,
+                node.RoutingId,
+                spotId,
+                1,
+                [payload],
+                SendFlags.None,
+                null,
+                TimeSpan.FromSeconds(30),
+                CancellationToken.None
+            )
+            .AsTask();
+        if (queued)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (state!.Routes.IsEmpty)
+                await Task.Delay(10, deadline.Token);
+            Close();
+        }
+
+        var failure = await Assert.ThrowsAsync<ZLinkRequestTerminalException>(() =>
+            request.WaitAsync(TimeSpan.FromSeconds(10))
+        );
+        Assert.Equal(RequestResult.NotFound, failure.Result);
+        Assert.Equal((int)Pb.FrameworkErrorCode.SpotRouteNotFound, failure.FailureErrno);
+        Assert.Null(pump.RouteTargetRead);
+
+        void Close()
+        {
+            pump.RouteTargetRead = null;
+            spot.Dispose();
+            if (state is not null)
+                pump.UnregisterSpotAsync(spotId, state).AsTask().GetAwaiter().GetResult();
+        }
+    }
+
     [Theory]
     [InlineData(1, 1, 1, 1, false, true)]
     [InlineData(2, 2, 1, 1, false, true)]

@@ -42,6 +42,7 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
     private int _pendingReadyDomains;
     private bool _started;
     private bool _disposed;
+    internal Action? RouteTargetRead { get; set; }
 
     public ZLinkMeshDispatchPump(
         IMeshNode node,
@@ -143,8 +144,20 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
         return RegisterSpot(ZLinkSpotId.FromBoundary(spotId, nameof(spotId)));
     }
 
-    private SpotDispatchState RegisterSpot(ZLinkSpotId spotId) =>
-        _spots.GetOrAdd(spotId, static _ => new SpotDispatchState());
+    private SpotDispatchState RegisterSpot(ZLinkSpotId spotId)
+    {
+        while (true)
+        {
+            var state = _spots.GetOrAdd(spotId, static _ => new SpotDispatchState());
+            // A registration that a route opened stands once its owner let go of the lock.
+            lock (state.Routes)
+                if (IsRegistered(spotId, state))
+                    return state;
+        }
+    }
+
+    private bool IsRegistered(ZLinkSpotId spotId, SpotDispatchState state) =>
+        _spots.TryGetValue(spotId, out var registered) && ReferenceEquals(registered, state);
 
     internal void RekeySpot(string previousSpotId, string currentSpotId, SpotDispatchState state)
     {
@@ -202,8 +215,9 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             );
         foreach (var completion in pending)
             await failures.CaptureAsync(() => new ValueTask(completion)).ConfigureAwait(false);
+        // A Spot that is discarded before it opens leaves the messages that it received.
         while (state.Routes.TryDequeue(out var route))
-            failures.Capture(route.Dispose);
+            failures.Capture(() => EndUnreceived(spotId, route));
         while (state.Subscriptions.TryDequeue(out var subscription))
             failures.Capture(subscription.Dispose);
         while (state.ActorJoins.TryDequeue(out var join))
@@ -719,39 +733,55 @@ internal sealed class ZLinkMeshDispatchPump : IAsyncDisposable
             deadlineUnixMs: deadlineUnixMs,
             payloadOwner: payloadOwner,
             instanceIntent: record.InstanceIntent,
-            readyInstanceRoute: record.ReadyInstanceRoute
+            readyInstanceRoute: record.ReadyInstanceRoute,
+            terminalReply: record.TerminalReply
         );
         if (TryQueueRoute(targetSpotId, route) is { } state)
             routeDispatch = state;
         else
             // This node accepted the message for a Spot that stopped receiving before the
             // message left the node mailbox.
-            ((ZLinkManagedMeshNode)_node).EndUnreceivedSpotMessage(targetSpotId, record, route);
+            EndUnreceived(targetSpotId, route);
     }
 
+    private void EndUnreceived(string spotId, ZLinkBackendRouteReceived route)
+    {
+        if (_node is ZLinkManagedMeshNode node)
+            node.EndUnreceivedSpotMessage(spotId, route);
+        else
+            route.Dispose();
+    }
+
+    // Null when nobody receives for the Spot.
     private SpotDispatchState? TryQueueRoute(string spotId, ZLinkBackendRouteReceived route)
     {
         var key = ZLinkSpotId.FromBoundary(spotId, nameof(spotId));
         while (true)
         {
-            if (
-                !_spots.TryGetValue(key, out var state)
-                && _node is ZLinkManagedMeshNode node
-                && !node.IsSpotActive(key)
-            )
+            var found = _spots.TryGetValue(key, out var state);
+            if (!found && !MayReceive(key))
                 return null;
-            state ??= RegisterSpot(key);
+            RouteTargetRead?.Invoke();
+            state ??= new SpotDispatchState();
             lock (state.Routes)
-                if (
-                    _spots.TryGetValue(key, out var registered)
-                    && ReferenceEquals(registered, state)
-                )
+            {
+                if (found ? !IsRegistered(key, state) : !_spots.TryAdd(key, state))
+                    continue;
+                // The Spot can close before this registration: nobody unregisters it then.
+                if (!found && !MayReceive(key))
                 {
-                    state.Routes.Enqueue(route);
-                    return state;
+                    RemoveSpotRegistration(key, state);
+                    return null;
                 }
+                state.Routes.Enqueue(route);
+                return state;
+            }
         }
     }
+
+    // A route can arrive before the wrapper of its active Spot registers.
+    private bool MayReceive(ZLinkSpotId spotId) =>
+        _node is not ZLinkManagedMeshNode node || node.IsSpotActive(spotId);
 
     // Node/channel-addressed records (owned by the node). Requests carry the reply
     // token exactly like the per-spot route plane; channel records also carry the
