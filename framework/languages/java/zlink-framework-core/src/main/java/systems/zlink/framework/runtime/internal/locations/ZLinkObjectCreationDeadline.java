@@ -3,11 +3,9 @@ package systems.zlink.framework.runtime.internal.locations;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
-import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -16,7 +14,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeoutException;
-import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -90,93 +87,74 @@ public final class ZLinkObjectCreationDeadline {
                 });
     }
 
-    /**
-     * Ends a creation call. A deadline that passes after the request was sent means that its answer
-     * is lost, so the call reads the stored result once and keeps its own failure without one
-     * (Location runtime §7). A Store that does not answer holds the call no longer than one lease
-     * renewal may take.
-     *
-     * @param sent whether the request was handed to a target
-     * @param decode turns a stored result into the answer of this call
-     */
-    public static <T> CompletableFuture<T> endWithStoredResult(
-            ZLinkServiceOperationRegistry operations,
-            CompletableFuture<T> submitted,
-            BooleanSupplier sent,
-            Supplier<CompletionStage<ZLinkCreationTerminalReadResult>> read,
-            Function<byte[], CompletionStage<T>> decode) {
-        return endWithStoredResult(
-                operations,
-                submitted,
-                sent,
-                read,
-                decode,
-                ZLinkServiceRuntimeRules.OWNER_LEASE_RENEW_TIMEOUT);
-    }
-
-    static <T> CompletableFuture<T> endWithStoredResult(
-            ZLinkServiceOperationRegistry operations,
-            CompletableFuture<T> submitted,
-            BooleanSupplier sent,
-            Supplier<CompletionStage<ZLinkCreationTerminalReadResult>> read,
-            Function<byte[], CompletionStage<T>> decode,
-            Duration readWait) {
-        var result = ZLinkCompletionBridge.<T>newCancellationFuture();
-        ZLinkCompletionBridge.forwardCancellationOnly(result, submitted);
-        submitted.whenComplete(
-                (value, failure) -> {
-                    if (failure == null) {
-                        result.complete(value);
-                        return;
-                    }
-                    Throwable cause = unwrap(failure);
-                    if (!isKind(cause, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)
-                            || !sent.getAsBoolean()) {
-                        result.completeExceptionally(cause);
-                        return;
-                    }
-                    // The registry bounds the read and completes the caller off the Store's thread.
-                    operations
-                            .submit(ZLinkServiceOperationIds.next(), readWait, read, ignored -> {})
-                            .whenComplete(
-                                    (stored, readFailure) -> {
-                                        if (stored instanceof ZLinkCreationTerminalFound found) {
-                                            settle(result, found.terminalEnvelope(), decode);
-                                            return;
-                                        }
-                                        Throwable readCause = unwrap(readFailure);
-                                        result.completeExceptionally(
-                                                isKind(readCause, ZLinkFrameworkErrorKind.DATA_LOST)
-                                                        ? readCause
-                                                        : cause);
-                                    });
-                });
-        return result;
-    }
-
-    private static <T> void settle(
-            CompletableFuture<T> result,
-            byte[] envelope,
-            Function<byte[], CompletionStage<T>> decode) {
-        CompletableFuture.completedFuture(envelope)
-                .thenCompose(decode)
-                .whenComplete(
-                        (value, failure) -> {
-                            if (failure == null) result.complete(value);
-                            else result.completeExceptionally(unwrap(failure));
-                        });
-    }
-
-    private static boolean isKind(Throwable cause, ZLinkFrameworkErrorKind kind) {
-        return cause instanceof ZLinkFrameworkException failure && failure.kind() == kind;
-    }
-
     private static Throwable unwrap(Throwable failure) {
         Throwable cause = failure;
         while (cause instanceof CompletionException && cause.getCause() != null) {
             cause = cause.getCause();
         }
         return cause;
+    }
+
+    /**
+     * Ends a creation whose answer is lost while its deadline remains: the stored result, or {@code
+     * failure} without one (Location runtime §7). A passed deadline or a cancellation ends {@code
+     * caller} itself: nothing is read after it, and a read in progress no longer holds the call.
+     *
+     * @param readWait the longest wait for the Store: the owner lease renew timeout
+     * @param decode turns a stored result into the answer of this call
+     */
+    public static <T> CompletionStage<T> afterLostAnswer(
+            ZLinkServiceOperationRegistry operations,
+            ZLinkServiceOperationRegistry.Operation<?> caller,
+            Throwable failure,
+            long deadlineUnixMs,
+            Duration readWait,
+            Supplier<CompletionStage<ZLinkCreationTerminalReadResult>> read,
+            Function<byte[], CompletionStage<T>> decode) {
+        if (caller.isDone()
+                || System.currentTimeMillis() >= deadlineUnixMs
+                || isKind(failure, ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED)) {
+            return CompletableFuture.failedFuture(failure);
+        }
+        return operations
+                .submit(ZLinkServiceOperationIds.next(), readWait, read, ignored -> {})
+                .handle(
+                        (stored, readFailure) -> {
+                            if (stored instanceof ZLinkCreationTerminalFound found) {
+                                return decodeStored(found.terminalEnvelope(), decode);
+                            }
+                            Throwable cause = unwrap(readFailure);
+                            return CompletableFuture.<T>failedFuture(
+                                    isKind(cause, ZLinkFrameworkErrorKind.DATA_LOST)
+                                            ? cause
+                                            : failure);
+                        })
+                .thenCompose(answer -> answer);
+    }
+
+    private static <T> CompletionStage<T> decodeStored(
+            byte[] envelope, Function<byte[], CompletionStage<T>> decode) {
+        return CompletableFuture.completedFuture(envelope)
+                .thenCompose(decode)
+                .exceptionallyCompose(
+                        error -> {
+                            Throwable cause = unwrap(error);
+                            // The wire codec refuses malformed bytes with this exception.
+                            boolean damaged =
+                                    cause instanceof IllegalArgumentException
+                                            || cause.getCause() instanceof IllegalArgumentException;
+                            return CompletableFuture.failedFuture(
+                                    damaged
+                                            ? new ZLinkFrameworkException(
+                                                    ZLinkFrameworkErrorKind.DATA_LOST,
+                                                    "Stored creation result could not be decoded.",
+                                                    cause)
+                                            : cause);
+                        });
+    }
+
+    private static boolean isKind(Throwable cause, ZLinkFrameworkErrorKind kind) {
+        return cause instanceof ZLinkFrameworkException failure && failure.kind() == kind;
     }
 
     public static final class ApplicationFailure extends RuntimeException {

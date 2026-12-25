@@ -321,6 +321,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         this::followRight);
     }
 
+    /** The longest wait for one lease write, which also bounds a read of a stored result (§7). */
+    public Duration ownerLeaseRenewTimeout() {
+        return ownerLeaseRenewTimeout;
+    }
+
     private static String newOwnerId() {
         return UUID.randomUUID().toString().replace("-", "");
     }

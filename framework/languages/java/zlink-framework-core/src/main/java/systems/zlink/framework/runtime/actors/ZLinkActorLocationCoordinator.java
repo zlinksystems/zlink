@@ -83,6 +83,11 @@ final class ZLinkActorLocationCoordinator {
         return lifecycle == null ? null : lifecycle.currentOwnerToken();
     }
 
+    /** Creation runs only with a Location Store, so the lifecycle is present. */
+    java.time.Duration ownerLeaseRenewTimeout() {
+        return lifecycle.ownerLeaseRenewTimeout();
+    }
+
     boolean holdsOwnerLease(
             systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken token) {
         return lifecycle == null || lifecycle.holdsOwnerLease(token);

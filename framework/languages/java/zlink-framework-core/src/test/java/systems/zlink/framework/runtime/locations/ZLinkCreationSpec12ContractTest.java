@@ -2,6 +2,7 @@
 package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -9,9 +10,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorCreateResult;
@@ -49,6 +52,7 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateResponse;
+import systems.zlink.framework.spots.ZLinkSpotCreateResult;
 import systems.zlink.framework.spots.ZLinkSpotCreateState;
 
 import java.lang.reflect.InvocationTargetException;
@@ -203,67 +207,139 @@ final class ZLinkCreationSpec12ContractTest {
                                 .replace("\"", ""));
                 assertEquals(0, replayed.state.spotCreates.get());
             }
-
-            // Source reads the stored terminal directly when the target's reply does not arrive.
-            var rejectWritten = new CompletableFuture<Void>();
-            var releaseReply = new CompletableFuture<Void>();
-            var secondGen = new AtomicLong();
-            var sourceReadDone = new CompletableFuture<Void>();
-            target.calls =
-                    (method, args, call) -> {
-                        if (method.equals("reserve")) {
-                            return call.get()
-                                    .thenApply(
-                                            result -> {
-                                                if (result instanceof ZLinkObjectReserved res) {
-                                                    secondGen.set(
-                                                            res.reservation().objectGeneration());
-                                                }
-                                                return result;
-                                            });
-                        }
-                        if (method.equals("reject")) {
-                            return call.get()
-                                    .thenCompose(
-                                            result -> {
-                                                rejectWritten.complete(null);
-                                                return releaseReply.thenApply(ignored -> result);
-                                            });
-                        }
-                        return call.get();
-                    };
-            source.calls =
-                    (method, args, call) -> {
-                        if (method.equals("readCreationTerminal")) {
-                            return call.get()
-                                    .thenApply(
-                                            result -> {
-                                                if (result instanceof ZLinkCreationTerminalFound) {
-                                                    sourceReadDone.complete(null);
-                                                }
-                                                return result;
-                                            });
-                        }
-                        return call.get();
-                    };
-            String secondSpotId = "rejected-spot-2";
-            var fromStored =
-                    source.runtime
-                            .spotManager()
-                            .getOrCreate(secondSpotId, SPOT_TYPE)
-                            .timeout(Duration.ofMillis(400))
-                            .submit()
-                            .toCompletableFuture()
-                            .get(WAIT.toSeconds(), TimeUnit.SECONDS);
-            assertTrue(rejectWritten.isDone());
-            assertTrue(sourceReadDone.isDone());
-            releaseReply.complete(null);
-            assertEquals(ZLinkSpotCreateState.REJECTED, fromStored.state());
-            assertEquals(
-                    new SpotRef(secondSpotId, secondGen.get(), MESH, target.rid()),
-                    fromStored.spot());
-            assertEquals("no-capacity", fromStored.reply().decode(String.class));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,false", "true,true", "false,false", "false,true"})
+    void aReplyLostWithTheConnectionEndsWithTheStoredResult(boolean actor, boolean rejected)
+            throws Exception {
+        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var stored = new CompletableFuture<Void>();
+        var reservedGen = new AtomicLong();
+        var name = "lost-" + (actor ? "actor-" : "spot-") + (rejected ? "rejected" : "created");
+        var spotResponse =
+                rejected
+                        ? new AtomicReference<>(
+                                ZLinkSpotCreateResponse.reject(ZLinkMessage.of("denied")))
+                        : null;
+        var actorResponse =
+                rejected
+                        ? new AtomicReference<>(
+                                ZLinkActorCreateResponse.reject(ZLinkMessage.of("denied")))
+                        : null;
+        try (var target =
+                        new FixtureHost(
+                                name + "-target", 100, null, backing, spotResponse, actorResponse);
+                var source =
+                        new FixtureHost(name + "-source", 0, target.endpoint(), backing, null)) {
+            holdReplyAfterFinalWrite(target, stored, reservedGen);
+            var storedResultReads = countStoredResultReads(source);
+            awaitPeer(source.runtime, target.rid());
+
+            var create = submitCreate(source, actor, name, WAIT);
+            stored.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            assertFalse(create.isDone());
+            var targetRid = target.rid();
+            target.close();
+
+            var result = create.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            ZLinkMessage reply;
+            if (result instanceof ZLinkSpotCreateResult spot) {
+                assertEquals(
+                        rejected ? ZLinkSpotCreateState.REJECTED : ZLinkSpotCreateState.CREATED,
+                        spot.state());
+                assertEquals(new SpotRef(name, reservedGen.get(), MESH, targetRid), spot.spot());
+                reply = spot.reply();
+            } else if (rejected) {
+                reply = assertInstanceOf(ZLinkActorCreateResult.Rejected.class, result).reply();
+            } else {
+                var created = assertInstanceOf(ZLinkActorCreateResult.Created.class, result);
+                assertEquals(
+                        new ActorRef(name, reservedGen.get(), MESH, targetRid), created.actor());
+                reply = null;
+            }
+            if (rejected) assertEquals("denied", reply.decode(String.class));
+            assertEquals(1, storedResultReads.get());
+            assertEquals(
+                    1, actor ? target.state.actorFactories.get() : target.state.spotCreates.get());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStoredResultThatCannotBeDecodedIsDataLost(boolean actor) throws Exception {
+        var backing = new ZLinkInMemoryLocationStore(Clock.fixed(NOW, ZoneOffset.UTC));
+        var stored = new CompletableFuture<Void>();
+        var name = "damaged-" + (actor ? "actor" : "spot");
+        try (var target = new FixtureHost(name + "-target", 100, null, backing, null);
+                var source =
+                        new FixtureHost(name + "-source", 0, target.endpoint(), backing, null)) {
+            holdReplyAfterFinalWrite(target, stored, new AtomicLong());
+            source.calls =
+                    (method, args, call) ->
+                            method.equals("readCreationTerminal") && stored.isDone()
+                                    ? CompletableFuture.completedFuture(
+                                            new ZLinkCreationTerminalFound(new byte[] {1}))
+                                    : call.get();
+            awaitPeer(source.runtime, target.rid());
+
+            var create = submitCreate(source, actor, name, WAIT);
+            stored.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+            target.close();
+
+            var failure =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> create.get(WAIT.toSeconds(), TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        }
+    }
+
+    /** The target writes its final result, but its own confirmation never arrives. */
+    private static void holdReplyAfterFinalWrite(
+            FixtureHost target, CompletableFuture<Void> stored, AtomicLong reservedGen) {
+        var confirmation = new CompletableFuture<Void>();
+        target.calls =
+                (method, args, call) -> {
+                    if (method.equals("reserve")) {
+                        return call.get()
+                                .thenApply(
+                                        result -> {
+                                            if (result instanceof ZLinkObjectReserved reserved) {
+                                                reservedGen.set(
+                                                        reserved.reservation().objectGeneration());
+                                            }
+                                            return result;
+                                        });
+                    }
+                    if (!method.equals("commit") && !method.equals("reject")) return call.get();
+                    return call.get()
+                            .thenCompose(
+                                    result -> {
+                                        stored.complete(null);
+                                        return confirmation.thenApply(ignored -> result);
+                                    });
+                };
+    }
+
+    private static CompletableFuture<?> submitCreate(
+            FixtureHost source, boolean actor, String id, Duration timeout) {
+        return actor
+                ? source.runtime
+                        .actorManager()
+                        .create(id, ACTOR_TYPE)
+                        .timeout(timeout)
+                        .submit()
+                        .toCompletableFuture()
+                : source.runtime
+                        .spotManager()
+                        .getOrCreate(id, SPOT_TYPE)
+                        .timeout(timeout)
+                        .submit()
+                        .toCompletableFuture();
     }
 
     @Test
@@ -426,7 +502,7 @@ final class ZLinkCreationSpec12ContractTest {
                     source.runtime
                             .actorManager()
                             .create(actorId, ACTOR_TYPE)
-                            .timeout(Duration.ofMillis(700))
+                            .timeout(stored ? WAIT : Duration.ofMillis(700))
                             .submit()
                             .toCompletableFuture();
             commitSubmitted.get(WAIT.toSeconds(), TimeUnit.SECONDS);
@@ -463,13 +539,15 @@ final class ZLinkCreationSpec12ContractTest {
                             ZLinkCreationTerminalFound.class,
                             terminalNow,
                             "terminal must be stored for op " + observedOp.get());
+                    // The source learns within its deadline that no answer will come.
+                    target1.close();
                     var created =
                             assertInstanceOf(
                                     ZLinkActorCreateResult.Created.class,
                                     create.get(WAIT.toSeconds(), TimeUnit.SECONDS));
                     assertEquals(actorId, created.actor().actorId());
                     assertEquals(target1.rid(), created.actor().nodeRid());
-                    assertTrue(storedResultReads.get() > 0, "the target must not have replied");
+                    assertEquals(1, storedResultReads.get(), "the target must not have replied");
                 } else {
                     var failed =
                             assertThrows(
@@ -526,7 +604,7 @@ final class ZLinkCreationSpec12ContractTest {
                     source.runtime
                             .actorManager()
                             .create(actorId, ACTOR_TYPE)
-                            .timeout(Duration.ofMillis(700))
+                            .timeout(WAIT)
                             .submit()
                             .toCompletableFuture();
             commitSubmitted.get(WAIT.toSeconds(), TimeUnit.SECONDS);
@@ -566,7 +644,7 @@ final class ZLinkCreationSpec12ContractTest {
                                 create.get(WAIT.toSeconds(), TimeUnit.SECONDS));
                 assertEquals(actorId, created.actor().actorId());
                 assertEquals(target1.rid(), created.actor().nodeRid());
-                assertTrue(storedResultReads.get() > 0, "the target must not have replied");
+                assertEquals(1, storedResultReads.get(), "the target must not have replied");
                 assertEquals(0, otherReserveCount.get());
                 assertEquals(0, target2.state.actorFactories.get());
                 assertEquals(0, target3.state.actorFactories.get());

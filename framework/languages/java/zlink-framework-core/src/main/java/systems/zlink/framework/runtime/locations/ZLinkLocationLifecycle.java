@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStat
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
@@ -82,6 +83,10 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
 
     public ZLinkLocationOwnerToken currentOwnerToken() {
         return runtime.currentOwnerToken();
+    }
+
+    public Duration ownerLeaseRenewTimeout() {
+        return runtime.ownerLeaseRenewTimeout();
     }
 
     public boolean holdsOwnerLease(ZLinkLocationOwnerToken token) {

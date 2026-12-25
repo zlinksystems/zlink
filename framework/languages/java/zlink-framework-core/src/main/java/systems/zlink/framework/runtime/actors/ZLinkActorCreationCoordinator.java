@@ -56,7 +56,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -123,36 +122,25 @@ public final class ZLinkActorCreationCoordinator
                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                             "Actor creation request exceeds 1 MiB"));
         }
-        var sentTarget = new AtomicReference<ZLinkMeshNodeDescriptor>();
         var caller =
                 ZLinkServiceOperationRegistry.<ZLinkActorCreateResult>prepareOperation(
                         ZLinkServiceOperationIds.next());
-        var submitted =
-                operations.submit(
-                        caller,
-                        timeout,
-                        () ->
-                                ZLinkObjectCreationDeadline.classify(
-                                        resumeOrCreate(
-                                                operation,
-                                                actorId,
-                                                actorType,
-                                                requestPayload,
-                                                getOrCreate,
-                                                deadline,
-                                                Set.of(),
-                                                sentTarget,
-                                                caller),
-                                        deadline),
-                        ignored -> {});
-        return ZLinkObjectCreationDeadline.endWithStoredResult(
-                operations,
-                submitted,
-                () -> sentTarget.get() != null,
-                () -> locations.readCreationTerminal(operation, OPEN),
-                envelope ->
-                        completedResult(
-                                envelope, sentTarget.get().meshName(), sentTarget.get().rid()));
+        return operations.submit(
+                caller,
+                timeout,
+                () ->
+                        ZLinkObjectCreationDeadline.classify(
+                                resumeOrCreate(
+                                        operation,
+                                        actorId,
+                                        actorType,
+                                        requestPayload,
+                                        getOrCreate,
+                                        deadline,
+                                        Set.of(),
+                                        caller),
+                                deadline),
+                ignored -> {});
     }
 
     private ZLinkCreationOperationIdentity newOperation() {
@@ -174,7 +162,6 @@ public final class ZLinkActorCreationCoordinator
             boolean getOrCreate,
             long deadline,
             Set<ZLinkPlacementTarget> excludedTargets,
-            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         return actors.locations
                 .settleEndedCreation(actorId)
@@ -203,7 +190,6 @@ public final class ZLinkActorCreationCoordinator
                                                             getOrCreate,
                                                             deadline,
                                                             excludedTargets,
-                                                            sentTarget,
                                                             terminal,
                                                             snapshot);
                                                 }
@@ -215,7 +201,6 @@ public final class ZLinkActorCreationCoordinator
                                                         getOrCreate,
                                                         deadline,
                                                         excludedTargets,
-                                                        sentTarget,
                                                         terminal);
                                             });
                         });
@@ -229,7 +214,6 @@ public final class ZLinkActorCreationCoordinator
             boolean getOrCreate,
             long deadline,
             Set<ZLinkPlacementTarget> excludedTargets,
-            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal,
             ZLinkAuthoritySnapshot snapshot) {
         var authority = snapshot.requireActor(actorId);
@@ -248,7 +232,6 @@ public final class ZLinkActorCreationCoordinator
                                 getOrCreate,
                                 deadline,
                                 excludedTargets,
-                                sentTarget,
                                 terminal);
         return snapshot.hasLiveOwner(locations)
                 .thenCompose(
@@ -277,7 +260,6 @@ public final class ZLinkActorCreationCoordinator
             boolean getOrCreate,
             long deadline,
             Set<ZLinkPlacementTarget> excludedTargets,
-            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         return selectTarget(actorType, excludedTargets, terminal)
                 .thenCompose(
@@ -291,7 +273,6 @@ public final class ZLinkActorCreationCoordinator
                                         deadline,
                                         target,
                                         excludedTargets,
-                                        sentTarget,
                                         terminal));
     }
 
@@ -304,7 +285,6 @@ public final class ZLinkActorCreationCoordinator
             long deadline,
             ZLinkMeshNodeDescriptor target,
             Set<ZLinkPlacementTarget> excludedTargets,
-            AtomicReference<ZLinkMeshNodeDescriptor> sentTarget,
             ZLinkServiceOperationRegistry.Operation<?> terminal) {
         if (terminal.isDone() || System.currentTimeMillis() >= deadline) {
             return CompletableFuture.failedFuture(ZLinkObjectCreationDeadline.exceeded(null));
@@ -329,7 +309,6 @@ public final class ZLinkActorCreationCoordinator
                                 getOrCreate,
                                 deadline,
                                 excluding(excludedTargets, target),
-                                sentTarget,
                                 terminal);
         Supplier<CompletionStage<ZLinkActorCreateResult>> rereadAndRetry =
                 () ->
@@ -344,35 +323,36 @@ public final class ZLinkActorCreationCoordinator
                                                         getOrCreate,
                                                         deadline,
                                                         excludedTargets,
-                                                        sentTarget,
                                                         terminal));
-        sentTarget.set(target);
         return node.requestActorCreate(target.rid(), intent, remainingTimeout(deadline), terminal)
-                .thenCompose(
-                        response ->
-                                completedResult(
+                .handle(
+                        (response, failure) -> {
+                            if (failure == null) {
+                                return completedResult(
                                         response.terminalEnvelope(),
                                         target.meshName(),
                                         target.rid(),
                                         excludeAndRetry,
-                                        rereadAndRetry))
-                .exceptionallyCompose(
-                        failure -> {
+                                        rereadAndRetry);
+                            }
                             Throwable cause = unwrap(failure);
-                            return ZLinkStoreLifetime.afterFailure(
-                                            cause, locations.readCreationTerminal(operation, OPEN))
-                                    .thenCompose(
-                                            read ->
-                                                    read instanceof ZLinkCreationTerminalFound found
-                                                            ? completedResult(
-                                                                    found.terminalEnvelope(),
-                                                                    target.meshName(),
-                                                                    target.rid(),
-                                                                    excludeAndRetry,
-                                                                    rereadAndRetry)
-                                                            : CompletableFuture.failedFuture(
-                                                                    cause));
-                        });
+                            return ZLinkRequestFailureMapping.causeCode(cause)
+                                            == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
+                                    ? excludeAndRetry.get()
+                                    : ZLinkObjectCreationDeadline.afterLostAnswer(
+                                            operations,
+                                            terminal,
+                                            cause,
+                                            deadline,
+                                            actors.locations.ownerLeaseRenewTimeout(),
+                                            () -> locations.readCreationTerminal(operation, OPEN),
+                                            envelope ->
+                                                    completedResult(
+                                                            envelope,
+                                                            target.meshName(),
+                                                            target.rid()));
+                        })
+                .thenCompose(result -> result);
     }
 
     private static Duration remainingTimeout(long deadlineUnixMs) {
