@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscription;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
+import systems.zlink.framework.runtime.internal.calls.ZLinkRelocatedOwnerFailure;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
@@ -255,8 +256,7 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
             try {
                 direct = async.handleRoute(received, admission);
             } catch (RuntimeException | Error failure) {
-                if (!systems.zlink.framework.execution.ZLinkSerialExecutionQueue
-                        .RelocatedOwnerException.matches(failure)) {
+                if (!ZLinkRelocatedOwnerFailure.matches(failure)) {
                     received.close();
                 }
                 if (admission != null) {
