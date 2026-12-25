@@ -151,6 +151,8 @@ object Structure {
                 listOf("channelA1", "channelA2", "relocation", ""),
                 listOf("channelA2", "dbA", "game data", ""),
                 listOf("channelB", "dbB", "game data", ""),
+                listOf("channelA2", "locationA", "Location / lease", "location-authority"),
+                listOf("channelB", "locationB", "Location / lease", "location-authority"),
             )
         val declaredEdges =
             array(s, "edges")

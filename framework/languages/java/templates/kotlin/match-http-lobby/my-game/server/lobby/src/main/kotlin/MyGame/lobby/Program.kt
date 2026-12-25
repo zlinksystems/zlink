@@ -6,7 +6,7 @@ import MyGame.lobby.infrastructure.*
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.context.annotation.Bean
 import systems.zlink.framework.channels.ZLinkRouteClient
-import systems.zlink.framework.locations.redis.*
+import systems.zlink.framework.locations.etcd.*
 import systems.zlink.framework.spots.ZLinkSpotManager
 import systems.zlink.framework.spring.*
 
@@ -16,10 +16,9 @@ class Program {
     @Bean
     fun framework(
         config: NodeConfig,
-        locations: ZLinkRedisLocationStore,
-        relocations: ZLinkRedisRelocationStore,
+        locations: ZLinkEtcdLocationStore,
     ) = ZLinkFrameworkConfigurer { options ->
-        configure(options, locations, relocations)
+        configure(options, locations)
         options
             .addRouteMesh(Names.MESH)
             .listen(config.meshEndpoint)

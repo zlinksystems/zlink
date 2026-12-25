@@ -28,9 +28,9 @@ Details: [Stateful game nodes and the HTTP lobby](https://docs.zlink.systems/jav
 
 ## Project overview
 
-This Java 25 project is a board-table server example in which players sit at a Table, are dealt private cards, and bet in turn. It runs a Session gateway for connections, Play nodes A and B whose Tables are created on demand, a Matchmaker node, an API node for player balances, and Redis for location, relocation and player records. `build.gradle.kts` pins the ZLink Framework to `0.34.2` and the binding to `1.26.0`.
+This Java 25 project is a board-table server example in which players sit at a Table, are dealt private cards, and bet in turn. It runs a Session gateway for connections, Play nodes A and B whose Tables are created on demand, a Matchmaker node, an API node for player balances, a Location server for object locations, and Redis for player records. `build.gradle.kts` pins the ZLink Framework to `0.34.2` and the binding to `1.26.0`.
 
-The project layout below describes where to add gameplay, and "Extend this template's domain" describes where to add new rules. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
+The project layout below describes where to add gameplay, and "Extend this template's domain" describes where to add new rules. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and the Location server manage object placement at runtime.
 
 > **Documentation and package versions.** The [ZLink documentation](https://docs.zlink.systems/), [Java guide](https://docs.zlink.systems/java/guide/server/), [API reference](https://docs.zlink.systems/java/reference/), and [agent index](https://docs.zlink.systems/llms.txt) are the public documentation entry points. When a current guide describes a newer release, check its API against the version pinned in `build.gradle.kts`.
 
@@ -82,7 +82,7 @@ An Actor is a game state object addressed by ID; `Player` in `server/table/src/m
 
 ### Shared contracts and hosting
 
-`server/shared/src/main/java/MyGame/` holds the messages and game constants shared by processes (`JoinTableRequest`, `TableViewRequest`, `StartHandRequest`, `BetRequest`, `TableView`, `SeatView`, `HandDealt`, `HandResult`, `RevealedHand`, `ActionRejected`, `SessionInfoRequest`, `SessionInfo`), `NodeConfig.java` defines process settings, and `Names.java` defines the mesh and type names. `Hosting.java` configures hosting and diagnostics and runs the stdin control loop (`drain`, `shutdown`), `Control.java` defines the control markers and deadlines, and `Stores.java` creates the Redis Location and Relocation stores. `Rules.java` holds the seat count, deck, and rejection reasons. Add contracts used by several processes here, and keep table state in `Table` so separate processes do not independently modify the same fact.
+`server/shared/src/main/java/MyGame/` holds the messages and game constants shared by processes (`JoinTableRequest`, `TableViewRequest`, `StartHandRequest`, `BetRequest`, `TableView`, `SeatView`, `HandDealt`, `HandResult`, `RevealedHand`, `ActionRejected`, `SessionInfoRequest`, `SessionInfo`), `NodeConfig.java` defines process settings, and `Names.java` defines the mesh and type names. `Hosting.java` configures hosting and diagnostics and runs the stdin control loop (`drain`, `shutdown`), `Control.java` defines the control markers and deadlines, and `Stores.java` creates the Location Store client. `Rules.java` holds the seat count, deck, and rejection reasons. Add contracts used by several processes here, and keep table state in `Table` so separate processes do not independently modify the same fact.
 
 ### E2E client
 
@@ -104,7 +104,7 @@ With [STREAM](https://docs.zlink.systems/java/guide/server/23-stream/), which pr
 
 ### Location Store
 
-The Location Store records an object's current runtime location by ID; this project uses its Redis implementation, created in `server/shared/src/main/java/MyGame/Stores.java`, and `docker-compose.yml` defines the Redis service of the e2e runs. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/java/guide/server/25-location/) explains location resolution.
+The Location Store records an object's current runtime location by ID; this project uses the ZLink Location server through `ZLinkEtcdLocationStore`, created in `server/shared/src/main/java/MyGame/Stores.java`, and `docker-compose.yml` names the server image. One server holds one namespace, so every e2e scenario starts its own server. Application code addresses Actors and Spots by ID rather than node address, so calls can use the same ID after placement changes. The [Location guide](https://docs.zlink.systems/java/guide/server/25-location/) explains location resolution.
 
 ### Actor membership
 
@@ -170,7 +170,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains the effective settings that `ServerHost.java` writes at node startup and the logs of each node.
 
-Settings files are `session.json`, `playA.json`, `playB.json`, and `matchmaker.json`. Each node start has its own directory `<node>-<uuid>/` with `<node>-stderr.log` for diagnostics, `<node>-stdout.log` for lifecycle and game events, and `<node>.flow.log` for message flow. Replacement nodes log to a new directory during the `update` scenario. In local mode `compose.log` records the Redis Compose output of the run and `.logs/build.log` records the local build. In Docker mode `.logs/docker-<project>/` holds `build.log`, `redis-start.log`, `redis.log`, and `cleanup.log`.
+Settings files are `session.json`, `playA.json`, `playB.json`, and `matchmaker.json`. Each node start has its own directory `<node>-<uuid>/` with `<node>-stderr.log` for diagnostics, `<node>-stdout.log` for lifecycle and game events, and `<node>.flow.log` for message flow. Replacement nodes log to a new directory during the `update` scenario. In local mode `compose.log` records the Compose output of Redis and the Location server and `.logs/build.log` records the local build. In Docker mode `.logs/docker-<project>/` holds `build.log`, `redis-start.log`, `redis.log`, and `cleanup.log`, and `.logs/run-<id>/location.log` holds the Location server log.
 
 ### Diagnostic levels
 
