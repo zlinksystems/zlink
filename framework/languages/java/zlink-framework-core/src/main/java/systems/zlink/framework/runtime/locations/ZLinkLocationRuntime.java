@@ -552,6 +552,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     var unfinished = new java.util.HashSet<String>();
                     for (var execution : List.copyOf(executions.values())) {
                         if (execution.key == null || !isolated.contains(execution.key)) continue;
+                        // This scan can be older than an execution that became ready after the
+                        // attempt started. The lease does not acknowledge its ID, and the next
+                        // heartbeat decides with a newer scan.
+                        if (execution.readyAttempt >= attempt.number()) {
+                            unfinished.add(execution.key);
+                            continue;
+                        }
                         // Only the isolation repository may release this raw version.
                         // Normal incarnation cleanup requires a readable authority.
                         execution.confirmed = null;
@@ -583,6 +590,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private final Supplier<String> authorityKey;
         private volatile String key;
         private volatile boolean tracked;
+        private long readyAttempt;
         private Supplier<String> parent;
         // The authority that names this incarnation. Null means there is no record to clean up: an
         // Entry Spot, a closed object, or a record that isolation owns.
@@ -623,6 +631,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         boolean lost = discarded() || admission() == Admission.DISCARDED;
                         executions.remove(trackingKey(), this);
                         key = registeredKey;
+                        readyAttempt = right.startedAttempt();
                         if (key != null && isolatedAuthorities.contains(key)) {
                             discardCore();
                             check(true);
@@ -1764,6 +1773,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                 var running = execution.operation;
                                 return () -> running;
                             }
+                            if (!isTrackedCore(execution)) {
+                                return () -> CompletableFuture.completedFuture(null);
+                            }
                             var completion = new CompletableFuture<Void>();
                             execution.operation = completion;
                             boolean isolated =
@@ -1836,10 +1848,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                         () ->
                                                                                 children.stream()
                                                                                         .noneMatch(
-                                                                                                child ->
-                                                                                                        executions
-                                                                                                                .containsValue(
-                                                                                                                        child)))))
+                                                                                                this
+                                                                                                        ::isTrackedCore))))
                         .thenCompose(
                                 membersDone -> {
                                     if (!membersDone)
@@ -1866,6 +1876,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     }
                                     return null;
                                 }));
+    }
+
+    private boolean isTrackedCore(Execution execution) {
+        return executions.get(execution) == execution
+                || execution.key != null && executions.get(execution.key) == execution;
     }
 
     private void completeExecution(
@@ -2126,6 +2141,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         });
     }
 
+    /** Waits for a Store operation that already started, at most for the renew timeout. */
+    <T> CompletionStage<T> withinRenewTimeout(CompletionStage<T> operation) {
+        return withinDeadline(
+                operation,
+                saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos()));
+    }
+
     private <T> CompletionStage<T> withinDeadline(
             CompletionStage<T> operation, long deadlineNanos) {
         CompletableFuture<T> completion = new CompletableFuture<>();
@@ -2252,10 +2274,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     if (!(cause instanceof UnconfirmedPublicationException)) {
                         Supplier<Long> cleanup =
                                 inStateLane(
-                                        () ->
-                                                started && ownsStartupCore(lifecycle)
-                                                        ? startupLifecycle.hostStopDeadline()
-                                                        : null);
+                                        () -> {
+                                            if (!started || !ownsStartupCore(lifecycle))
+                                                return null;
+                                            // The shutdown that starts here reads this failure.
+                                            recordFailureCore(failureMessage(cause));
+                                            return startupLifecycle.hostStopDeadline();
+                                        });
                         if (cleanup != null) cleanup.get();
                     }
                     completion.completeExceptionally(cause);

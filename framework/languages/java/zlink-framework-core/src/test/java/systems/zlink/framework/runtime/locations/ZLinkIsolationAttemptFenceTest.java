@@ -16,6 +16,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
@@ -250,6 +251,120 @@ final class ZLinkIsolationAttemptFenceTest {
         }
     }
 
+    @Test
+    void currentAttemptScanStartedBeforeCleanupAndNewReadyDoesNotDiscardNewObject()
+            throws Exception {
+        var nanos = new AtomicLong();
+        var backing =
+                new ZLinkInMemoryProviderLocationStore(
+                        new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
+        var store = new ControlledIsolationStore(backing);
+        var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        var key = ZLinkAuthorityKeyCodec.actor("actor-overlap");
+        var authorityKey = ZLinkAuthorityKeyCodec.storeKey(key);
+        try (var runtime = runtime(repository, nanos, scheduler)) {
+            await(runtime.start(RoutingId.from("node")));
+            var old = trackReady(runtime, key);
+            isolateAt(backing, repository, nanos, key, Duration.ofSeconds(1));
+
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            assertTrue(old.discarded());
+            await(runtime.isolationCleanupCompletion());
+
+            // Advance past q + renew interval + TTL so the next renewal starts cleanup.
+            nanos.addAndGet(Duration.ofSeconds(40).toNanos());
+            store.holdNextIsolationDelete(authorityKey);
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            await(store.deleteEntered);
+
+            // Start the overlapping renewal (still within its deadline and current) and hold its
+            // scan containing the old marker until cleanup deletes the marker and a new object
+            // becomes ready.
+            store.holdNextIsolationScan();
+            var overlappingAttempt = runtime.renewOwnerLeaseOnce();
+            await(store.scanEntered);
+            var heldResult = await(store.capturedScan);
+
+            store.heldDelete.complete(null);
+            await(runtime.isolationCleanupCompletion());
+            assertInstanceOf(
+                    ZLinkStoreReadMissing.class, await(backing.read(authorityKey, () -> false)));
+
+            var next = trackReady(runtime, key);
+            assertFalse(next.discarded());
+
+            store.heldScan.complete(heldResult);
+            assertTrue(await(overlappingAttempt));
+
+            assertFalse(next.discarded());
+            assertTrue(next.authorityConfirmed());
+            assertDoesNotThrow(() -> next.check(true));
+            assertTrue(runtime.isOwnerAdmissionOpen());
+            assertNull(runtime.lastError());
+        } finally {
+            store.releaseIfHeld();
+        }
+    }
+
+    /** §3.5 item 3: a lease does not acknowledge an ID whose object may still run. */
+    @Test
+    void isolatedObjectReadyDuringAttemptIsDiscardedBeforeItsAcknowledgment() throws Exception {
+        var nanos = new AtomicLong();
+        var backing =
+                new ZLinkInMemoryProviderLocationStore(
+                        new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
+        var store = new ControlledIsolationStore(backing);
+        var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        var key = ZLinkAuthorityKeyCodec.actor("actor-ready-late");
+        try (var runtime = runtime(repository, nanos, scheduler)) {
+            await(runtime.start(RoutingId.from("node")));
+            isolateAt(backing, repository, nanos, key, Duration.ofSeconds(1));
+            store.holdNextIsolationScan();
+            var attempt = runtime.renewOwnerLeaseOnce();
+            await(store.scanEntered);
+            var heldResult = await(store.capturedScan);
+            var execution = trackReady(runtime, key);
+            store.writes.clear();
+
+            store.heldScan.complete(heldResult);
+            assertTrue(await(attempt));
+            assertFalse(store.wroteAcknowledgment());
+
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+            assertTrue(execution.discarded());
+            assertTrue(store.wroteAcknowledgment());
+        } finally {
+            store.releaseIfHeld();
+        }
+    }
+
+    @Test
+    void isolatedObjectReadyBeforeCurrentAttemptIsStillDiscarded() throws Exception {
+        var nanos = new AtomicLong();
+        var backing =
+                new ZLinkInMemoryProviderLocationStore(
+                        new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
+        var store = new ControlledIsolationStore(backing);
+        var repository = new ZLinkProviderLocationRepository(store, nanos::get, RELEASE_WAIT);
+        var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
+        var key = ZLinkAuthorityKeyCodec.actor("actor-truly-isolated");
+        try (var runtime = runtime(repository, nanos, scheduler)) {
+            await(runtime.start(RoutingId.from("node")));
+            var isolated = trackReady(runtime, key);
+            isolateAt(backing, repository, nanos, key, Duration.ofSeconds(1));
+
+            assertTrue(await(runtime.renewOwnerLeaseOnce()));
+
+            assertTrue(isolated.discarded());
+            assertFalse(isolated.authorityConfirmed());
+            assertThrows(ZLinkFrameworkException.class, () -> isolated.check(true));
+        } finally {
+            store.releaseIfHeld();
+        }
+    }
+
     private static ZLinkLocationRuntime runtime(
             ZLinkLocationRepository repository,
             AtomicLong nanos,
@@ -337,10 +452,22 @@ final class ZLinkIsolationAttemptFenceTest {
     private static final class ControlledIsolationStore implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
         private final AtomicBoolean holdNext = new AtomicBoolean();
+        private volatile ZLinkStoreKey heldDeleteKey;
         final CompletableFuture<Void> scanEntered = new CompletableFuture<>();
         final CompletableFuture<ZLinkStoreScanResult> capturedScan = new CompletableFuture<>();
         final CompletableFuture<ZLinkStoreScanResult> heldScan = new CompletableFuture<>();
+        final CompletableFuture<Void> deleteEntered = new CompletableFuture<>();
+        final CompletableFuture<Void> heldDelete = new CompletableFuture<>();
         final List<ZLinkStoreWriteRequest> writes = new CopyOnWriteArrayList<>();
+
+        boolean wroteAcknowledgment() {
+            return writes.stream()
+                    .flatMap(write -> write.mutations().stream())
+                    .anyMatch(
+                            mutation ->
+                                    mutation instanceof ZLinkStorePut put
+                                            && put.key().value().contains("-ack"));
+        }
 
         ControlledIsolationStore(ZLinkLocationStore delegate) {
             this.delegate = delegate;
@@ -350,7 +477,12 @@ final class ZLinkIsolationAttemptFenceTest {
             holdNext.set(true);
         }
 
+        void holdNextIsolationDelete(ZLinkStoreKey authorityKey) {
+            heldDeleteKey = authorityKey;
+        }
+
         void releaseIfHeld() {
+            if (!heldDelete.isDone()) heldDelete.complete(null);
             if (!heldScan.isDone()) {
                 var captured = capturedScan.getNow(null);
                 if (captured != null) heldScan.complete(captured);
@@ -368,6 +500,17 @@ final class ZLinkIsolationAttemptFenceTest {
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             writes.add(request);
+            ZLinkStoreKey target = heldDeleteKey;
+            if (target != null
+                    && request.mutations().stream()
+                            .anyMatch(
+                                    mutation ->
+                                            mutation instanceof ZLinkStoreDelete delete
+                                                    && delete.key().equals(target))) {
+                heldDeleteKey = null;
+                deleteEntered.complete(null);
+                return heldDelete.thenCompose(ignored -> delegate.write(request, cancellation));
+            }
             return delegate.write(request, cancellation);
         }
 

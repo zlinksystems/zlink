@@ -505,6 +505,13 @@ public final class ZLinkExecutionRight {
         }
     }
 
+    /** The number of the latest claim or renewal attempt that started (0 before the first). */
+    public long startedAttempt() {
+        synchronized (lock) {
+            return attempts;
+        }
+    }
+
     private void renewLease(Attempt attempt, Instant expiresAt, Instant storeNow, Duration age) {
         if (storeId != null) receiveDirect(new StoreNews(storeId, storeNow));
         lastAnsweredAttempt = attempt.number;

@@ -836,6 +836,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode, ZLinkStoreNew
     }
 
     @Override
+    public void clearLocalOwnerFence() {
+        localAuthorityFence = null;
+    }
+
+    @Override
     public CompletionStage<Void> refreshLocalAuthorityFence() {
         ZLinkInternalMeshNode.PeerAuthorityResolver resolver = peerAuthorityResolver;
         ZLinkServiceNodeDescriptor descriptor = localDescriptor;

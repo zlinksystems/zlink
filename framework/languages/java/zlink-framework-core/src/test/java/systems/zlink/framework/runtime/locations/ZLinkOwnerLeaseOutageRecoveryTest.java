@@ -997,6 +997,8 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         }
 
         final AtomicLong now = new AtomicLong(1);
+        private final java.util.concurrent.atomic.AtomicReference<Throwable> outageFailure =
+                new java.util.concurrent.atomic.AtomicReference<>();
         private HeldAnswer heldAnswer;
         final ZLinkLocationRepository provider;
         final LeaseStore store;
@@ -1265,13 +1267,27 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                         () -> {
                                             try {
                                                 failRenewal();
-                                            } catch (Exception failure) {
+                                                outages.incrementAndGet();
+                                                renewAfterFailure()
+                                                        .whenComplete(
+                                                                (done, lost) -> {
+                                                                    if (lost != null) {
+                                                                        outageFailure.compareAndSet(
+                                                                                null, lost);
+                                                                    }
+                                                                    running.set(false);
+                                                                });
+                                            } catch (Throwable failure) {
+                                                outageFailure.compareAndSet(null, failure);
+                                                running.set(false);
+                                                if (failure instanceof RuntimeException runtime) {
+                                                    throw runtime;
+                                                }
+                                                if (failure instanceof Error error) {
+                                                    throw error;
+                                                }
                                                 throw new CompletionException(failure);
                                             }
-                                            outages.incrementAndGet();
-                                            renewAfterFailure()
-                                                    .whenComplete(
-                                                            (done, lost) -> running.set(false));
                                         })
                                 .thenCompose(done -> call.get());
                     };
@@ -1378,7 +1394,22 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
         void awaitOutageEnd() throws Exception {
             awaitCondition(
                     () -> "the last renewal failed: " + locations.lastError(),
-                    () -> locations.lastError() == null);
+                    () -> outageFailure.get() != null || locations.lastError() == null);
+            rethrowOutageFailure();
+        }
+
+        private void rethrowOutageFailure() throws Exception {
+            Throwable failure = outageFailure.get();
+            if (failure == null) {
+                return;
+            }
+            if (failure instanceof Exception exception) {
+                throw exception;
+            }
+            if (failure instanceof Error error) {
+                throw error;
+            }
+            throw new AssertionError(failure);
         }
 
         /** The Store refuses the lease, so the same renewal claims the next token. */
@@ -1516,14 +1547,21 @@ final class ZLinkOwnerLeaseOutageRecoveryTest {
                                                         provider.read(key, () -> false)
                                                                 .thenApply(this::authority)),
                         () ->
-                                provider.read(key, () -> false).toCompletableFuture().join()
-                                                instanceof ZLinkAuthoritySnapshot snapshot
-                                        && (snapshot.steadyReady()
-                                                || id.equals(MEMBER)
-                                                        && snapshot.relocation() != null
-                                                        && snapshot.relocation().prepared())
-                                        && snapshot.aggregateGeneration() == 0
-                                        && snapshot.allocation().descriptor().rid().equals(rid));
+                                outageFailure.get() != null
+                                        || provider.read(key, () -> false)
+                                                                .toCompletableFuture()
+                                                                .join()
+                                                        instanceof ZLinkAuthoritySnapshot snapshot
+                                                && (snapshot.steadyReady()
+                                                        || id.equals(MEMBER)
+                                                                && snapshot.relocation() != null
+                                                                && snapshot.relocation().prepared())
+                                                && snapshot.aggregateGeneration() == 0
+                                                && snapshot.allocation()
+                                                        .descriptor()
+                                                        .rid()
+                                                        .equals(rid));
+                rethrowOutageFailure();
             }
         }
 

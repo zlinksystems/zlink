@@ -115,7 +115,6 @@ final class ZLinkFrameworkLocationSubsystem {
                 ended ->
                         storeLocationResolvers.invalidateOwnerLease(
                                 ended.ownerId(), ended.leaseGeneration()));
-        locationRuntime.setStoreReplacedListener(storeLocationResolvers::invalidateAllRoutes);
         storeLocationResolvers.meshNodesListed(locationRuntime::meshNodesListed);
         ZLinkClientServerRuntimeConfiguration clientServerConfiguration =
                 new ZLinkClientServerRuntimeConfiguration(

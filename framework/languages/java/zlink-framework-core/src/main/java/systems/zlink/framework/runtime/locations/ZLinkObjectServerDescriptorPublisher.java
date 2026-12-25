@@ -36,6 +36,10 @@ public final class ZLinkObjectServerDescriptorPublisher {
             observePublication;
     private final AtomicLong revision = new AtomicLong(1);
     private final Map<String, Claim> claims = new ConcurrentHashMap<>();
+    // Guarded by itself. Records removal and in-flight updateMeshNode calls so remove() waits for
+    // already started writes and blocks later writes from recreating a removed descriptor.
+    private final List<CompletableFuture<Void>> inFlightWrites = new ArrayList<>();
+    private boolean removing;
     // Option changes recorded and option changes a publication has confirmed. A publication reads
     // the node values after it samples the change count, so a confirmed count never covers a value
     // the Store has not received; a failed publication confirms nothing and the next renewal
@@ -125,7 +129,23 @@ public final class ZLinkObjectServerDescriptorPublisher {
 
     private CompletionStage<Void> writeClaim(Claim attempt) {
         ZLinkMeshNodeDescriptor descriptor = attempt.descriptor();
-        return store.updateMeshNode(descriptor, intentOf(attempt))
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        synchronized (inFlightWrites) {
+            if (removing) {
+                return CompletableFuture.failedFuture(
+                        new UnconfirmedPublicationException(
+                                new IllegalStateException("Descriptor publisher is removing")));
+            }
+            inFlightWrites.add(pending);
+        }
+        CompletionStage<ZLinkLocationWriteResult> update;
+        try {
+            update = store.updateMeshNode(descriptor, intentOf(attempt));
+        } catch (Throwable failure) {
+            finishWrite(pending);
+            return CompletableFuture.failedFuture(failure);
+        }
+        return update.whenComplete((result, failure) -> finishWrite(pending))
                 .thenCompose(
                         result ->
                                 result.status() == ZLinkLocationWriteStatus.STORED
@@ -139,6 +159,9 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                             attempt,
                                             new Claim(attempt.owner(), null, true, false));
                             if (!settled) return CompletableFuture.completedFuture(null);
+                            synchronized (inFlightWrites) {
+                                if (removing) return CompletableFuture.completedFuture(null);
+                            }
                             nodes.get(descriptor.meshName())
                                     .confirmLocalOwnerFence(
                                             new ZLinkInternalMeshNode.PeerAuthorityFence(
@@ -148,6 +171,13 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                                     descriptor.leaseGeneration()));
                             return observePublication.apply(descriptor);
                         });
+    }
+
+    private void finishWrite(CompletableFuture<Void> pending) {
+        synchronized (inFlightWrites) {
+            inFlightWrites.remove(pending);
+        }
+        pending.complete(null);
     }
 
     private ZLinkDescriptorWriteIntent intentOf(Claim attempt) {
@@ -225,11 +255,26 @@ public final class ZLinkObjectServerDescriptorPublisher {
     }
 
     public CompletionStage<Void> remove(ZLinkStoreCancellation cancellation) {
-        var admitted = runtime.admittedOwnerToken();
-        if (admitted.isEmpty()) {
+        List<CompletableFuture<Void>> pending;
+        synchronized (inFlightWrites) {
+            removing = true;
+            pending = List.copyOf(inFlightWrites);
+        }
+        return runtime.withinRenewTimeout(all(pending))
+                .handle((ignored, failure) -> null)
+                .thenCompose(ignored -> removeAll(cancellation));
+    }
+
+    private CompletionStage<Void> removeAll(ZLinkStoreCancellation cancellation) {
+        if (cancellation.isCancellationRequested()) {
             return CompletableFuture.completedFuture(null);
         }
-        ZLinkLocationOwnerToken owner = admitted.get();
+        ZLinkLocationOwnerToken owner;
+        try {
+            owner = runtime.descriptorPublicationOwnerToken();
+        } catch (ZLinkFrameworkException noLiveLease) {
+            return CompletableFuture.completedFuture(null);
+        }
         List<CompletionStage<?>> removals = new ArrayList<>();
         for (MeshNodeRegistration configured : registration.meshNodes()) {
             ZLinkInternalMeshNode node = nodes.get(configured.meshName());

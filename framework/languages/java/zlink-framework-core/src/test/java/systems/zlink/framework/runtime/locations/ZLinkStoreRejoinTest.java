@@ -71,6 +71,12 @@ final class ZLinkStoreRejoinTest {
         var store = new ZLinkReplaceableStore();
         try (var host = start(store, fixedRid)) {
             var original = descriptors(store).getFirst();
+            assertEquals(
+                    original.ownerId(),
+                    ZLinkFrameworkRuntimeTestAccess.meshNode(host, "game")
+                            .localSessionOwner()
+                            .orElseThrow()
+                            .ownerId());
             store.empty();
             assertTrue(renew(host));
 
@@ -78,6 +84,12 @@ final class ZLinkStoreRejoinTest {
             assertEquals(original.rid(), published.rid());
             assertEquals(original.lifecycleGeneration(), published.lifecycleGeneration());
             assertNotEquals(original.ownerId(), published.ownerId());
+            assertEquals(
+                    published.ownerId(),
+                    ZLinkFrameworkRuntimeTestAccess.meshNode(host, "game")
+                            .localSessionOwner()
+                            .orElseThrow()
+                            .ownerId());
             assertEquals(
                     ZLinkFrameworkRuntimeState.SERVING,
                     ZLinkFrameworkRuntimeTestAccess.state(host));

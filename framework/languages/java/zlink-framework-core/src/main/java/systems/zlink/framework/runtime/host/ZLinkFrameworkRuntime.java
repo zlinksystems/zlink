@@ -510,6 +510,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                     this.meshNodes.nodesByName(),
                                     this.storeLocationResolvers::observePublishedMeshNode)
                             : null;
+            if (this.locationRuntime != null) {
+                this.locationRuntime.setStoreReplacedListener(
+                        () -> {
+                            this.storeLocationResolvers.invalidateAllRoutes();
+                            this.meshNodes
+                                    .nodesByName()
+                                    .values()
+                                    .forEach(ZLinkInternalMeshNode::clearLocalOwnerFence);
+                        });
+            }
             this.routeMeshRuntimeOptions =
                     new systems.zlink.framework.runtime.channels
                             .ZLinkRouteMeshRuntimeOptionsRuntime(

@@ -282,15 +282,18 @@ final class ZLinkStartupDescriptorPublicationTest {
                         store,
                         monotonicNanos,
                         RELEASE_WAIT)) {
-            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
-                    .toCompletableFuture()
-                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
-            monotonicNanos.set(RELEASE_WAIT.toNanos());
-            assertFalse(renew(runtime));
-            assertEquals(ZLinkFrameworkRuntimeState.ERROR, runtime.state());
-        } finally {
-            store.losing.set(false);
+            try {
+                ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                        .toCompletableFuture()
+                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
+                monotonicNanos.set(RELEASE_WAIT.toNanos());
+                assertFalse(renew(runtime));
+                assertEquals(ZLinkFrameworkRuntimeState.ERROR, runtime.state());
+            } finally {
+                // Location runtime §11: teardown reads and removes the descriptor.
+                store.losing.set(false);
+            }
         }
     }
 
