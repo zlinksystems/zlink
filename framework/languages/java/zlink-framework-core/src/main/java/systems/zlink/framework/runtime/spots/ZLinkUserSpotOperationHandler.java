@@ -22,7 +22,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.backend.ZLinkUserSpotOperationException;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocatableSpotFactory;
-import systems.zlink.framework.runtime.internal.configuration.ZLinkReceivedPayload;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
@@ -190,10 +189,8 @@ final class ZLinkUserSpotOperationHandler
                                             new IllegalArgumentException(
                                                     "Invalid creation request record")));
             createRequest =
-                    ZLinkReceivedPayload.fromEncoded(
-                            ZLinkEncodedPayload.from(application.payload()),
-                            serializer,
-                            application.contentType());
+                    ZLinkMessage.fromEncoded(
+                            ZLinkEncodedPayload.from(application.payload()), serializer);
         } catch (IllegalArgumentException invalid) {
             return failCreate(request, operation, admission.reservation(), invalid);
         }
@@ -320,10 +317,8 @@ final class ZLinkUserSpotOperationHandler
                 ZLinkMessage reply =
                         frame == null
                                 ? null
-                                : ZLinkReceivedPayload.fromEncoded(
-                                        ZLinkEncodedPayload.from(frame.payload()),
-                                        serializer,
-                                        frame.contentType());
+                                : ZLinkMessage.fromEncoded(
+                                        ZLinkEncodedPayload.from(frame.payload()), serializer);
                 return CompletableFuture.completedFuture(
                         response(
                                 ZLinkServiceM6BWireCodec.UserSpotCreateResult.REJECTED,
