@@ -12,7 +12,7 @@ import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerCatalog;
 import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerSurface;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
-import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationStore;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationTimeRules;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRegistration;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.spots.SpotNodeRegistration;
@@ -55,7 +55,6 @@ public final class ZLinkFrameworkRegistration {
     final ExecutorService serialExecutor;
     private Duration defaultRequestTimeout = Duration.ofSeconds(30);
     private Duration sessionReplacementCallbackTimeout = Duration.ofMillis(30_000);
-    private ZLinkRelocationStore relocationStore;
     private long applicationVersion;
     private String maintenanceWave;
 
@@ -232,19 +231,6 @@ public final class ZLinkFrameworkRegistration {
         locations.setStoreInstance(store);
     }
 
-    public ZLinkRelocationStore relocationStore() {
-        return relocationStore;
-    }
-
-    void setRelocationStore(systems.zlink.framework.locationprovider.ZLinkRelocationStore store) {
-        if (relocationStore != null) {
-            throw new ZLinkConfigurationException("relocation store is already registered");
-        }
-        relocationStore =
-                new systems.zlink.framework.runtime.internal.locations
-                        .ZLinkProviderRelocationRepository(store, locations.lifetime(store));
-    }
-
     void useVirtualThreadHandlers() {
         closeOwnedHandlerExecutor();
         handlerExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -278,23 +264,7 @@ public final class ZLinkFrameworkRegistration {
 
     void validate() {
         if (locations.enabled()) {
-            var locationOptions = locations.options();
-            Duration renewTimeout = locationOptions.ownerLeaseRenewTimeout();
-            Duration maximumRenewalTime =
-                    locationOptions.ownerLeaseRenewInterval().compareTo(renewTimeout) > 0
-                            ? locationOptions.ownerLeaseRenewInterval()
-                            : renewTimeout;
-            Duration fencedLifetime =
-                    locationOptions
-                            .ownerLeaseTtl()
-                            .minus(locationOptions.ownerLeaseFencingMargin());
-            if (maximumRenewalTime.compareTo(fencedLifetime) >= 0
-                    || renewTimeout.compareTo(fencedLifetime.minus(maximumRenewalTime)) >= 0) {
-                throw new ZLinkConfigurationException(
-                        "max(ownerLeaseRenewInterval, ownerLeaseRenewTimeout) + "
-                                + "ownerLeaseRenewTimeout must be shorter than "
-                                + "ownerLeaseTtl - ownerLeaseFencingMargin.");
-            }
+            ZLinkLocationTimeRules.validate(locations.options());
         }
         StreamNodeRegistration.registerAdmissionQueueSpots(streamNodes, meshNodes);
         dispatchOptions.validate();

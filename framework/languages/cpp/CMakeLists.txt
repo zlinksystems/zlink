@@ -4085,10 +4085,25 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_channel_shutdown_reply_timeout PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_channel_shutdown_reply_timeout)
+  # tests/support/accepted_request_hook.cpp wraps zlink_request, so a test that uses it is a
+  # program of its own. Elsewhere the cases that need the hook are left out.
+  set(ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
+    set(ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM STANDALONE)
+  endif()
+  function(target_use_accepted_request_hook target_name)
+    if(ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM)
+      target_sources(${target_name} PRIVATE tests/support/accepted_request_hook.cpp)
+      target_compile_definitions(${target_name} PRIVATE ZLINK_TEST_ACCEPTED_REQUEST_HOOK)
+      target_link_options(${target_name} PRIVATE "LINKER:--wrap=zlink_request")
+    endif()
+  endfunction()
   add_zlink_framework_test(
     test_cpp_framework_channel_core_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_channel_core_admission.cpp
-    "framework-unit;framework-regression;channel;admission")
+    "framework-unit;framework-regression;channel;admission"
+    ${ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM})
+  target_use_accepted_request_hook(test_cpp_framework_channel_core_admission)
   target_include_directories(test_cpp_framework_channel_core_admission PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_use_zlink_gtest_main(test_cpp_framework_channel_core_admission)
@@ -4762,6 +4777,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_link_libraries(test_cpp_framework_ended_route_claim PRIVATE protobuf::libprotobuf)
   add_dependencies(test_cpp_framework_ended_route_claim zlink_framework_service_wire_proto)
+  add_zlink_framework_test(
+    test_cpp_framework_request_withdrawal
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_request_withdrawal.cpp
+    "framework-unit;framework-regression;messaging"
+    ${ZLINK_FRAMEWORK_CPP_REQUEST_HOOK_PROGRAM})
+  target_use_accepted_request_hook(test_cpp_framework_request_withdrawal)
+  target_use_zlink_gtest_main(test_cpp_framework_request_withdrawal)
+  target_include_directories(test_cpp_framework_request_withdrawal PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_request_withdrawal PRIVATE protobuf::libprotobuf)
+  add_dependencies(test_cpp_framework_request_withdrawal zlink_framework_service_wire_proto)
   add_zlink_framework_test(
     test_cpp_framework_mailbox_fifo_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mailbox_fifo_cost.cpp

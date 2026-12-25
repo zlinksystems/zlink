@@ -38,11 +38,11 @@ final class ZLinkActorJoinPrewarmRegistryTest {
     private static final long OBJECT_GENERATION = 7L;
 
     @Test
-    void cutoffInsideRegistrationStartsDiscardWithoutReenteringTheRegistryOwner() {
+    void lostLeaseInsideRegistrationStartsDiscardWithoutReenteringTheRegistryOwner() {
         for (var mode : systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode.values()) {
             try (var fixture =
                     new systems.zlink.framework.runtime.locations.ZLinkLocationStoreOutageTest
-                            .Fixture(false, true)) {
+                            .Fixture(false)) {
                 var queue =
                         new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
                                 Runnable::run,
@@ -56,17 +56,14 @@ final class ZLinkActorJoinPrewarmRegistryTest {
                         fixture.runtime.executionAsync(
                                 () -> null,
                                 () -> true,
-                                ignored ->
-                                        java.util.concurrent.CompletableFuture.completedFuture(
-                                                null),
+                                () -> false,
                                 () -> null,
                                 () ->
                                         serials.discardApplications()
                                                 .thenCompose(ignored -> registry.discard(id)));
                 ZLinkSpotCloseCallAccess.executionPolicy(queue, execution);
                 execution.ready().toCompletableFuture().join();
-                fixture.failRenewal();
-                fixture.now.set(fixture.runtime.ownerLeaseSnapshot().outageCutoffNanos());
+                fixture.leaveTheEndOfTheRightToTheNextCheck();
                 assertThrows(
                         systems.zlink.framework.errors.ZLinkFrameworkException.class,
                         () ->
@@ -88,7 +85,7 @@ final class ZLinkActorJoinPrewarmRegistryTest {
         for (var mode : systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode.values()) {
             try (var fixture =
                     new systems.zlink.framework.runtime.locations.ZLinkLocationStoreOutageTest
-                            .Fixture(false, true)) {
+                            .Fixture(false)) {
                 var queue =
                         new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
                                 Runnable::run,

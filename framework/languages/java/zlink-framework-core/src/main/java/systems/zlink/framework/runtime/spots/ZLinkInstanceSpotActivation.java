@@ -504,7 +504,9 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                     !coordinator.committed()
                                             && !ZLinkSpotCloseCoordinator.isUncertainCommit(
                                                     failure);
-                            if (coordinator.finished() || uncommitted) {
+                            if (coordinator.isDiscarded()
+                                    || coordinator.finished()
+                                    || uncommitted) {
                                 context.releaseClose(
                                         expectedAuthorityOwnerGeneration(), coordinator);
                             }

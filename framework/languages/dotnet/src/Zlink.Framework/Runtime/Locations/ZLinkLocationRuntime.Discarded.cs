@@ -16,9 +16,26 @@ internal sealed partial class ZLinkLocationRuntime
 
     internal Action<Exception>? DiscardExecutionFailed { get; set; }
 
+    private sealed record IsolationState(
+        ZLinkProviderLocationRepository.IsolationScan Scan,
+        long RenewalSequence
+    );
+
+    private sealed class ActiveIsolationRenewal(long sequence, CancellationToken deadlineToken)
+    {
+        internal long Sequence { get; } = sequence;
+        internal CancellationToken DeadlineToken { get; } = deadlineToken;
+        internal bool Ended;
+    }
+
+    private static readonly AsyncLocal<ActiveIsolationRenewal?> CurrentIsolationRenewal = new();
+    private long _isolationRenewalSequence;
+    private ActiveIsolationRenewal? _activeIsolationRenewal;
     private readonly Dictionary<object, DiscardedExecution> _discardedExecutions = [];
-    private volatile ZLinkProviderLocationRepository.IsolationScan? _isolatedAuthorities;
+    private volatile IsolationState? _isolatedAuthorities;
     internal Func<IReadOnlySet<ZLinkAuthorityKey>, bool>? HasPendingIsolatedCreation { get; set; }
+
+    internal long CurrentIsolationRenewalSequence() => Volatile.Read(ref _isolationRenewalSequence);
 
     internal void EnsureAuthorityAvailable(ZLinkAuthorityKeyKind kind, string id)
     {
@@ -28,7 +45,7 @@ internal sealed partial class ZLinkLocationRuntime
             kind == ZLinkAuthorityKeyKind.Actor
                 ? ZLinkAuthorityKeyCodec.EncodeActor(id)
                 : ZLinkAuthorityKeyCodec.EncodeSpot(id);
-        if (isolated.Keys.Contains(key))
+        if (isolated.Scan.Keys.Contains(key))
             throw ZLinkLocationStoreFailure.IsolatedAuthority(key);
     }
 
@@ -43,55 +60,126 @@ internal sealed partial class ZLinkLocationRuntime
             _ => null,
         };
 
+    private static bool CreatedAfterRenewal(object execution, long renewalSequence) =>
+        renewalSequence > 0 && ExecutionCreatedAtRenewal(execution) >= renewalSequence;
+
+    private static long ExecutionCreatedAtRenewal(object execution) =>
+        execution switch
+        {
+            ZLinkActorRuntimeState actor => actor.IsolationCreationRenewal,
+            ZLinkSpotActivation spot => spot.IsolationCreationRenewal,
+            _ => 0,
+        };
+
+    private bool CanApplyIsolationScanOnLane(
+        ActiveIsolationRenewal? renewal,
+        CancellationToken cancellationToken
+    ) =>
+        !cancellationToken.IsCancellationRequested
+        && (
+            renewal is null
+                ? _activeIsolationRenewal is null
+                : !Volatile.Read(ref renewal.Ended)
+                    && !renewal.DeadlineToken.IsCancellationRequested
+                    && ReferenceEquals(_activeIsolationRenewal, renewal)
+        );
+
     private bool IsIsolated(object execution) =>
         _isolatedAuthorities is { } isolated
         && ExecutionAuthority(execution) is { } key
-        && isolated.Keys.Contains(key);
+        && isolated.Scan.Keys.Contains(key)
+        && !CreatedAfterRenewal(execution, isolated.RenewalSequence);
 
-    // Publish the admission decision on the state lane, then await local disposal outside it.
-    // An earlier heartbeat may already have fenced an execution whose disposal is still running.
-    private async ValueTask CloseIsolatedExecutionsAsync(
+    // Publish the admission decision on the state lane before the lease is written.
+    // Only the current renewal applies its scan, and objects registered after that
+    // renewal started remain open while their acknowledgments wait for a later scan.
+    // The lease never waits for local disposal: a key whose disposal is still running or
+    // failed is returned, and its acknowledgment is left to a later heartbeat.
+    private async ValueTask<IReadOnlySet<ZLinkAuthorityKey>> CloseIsolatedExecutionsAsync(
         ZLinkProviderLocationRepository.IsolationScan scan,
         CancellationToken cancellationToken
     )
     {
         var keys = scan.Keys;
-        if (keys.Count == 0 && _isolatedAuthorities is null)
-            return;
-        var completions = await _lane
-            .RunAsync(() =>
+        var renewal = CurrentIsolationRenewal.Value;
+        var applied = await _lane
+            .RunAsync<(
+                bool Applied,
+                IReadOnlySet<ZLinkAuthorityKey>? Keys,
+                HashSet<ZLinkAuthorityKey>? Unfinished
+            )>(() =>
             {
-                _isolatedAuthorities = keys.Count == 0 ? null : scan;
-                if (keys.Count != 0)
+                if (!CanApplyIsolationScanOnLane(renewal, cancellationToken))
+                    return (false, null, null);
+                if (keys.Count == 0 && _isolatedAuthorities is null)
+                    return (true, keys, []);
+                var active = CaptureExecutions?.Invoke() ?? new HashSet<object>();
+                var deferred = new HashSet<ZLinkAuthorityKey>();
+                if (keys.Count != 0 && renewal is not null)
+                    foreach (var execution in active)
+                        if (
+                            ExecutionAuthority(execution) is { } key
+                            && keys.Contains(key)
+                            && CreatedAfterRenewal(execution, renewal.Sequence)
+                        )
+                            deferred.Add(key);
+                var effective =
+                    deferred.Count == 0
+                        ? keys
+                        : keys.Where(key => !deferred.Contains(key)).ToHashSet();
+                var nextScan =
+                    effective.Count == 0 ? null
+                    : ReferenceEquals(effective, keys) ? scan
+                    : scan with { Keys = effective };
+                _isolatedAuthorities = nextScan is null
+                    ? null
+                    : new IsolationState(nextScan, renewal?.Sequence ?? 0);
+                if (effective.Count != 0)
                 {
                     var failed = _discardedExecutions
                         .Where(item =>
                             item.Value.Key is { } key
-                            && keys.Contains(key)
+                            && effective.Contains(key)
                             && item.Value.LocalCompletion.IsFaulted
                         )
                         .Select(item => item.Key)
                         .ToHashSet();
                     foreach (var execution in failed)
                         _discardedExecutions.Remove(execution);
-                    if (CaptureExecutions is { } capture)
-                        DiscardExecutionsOnLane(capture().Where(IsIsolated).ToHashSet());
+                    DiscardExecutionsOnLane(active.Where(IsIsolated).ToHashSet());
                 }
-                return _discardedExecutions
-                    .Values.Where(item => item.Key is { } key && keys.Contains(key))
-                    .Select(item => item.LocalCompletion)
-                    .ToArray();
+                var unfinished = _discardedExecutions
+                    .Values.Where(item =>
+                        item.Key is { } key
+                        && effective.Contains(key)
+                        && !item.LocalCompletion.IsCompletedSuccessfully
+                    )
+                    .Select(item => item.Key!.Value)
+                    .ToHashSet();
+                unfinished.UnionWith(deferred);
+                return (true, effective, unfinished);
             })
             .ConfigureAwait(false);
-        await Task.WhenAll(completions).WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (_store.AuthorityObservedAsync is { } observe)
-            foreach (var key in keys)
-                await observe(key, null).ConfigureAwait(false);
-        if (keys.Count != 0 && HasPendingIsolatedCreation?.Invoke(keys) == true)
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.Unavailable,
-                "An isolated Spot still has a creation or relocation in progress."
+        if (!applied.Applied)
+            throw new OperationCanceledException(
+                "The isolation scan does not belong to the active owner lease renewal.",
+                cancellationToken
             );
+        cancellationToken.ThrowIfCancellationRequested();
+        var effectiveKeys = applied.Keys!;
+        var unfinishedKeys = applied.Unfinished!;
+        if (effectiveKeys.Count == 0)
+            return unfinishedKeys;
+        if (_store.AuthorityObservedAsync is { } observe)
+            foreach (var key in effectiveKeys)
+                await observe(key, null).ConfigureAwait(false);
+        if (HasPendingIsolatedCreation is { } pending)
+            foreach (var key in effectiveKeys)
+                if (
+                    !unfinishedKeys.Contains(key) && pending(new HashSet<ZLinkAuthorityKey> { key })
+                )
+                    unfinishedKeys.Add(key);
+        return unfinishedKeys;
     }
 
     private sealed record DiscardedExecution(

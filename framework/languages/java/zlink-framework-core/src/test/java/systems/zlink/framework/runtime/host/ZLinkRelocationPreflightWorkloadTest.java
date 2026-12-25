@@ -919,7 +919,6 @@ final class ZLinkRelocationPreflightWorkloadTest {
             RoutingId rid, ZLinkLocationStore locations, String peer) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.configureLocations().setRouteCacheMaxAge(Duration.ZERO);
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(rid);
         if (peer != null) node.peerConnections().connect(peer);

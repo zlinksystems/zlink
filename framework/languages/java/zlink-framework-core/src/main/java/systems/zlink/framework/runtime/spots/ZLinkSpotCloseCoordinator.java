@@ -58,6 +58,7 @@ final class ZLinkSpotCloseCoordinator {
     private CompletableFuture<Boolean> closingDecision;
     private CompletableFuture<ZLinkRelocationClosingRace.UncertainClosingOutcome>
             inFlightResolution;
+    private boolean discarded;
     CompletableFuture<Boolean> attempt;
     private AsyncDrainProbe debugProbe;
 
@@ -95,8 +96,30 @@ final class ZLinkSpotCloseCoordinator {
         return attempt != null;
     }
 
+    synchronized boolean isDiscarded() {
+        return discarded;
+    }
+
+    void discard() {
+        CompletableFuture<ZLinkRelocationClosingRace.UncertainClosingOutcome> inFlight;
+        synchronized (this) {
+            if (discarded) {
+                return;
+            }
+            discarded = true;
+            inFlight = inFlightResolution;
+            inFlightResolution = null;
+            if (attempt == null) {
+                closingDecision = null;
+            }
+        }
+        if (inFlight != null) {
+            inFlight.complete(ZLinkRelocationClosingRace.UncertainClosingOutcome.STILL_UNCERTAIN);
+        }
+    }
+
     synchronized boolean clearUncertainDecision(CompletableFuture<Boolean> expected) {
-        if (next < 0 && attempt == null && closingDecision == expected) {
+        if (!discarded && next < 0 && attempt == null && closingDecision == expected) {
             closingDecision = null;
             inFlightResolution = null;
             return true;
@@ -104,8 +127,11 @@ final class ZLinkSpotCloseCoordinator {
         return false;
     }
 
-    void markCommitted() {
+    boolean markCommitted() {
         synchronized (this) {
+            if (discarded) {
+                return false;
+            }
             if (next < 0) {
                 next = 0;
             }
@@ -117,6 +143,7 @@ final class ZLinkSpotCloseCoordinator {
             }
         }
         onCommitted.run();
+        return true;
     }
 
     /**
@@ -125,6 +152,9 @@ final class ZLinkSpotCloseCoordinator {
      * earlier commit is uncertain and idle, or {@code null} when no {@code Closing} CAS is active.
      */
     synchronized CompletionStage<Boolean> closingDecision() {
+        if (discarded) {
+            return null;
+        }
         if (next >= 0) {
             return CompletableFuture.completedFuture(true);
         }
@@ -138,6 +168,9 @@ final class ZLinkSpotCloseCoordinator {
     CompletionStage<Boolean> resolveClosingDecision() {
         CompletableFuture<Boolean> uncertainDecision;
         synchronized (this) {
+            if (discarded) {
+                return null;
+            }
             if (next >= 0) {
                 return CompletableFuture.completedFuture(true);
             }
@@ -153,6 +186,9 @@ final class ZLinkSpotCloseCoordinator {
                 .thenCompose(
                         outcome -> {
                             synchronized (this) {
+                                if (discarded) {
+                                    return uncertainDecision.copy();
+                                }
                                 // A Close that ran meanwhile decides instead of the re-read.
                                 if (next >= 0) {
                                     return CompletableFuture.completedFuture(true);
@@ -174,7 +210,8 @@ final class ZLinkSpotCloseCoordinator {
     CompletionStage<Void> reconcileUncertainIfNeeded() {
         CompletableFuture<Boolean> uncertainDecision;
         synchronized (this) {
-            if (next >= 0
+            if (discarded
+                    || next >= 0
                     || attempt != null
                     || closingDecision == null
                     || !closingDecision.isCompletedExceptionally()) {
@@ -190,6 +227,10 @@ final class ZLinkSpotCloseCoordinator {
         CompletableFuture<ZLinkRelocationClosingRace.UncertainClosingOutcome> resolution;
         boolean owner = false;
         synchronized (this) {
+            if (discarded) {
+                return CompletableFuture.completedFuture(
+                        ZLinkRelocationClosingRace.UncertainClosingOutcome.STILL_UNCERTAIN);
+            }
             if (next >= 0) {
                 return CompletableFuture.completedFuture(
                         ZLinkRelocationClosingRace.UncertainClosingOutcome.CLOSING);
@@ -356,8 +397,12 @@ final class ZLinkSpotCloseCoordinator {
                                 } else if (!Boolean.TRUE.equals(value)) {
                                     finishClosingDecision(decision, false, null);
                                     end(result, false, null);
+                                } else if (!markCommitted()) {
+                                    // The object was discarded during the write, so nothing is
+                                    // left to close, as for a Close that starts after it.
+                                    finishClosingDecision(decision, false, null);
+                                    end(result, false, null);
                                 } else {
-                                    markCommitted();
                                     advance(result);
                                 }
                             });
@@ -405,7 +450,7 @@ final class ZLinkSpotCloseCoordinator {
         boolean uncertain = failure != null && isUncertainCommit(failure);
         synchronized (this) {
             committed = next >= 0;
-            if (!committed && !uncertain && closingDecision == decision) {
+            if (!committed && !uncertain && !discarded && closingDecision == decision) {
                 closingDecision = null;
             }
         }

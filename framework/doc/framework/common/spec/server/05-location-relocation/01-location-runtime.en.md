@@ -1462,7 +1462,7 @@ reservation that takes effect after the deadline is also deleted as in §7.1.
 | Callback result | Result also recorded in the Location Store |
 |---|---|
 | Approved | `Creating → Ready`, converts secured space to in-use, and records `Created`. The same for Actors and User Spots. |
-| Application decline | Deletes `Creating`, returns the space, and records `Rejected`. |
+| Application decline | Deletes `Creating`, returns the space, and records `Rejected` with the object ID and `ObjectGeneration` of the declined reservation. The same for an Actor and a User Spot. |
 | Exception | Deletes `Creating`, returns the space, and records a typed `Failed`. |
 | Framework processing failure before the callback | Cancels the same creation record and returns the space. Doesn't create a final application result. |
 | Cancellation while the callback runs (operation deadline, shutdown) | Same as the row above. Cancellation is not a creation result, so `Failed` is not recorded. |
@@ -1506,6 +1506,10 @@ request identifier.
 batch is a `Conflict` or its response isn't received, the target reads the authority again and **after that** the final
 result. In the other order it would miss a result that takes effect between the two reads.
 
+**When the target's owner lease or lifecycle ends before it confirmed the result, the target sends no answer**, because it
+doesn't know whether the result was recorded. This also holds when a read already in progress returns the final result after
+that. The source treats this as a lost answer. The table below applies when the target finished both reads before then.
+
 | What it read again | What the target does |
 |---|---|
 | There is a final result. | Answers with that result. |
@@ -1522,7 +1526,9 @@ same way.
 In a remote creation the source ends the call with the result it received in command 20. A success response is
 `Existing | Created | Rejected` with the exact ref, and only `Created` and `Rejected` can carry an application reply.
 `Failed` is a failure response. `Existing` is an answer that returns the ref of an object that already exists, and it
-isn't stored.
+isn't stored. The ref of `Rejected` is the object ID and `ObjectGeneration` of the declined reservation, and it is the same
+value when the target answers with the stored `Rejected` or the source reads that record itself. The public result of an
+Actor creation doesn't return this ref.
 
 **Cancellation, timeout, or response loss alone isn't judged as creation failure.** When the source loses the answer to a
 request it sent, it doesn't send the request again, not to another target either, because it can't know whether the target
@@ -1609,7 +1615,8 @@ still take effect after the deadline, so reading `Missing` once doesn't settle i
 result it doesn't know in memory and reads that authority again each time it renews its owner lease. If its own reservation is
 there, it deletes it on the condition of its fence. It stops once it confirmed the deletion, or once every write it submitted
 is known not to have taken effect. If that reservation's owner lease or target lifecycle ends first, the
-[§6.1](#61-read-and-cas) release applies. No new timer is added.
+[§6.1](#61-read-and-cas) release applies. No new timer is added. This cleanup covers only reservations whose creation processing
+has ended, and a reservation whose `Ready` was confirmed and whose object was opened isn't one of them.
 
 | When the target process ended | What follows |
 |---|---|
@@ -2651,6 +2658,11 @@ store record golden fixture. Each item maps to one test.
   send the request again.
 - When the request of a declined operation arrives again within the deadline and the response of its `Reserve` is lost too,
   the target doesn't resubmit and answers with the stored `Rejected`.
+- When a User Spot creation is declined, the first answer, the answer to the request that arrives again, and the answer the
+  source builds from the stored result all have the same `SpotRef` and reply.
+- When the response to the request that records the final result is lost and the target's owner lease ends before the target
+  confirms it, the target sends no answer and the source doesn't send the request to another target.
+- In the same situation, the result is the same when only the target lifecycle ends and the owner lease is still valid.
 - When another creation on the same target changes the capacity record first after the callback finished, and the batch that
   records the result becomes a `Conflict`, the callback still runs only once, that result is recorded, and neither
   `Creating` nor pending capacity stays.

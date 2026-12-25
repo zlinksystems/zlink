@@ -6,6 +6,18 @@ const { getEventListeners } = require('node:events');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
+const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  zlink: ChannelHeaderProto
+} = require('../../packages/framework/dist/runtime/channels/generated/channel-header-v1');
+const {
+  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+  ServiceWireFrameworkErrorCode
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const {
+  encodeChannelMultipartApplicationPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const backend = require('../../packages/framework/dist/runtime/backend');
 const {
   ReadyDomain
@@ -361,6 +373,129 @@ function fixture(t, { lifecycle, defaultRequestTimeoutMs, requestSourceAcceptanc
         ),
         source
       ),
+    receiveUserRequest: (
+      name,
+      { spotId = 'user-room', source = SOURCE, replies = [], deadline, contentType, body } = {}
+    ) => {
+      const id = ++operations;
+      const head =
+        deadline !== undefined
+          ? ChannelHeaderProto.framework.channel.v1.ChannelHeader.encode({
+              kind: 1,
+              channelName: 'mesh',
+              messageName: name,
+              contentType: 'application/json',
+              deadline
+            }).finish()
+          : undefined;
+      const frame =
+        head !== undefined
+          ? encodeChannelMultipartApplicationPayload(head, head.length, Buffer.from('{}'))
+          : undefined;
+      const header = wire.encodeSpotHeader(
+        'spotRequest',
+        'caller',
+        userRouteFor(spotId),
+        id,
+        { high: source.generation, low: id },
+        0,
+        frame !== undefined
+          ? {
+              packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+              contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+            }
+          : { packetName: name, contentType: contentType ?? 'application/json' }
+      );
+      const parts = [header, frame !== undefined ? frame[0] : (body ?? Buffer.from('{}'))];
+      return {
+        correlation: id,
+        replies,
+        submitted: (async () => {
+          const applicationJobOwner = ApplicationIngressRecordOwner.create(
+            jobs,
+            await jobs.acquire(undefined, 'remote'),
+            { close() {} },
+            RECORD_BYTES
+          );
+          try {
+            await ingress({
+              ...decodeRouteMeshIngress(parts, true),
+              sourceRoutingId: source.rid,
+              sourceNodeGeneration: source.generation,
+              requestSequence: id,
+              reply: (replyParts) => replies.push(replyParts),
+              parts,
+              applicationJobOwner
+            });
+            return replies;
+          } finally {
+            applicationJobOwner.close();
+          }
+        })()
+      };
+    },
+    registerActor: (actorId = 'actor-a', spotId = 'user-a') => {
+      const route = {
+        actor: { nodeRid: TARGET.rid, actorId, generation: 1n },
+        targetNodeGeneration: TARGET.generation,
+        authorityOwnerGeneration: 1n,
+        ownerLeaseGeneration: 1n,
+        storeVersion: 'actor-ready'
+      };
+      runtime.restoreActorAuthority(actorId, 'TestActor', 1n, 1n, spotId, 1n, 1n);
+      runtime.rememberActorRoute(route);
+      return route;
+    },
+    receiveActorSend: (name, actorId = 'actor-a', spotId = 'user-a', source = SOURCE) => {
+      const route = {
+        actor: { nodeRid: TARGET.rid, actorId, generation: 1n },
+        targetNodeGeneration: TARGET.generation,
+        authorityOwnerGeneration: 1n,
+        ownerLeaseGeneration: 1n,
+        storeVersion: 'actor-ready'
+      };
+      return receive(
+        wire.encodeActorHeader(
+          'actorSend',
+          route,
+          undefined,
+          undefined,
+          undefined,
+          { high: source.generation, low: ++operations },
+          0,
+          payload(name)
+        ),
+        source
+      );
+    },
+    receiveActorRequest: (name, { actorId = 'actor-a', source = SOURCE, replies = [] } = {}) => {
+      const id = ++operations;
+      const route = {
+        actor: { nodeRid: TARGET.rid, actorId, generation: 1n },
+        targetNodeGeneration: TARGET.generation,
+        authorityOwnerGeneration: 1n,
+        ownerLeaseGeneration: 1n,
+        storeVersion: 'actor-ready'
+      };
+      return {
+        correlation: id,
+        replies,
+        submitted: receiveRequest(
+          wire.encodeActorHeader(
+            'actorRequest',
+            route,
+            id,
+            undefined,
+            undefined,
+            { high: source.generation, low: id },
+            0,
+            payload(name)
+          ),
+          source,
+          replies
+        )
+      };
+    },
     waiting: () => ({
       jobs: Number(jobs.snapshot().queuedApplicationJobs),
       memory: jobs.jobMemoryBytes
@@ -721,9 +856,13 @@ test(
     const readA = deferred();
     const readB = deferred();
     const pendingReads = [readA, readB];
+    const signals = [];
     const f = fixture(t, {
       defaultRequestTimeoutMs: 40,
-      requestSourceAcceptance: () => pendingReads.shift()?.promise
+      requestSourceAcceptance: (_rid, _gen, _hex, signal) => {
+        signals.push(signal);
+        return pendingReads.shift()?.promise;
+      }
     });
     f.registerUserSpot('user-a');
     f.registerUserSpot('user-b');
@@ -739,6 +878,7 @@ test(
     await settled();
     t.mock.timers.tick(40);
     assert.equal(await firstPrep, false);
+    assert.equal(signals[0]?.aborted, true);
     assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
     assert.equal(f.diagnostics.length, 1);
     assert.equal(f.diagnostics[0].packetName, 'A');
@@ -1264,5 +1404,338 @@ test(
       await node.close();
       await context.dispose();
     }
+  }
+);
+
+test(
+  'a User Spot request times out its source read at the default request timeout and lets the next run',
+  { timeout: 2000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+    const readA = deferred();
+    const readB = deferred();
+    const pendingReads = [readA, readB];
+    const signals = [];
+    const f = fixture(t, {
+      defaultRequestTimeoutMs: 40,
+      requestSourceAcceptance: (_rid, _gen, _hex, signal) => {
+        signals.push(signal);
+        return pendingReads.shift()?.promise;
+      }
+    });
+    f.registerUserSpot('user-a');
+    const reqA = f.receiveUserRequest('A', { spotId: 'user-a' });
+    await reqA.submitted;
+    const reqB = f.receiveUserRequest('B', { spotId: 'user-a' });
+    await reqB.submitted;
+    assert.deepEqual(f.order(), ['A', 'B']);
+
+    const ac = new AbortController();
+    const firstPrep = f.runtime.prepareDispatch(f.queued[0], ac.signal);
+    await settled();
+    t.mock.timers.tick(40);
+    assert.equal(await firstPrep, false);
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0]?.aborted, true);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    assert.equal(reqA.replies.length, 1);
+    const replyA = wire.decodeStatefulReply(reqA.replies[0], reqA.correlation, 'spotRequest');
+    assert.equal(replyA.terminalResult, RequestResult.InternalError);
+    assert.equal(replyA.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
+
+    const secondPrep = f.runtime.prepareDispatch(f.queued[1], ac.signal);
+    readB.resolve({
+      ownerId: 'owner',
+      leaseGeneration: 1n,
+      nodeRid: SOURCE.rid,
+      nodeGeneration: SOURCE.generation
+    });
+    assert.equal(await secondPrep, true);
+    assert.equal(signals.length, 2);
+    assert.equal(signals[1]?.aborted, false);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    readA.resolve(undefined);
+    await settled();
+    assert.equal(reqA.replies.length, 1);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+  }
+);
+
+test(
+  'a User Spot request uses its ChannelHeader deadline before the default request timeout',
+  { timeout: 2000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+    const readA = deferred();
+    const readB = deferred();
+    const pendingReads = [readA, readB];
+    const signals = [];
+    const f = fixture(t, {
+      defaultRequestTimeoutMs: 60_000,
+      requestSourceAcceptance: (_rid, _gen, _hex, signal) => {
+        signals.push(signal);
+        return pendingReads.shift()?.promise;
+      }
+    });
+    f.registerUserSpot('user-a');
+    const reqA = f.receiveUserRequest('A', {
+      spotId: 'user-a',
+      deadline: new Date(Date.now() + 25).toISOString()
+    });
+    await reqA.submitted;
+    const reqB = f.receiveUserRequest('B', { spotId: 'user-a' });
+    await reqB.submitted;
+
+    const ac = new AbortController();
+    const firstPrep = f.runtime.prepareDispatch(f.queued[0], ac.signal);
+    await settled();
+    t.mock.timers.tick(25);
+    assert.equal(await firstPrep, false);
+    assert.equal(signals[0]?.aborted, true);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    assert.equal(reqA.replies.length, 1);
+    const replyA = wire.decodeStatefulReply(reqA.replies[0], reqA.correlation, 'spotRequest');
+    assert.equal(replyA.terminalResult, RequestResult.InternalError);
+    assert.equal(replyA.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
+
+    const secondPrep = f.runtime.prepareDispatch(f.queued[1], ac.signal);
+    readB.resolve({
+      ownerId: 'owner',
+      leaseGeneration: 1n,
+      nodeRid: SOURCE.rid,
+      nodeGeneration: SOURCE.generation
+    });
+    assert.equal(await secondPrep, true);
+    readA.resolve(undefined);
+    await settled();
+  }
+);
+
+test(
+  'a User Spot request whose valid ChannelHeader deadline passes while waiting skips the source read',
+  { timeout: 2000 },
+  async (t) => {
+    let monoNow = 10_000;
+    t.mock.method(performance, 'now', () => monoNow);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+    const readA = deferred();
+    const readC = deferred();
+    const pendingReads = [readA, readC];
+    let calls = 0;
+    const f = fixture(t, {
+      defaultRequestTimeoutMs: 60_000,
+      requestSourceAcceptance: () => {
+        calls += 1;
+        return pendingReads.shift()?.promise;
+      }
+    });
+    f.registerUserSpot('user-a');
+    const reqA = f.receiveUserRequest('A', { spotId: 'user-a' });
+    await reqA.submitted;
+    const reqB = f.receiveUserRequest('B', {
+      spotId: 'user-a',
+      deadline: new Date(Date.now() + 25).toISOString()
+    });
+    await reqB.submitted;
+    const reqC = f.receiveUserRequest('C', { spotId: 'user-a' });
+    await reqC.submitted;
+
+    const ac = new AbortController();
+    const firstPrep = f.runtime.prepareDispatch(f.queued[0], ac.signal);
+    await settled();
+    // Advance monotonic clock past 25ms while stepping wall clock backward to prove monotonic enforcement.
+    monoNow += 30;
+    t.mock.timers.setTime(1_800_000_000_000 - 1_000);
+    readA.resolve({
+      ownerId: 'owner',
+      leaseGeneration: 1n,
+      nodeRid: SOURCE.rid,
+      nodeGeneration: SOURCE.generation
+    });
+    assert.equal(await firstPrep, true);
+    assert.equal(calls, 1);
+
+    const secondPrep = await f.runtime.prepareDispatch(f.queued[1], ac.signal);
+    assert.equal(secondPrep, false);
+    assert.equal(calls, 1);
+    assert.equal(reqB.replies.length, 1);
+    const replyB = wire.decodeStatefulReply(reqB.replies[0], reqB.correlation, 'spotRequest');
+    assert.equal(replyB.terminalResult, RequestResult.InternalError);
+    assert.equal(replyB.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
+
+    const thirdPrep = f.runtime.prepareDispatch(f.queued[2], ac.signal);
+    readC.resolve({
+      ownerId: 'owner',
+      leaseGeneration: 1n,
+      nodeRid: SOURCE.rid,
+      nodeGeneration: SOURCE.generation
+    });
+    assert.equal(await thirdPrep, true);
+    assert.equal(calls, 2);
+  }
+);
+
+test(
+  'a User Spot request with an already passed or invalid ChannelHeader deadline uses the default request timeout',
+  { timeout: 2000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+    const readA = deferred();
+    const readB = deferred();
+    const readC = deferred();
+    const pendingReads = [readA, readB, readC];
+    const f = fixture(t, {
+      defaultRequestTimeoutMs: 40,
+      requestSourceAcceptance: () => pendingReads.shift()?.promise
+    });
+    f.registerUserSpot('user-a');
+    const reqA = f.receiveUserRequest('A', {
+      spotId: 'user-a',
+      deadline: new Date(Date.now() - 10).toISOString()
+    });
+    await reqA.submitted;
+    const reqB = f.receiveUserRequest('B', {
+      spotId: 'user-a',
+      deadline: 'invalid-deadline'
+    });
+    await reqB.submitted;
+    const reqC = f.receiveUserRequest('C', {
+      spotId: 'user-a',
+      deadline: '2027-02-30T00:00:00Z'
+    });
+    await reqC.submitted;
+
+    const ac = new AbortController();
+    const firstPrep = f.runtime.prepareDispatch(f.queued[0], ac.signal);
+    await settled();
+    t.mock.timers.tick(39);
+    await settled();
+    assert.equal(reqA.replies.length, 0);
+    t.mock.timers.tick(1);
+    assert.equal(await firstPrep, false);
+    assert.equal(reqA.replies.length, 1);
+
+    const secondPrep = f.runtime.prepareDispatch(f.queued[1], ac.signal);
+    await settled();
+    t.mock.timers.tick(39);
+    await settled();
+    assert.equal(reqB.replies.length, 0);
+    t.mock.timers.tick(1);
+    assert.equal(await secondPrep, false);
+    assert.equal(reqB.replies.length, 1);
+
+    const thirdPrep = f.runtime.prepareDispatch(f.queued[2], ac.signal);
+    await settled();
+    t.mock.timers.tick(39);
+    await settled();
+    assert.equal(reqC.replies.length, 0);
+    t.mock.timers.tick(1);
+    assert.equal(await thirdPrep, false);
+    assert.equal(reqC.replies.length, 1);
+  }
+);
+
+test(
+  'an Actor request times out its source read at the default request timeout and lets the next run',
+  { timeout: 2000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+    const readA = deferred();
+    const readB = deferred();
+    const pendingReads = [readA, readB];
+    const signals = [];
+    const f = fixture(t, {
+      defaultRequestTimeoutMs: 40,
+      requestSourceAcceptance: (_rid, _gen, _hex, signal) => {
+        signals.push(signal);
+        return pendingReads.shift()?.promise;
+      }
+    });
+    f.registerUserSpot('user-a');
+    f.registerActor('actor-a', 'user-a');
+    const reqA = f.receiveActorRequest('A', { actorId: 'actor-a' });
+    await reqA.submitted;
+    const reqB = f.receiveActorRequest('B', { actorId: 'actor-a' });
+    await reqB.submitted;
+    assert.deepEqual(f.order(), ['A', 'B']);
+
+    const ac = new AbortController();
+    const firstPrep = f.runtime.prepareDispatch(f.queued[0], ac.signal);
+    await settled();
+    t.mock.timers.tick(40);
+    assert.equal(await firstPrep, false);
+    assert.equal(signals[0]?.aborted, true);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    assert.equal(reqA.replies.length, 1);
+    const replyA = wire.decodeStatefulReply(reqA.replies[0], reqA.correlation, 'actorRequest');
+    assert.equal(replyA.terminalResult, RequestResult.InternalError);
+    assert.equal(replyA.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
+
+    const secondPrep = f.runtime.prepareDispatch(f.queued[1], ac.signal);
+    readB.resolve({
+      ownerId: 'owner',
+      leaseGeneration: 1n,
+      nodeRid: SOURCE.rid,
+      nodeGeneration: SOURCE.generation
+    });
+    assert.equal(await secondPrep, true);
+    assert.equal(signals[1]?.aborted, false);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    readA.resolve(undefined);
+    await settled();
+    assert.equal(reqA.replies.length, 1);
+  }
+);
+
+test(
+  'an Actor one-way send drops its timed-out source read and lets the next run',
+  { timeout: 2000 },
+  async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+    const readA = deferred();
+    const readB = deferred();
+    const pendingReads = [readA, readB];
+    const signals = [];
+    const f = fixture(t, {
+      defaultRequestTimeoutMs: 40,
+      requestSourceAcceptance: (_rid, _gen, _hex, signal) => {
+        signals.push(signal);
+        return pendingReads.shift()?.promise;
+      }
+    });
+    f.registerUserSpot('user-a');
+    f.registerActor('actor-a', 'user-a');
+    await f.receiveActorSend('A', 'actor-a', 'user-a');
+    await f.receiveActorSend('B', 'actor-a', 'user-a');
+    assert.deepEqual(f.order(), ['A', 'B']);
+
+    const ac = new AbortController();
+    const firstPrep = f.runtime.prepareDispatch(f.queued[0], ac.signal);
+    await settled();
+    t.mock.timers.tick(40);
+    assert.equal(await firstPrep, false);
+    assert.equal(signals[0]?.aborted, true);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    assert.equal(f.diagnostics.length, 1);
+    assert.equal(f.diagnostics[0].surface, 'spotActor');
+    assert.equal(f.diagnostics[0].messageKind, 'actorSend');
+    assert.equal(f.diagnostics[0].action, 'drop');
+    assert.equal(f.diagnostics[0].actorId, 'actor-a');
+    assert.equal(f.diagnostics[0].packetName, 'A');
+    assert.equal(f.diagnostics[0].error?.kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
+
+    const secondPrep = f.runtime.prepareDispatch(f.queued[1], ac.signal);
+    readB.resolve({
+      ownerId: 'owner',
+      leaseGeneration: 1n,
+      nodeRid: SOURCE.rid,
+      nodeGeneration: SOURCE.generation
+    });
+    assert.equal(await secondPrep, true);
+    assert.equal(signals[1]?.aborted, false);
+    assert.equal(getEventListeners(ac.signal, 'abort').length, 0);
+    readA.resolve(undefined);
+    await settled();
+    assert.equal(f.diagnostics.length, 1);
   }
 );

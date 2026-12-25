@@ -22,7 +22,6 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
-import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationMode;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRelocationOptions;
@@ -122,7 +121,6 @@ final class ZLinkRelocatedWorkOwnershipTest {
     @Timeout(value = 90, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void acceptedWorkRunsOnceOnItsOwner(Moved moved, Authority authority) throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var sourceStore = new SourceStore(locations, OBJECT);
         var sourceDrains = new ZLinkMeshDrainCoordinator(List.of(MESH));
         var sourceTimers = new HeldTimers();
@@ -132,7 +130,6 @@ final class ZLinkRelocatedWorkOwnershipTest {
                         options(
                                 SOURCE,
                                 sourceStore,
-                                relocations,
                                 null,
                                 ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
@@ -150,7 +147,6 @@ final class ZLinkRelocatedWorkOwnershipTest {
                             options(
                                     TARGET,
                                     locations,
-                                    relocations,
                                     endpoint,
                                     ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
                             new ZLinkFrameworkRuntimeTestAccess.Construction()
@@ -290,13 +286,11 @@ final class ZLinkRelocatedWorkOwnershipTest {
             throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var sourceStore = new SourceStore(locations, OBJECT);
-        var relocations = new InMemoryRelocationStore();
         var source =
                 start(
                         options(
                                 SOURCE,
                                 sourceStore,
-                                relocations,
                                 null,
                                 ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
                         new ZLinkFrameworkRuntimeTestAccess.Construction(),
@@ -322,7 +316,6 @@ final class ZLinkRelocatedWorkOwnershipTest {
                             options(
                                     TARGET,
                                     locations,
-                                    relocations,
                                     endpoint,
                                     ZLinkRelocatedWorkOwnershipTest::movesWithItsState),
                             new ZLinkFrameworkRuntimeTestAccess.Construction())) {
@@ -401,7 +394,6 @@ final class ZLinkRelocatedWorkOwnershipTest {
     @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void explicitFailureReturnsWorkInQueueOrder(Moved moved, boolean perActor) throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
-        var relocations = new InMemoryRelocationStore();
         var sourceStore = new SourceStore(locations, OBJECT);
         var sourceTimers = new HeldTimers();
         rejectRoomConfiguration = perActor;
@@ -423,7 +415,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
                 };
         try (var source =
                 start(
-                        options(SOURCE, sourceStore, relocations, null, configure),
+                        options(SOURCE, sourceStore, null, configure),
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
                                 .spotTimerExecutor(sourceTimers.executor()))) {
             serve(source);
@@ -437,7 +429,7 @@ final class ZLinkRelocatedWorkOwnershipTest {
             var endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
             try (var target =
                     start(
-                            options(TARGET, locations, relocations, endpoint, configure),
+                            options(TARGET, locations, endpoint, configure),
                             new ZLinkFrameworkRuntimeTestAccess.Construction())) {
                 var queue = lane(source, moved);
                 try {
@@ -503,7 +495,6 @@ final class ZLinkRelocatedWorkOwnershipTest {
                         options(
                                 SOURCE,
                                 new ZLinkInMemoryLocationStore(),
-                                new InMemoryRelocationStore(),
                                 null,
                                 factory -> {
                                     factory.executionMode(ZLinkUserSpotExecutionMode.PER_ACTOR);
@@ -562,7 +553,6 @@ final class ZLinkRelocatedWorkOwnershipTest {
                         options(
                                 SOURCE,
                                 new ZLinkInMemoryLocationStore(),
-                                new InMemoryRelocationStore(),
                                 null,
                                 room -> {
                                     if (spot == ClosingSpot.PER_ACTOR) {
@@ -742,13 +732,10 @@ final class ZLinkRelocatedWorkOwnershipTest {
     private static DefaultZLinkFrameworkOptions options(
             String rid,
             ZLinkLocationStore locations,
-            InMemoryRelocationStore relocations,
             String peer,
             Consumer<ZLinkUserSpotFactoryBuilder<Room>> room) {
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(locations);
-        options.addRelocationStore(relocations);
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         var node = options.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingIdPrefix(rid);
         if (peer != null) node.peerConnections().connect(peer);
         var objects = node.objects().server();

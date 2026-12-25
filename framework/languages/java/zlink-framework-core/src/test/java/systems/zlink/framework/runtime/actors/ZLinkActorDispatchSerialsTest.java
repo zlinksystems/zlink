@@ -1448,6 +1448,229 @@ final class ZLinkActorDispatchSerialsTest {
         assertEquals(0, reports.get(), "the caller received this failure");
     }
 
+    @ParameterizedTest
+    @EnumSource(ZLinkRelocationClosingRace.UncertainClosingOutcome.class)
+    void removeAsyncEndsUncertainClosingAndIgnoresLateOutcome(
+            ZLinkRelocationClosingRace.UncertainClosingOutcome lateOutcome) throws Exception {
+        var target = (ZLinkSpotSerialExecutor) actorTarget();
+        var oldIncarnation = new Object();
+        var newIncarnation = new Object();
+        var current = new AtomicReference<>(oldIncarnation);
+        var dispatches =
+                new ZLinkActorDispatchSerials(
+                        new Object(),
+                        Runnable::run,
+                        actorId ->
+                                CompletableFuture.completedFuture(
+                                        new ZLinkActorDispatchTarget.ActivationSnapshot(
+                                                target, current.get())));
+        var resolveEntered = new CompletableFuture<Void>();
+        var resolveResult =
+                new CompletableFuture<ZLinkRelocationClosingRace.UncertainClosingOutcome>();
+        var reopenCount = new AtomicInteger();
+        var cleanupCount = new AtomicInteger();
+        var reportCount = new AtomicInteger();
+        var uncertain =
+                new ZLinkRelocationClosingRace.UncertainCommitFailure(
+                        new IllegalStateException("write"), new IllegalStateException("read"));
+        try {
+            var firstQueue =
+                    target.claimActorQueue("actor-1")
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS);
+            var barrierRelease = new CompletableFuture<Void>();
+            var barrier =
+                    dispatches
+                            .enqueueBarrier("actor-1", () -> barrierRelease)
+                            .toCompletableFuture();
+            var firstDestroy =
+                    dispatches.destroy(
+                            "actor-1",
+                            oldIncarnation,
+                            target,
+                            ZLinkActorDispatchSerials.Caller.current(),
+                            () -> CompletableFuture.failedFuture(uncertain),
+                            () -> {
+                                resolveEntered.complete(null);
+                                return resolveResult;
+                            },
+                            java.util.function.BooleanSupplier::getAsBoolean,
+                            () -> {
+                                reopenCount.incrementAndGet();
+                                return CompletableFuture.completedFuture(null);
+                            },
+                            () -> {
+                                cleanupCount.incrementAndGet();
+                                return CompletableFuture.completedFuture(null);
+                            },
+                            ignored -> reportCount.incrementAndGet());
+            assertRefused(uncertain, firstDestroy);
+
+            var pendingDecisions = dispatches.awaitPendingDestroyDecisions().toCompletableFuture();
+            var closingDecision = dispatches.closingDecision("actor-1").toCompletableFuture();
+            var retryDestroy =
+                    dispatches
+                            .destroy(
+                                    "actor-1",
+                                    oldIncarnation,
+                                    target,
+                                    ZLinkActorDispatchSerials.Caller.current(),
+                                    () -> CompletableFuture.completedFuture(null),
+                                    () -> resolveResult,
+                                    java.util.function.BooleanSupplier::getAsBoolean,
+                                    () -> CompletableFuture.completedFuture(null),
+                                    () -> CompletableFuture.completedFuture(null),
+                                    ignored -> {})
+                            .toCompletableFuture();
+            resolveEntered.get(3, TimeUnit.SECONDS);
+            assertFalse(pendingDecisions.isDone());
+            assertFalse(closingDecision.isDone());
+            assertFalse(retryDestroy.isDone());
+
+            // A different incarnation cannot remove the uncertain closing.
+            dispatches
+                    .removeAsync("actor-1", newIncarnation)
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            assertFalse(pendingDecisions.isDone());
+
+            // Discarding the matching incarnation ends the uncertain closing and its waiters.
+            dispatches
+                    .removeAsync("actor-1", oldIncarnation)
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            pendingDecisions.get(3, TimeUnit.SECONDS);
+            assertRefused(uncertain, closingDecision);
+            assertRefused(uncertain, retryDestroy);
+            barrierRelease.complete(null);
+            barrier.get(3, TimeUnit.SECONDS);
+            assertNotSame(
+                    firstQueue,
+                    target.claimActorQueue("actor-1")
+                            .toCompletableFuture()
+                            .get(3, TimeUnit.SECONDS));
+
+            // Register a new incarnation with its own in-flight destroy.
+            current.set(newIncarnation);
+            var newCas = new CompletableFuture<Void>();
+            var newCleanup = new AtomicInteger();
+            var newDestroy =
+                    dispatches
+                            .destroy(
+                                    "actor-1",
+                                    newIncarnation,
+                                    target,
+                                    ZLinkActorDispatchSerials.Caller.current(),
+                                    () -> newCas,
+                                    java.util.function.BooleanSupplier::getAsBoolean,
+                                    () -> CompletableFuture.completedFuture(null),
+                                    () -> {
+                                        newCleanup.incrementAndGet();
+                                        return CompletableFuture.completedFuture(null);
+                                    },
+                                    ignored -> {})
+                            .toCompletableFuture();
+            assertFalse(newDestroy.isDone());
+
+            // The late resolution from the discarded incarnation does not reopen, clean up, or
+            // remove the new incarnation's registration.
+            resolveResult.complete(lateOutcome);
+            dispatches.stateLane.awaitResult(() -> null);
+            assertEquals(0, reopenCount.get());
+            assertEquals(0, cleanupCount.get());
+            assertEquals(0, reportCount.get());
+            assertFalse(newDestroy.isDone());
+            assertFalse(dispatches.closingDecision("actor-1").toCompletableFuture().isDone());
+
+            newCas.complete(null);
+            newDestroy.get(3, TimeUnit.SECONDS);
+            dispatches.awaitTeardown("actor-1").toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertEquals(1, newCleanup.get());
+        } finally {
+            resolveResult.complete(
+                    ZLinkRelocationClosingRace.UncertainClosingOutcome.STILL_UNCERTAIN);
+            closeSpotExecutor(target);
+        }
+    }
+
+    @Test
+    void removeAsyncWhileReopenRunsDoesNotClobberNewIncarnation() throws Exception {
+        var target = (ZLinkSpotSerialExecutor) actorTarget();
+        var oldIncarnation = new Object();
+        var newIncarnation = new Object();
+        var current = new AtomicReference<>(oldIncarnation);
+        var dispatches =
+                new ZLinkActorDispatchSerials(
+                        new Object(),
+                        Runnable::run,
+                        actorId ->
+                                CompletableFuture.completedFuture(
+                                        new ZLinkActorDispatchTarget.ActivationSnapshot(
+                                                target, current.get())));
+        var reopenEntered = new CompletableFuture<Void>();
+        var reopenRelease = new CompletableFuture<Void>();
+        var uncertain =
+                new ZLinkRelocationClosingRace.UncertainCommitFailure(
+                        new IllegalStateException("write"), new IllegalStateException("read"));
+        try {
+            var firstDestroy =
+                    dispatches.destroy(
+                            "actor-1",
+                            oldIncarnation,
+                            target,
+                            ZLinkActorDispatchSerials.Caller.current(),
+                            () -> CompletableFuture.failedFuture(uncertain),
+                            () ->
+                                    CompletableFuture.completedFuture(
+                                            ZLinkRelocationClosingRace.UncertainClosingOutcome
+                                                    .READY),
+                            java.util.function.BooleanSupplier::getAsBoolean,
+                            () -> {
+                                reopenEntered.complete(null);
+                                return reopenRelease;
+                            },
+                            () -> CompletableFuture.completedFuture(null),
+                            ignored -> {});
+            assertRefused(uncertain, firstDestroy);
+
+            var reconcile = dispatches.reconcileUncertainDestroys().toCompletableFuture();
+            reopenEntered.get(3, TimeUnit.SECONDS);
+
+            dispatches
+                    .removeAsync("actor-1", oldIncarnation)
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            reconcile.get(3, TimeUnit.SECONDS);
+
+            current.set(newIncarnation);
+            var newCas = new CompletableFuture<Void>();
+            var newDestroy =
+                    dispatches
+                            .destroy(
+                                    "actor-1",
+                                    newIncarnation,
+                                    target,
+                                    ZLinkActorDispatchSerials.Caller.current(),
+                                    () -> newCas,
+                                    java.util.function.BooleanSupplier::getAsBoolean,
+                                    () -> CompletableFuture.completedFuture(null),
+                                    () -> CompletableFuture.completedFuture(null),
+                                    ignored -> {})
+                            .toCompletableFuture();
+            assertFalse(newDestroy.isDone());
+
+            reopenRelease.complete(null);
+            dispatches.stateLane.awaitResult(() -> null);
+            assertFalse(dispatches.closingDecision("actor-1").toCompletableFuture().isDone());
+            newCas.complete(null);
+            newDestroy.get(3, TimeUnit.SECONDS);
+            dispatches.awaitTeardown("actor-1").toCompletableFuture().get(3, TimeUnit.SECONDS);
+        } finally {
+            reopenRelease.complete(null);
+            closeSpotExecutor(target);
+        }
+    }
+
     /** A Closing CAS that tells when the destroy waits for its result. */
     private static final class AwaitedClosing extends CompletableFuture<Void> {
         private final CompletableFuture<Void> awaited = new CompletableFuture<>();
@@ -1481,7 +1704,7 @@ final class ZLinkActorDispatchSerialsTest {
                 failure -> reports.incrementAndGet());
     }
 
-    private static void assertRefused(Throwable failure, CompletionStage<Void> destroy) {
+    private static void assertRefused(Throwable failure, CompletionStage<?> destroy) {
         var refused =
                 assertThrows(
                         ExecutionException.class,

@@ -52,7 +52,8 @@ final class ZLinkActorDispatchSerials {
     // only after initializeOnRegistry has put its lifecycle barrier in the queue.
     private final Map<String, QueuedTurn> actorTargets = new ConcurrentHashMap<>();
     final ZLinkStateLane stateLane;
-    private final Map<String, TeardownSetup> teardowns = new HashMap<>();
+    // Changed only on the state lane. hasUncertainClosing reads it from other lanes.
+    private final Map<String, TeardownSetup> teardowns = new ConcurrentHashMap<>();
     // A deferred Join barrier is queued on the Actor's dispatch target at
     // registration time, but a same-node Join re-targets the Actor to the
     // target Spot as soon as that Spot admits it (spec 05-spot-actor-membership
@@ -316,14 +317,89 @@ final class ZLinkActorDispatchSerials {
     }
 
     CompletionStage<Void> removeAsync(String actorId) {
+        return removeAsync(actorId, null, false);
+    }
+
+    CompletionStage<Void> removeAsync(String actorId, Object incarnation) {
+        return removeAsync(actorId, Objects.requireNonNull(incarnation, "incarnation"), true);
+    }
+
+    private CompletionStage<Void> removeAsync(
+            String actorId, Object incarnation, boolean matchIncarnation) {
         CompletableFuture<Void> terminal = new CompletableFuture<>();
         return onRegistry(
                         () -> {
                             TeardownSetup existing = teardowns.get(actorId);
                             if (existing != null) {
-                                return new RemovalClaim(null, existing.teardown(), null, null);
+                                if (existing.uncertain() == null) {
+                                    return !matchIncarnation
+                                                    || existing.incarnation() == incarnation
+                                            ? new RemovalClaim(
+                                                    null,
+                                                    existing.teardown(),
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null)
+                                            : new RemovalClaim(
+                                                    null, COMPLETED, null, null, null, null, null,
+                                                    null);
+                                }
+                                if (matchIncarnation && existing.incarnation() != incarnation) {
+                                    return new RemovalClaim(
+                                            null, COMPLETED, null, null, null, null, null, null);
+                                }
+                                UncertainClosing uncertain = existing.uncertain();
+                                CompletableFuture<UncertainClosingOutcome> inFlight =
+                                        uncertain.inFlight;
+                                uncertain.inFlight = null;
+                                QueuedTurn tracked = actorTargets.get(actorId);
+                                ZLinkActorDispatchTarget target =
+                                        tracked != null
+                                                ? tracked.target()
+                                                : uncertain.claimed.target();
+                                ZLinkActorSerialExecutor activation =
+                                        tracked != null
+                                                ? tracked.activation()
+                                                : uncertain.claimed.activation();
+                                ZLinkActorDispatchTarget previousTarget =
+                                        uncertain.registered.target();
+                                ZLinkActorSerialExecutor previousActivation =
+                                        uncertain.registered.activation();
+                                if (previousActivation == activation) {
+                                    previousTarget = null;
+                                    previousActivation = null;
+                                }
+                                teardowns.put(
+                                        actorId,
+                                        new TeardownSetup(
+                                                null,
+                                                terminal,
+                                                target,
+                                                terminal,
+                                                existing.incarnation(),
+                                                null,
+                                                activation,
+                                                new HashSet<>(),
+                                                null));
+                                return new RemovalClaim(
+                                        target,
+                                        null,
+                                        lifecycleBarriers.remove(actorId),
+                                        existing.barrier(),
+                                        activation,
+                                        previousTarget,
+                                        previousActivation,
+                                        inFlight);
                             }
                             QueuedTurn tracked = actorTargets.get(actorId);
+                            if (matchIncarnation
+                                    && (tracked == null || tracked.incarnation() != incarnation)) {
+                                return new RemovalClaim(
+                                        null, COMPLETED, null, null, null, null, null, null);
+                            }
                             teardowns.put(
                                     actorId,
                                     new TeardownSetup(
@@ -340,22 +416,45 @@ final class ZLinkActorDispatchSerials {
                                     tracked == null ? null : tracked.target(),
                                     null,
                                     lifecycleBarriers.remove(actorId),
-                                    tracked == null ? null : tracked.activation());
+                                    null,
+                                    tracked == null ? null : tracked.activation(),
+                                    null,
+                                    null,
+                                    null);
                         })
                 .thenCompose(
                         claim -> {
                             if (claim.barrier() != null) claim.barrier().complete(null);
+                            if (claim.existingBarrier() != null) {
+                                claim.existingBarrier().complete(null);
+                            }
+                            if (claim.inFlight() != null) {
+                                claim.inFlight().complete(UncertainClosingOutcome.STILL_UNCERTAIN);
+                            }
                             if (claim.existing() != null) {
                                 return claim.existing();
                             }
                             CompletionStage<Void> removed;
                             try {
-                                removed =
+                                CompletionStage<Void> primary =
                                         claim.target() == null
                                                 ? CompletableFuture.completedFuture(null)
                                                 : claim.target()
                                                         .removeActorQueueAsync(
                                                                 actorId, claim.activation());
+                                removed =
+                                        claim.previousTarget() == null
+                                                        || claim.previousActivation() == null
+                                                ? primary
+                                                : ZLinkHandlerStages.completeAll(
+                                                        List.of(
+                                                                () -> primary,
+                                                                () ->
+                                                                        claim.previousTarget()
+                                                                                .removeActorQueueAsync(
+                                                                                        actorId,
+                                                                                        claim
+                                                                                                .previousActivation())));
                             } catch (RuntimeException | Error failure) {
                                 removed = CompletableFuture.failedFuture(failure);
                             }
@@ -573,7 +672,7 @@ final class ZLinkActorDispatchSerials {
                             }
                             if (setup.uncertain() != null) {
                                 var uncertain = setup.uncertain();
-                                var resolution = claimUncertainResolutionLocked(uncertain);
+                                var resolution = claimUncertainResolutionLocked(actorId, uncertain);
                                 return () ->
                                         driveUncertainResolution(
                                                         actorId, setup.uncertain(), resolution)
@@ -617,7 +716,7 @@ final class ZLinkActorDispatchSerials {
                                         if (setup.uncertain() != null) {
                                             var resolution =
                                                     claimUncertainResolutionLocked(
-                                                            setup.uncertain());
+                                                            actorId, setup.uncertain());
                                             work.add(
                                                     () ->
                                                             driveUncertainResolution(
@@ -646,6 +745,15 @@ final class ZLinkActorDispatchSerials {
     /** Snapshot of pending and accepted destroys for host relocation inventory (§12). */
     record DestroyClosingState(
             java.util.Set<String> accepted, List<CompletableFuture<Void>> pendingDecisions) {}
+
+    /**
+     * Whether the {@code Closing} write of this incarnation is still undecided. The execution right
+     * asks this while it holds its own lane, so this must not wait for the registry.
+     */
+    boolean hasUncertainClosing(String actorId, Object incarnation) {
+        TeardownSetup setup = teardowns.get(actorId);
+        return setup != null && setup.uncertain() != null && setup.incarnation() == incarnation;
+    }
 
     DestroyClosingState destroyClosingState() {
         return stateLane.awaitResult(
@@ -684,7 +792,7 @@ final class ZLinkActorDispatchSerials {
                                         if (setup.uncertain() != null) {
                                             var resolution =
                                                     claimUncertainResolutionLocked(
-                                                            setup.uncertain());
+                                                            actorId, setup.uncertain());
                                             pending.add(
                                                     driveUncertainResolution(
                                                             actorId,
@@ -905,7 +1013,10 @@ final class ZLinkActorDispatchSerials {
                             } else if (setup.uncertain() != null) {
                                 var uncertain = setup.uncertain();
                                 var resolution =
-                                        onRegistry(() -> claimUncertainResolutionLocked(uncertain));
+                                        onRegistry(
+                                                () ->
+                                                        claimUncertainResolutionLocked(
+                                                                actorId, uncertain));
                                 return resolution
                                         .thenCompose(
                                                 claimed ->
@@ -1320,7 +1431,14 @@ final class ZLinkActorDispatchSerials {
                 .thenCompose(stage -> stage);
     }
 
-    private ClaimedResolution claimUncertainResolutionLocked(UncertainClosing uncertain) {
+    private ClaimedResolution claimUncertainResolutionLocked(
+            String actorId, UncertainClosing uncertain) {
+        var registered = teardowns.get(actorId);
+        if (registered == null || registered.uncertain() != uncertain) {
+            return new ClaimedResolution(
+                    CompletableFuture.completedFuture(UncertainClosingOutcome.STILL_UNCERTAIN),
+                    false);
+        }
         if (uncertain.inFlight != null) {
             return new ClaimedResolution(uncertain.inFlight, false);
         }
@@ -1331,7 +1449,7 @@ final class ZLinkActorDispatchSerials {
 
     private CompletionStage<UncertainClosingOutcome> driveUncertainResolution(
             String actorId, UncertainClosing uncertain, ClaimedResolution claimed) {
-        if (!claimed.owner()) {
+        if (!claimed.owner() || claimed.future().isDone()) {
             return claimed.future().copy();
         }
         var result = claimed.future();
@@ -1472,12 +1590,16 @@ final class ZLinkActorDispatchSerials {
             String actorId, UncertainClosing uncertain) {
         return onRegistry(
                 () -> {
+                    var registered = teardowns.get(actorId);
+                    if (registered == null || registered.uncertain() != uncertain) {
+                        return null;
+                    }
                     actorTargets.compute(actorId, (id, turn) -> uncertain.previousTurn);
                     var attempt = uncertain.registered.accepted();
                     for (var lane : closingLanes(uncertain.claimed, uncertain.registered)) {
                         ZLinkSpotCloseCallAccess.reopenActorDestroyAdmission(lane, attempt);
                     }
-                    teardowns.remove(actorId);
+                    teardowns.remove(actorId, registered);
                     return null;
                 });
     }
@@ -1857,5 +1979,9 @@ final class ZLinkActorDispatchSerials {
             ZLinkActorDispatchTarget target,
             CompletionStage<Void> existing,
             CompletableFuture<Void> barrier,
-            ZLinkActorSerialExecutor activation) {}
+            CompletableFuture<Void> existingBarrier,
+            ZLinkActorSerialExecutor activation,
+            ZLinkActorDispatchTarget previousTarget,
+            ZLinkActorSerialExecutor previousActivation,
+            CompletableFuture<UncertainClosingOutcome> inFlight) {}
 }

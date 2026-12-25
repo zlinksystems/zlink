@@ -120,9 +120,8 @@ class ZLinkClientServerFencingTest {
                 ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
                         ZLinkRegisteredLocationStores.fromUnified(store),
                         Duration.ofSeconds(30),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(60),
-                        Duration.ofSeconds(5),
+                        ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                        ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
                         now);
 
         AtomicInteger requestCount = new AtomicInteger();
@@ -180,12 +179,11 @@ class ZLinkClientServerFencingTest {
             assertNull(ZLinkFrameworkErrorReply.failure(okReply));
             assertEquals(1, requestCount.get());
 
-            // Hang Store renewal and advance past fencing deadline.
+            // Hang Store renewal until no renewal has started for too long (§5.1 rule 4).
             renewOverride.set(hungRenew);
             CompletionStage<Boolean> inFlightRenew = locationRuntime.renewOwnerLeaseOnce();
             assertFalse(inFlightRenew.toCompletableFuture().isDone());
-            now.addAndGet(Duration.ofSeconds(25).toNanos());
-            ZLinkTimerAdmissionTestRuntime.latch(locationRuntime);
+            ZLinkTimerAdmissionTestRuntime.stall(locationRuntime, now);
 
             // Server peerWeight must drop to 0 immediately while Store call is still hung.
             awaitWeight(channelRuntime, "orders", 0);
@@ -243,13 +241,12 @@ class ZLinkClientServerFencingTest {
     }
 
     /**
-     * Client/server channel §8 closes the server at the fencing deadline, and Location runtime §5
-     * closes it earlier only when the Store value is confirmed to differ from this host. One failed
-     * renewal is neither.
+     * Client/server channel §8 closes the server while owner admission is closed. Location runtime
+     * §5.1 closes it when the Store refuses the lease or when no renewal started for too long. One
+     * failed renewal is neither.
      */
     @Test
-    void oneFailedRenewalKeepsServerOpenUntilFencingDeadlineAndStaleRenewalClosesIt()
-            throws Exception {
+    void oneFailedRenewalKeepsServerOpenAndAStaleRenewalOrAStallClosesIt() throws Exception {
         AtomicLong now = new AtomicLong(1_000L);
         ZLinkInMemoryLocationStore backing =
                 new ZLinkInMemoryLocationStore(Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
@@ -296,9 +293,8 @@ class ZLinkClientServerFencingTest {
                 ZLinkTimerAdmissionTestRuntime.createWithManualHeartbeat(
                         ZLinkRegisteredLocationStores.fromUnified(store),
                         Duration.ofSeconds(30),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(60),
-                        Duration.ofSeconds(5),
+                        ZLinkTimerAdmissionTestRuntime.RENEW_INTERVAL,
+                        ZLinkTimerAdmissionTestRuntime.RENEW_TIMEOUT,
                         now);
         AtomicInteger requestCount = new AtomicInteger();
         AtomicInteger sendCount = new AtomicInteger();
@@ -335,7 +331,7 @@ class ZLinkClientServerFencingTest {
                     new ServerAdmission(ZLinkFrameworkErrorKind.REJECTED, false, 0);
             ServerAdmission started = observeAdmission(locationRuntime, channelRuntime, sendCount);
 
-            // One renewal fails 20 seconds before the fencing deadline, then the next succeeds.
+            // One renewal fails, then the next succeeds.
             now.addAndGet(Duration.ofSeconds(5).toNanos());
             failRenew.set(true);
             assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
@@ -347,8 +343,8 @@ class ZLinkClientServerFencingTest {
             ServerAdmission afterSuccess =
                     observeAdmission(locationRuntime, channelRuntime, sendCount);
 
-            // The Store no longer has this lease. The server closes before the deadline, and opens
-            // again only after the new claim that this test holds.
+            // The Store no longer has this lease. The server closes, and opens again only after the
+            // new claim that this test holds.
             CompletableFuture<Void> heldClaim = new CompletableFuture<>();
             claimGate.set(heldClaim);
             backing.releaseOwnerLease(locationRuntime.currentOwnerToken())
@@ -364,43 +360,41 @@ class ZLinkClientServerFencingTest {
             ServerAdmission afterNewClaim =
                     observeAdmission(locationRuntime, channelRuntime, sendCount);
 
-            // Renewal keeps failing until the fencing deadline, then succeeds.
+            // A renewal fails, no other starts for too long, then one succeeds.
             failRenew.set(true);
             assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
-            now.addAndGet(Duration.ofSeconds(25).toNanos());
-            ZLinkTimerAdmissionTestRuntime.latch(locationRuntime);
-            ServerAdmission afterDeadline =
+            ZLinkTimerAdmissionTestRuntime.stall(locationRuntime, now);
+            ServerAdmission afterStall =
                     observeAdmission(locationRuntime, channelRuntime, sendCount);
             failRenew.set(false);
             assertTrue(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
             ServerAdmission afterLateSuccess =
                     observeAdmission(locationRuntime, channelRuntime, sendCount);
 
-            // The same confirmation that arrives after a failed renewal, still before the deadline.
+            // The Store refuses the lease after a failed renewal. The same renewal claims a new
+            // one.
             failRenew.set(true);
             assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
             failRenew.set(false);
             backing.releaseOwnerLease(locationRuntime.currentOwnerToken())
                     .toCompletableFuture()
                     .join();
-            assertFalse(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
-            ServerAdmission afterFailureThenStale =
+            assertTrue(locationRuntime.renewOwnerLeaseOnce().toCompletableFuture().join());
+            ServerAdmission afterFailureThenNewClaim =
                     observeAdmission(locationRuntime, channelRuntime, sendCount);
 
             // Every phase is reported, so a wrong early phase does not hide the later ones.
             assertAll(
                     () -> assertEquals(open, started, "started"),
-                    () -> assertEquals(open, afterOneFailure, "one failure before the deadline"),
+                    () -> assertEquals(open, afterOneFailure, "one failure"),
                     () -> assertEquals(open, afterSuccess, "next renewal succeeded"),
-                    () -> assertEquals(closed, afterStale, "stale before the deadline"),
+                    () -> assertEquals(closed, afterStale, "stale"),
                     () -> assertEquals(open, afterNewClaim, "new claim"),
-                    () -> assertEquals(closed, afterDeadline, "deadline passed"),
-                    () -> assertEquals(open, afterLateSuccess, "renewed after the deadline"),
+                    () -> assertEquals(closed, afterStall, "stalled"),
+                    () -> assertEquals(open, afterLateSuccess, "renewed after the stall"),
                     () ->
                             assertEquals(
-                                    closed,
-                                    afterFailureThenStale,
-                                    "failure, then stale before the deadline"));
+                                    open, afterFailureThenNewClaim, "failure, then a new claim"));
         }
     }
 

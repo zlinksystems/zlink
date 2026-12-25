@@ -3243,7 +3243,6 @@ final class SampleReleaseGateContractTest {
                         && playHostSource.contains("addHandlersFromPackageOf")
                         && playHostSource.contains(
                                 "addClientServerChannel(SampleNames.ApiChannel).client()")
-                        && playHostSource.contains("ZLinkRedisRelocationStore")
                         && playHostSource.contains("ZLinkUserSpotExecutionMode.SPOT_WIDE")
                         && playHostSource.contains(
                                 "ZLinkSpotRelocationCoordinationMode.APPLICATION_SIGNALED")
@@ -3600,7 +3599,6 @@ final class SampleReleaseGateContractTest {
                         && playHostSource.contains("addHandlersFromPackageOf")
                         && playHostSource.contains(
                                 "addClientServerChannel(SampleNames.ApiChannel).client()")
-                        && playHostSource.contains("ZLinkRedisRelocationStore")
                         && playHostSource.contains("ZLinkUserSpotExecutionMode.SPOT_WIDE")
                         && playHostSource.contains(
                                 "ZLinkSpotRelocationCoordinationMode.APPLICATION_SIGNALED")

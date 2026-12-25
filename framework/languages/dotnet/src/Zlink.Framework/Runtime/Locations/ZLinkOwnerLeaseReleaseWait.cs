@@ -22,6 +22,10 @@ internal sealed class ZLinkOwnerLeaseReleaseWait(TimeProvider timeProvider)
 
     internal void Observe(ZLinkLocationOwnerToken owner) => _ = ObserveAuthority(owner);
 
+    // A token seen live again takes a new first observation when it next becomes invalid.
+    internal void ForgetAuthority(ZLinkLocationOwnerToken owner) =>
+        _authorityObservations.TryRemove(owner, out _);
+
     private long ObserveAuthority(ZLinkLocationOwnerToken owner) =>
         _authorityObservations.GetOrAdd(
             owner,

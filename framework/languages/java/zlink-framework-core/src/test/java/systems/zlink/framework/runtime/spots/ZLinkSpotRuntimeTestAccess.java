@@ -59,6 +59,11 @@ public final class ZLinkSpotRuntimeTestAccess {
                 || runtime.instanceSpotActivations.containsKey(spotId);
     }
 
+    /** Runs before each Instance Spot whose Ready is tracked is registered for its messages. */
+    public static void beforeInstanceRegistration(ZLinkSpotRuntime runtime, Runnable callback) {
+        runtime.setBeforeInstanceRegistrationForTest(callback);
+    }
+
     public static ThreadPoolExecutor multicastExecutor(ZLinkSpotRuntime runtime) {
         return runtime.publishers.multicastExecutor;
     }

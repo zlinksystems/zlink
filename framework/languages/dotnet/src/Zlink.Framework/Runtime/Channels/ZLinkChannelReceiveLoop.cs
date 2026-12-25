@@ -28,6 +28,29 @@ internal sealed class ZLinkChannelReceiveLoop(
         );
         await using var receivePoller = new ClientServerReceivePoller(router, monitor);
         var peerAddresses = new ConcurrentDictionary<RoutingId, PeerAddressEntry>();
+        var clock = timeProvider ?? TimeProvider.System;
+        var replies = clientServerDispatcher.Replies(
+            replyGate,
+            channelName,
+            router,
+            identity.ServerRidHex
+        );
+        replies.Attach(
+            receivePoller.Wake,
+            exception =>
+                errorSink.ReportRuntimeTaskException(
+                    $"client-server-reply:{channelName}",
+                    exception
+                )
+        );
+        var waitingReplies = new ClientServerWaitingReplies(
+            replies,
+            receivePoller,
+            monitor,
+            peerAddresses,
+            errorSink,
+            channelName
+        );
         var receiveStoragePool = new ZLinkReceivedStoragePool();
         ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork> applicationDispatch = null!;
         ClientServerChannelDispatchContext dispatchContext = null!;
@@ -67,28 +90,55 @@ internal sealed class ZLinkChannelReceiveLoop(
                 {
                     // Readiness belongs to the source lifetime. Only a received
                     // record enters the recoverable dispatch boundary below.
-                    var (routerReady, monitorReady) = await receivePoller
-                        .WaitPairAsync(Timeout.InfiniteTimeSpan, cancellationToken)
+                    waitingReplies.Watch(readable: true);
+                    var (routerReady, routerWritable, monitorReady, timedOut) = await receivePoller
+                        .WaitPairAsync(waitingReplies.Delay, cancellationToken)
                         .ConfigureAwait(false);
                     // Drain monitor events before reading application messages so
                     // newly connected peers already have their address recorded.
                     if (monitorReady || routerReady)
                         DrainServerMonitor(monitor, peerAddresses);
+                    // The waiting replies leave before the next records are received.
+                    waitingReplies.Send(routerWritable || timedOut);
                     if (!routerReady)
                         continue;
                     var reservation = default(ZLinkApplicationJobQueueReservation);
                     try
                     {
-                        reservation = await applicationJobQueue
-                            .AcquireBatchAsync(
-                                ZLinkReceiveBatchBudget.MaximumRecords,
-                                cancellationToken,
-                                ZLinkApplicationJobOrigin.Remote
-                            )
-                            .ConfigureAwait(false);
+                        var acquiring = applicationJobQueue.AcquireBatchAsync(
+                            ZLinkReceiveBatchBudget.MaximumRecords,
+                            cancellationToken,
+                            ZLinkApplicationJobOrigin.Remote
+                        );
+                        if (acquiring.IsCompleted)
+                            reservation = acquiring.Result;
+                        else
+                        {
+                            var acquired = acquiring.AsTask();
+                            try
+                            {
+                                await waitingReplies
+                                    .UntilAsync(acquired, cancellationToken)
+                                    .ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                // A reservation that still arrives gives its permits back.
+                                _ = acquired.ContinueWith(
+                                    static done => done.Result.Dispose(),
+                                    CancellationToken.None,
+                                    TaskContinuationOptions.OnlyOnRanToCompletion
+                                        | TaskContinuationOptions.ExecuteSynchronously,
+                                    TaskScheduler.Default
+                                );
+                                throw;
+                            }
+                            reservation = await acquired.ConfigureAwait(false);
+                        }
                         await receivePoller.ResumeAsync().ConfigureAwait(false);
                         var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
-                        var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
+                        var receivedAt = clock.GetUtcNow();
+                        var receivedTimestamp = clock.GetTimestamp();
                         var flowCaptureEnabled = clientServerDispatcher.FlowCaptureEnabled;
                         var records = 0;
                         long bytes = 0;
@@ -160,7 +210,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                                             admission,
                                             envelope,
                                             receivedAt,
-                                            acceptedWork
+                                            acceptedWork,
+                                            receivedTimestamp
                                         )
                                     );
                                     // Ownership moved to pendingBatch; flush submits it after
@@ -247,9 +298,28 @@ internal sealed class ZLinkChannelReceiveLoop(
         }
         finally
         {
-            // Accepted handlers and their replies finish before the router closes
-            // (client-server channel section 6, step 4).
-            await applicationDispatch.DisposeAsync().ConfigureAwait(false);
+            // Accepted handlers finish and the waiting replies leave until the reply deadline;
+            // the router closes after them (client-server channel section 6, step 4).
+            var stopped = applicationDispatch.DisposeAsync().AsTask();
+            try
+            {
+                try
+                {
+                    await waitingReplies
+                        .UntilAsync(stopped, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    await waitingReplies.UntilEmptyAsync(replyGate).ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The receive role has ended, so nothing sends a waiting reply again.
+                }
+                await stopped.ConfigureAwait(false);
+            }
+            finally
+            {
+                replies.Close();
+            }
         }
     }
 
@@ -345,6 +415,79 @@ internal sealed class ZLinkChannelReceiveLoop(
         }
     }
 
+    // Sends the replies that wait for room again, on the receive source of their ROUTER
+    // (client-server channel section 5.4). The receive loop is its only caller.
+    private sealed class ClientServerWaitingReplies(
+        ZLinkClientServerReplyQueue replies,
+        ClientServerReceivePoller receivePoller,
+        ISocketMonitor monitor,
+        ConcurrentDictionary<RoutingId, PeerAddressEntry> peerAddresses,
+        IZLinkRuntimeFailureReporter errorSink,
+        string channelName
+    )
+    {
+        internal TimeSpan Delay => replies.RetryDelay;
+
+        internal void Watch(bool readable) => receivePoller.Watch(readable, replies.WantsWritable);
+
+        internal void Send(bool writableReady)
+        {
+            try
+            {
+                replies.RetryIfDue(writableReady);
+            }
+            catch (Exception exception)
+            {
+                errorSink.ReportRuntimeTaskException(
+                    $"client-server-dispatch:{channelName}",
+                    exception
+                );
+            }
+        }
+
+        // Receiving is stopped until the task ends, and the waiting replies keep leaving.
+        internal async ValueTask UntilAsync(Task pending, CancellationToken cancellationToken)
+        {
+            if (pending.IsCompleted)
+                return;
+            _ = pending.ContinueWith(
+                static (_, poller) => ((ClientServerReceivePoller)poller!).Wake(),
+                receivePoller,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
+            while (!pending.IsCompleted)
+                await TurnAsync(Delay, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Until no reply waits or the time for replies has passed.
+        internal async ValueTask UntilEmptyAsync(ZLinkChannelReplyGate replyGate)
+        {
+            while (
+                replies.HasWaiting
+                && replyGate.Remaining is { } remaining
+                && remaining > TimeSpan.Zero
+            )
+            {
+                var delay = Delay;
+                await TurnAsync(remaining < delay ? remaining : delay, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        private async ValueTask TurnAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            Watch(readable: false);
+            var (_, routerWritable, monitorReady, timedOut) = await receivePoller
+                .WaitPairAsync(delay, cancellationToken)
+                .ConfigureAwait(false);
+            if (monitorReady)
+                DrainServerMonitor(monitor, peerAddresses);
+            Send(routerWritable || timedOut);
+        }
+    }
+
     private sealed class ClientServerReceivePoller : IZLinkBackendSocketPoller
     {
         private const nuint RouterSlot = 1;
@@ -352,32 +495,59 @@ internal sealed class ZLinkChannelReceiveLoop(
         private readonly ZLinkProcessExecutionPool.ReceiveSource _source;
         private readonly ZLinkProcessExecutionPool.ReceiveEvent[] _events =
             new ZLinkProcessExecutionPool.ReceiveEvent[2];
+        private readonly IRouterSocket _router;
+        private PollEventFlags _routerEvents =
+            PollEventFlags.PollIn | PollEventFlags.PollCompletion;
 
         internal ClientServerReceivePoller(IRouterSocket router, ISocketMonitor monitor)
         {
+            _router = router;
             _source = ZLinkProcessExecutionPool.CreateReceiveSource();
-            _source.Add(router, PollEventFlags.PollIn | PollEventFlags.PollCompletion, RouterSlot);
+            _source.Add(router, _routerEvents, RouterSlot);
             _source.Add(monitor, PollEventFlags.PollIn, MonitorSlot);
         }
 
-        internal async ValueTask<(bool RouterReady, bool MonitorReady)> WaitPairAsync(
-            TimeSpan timeout,
-            CancellationToken cancellationToken
-        )
+        // A ROUTER is writable most of the time, so that signal is asked for only while a
+        // reply waits; records are not asked for while receiving is stopped.
+        internal void Watch(bool readable, bool writable)
+        {
+            var events = PollEventFlags.PollCompletion;
+            if (readable)
+                events |= PollEventFlags.PollIn;
+            if (writable)
+                events |= PollEventFlags.PollOut;
+            if (events == _routerEvents)
+                return;
+            _routerEvents = events;
+            _source.Modify(_router, events);
+        }
+
+        internal async ValueTask<(
+            bool RouterReady,
+            bool RouterWritable,
+            bool MonitorReady,
+            bool TimedOut
+        )> WaitPairAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
             _source.SetCancellationToken(cancellationToken);
             var count = await _source.WaitAsync(_events, timeout).ConfigureAwait(false);
             var routerReady = false;
+            var routerWritable = false;
             var monitorReady = false;
             for (var index = 0; index < count; index++)
             {
                 var item = _events[index];
-                if (item.Slot == RouterSlot && (item.Revents & PollEventFlags.PollIn) != 0)
-                    routerReady = true;
+                if (item.Slot == RouterSlot)
+                {
+                    if ((item.Revents & PollEventFlags.PollIn) != 0)
+                        routerReady = true;
+                    if ((item.Revents & PollEventFlags.PollOut) != 0)
+                        routerWritable = true;
+                }
                 else if (item.Slot == MonitorSlot && (item.Revents & PollEventFlags.PollIn) != 0)
                     monitorReady = true;
             }
-            return (routerReady, monitorReady);
+            return (routerReady, routerWritable, monitorReady, count == 0);
         }
 
         public async ValueTask<ZLinkBackendSocketReadiness> WaitAsync(
@@ -385,7 +555,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             CancellationToken cancellationToken
         )
         {
-            var (routerReady, _) = await WaitPairAsync(timeout, cancellationToken)
+            var (routerReady, _, _, _) = await WaitPairAsync(timeout, cancellationToken)
                 .ConfigureAwait(false);
             return routerReady
                 ? ZLinkBackendSocketReadiness.Readable
@@ -430,7 +600,9 @@ internal sealed class ZLinkChannelReceiveLoop(
                             work.Received,
                             replyGate,
                             work.Envelope,
-                            identity.ServerRidHex
+                            identity.ServerRidHex,
+                            receivedAt: work.ReceivedAt,
+                            receivedTimestamp: work.ReceivedTimestamp
                         );
                     }
                     catch
@@ -473,7 +645,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                         work.ReceivedAt,
                         identity,
                         _resolvePeerAddress,
-                        acceptedAtReceive: work.Accepted
+                        acceptedAtReceive: work.Accepted,
+                        receivedTimestamp: work.ReceivedTimestamp
                     )
                     .ConfigureAwait(false);
             }
@@ -721,7 +894,8 @@ internal sealed class ZLinkChannelReceiveLoop(
             ZLinkMultipartPayloadView Payload
         )? Envelope,
         DateTimeOffset ReceivedAt,
-        bool Accepted
+        bool Accepted,
+        long ReceivedTimestamp
     );
 
     internal ZLinkChannelApplicationDispatchQueue<FanoutDispatchWork> CreateFanoutDispatchQueue(

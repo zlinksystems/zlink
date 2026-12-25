@@ -1,6 +1,5 @@
 package systems.zlink.framework.kotlin
 
-import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
@@ -35,7 +34,6 @@ class KotlinActorDestroyTurnTest {
     fun getOrCreateAfterDestroyInTheSameHandlerIsRejected() = runBlocking {
         rejected = CompletableDeferred()
         val options = DefaultZLinkFrameworkOptions()
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1))
         options.addLocationStore(ZLinkInMemoryLocationStore())
         val mesh = options.addRouteMesh(MESH)
         mesh.listen("inproc://$MESH-${UUID.randomUUID()}")

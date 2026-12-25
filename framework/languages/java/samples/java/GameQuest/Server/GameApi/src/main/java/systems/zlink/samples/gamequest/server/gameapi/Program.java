@@ -13,8 +13,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.StandardEnvironment;
 
 import systems.zlink.framework.channels.ZLinkRouteClient;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
 import systems.zlink.framework.spring.EnableZLinkFramework;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
@@ -88,12 +86,6 @@ public class Program {
         return options -> {
             options.configureLocations();
             options.addLocationStore(SampleLocationStore.create(topology));
-            options.addRelocationStore(
-                    new ZLinkRedisRelocationStore(
-                            new ZLinkRedisRelocationOptions()
-                                    .setConnectionString(topology.location().redisEndpoint())
-                                    .setKeyPrefix(
-                                            topology.location().redisKeyPrefix() + "relocation:")));
             options.addHandlersFromPackageOf(Program.class);
             // --8<-- [start:doc-gq-api-register]
             options.addRouteMesh(SampleNames.PlayerQuestSpotDiscovery)

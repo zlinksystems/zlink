@@ -26,6 +26,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewRe
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewed;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
+import systems.zlink.framework.testing.ZLinkMonotonicClock;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -41,10 +42,13 @@ import java.util.concurrent.atomic.AtomicLong;
 
 final class ZLinkLocationRuntimeAdmissionRecoveryTest {
     @Test
-    void renewalAcknowledgesOnlyAfterIsolatedExecutionCleanup() throws Exception {
-        var clock = new ZLinkOwnerLeaseOutageRecoveryTest.MutableClock();
-        var store = new ZLinkInMemoryProviderLocationStore(clock);
-        var repository = new ZLinkProviderLocationRepository(store);
+    void renewalWritesTheLeaseAndLeavesTheAcknowledgmentToTheEndOfTheCleanup() throws Exception {
+        var nanos = new AtomicLong();
+        var store =
+                new ZLinkInMemoryProviderLocationStore(
+                        new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
+        var repository =
+                new ZLinkProviderLocationRepository(store, nanos::get, Duration.ofSeconds(35));
         var started = new CompletableFuture<Void>();
         var stopped = new CompletableFuture<Void>();
         var key = ZLinkAuthorityKeyCodec.actor("isolated");
@@ -56,7 +60,6 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                         Duration.ofSeconds(30),
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(3),
-                        Duration.ofSeconds(5),
                         System::nanoTime,
                         new ZLinkLocationFirstHeartbeatTest.RecordingScheduler())) {
             runtime.start(RoutingId.from("node")).toCompletableFuture().join();
@@ -64,7 +67,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                     runtime.executionAsync(
                             () -> key,
                             () -> true,
-                            ignored -> CompletableFuture.completedFuture(null),
+                            () -> false,
                             () -> null,
                             () -> {
                                 started.complete(null);
@@ -80,7 +83,6 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                     runtime.execution(
                             ZLinkAuthorityKeyCodec.actor("healthy"),
                             () -> true,
-                            ignored -> CompletableFuture.completedFuture(null),
                             () -> null,
                             () -> {});
             other.ready(
@@ -108,12 +110,17 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                     ZLinkFrameworkErrorKind.DATA_LOST,
                     assertInstanceOf(ZLinkFrameworkException.class, rejected.getCause()).kind());
 
-            var leaseBeforeDiscard = runtime.ownerLeaseRenewedAt();
-            var renewal = runtime.renewOwnerLeaseOnce().toCompletableFuture();
+            nanos.addAndGet(Duration.ofSeconds(1).toNanos());
+            // The cleanup still runs: the lease is renewed and only the acknowledgment waits
+            // (§3.5, step 3).
+            var renewal = renewLease(runtime);
             started.get(3, TimeUnit.SECONDS);
-            // A pending handler cannot prove disposal within this renewal (§3.5, step 3).
-            assertFalse(renewal.get(3, TimeUnit.SECONDS));
-            assertEquals(leaseBeforeDiscard, runtime.ownerLeaseRenewedAt());
+            runtime.isolationCleanupCompletion().toCompletableFuture().get(3, TimeUnit.SECONDS);
+            assertInstanceOf(
+                    systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                    store.read(ZLinkAuthorityKeyCodec.storeKey(key), () -> false)
+                            .toCompletableFuture()
+                            .join());
             assertTrue(
                     assertInstanceOf(
                                     ZLinkStoreScanPageResult.class,
@@ -124,6 +131,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
             other.check(true);
             assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
             stopped.complete(null);
+            renewal.handle((renewed, failure) -> renewed).get(3, TimeUnit.SECONDS);
             assertTrue(
                     runtime.renewOwnerLeaseOnce().toCompletableFuture().get(3, TimeUnit.SECONDS));
             assertEquals(
@@ -137,15 +145,19 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
             assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
             other.check(true);
             runtime.isolationCleanupCompletion().toCompletableFuture().get(3, TimeUnit.SECONDS);
-            clock.now = clock.now.plusSeconds(20);
-            assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
-            runtime.isolationCleanupCompletion().toCompletableFuture().get(3, TimeUnit.SECONDS);
-            assertInstanceOf(
-                    systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
-                    store.read(ZLinkAuthorityKeyCodec.storeKey(key), () -> false)
-                            .toCompletableFuture()
-                            .join());
-            clock.now = clock.now.plusSeconds(15);
+            // The lease that carried no acknowledgment ends 31 seconds after the start. The
+            // record stays until the release wait of 35 seconds has passed after that.
+            for (int seconds : new int[] {20, 20, 24}) {
+                nanos.addAndGet(Duration.ofSeconds(seconds).toNanos());
+                assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
+                runtime.isolationCleanupCompletion().toCompletableFuture().get(3, TimeUnit.SECONDS);
+                assertInstanceOf(
+                        systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                        store.read(ZLinkAuthorityKeyCodec.storeKey(key), () -> false)
+                                .toCompletableFuture()
+                                .join());
+            }
+            nanos.addAndGet(Duration.ofSeconds(1).toNanos());
             assertTrue(runtime.renewOwnerLeaseOnce().toCompletableFuture().join());
             runtime.isolationCleanupCompletion().toCompletableFuture().get(3, TimeUnit.SECONDS);
             assertInstanceOf(
@@ -154,13 +166,7 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                             .toCompletableFuture()
                             .join());
             assertThrows(ZLinkFrameworkException.class, () -> old.check(true));
-            var next =
-                    runtime.execution(
-                            key,
-                            () -> true,
-                            ignored -> CompletableFuture.completedFuture(null),
-                            () -> null,
-                            () -> {});
+            var next = runtime.execution(key, () -> true, () -> null, () -> {});
             next.ready(
                             ZLinkLocationRuntimeTestAccess.committed(
                                     ZLinkAuthorityKeyCodec.actor("isolated"),
@@ -168,6 +174,89 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                     .toCompletableFuture()
                     .join();
             next.check(true);
+        } finally {
+            stopped.complete(null);
+        }
+    }
+
+    /**
+     * Returns when the Store has renewed the lease. The renewal itself ends only after the cleanup
+     * of the objects that this host discarded.
+     */
+    private static CompletableFuture<Boolean> renewLease(ZLinkLocationRuntime runtime)
+            throws Exception {
+        var before = runtime.ownerLeaseRenewedAt();
+        var renewal = runtime.renewOwnerLeaseOnce().toCompletableFuture();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (before.equals(runtime.ownerLeaseRenewedAt())) {
+            assertTrue(System.nanoTime() < until, "the lease was not renewed");
+            Thread.sleep(1);
+        }
+        return renewal;
+    }
+
+    @Test
+    void anotherHostKeepsTheRecordWhileTheCleanupOfThisHostRuns() throws Exception {
+        var nanos = new AtomicLong();
+        var store =
+                new ZLinkInMemoryProviderLocationStore(
+                        new ZLinkMonotonicClock(Instant.EPOCH, nanos::get));
+        var repository =
+                new ZLinkProviderLocationRepository(store, nanos::get, Duration.ofSeconds(35));
+        var other = new ZLinkProviderLocationRepository(store, nanos::get, Duration.ofSeconds(35));
+        var started = new CompletableFuture<Void>();
+        var stopped = new CompletableFuture<Void>();
+        var key = ZLinkAuthorityKeyCodec.actor("isolated");
+        try (var runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        "isolation-host",
+                        Duration.ofSeconds(30),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(3),
+                        System::nanoTime,
+                        new ZLinkLocationFirstHeartbeatTest.RecordingScheduler())) {
+            runtime.start(RoutingId.from("node")).toCompletableFuture().join();
+            var old =
+                    runtime.executionAsync(
+                            () -> key,
+                            () -> true,
+                            () -> false,
+                            () -> null,
+                            () -> {
+                                started.complete(null);
+                                return stopped;
+                            });
+            old.ready(ZLinkLocationRuntimeTestAccess.committed(key, runtime.currentOwnerToken()))
+                    .toCompletableFuture()
+                    .join();
+            store.write(
+                            new ZLinkStoreWriteRequest(
+                                    List.of(),
+                                    List.of(
+                                            new ZLinkStorePut(
+                                                    ZLinkAuthorityKeyCodec.storeKey(key),
+                                                    new byte[] {'{'},
+                                                    null))),
+                            () -> false)
+                    .toCompletableFuture()
+                    .join();
+            assertThrows(
+                    java.util.concurrent.CompletionException.class,
+                    () -> repository.read(key, () -> false).toCompletableFuture().join());
+
+            // The first lease ends after 30 seconds and the release wait is 35 seconds.
+            for (int seconds : new int[] {1, 20, 20, 20, 5}) {
+                nanos.addAndGet(Duration.ofSeconds(seconds).toNanos());
+                renewLease(runtime);
+                started.get(3, TimeUnit.SECONDS);
+                assertFalse(other.cleanupIsolation(key, () -> false).toCompletableFuture().join());
+            }
+            assertInstanceOf(
+                    systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                    store.read(ZLinkAuthorityKeyCodec.storeKey(key), () -> false)
+                            .toCompletableFuture()
+                            .join());
         } finally {
             stopped.complete(null);
         }
@@ -188,7 +277,6 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         timeout,
-                        Duration.ZERO,
                         () -> 0L,
                         scheduler)) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
@@ -231,7 +319,6 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(1),
                         timeout,
-                        Duration.ZERO,
                         clock::get,
                         scheduler)) {
             runtime.start(RoutingId.from("node-a")).toCompletableFuture().join();
@@ -240,7 +327,9 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                             publications.incrementAndGet() == 1
                                     ? runtime.writeDescriptor(() -> storePublication)
                                     : CompletableFuture.completedFuture(null));
-            var scheduled = scheduler.nextTask();
+            var scheduled =
+                    scheduler.nextTask(
+                            task -> task.getDelay(TimeUnit.NANOSECONDS) == timeout.toNanos());
             var publication = runtime.publishWithStartupOwnerLease().toCompletableFuture();
             assertFalse(publication.isDone());
             var deadline = scheduled.get(1, TimeUnit.SECONDS);
@@ -276,14 +365,13 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(3),
-                        Duration.ofSeconds(5),
                         () -> 0L,
                         scheduler,
                         new ZLinkStateLane(Runnable::run))) {
             // Run lane turns inline so return from renew proves its publication dispatch ran.
             // The pending publication remains asynchronous and never holds a lane turn.
             runtime.setOwnerLeaseRecoveryListener(
-                    admissionWasOpen -> {
+                    published -> {
                         publications.incrementAndGet();
                         return publication;
                     });
@@ -315,13 +403,12 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
 
     @ParameterizedTest
     @CsvSource({"false, false", "true, false", "true, true"})
-    void renewalReportsPriorAdmissionAndResumesRecoveredWork(
-            boolean expiresDuringRenewal, boolean queuedResult) throws Exception {
+    void aRenewalConfirmsOnlyAStallThatPrecededIt(boolean stallsDuringRenewal, boolean queuedResult)
+            throws Exception {
         var clock = new AtomicLong(Duration.ofSeconds(1).toNanos());
         var scheduler = new ZLinkLocationFirstHeartbeatTest.RecordingScheduler();
         var response = new CompletableFuture<ZLinkOwnerLeaseRenewResult>();
         var submitted = new CompletableFuture<Void>();
-        var recoveries = new AtomicInteger();
         var renewals = new AtomicInteger();
         var releaseTurn = new CompletableFuture<Void>();
         var store =
@@ -350,7 +437,6 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(5),
                         Duration.ofSeconds(3),
-                        Duration.ofSeconds(5),
                         clock::get,
                         scheduler)) {
             try {
@@ -358,13 +444,13 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                         .toCompletableFuture()
                         .get(30, TimeUnit.SECONDS);
                 runtime.setOwnerLeaseRecoveryListener(
-                        admissionWasOpen -> {
+                        published -> {
                             renewals.incrementAndGet();
-                            if (!admissionWasOpen) recoveries.incrementAndGet();
-                            assertTrue(runtime.isOwnerAdmissionOpen());
+                            assertTrue(published, "the token of the descriptors did not change");
                             return CompletableFuture.completedFuture(null);
                         });
-                clock.set(Duration.ofSeconds(10).toNanos());
+                long renewalStarted = Duration.ofSeconds(9).toNanos();
+                clock.set(renewalStarted);
                 assertTrue(runtime.isOwnerAdmissionOpen());
                 var renewal = runtime.renewOwnerLeaseOnce().toCompletableFuture();
                 submitted.get(30, TimeUnit.SECONDS);
@@ -384,8 +470,9 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                     entered.get(30, TimeUnit.SECONDS);
                     response.complete(renewed);
                 }
-                if (expiresDuringRenewal) {
-                    clock.set(Duration.ofSeconds(11).toNanos());
+                clock.set(Duration.ofSeconds(10).toNanos());
+                if (stallsDuringRenewal) {
+                    clock.set(renewalStarted + ZLinkTimerAdmissionTestRuntime.STALL.toNanos());
                     if (!queuedResult) assertFalse(runtime.isOwnerAdmissionOpen());
                 }
                 if (!queuedResult) response.complete(renewed);
@@ -395,13 +482,22 @@ final class ZLinkLocationRuntimeAdmissionRecoveryTest {
                 releaseTurn.complete(null);
                 heldTurn.toCompletableFuture().get(30, TimeUnit.SECONDS);
                 assertTrue(renewal.get(30, TimeUnit.SECONDS));
-                assertTrue(runtime.isOwnerAdmissionOpen());
                 assertEquals(1, renewals.get());
-                assertEquals(expiresDuringRenewal ? 1 : 0, recoveries.get());
-                clock.set(Duration.ofSeconds(20).toNanos());
+                assertEquals(!stallsDuringRenewal, runtime.isOwnerAdmissionOpen());
+                if (stallsDuringRenewal) {
+                    renewalStarted = clock.get();
+                    assertTrue(
+                            runtime.renewOwnerLeaseOnce()
+                                    .toCompletableFuture()
+                                    .get(30, TimeUnit.SECONDS));
+                    assertEquals(2, renewals.get());
+                }
+                clock.set(renewalStarted + ZLinkTimerAdmissionTestRuntime.STALL.toNanos() - 1);
+                assertTrue(runtime.isOwnerAdmissionOpen());
+                clock.incrementAndGet();
                 assertFalse(
                         runtime.isOwnerAdmissionOpen(),
-                        "renewal keeps the pre-request deadline bound after a delayed response");
+                        "the next stall counts from the start of the renewal, not from its answer");
             } finally {
                 releaseTurn.complete(null);
                 response.completeExceptionally(new CancellationException("test cleanup"));

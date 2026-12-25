@@ -182,7 +182,6 @@ final class ZLinkShutdownPendingChannelCallTest {
 
     private static ZLinkFrameworkRuntime startHost(ZLinkFrameworkRuntime server) {
         var options = new DefaultZLinkFrameworkOptions();
-        options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRouteMesh(MESH)
                 .listen("tcp://127.0.0.1:0")

@@ -210,13 +210,12 @@ final class ZLinkUserSpotExistingCapacityTest {
         var clock = new MutableClock();
         var store = new ReleaseConflictStore(clock);
         var monotonicNanos = new AtomicLong();
-        var fencingMargin = Duration.ofNanos(1);
+        var releaseWait = Duration.ofSeconds(1);
         var options = options(store);
-        options.configureLocations().setOwnerLeaseFencingMargin(fencingMargin);
         var runtimeStores =
                 ZLinkRegisteredLocationStores.fromUnified(
                         new ZLinkProviderLocationRepository(
-                                store, monotonicNanos::get, fencingMargin));
+                                store, monotonicNanos::get, releaseWait));
         try (var runtime = start(options, runtimeStores)) {
             ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, Duration.ofSeconds(5));
             runtime.spotManager()
@@ -352,7 +351,8 @@ final class ZLinkUserSpotExistingCapacityTest {
             assertEquals(
                     ZLinkFrameworkErrorKind.UNAVAILABLE,
                     assertInstanceOf(ZLinkFrameworkException.class, waitFailure.getCause()).kind());
-            monotonicNanos.addAndGet(fencingMargin.multipliedBy(3).toNanos());
+            monotonicNanos.addAndGet(releaseWait.toNanos());
+            clock.advance(releaseWait);
             var requested =
                     runtime.spotManager()
                             .getOrCreate("expired-room", "room")

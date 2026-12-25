@@ -202,6 +202,18 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         return false;
     }
 
+    final void discardCloseCoordinator() {
+        ZLinkSpotCloseCoordinator coordinator;
+        synchronized (this) {
+            coordinator = closeCoordinator;
+            closeCoordinator = null;
+        }
+        if (coordinator != null) {
+            coordinator.discard();
+            host.releaseClosingCoordinator(context.spotId(), coordinator);
+        }
+    }
+
     final CompletionStage<Void> closingCallback(Supplier<CompletionStage<Void>> callback) {
         CompletableFuture<Void> completion;
         synchronized (this) {
