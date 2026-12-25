@@ -5,8 +5,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.InstanceSpotActivationHandler;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
-import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRequest;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
 import java.nio.charset.StandardCharsets;
@@ -99,7 +98,7 @@ final class ZLinkJavaInstanceSpotRegistry {
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
             long deadlineUnixMs,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst) {
+                    enqueueFirst) {
         Objects.requireNonNull(spotId, "spotId");
         Objects.requireNonNull(route, "route");
         return activate(
@@ -107,7 +106,7 @@ final class ZLinkJavaInstanceSpotRegistry {
                 requestedType,
                 deadlineUnixMs,
                 () -> CompletableFuture.completedFuture(route),
-                restoreFirst);
+                enqueueFirst);
     }
 
     CompletionStage<Activation> activate(
@@ -116,10 +115,10 @@ final class ZLinkJavaInstanceSpotRegistry {
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
             long deadlineUnixMs,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             long payloadBytes) {
         return activate(
-                spotId, requestedType, route, deadlineUnixMs, restoreFirst, payloadBytes, true);
+                spotId, requestedType, route, deadlineUnixMs, enqueueFirst, payloadBytes, true);
     }
 
     CompletionStage<Activation> activate(
@@ -128,7 +127,7 @@ final class ZLinkJavaInstanceSpotRegistry {
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
             long deadlineUnixMs,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             long payloadBytes,
             boolean request) {
         return activate(
@@ -136,7 +135,7 @@ final class ZLinkJavaInstanceSpotRegistry {
                 requestedType,
                 deadlineUnixMs,
                 () -> CompletableFuture.completedFuture(route),
-                restoreFirst,
+                enqueueFirst,
                 payloadBytes,
                 request);
     }
@@ -147,8 +146,8 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst) {
-        return activate(spotId, requestedType, deadlineUnixMs, authority, restoreFirst, 0L, true);
+                    enqueueFirst) {
+        return activate(spotId, requestedType, deadlineUnixMs, authority, enqueueFirst, 0L, true);
     }
 
     CompletionStage<Activation> activate(
@@ -157,10 +156,10 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             long payloadBytes) {
         return activate(
-                spotId, requestedType, deadlineUnixMs, authority, restoreFirst, payloadBytes, true);
+                spotId, requestedType, deadlineUnixMs, authority, enqueueFirst, payloadBytes, true);
     }
 
     CompletionStage<Activation> activate(
@@ -169,9 +168,30 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             long payloadBytes,
             boolean request) {
+        return activate(
+                spotId,
+                requestedType,
+                deadlineUnixMs,
+                authority,
+                enqueueFirst,
+                payloadBytes,
+                request,
+                null);
+    }
+
+    CompletionStage<Activation> activate(
+            String spotId,
+            String requestedType,
+            long deadlineUnixMs,
+            Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
+            BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
+                    enqueueFirst,
+            long payloadBytes,
+            boolean request,
+            systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived received) {
         Objects.requireNonNull(spotId, "spotId");
         String selected = selectType(spotId, requestedType);
         String recorded = stableTypes.putIfAbsent(spotId, selected);
@@ -184,24 +204,59 @@ final class ZLinkJavaInstanceSpotRegistry {
         }
         ActivationOperation candidate = new ActivationOperation();
         return ingressLane
-                .runAsync(() -> activations.put(spotId, candidate))
+                .runAsync(
+                        () -> {
+                            var previous = activations.get(spotId);
+                            // The callers of a failed activation can still be settling behind its
+                            // tail. A new operation starts over instead of joining them.
+                            var current =
+                                    previous != null && previous.leader.isCompletedExceptionally()
+                                            ? null
+                                            : previous;
+                            if (current == null) {
+                                candidate.first =
+                                        received == null
+                                                ? null
+                                                : received.activationMessage().orElse(null);
+                            } else {
+                                candidate.leader = current.leader;
+                                var first = candidate.leader.first;
+                                if (first != null
+                                        && received != null
+                                        && received.activationMessage()
+                                                .filter(first::sameOperation)
+                                                .isPresent()) {
+                                    return new Claim(previous, current, true);
+                                }
+                            }
+                            activations.put(spotId, candidate);
+                            return new Claim(previous, current, false);
+                        })
                 .thenComposeAsync(
-                        current -> {
+                        claim -> {
+                            if (claim.duplicate()) {
+                                received.close();
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            var previous = claim.previous();
+                            var current = claim.current();
                             CompletionStage<Activation> result =
                                     activateRegistered(
                                             spotId,
                                             selected,
                                             deadlineUnixMs,
                                             authority,
-                                            restoreFirst,
+                                            enqueueFirst,
                                             candidate,
                                             current,
                                             payloadBytes,
                                             request);
+                            // Host stop waits for these terminals, so a restarted activation still
+                            // follows the one it replaced.
                             CompletableFuture.allOf(
-                                            current == null
+                                            previous == null
                                                     ? CompletableFuture.completedFuture(null)
-                                                    : current.terminal,
+                                                    : previous.terminal,
                                             result.handle((value, failure) -> null)
                                                     .toCompletableFuture())
                                     .whenComplete(
@@ -221,7 +276,7 @@ final class ZLinkJavaInstanceSpotRegistry {
             long deadlineUnixMs,
             Supplier<CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence>> authority,
             BiFunction<ZLinkBackendSpot, CompletableFuture<Void>, CompletionStage<Void>>
-                    restoreFirst,
+                    enqueueFirst,
             ActivationOperation candidate,
             ActivationOperation current,
             long payloadBytes,
@@ -258,7 +313,7 @@ final class ZLinkJavaInstanceSpotRegistry {
                         try {
                             admission =
                                     Objects.requireNonNull(
-                                            restoreFirst.apply(
+                                            enqueueFirst.apply(
                                                     value.spot(), new CompletableFuture<>()),
                                             "Instance Spot admission returned null");
                         } catch (RuntimeException | Error refusal) {
@@ -274,7 +329,9 @@ final class ZLinkJavaInstanceSpotRegistry {
                     applicationExecutor);
             return result;
         }
-        var firstTerminal = new CompletableFuture<Void>();
+        // Settled once, either by submitting the first message to the queue or by a failure that
+        // comes before it. A submitted message ends only through its queue terminal.
+        var firstSubmission = new CompletableFuture<CompletionStage<Void>>();
         try {
             Supplier<CompletionStage<Activation>> start =
                     () ->
@@ -308,24 +365,24 @@ final class ZLinkJavaInstanceSpotRegistry {
                                                                 spot,
                                                                 deadlineUnixMs,
                                                                 (activated, admission) ->
-                                                                        restoreFirst
-                                                                                .apply(
-                                                                                        activated,
-                                                                                        admission)
-                                                                                .whenComplete(
-                                                                                        (ignored,
-                                                                                                failure) -> {
-                                                                                            if (failure
-                                                                                                    == null)
-                                                                                                firstTerminal
-                                                                                                        .complete(
-                                                                                                                null);
-                                                                                            else
-                                                                                                firstTerminal
-                                                                                                        .completeExceptionally(
-                                                                                                                failure);
-                                                                                        }),
-                                                                request)
+                                                                        submitFirst(
+                                                                                firstSubmission,
+                                                                                () ->
+                                                                                        enqueueFirst
+                                                                                                .apply(
+                                                                                                        activated,
+                                                                                                        admission)),
+                                                                request,
+                                                                (register, openQueue) ->
+                                                                        admitJoined(
+                                                                                spotId,
+                                                                                candidate,
+                                                                                new Activation(
+                                                                                        selected,
+                                                                                        spot),
+                                                                                register,
+                                                                                openQueue,
+                                                                                candidate))
                                                         .whenComplete(
                                                                 (ignored, failure) -> {
                                                                     if (failure != null)
@@ -343,16 +400,108 @@ final class ZLinkJavaInstanceSpotRegistry {
                     .admit(start)
                     .whenComplete(
                             (value, failure) -> {
-                                if (failure == null) {
-                                    candidate.complete(value);
-                                } else {
-                                    candidate.completeExceptionally(failure);
-                                }
+                                if (failure == null) candidate.complete(value);
+                                else failActivation(candidate, firstSubmission, failure);
                             });
         } catch (RuntimeException | Error failure) {
-            candidate.completeExceptionally(failure);
+            failActivation(candidate, firstSubmission, failure);
         }
-        return observed.thenCompose(value -> firstTerminal.thenApply(ignored -> value));
+        // A failure settles inside an ingressLane turn, so its callers continue elsewhere.
+        return observed.handleAsync(
+                        (value, failure) ->
+                                failure == null
+                                        ? firstSubmission
+                                                .thenCompose(terminal -> terminal)
+                                                .thenApply(ignored -> value)
+                                        : CompletableFuture.<Activation>failedFuture(failure),
+                        applicationExecutor)
+                .thenCompose(stage -> stage);
+    }
+
+    private static CompletionStage<Void> submitFirst(
+            CompletableFuture<CompletionStage<Void>> firstSubmission,
+            Supplier<CompletionStage<Void>> enqueueFirst) {
+        var terminal = new CompletableFuture<Void>();
+        if (!firstSubmission.complete(terminal))
+            throw new IllegalStateException("Instance Spot activation has already ended");
+        try {
+            Objects.requireNonNull(enqueueFirst.get(), "first message terminal")
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure == null) terminal.complete(null);
+                                else terminal.completeExceptionally(failure);
+                            });
+        } catch (RuntimeException | Error refusal) {
+            terminal.completeExceptionally(refusal);
+            throw refusal;
+        }
+        return terminal;
+    }
+
+    /**
+     * Ends a failed activation in one {@code ingressLane} turn. Until that turn a new operation
+     * joins and fails with it; after the turn a new operation starts its own activation. The failed
+     * one keeps its place until its callers settled, because host stop waits for them. The turn
+     * waits for a submitted first message, so its queue cleanup and its caller's cleanup never run
+     * together.
+     */
+    private void failActivation(
+            ActivationOperation candidate,
+            CompletableFuture<CompletionStage<Void>> firstSubmission,
+            Throwable failure) {
+        firstSubmission.complete(CompletableFuture.completedFuture(null));
+        firstSubmission
+                .thenCompose(terminal -> terminal)
+                .whenComplete(
+                        (ignored, firstFailure) ->
+                                ingressLane.runAsync(
+                                        () -> {
+                                            candidate.first = null;
+                                            candidate.completeExceptionally(failure);
+                                            return null;
+                                        }));
+    }
+
+    /**
+     * Waits until every joined operation has submitted its message to the closed queue. The {@code
+     * ingressLane} turn that finds no further one also forgets the first operation, registers the
+     * Ready Spot and starts opening the queue. An operation claimed before that turn is therefore
+     * queued ahead of every later message.
+     */
+    private CompletionStage<Void> admitJoined(
+            String spotId,
+            ActivationOperation owner,
+            Activation ready,
+            Runnable register,
+            Supplier<CompletionStage<Void>> openQueue,
+            ActivationOperation submitted) {
+        return ingressLane
+                .runAsync(
+                        () -> {
+                            var tail = activations.get(spotId);
+                            if (tail != null && tail != submitted) return new JoinTurn(tail, null);
+                            owner.first = null;
+                            register.run();
+                            return new JoinTurn(null, openQueue.get());
+                        })
+                .thenCompose(
+                        turn -> {
+                            // Joined operations submit once the activation is complete.
+                            owner.complete(ready);
+                            return turn.joined() == null
+                                    ? turn.opened()
+                                    : turn.joined()
+                                            .handle((value, failure) -> null)
+                                            .thenCompose(
+                                                    ignored ->
+                                                            admitJoined(
+                                                                    spotId,
+                                                                    owner,
+                                                                    ready,
+                                                                    register,
+                                                                    openQueue,
+                                                                    turn.joined()));
+                        });
     }
 
     CompletionStage<Void> admitExisting(
@@ -369,8 +518,7 @@ final class ZLinkJavaInstanceSpotRegistry {
     }
 
     CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(
-            ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope envelope,
-            ZLinkAuthorityReadResult authority) {
+            ZLinkInstanceActivationRequest envelope, ZLinkAuthorityReadResult authority) {
         Registration registered = factories.get(envelope.stableType());
         InstanceSpotActivationHandler hook = registered == null ? null : registered.hook();
         if (hook == null)
@@ -379,22 +527,15 @@ final class ZLinkJavaInstanceSpotRegistry {
         return hook.reserve(envelope, authority);
     }
 
-    CompletionStage<Void> recovered(
-            String stableType,
-            ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-            ZLinkAuthoritySnapshot committed,
-            Throwable failure) {
-        return factories.get(stableType).hook().recovered(route, committed, failure);
-    }
-
-    CompletionStage<Void> completed(
-            String stableType, ZLinkServiceM6BWireCodec.InstanceSpotMessage message) {
-        return factories.get(stableType).hook().completed(message);
-    }
-
     boolean close(String spotId, long generation) {
         CompletableFuture<Activation> current = activations.get(spotId);
-        if (current == null || !current.isDone()) {
+        if (current == null) {
+            return false;
+        }
+        if (!current.isDone()) {
+            // The Spot can be lost while its activation is still ending. A closed Spot must not
+            // stay as the result that later operations join.
+            current.whenComplete((ignored, failure) -> close(spotId, generation));
             return false;
         }
         Activation activation;
@@ -476,8 +617,18 @@ final class ZLinkJavaInstanceSpotRegistry {
     }
 
     private static final class ActivationOperation extends CompletableFuture<Activation> {
+        // Followers replace the registry tail to preserve arrival order. They all
+        // refer to one first operation until the owner opens the queue or fails.
+        private ActivationOperation leader = this;
+        private volatile ZLinkServiceM6BWireCodec.InstanceSpotMessage first;
         final CompletableFuture<Void> terminal = new CompletableFuture<>();
     }
+
+    private record Claim(
+            ActivationOperation previous, ActivationOperation current, boolean duplicate) {}
+
+    /** Either the joined operation still to wait for, or the queue being opened. */
+    private record JoinTurn(ActivationOperation joined, CompletionStage<Void> opened) {}
 
     record Activation(String stableType, ZLinkBackendSpot spot) {}
 }

@@ -1166,6 +1166,19 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 owner.owner_kind = owner_kind_t::spot;
                 record.kind = record_kind_t::spot_request;
                 break;
+            case protocol::frozen_record_kind_t::spot_multicast:
+                owner.owner_kind = owner_kind_t::spot;
+                record.kind = record_kind_t::spot_multicast;
+                record.channel_name = frozen.channel_name;
+                record.topic = frozen.topic;
+                if (!frozen.instance_metadata.empty ()) {
+                    std::map<std::string, std::string> metadata;
+                    for (const auto &entry : frozen.instance_metadata)
+                        metadata.emplace (entry.key, entry.value);
+                    record.metadata = std::make_shared<const std::map<std::string, std::string>> (
+                      std::move (metadata));
+                }
+                break;
             case protocol::frozen_record_kind_t::instance_spot_activation:
                 owner.owner_kind = owner_kind_t::spot;
                 record.kind =

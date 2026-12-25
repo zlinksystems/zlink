@@ -9,6 +9,7 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"

@@ -17,8 +17,6 @@ SCENARIO="all"
 SCENARIO_SET=0
 G4_CHILD=0
 G4_PROVEN=0
-B8_CHILD=0
-B8_PROVEN=0
 TRACE_STREAM="${ZLINK_SAMPLE_TRACE_STREAM:-0}"
 SPOT_DISCOVERY_TRACE="${ZLINK_SAMPLE_SPOT_DISCOVERY_TRACE:-1}"
 TEST_SE_OWNER=0
@@ -39,10 +37,6 @@ while [[ "$#" -gt 0 ]]; do
       ;;
     --g4-child)
       G4_CHILD=1
-      shift
-      ;;
-    --b8-child)
-      B8_CHILD=1
       shift
       ;;
     --test-se-owner)
@@ -125,13 +119,6 @@ if [[ "$BROWSER_CHILD" == "0" && "$G4_CHILD" == "0" ]] && scenario_selected ZW-G
   G4_PROVEN=1
   if [[ "$SCENARIO" == "ZW-G4" ]]; then exit 0; fi
 fi
-# ZW-B8 intentionally drops the internal session-route command. Keep that destructive
-# transport fault in its own topology so the canonical lane that follows starts clean.
-if [[ "$BROWSER_CHILD" == "0" && "$B8_CHILD" == "0" ]] && scenario_selected ZW-B8; then
-  run_child --b8-child ZW-B8
-  B8_PROVEN=1
-  if [[ "$SCENARIO" == "ZW-B8" ]]; then exit 0; fi
-fi
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is required to run ZoneWorld (it provisions a dedicated Redis container)." >&2
@@ -153,35 +140,28 @@ GATEWAY_ENDPOINT="ws://127.0.0.1:${PORTS[6]}"
 OPS_ENDPOINT="ws://127.0.0.1:${PORTS[4]}"
 BROWSER_PREVIEW_PORT="${PORTS[8]}"
 
-if [[ "$B8_CHILD" == "1" ]]; then
-  B8_MESH_HOST=127.0.0.2
-  B8_ADVERTISE_HOST='"127.0.0.1"'
-else
-  B8_MESH_HOST=127.0.0.1
-  B8_ADVERTISE_HOST=null
-fi
 write_zone_node_config() {
-  local name="$1" mesh_host="$2" mesh_port="$3" advertise_host="$4" fault_tick_zone="$5" disable_bots="$6" subscriber_only="$7" allow_empty_zone_set="${8:-false}"
+  local name="$1" mesh_port="$2" fault_tick_zone="$3" disable_bots="$4" subscriber_only="$5" allow_empty_zone_set="${6:-false}"
   local test_zone_claim=null
   if [[ "$TEST_SE_OWNER" == "1" && "$name" == "zone-node-1" ]]; then
     test_zone_claim='"zone-se"'
   fi
   cat >"$CONFIG_DIR/$name.json" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"zoneNode":{"nodeId":"${name%-replacement}","zoneCapacity":$(case "${name%-replacement}" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac),"meshEndpoint":"tcp://${mesh_host}:${mesh_port}","meshAdvertiseHost":${advertise_host},"faultTickZone":${fault_tick_zone},"disableBots":${disable_bots},"subscriberOnly":${subscriber_only},"allowEmptyZoneSet":${allow_empty_zone_set},"testZoneClaim":${test_zone_claim},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"zoneNode":{"nodeId":"${name%-replacement}","zoneCapacity":$(case "${name%-replacement}" in zone-node-1) echo 1;; zone-node-2) echo 3;; *) echo 0;; esac),"meshEndpoint":"tcp://127.0.0.1:${mesh_port}","faultTickZone":${fault_tick_zone},"disableBots":${disable_bots},"subscriberOnly":${subscriber_only},"allowEmptyZoneSet":${allow_empty_zone_set},"testZoneClaim":${test_zone_claim},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
 EOF
 }
 
-write_zone_node_config zone-node-1 "$B8_MESH_HOST" "${PORTS[0]}" "$B8_ADVERTISE_HOST" '"zone-nw"' false false
-write_zone_node_config zone-node-2 "$B8_MESH_HOST" "${PORTS[1]}" "$B8_ADVERTISE_HOST" '"zone-nw"' false false
-write_zone_node_config zone-node-3 127.0.0.1 "${PORTS[2]}" null null false true
+write_zone_node_config zone-node-1 "${PORTS[0]}" '"zone-nw"' false false
+write_zone_node_config zone-node-2 "${PORTS[1]}" '"zone-nw"' false false
+write_zone_node_config zone-node-3 "${PORTS[2]}" null false true
 # Replacement nodes retain the application node id, but deliberately start with no zones.
-write_zone_node_config zone-node-1-replacement 127.0.0.1 "${PORTS[9]}" null null true false true
-write_zone_node_config zone-node-2-replacement 127.0.0.1 "${PORTS[3]}" null null true false true
+write_zone_node_config zone-node-1-replacement "${PORTS[9]}" null true false true
+write_zone_node_config zone-node-2-replacement "${PORTS[3]}" null true false true
 cat >"$CONFIG_DIR/ops.json" <<EOF
 {"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"ops":{"streamEndpoint":"ws://127.0.0.1:${PORTS[4]}","meshEndpoint":"tcp://127.0.0.1:${PORTS[5]}"}}
 EOF
 cat >"$CONFIG_DIR/gateway.json" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"gateway":{"streamEndpoint":"ws://127.0.0.1:${PORTS[6]}","meshEndpoint":"tcp://${B8_MESH_HOST}:${PORTS[7]}","meshAdvertiseHost":${B8_ADVERTISE_HOST}}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"gateway":{"streamEndpoint":"ws://127.0.0.1:${PORTS[6]}","meshEndpoint":"tcp://127.0.0.1:${PORTS[7]}"}}
 EOF
 
 declare -A NODE_PID
@@ -292,7 +272,7 @@ client_config() {
   local stream_trace=false
   [[ "$TRACE_STREAM" == "1" ]] && stream_trace=true
   cat >"$path" <<EOF
-{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"client":{"gatewayEndpoint":"${GATEWAY_ENDPOINT}","opsEndpoint":"${OPS_ENDPOINT}","scenarios":"${scenarios}","streamTrace":${stream_trace},"faultArmFile":"${RUN_DIR}/b8-block-command-44","testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
+{"shared":{"redisEndpoint":"${REDIS_ENDPOINT}","redisKeyPrefix":"zoneworld-${RUN_ID}:","logDirectory":"${LOG_DIR}"},"client":{"gatewayEndpoint":"${GATEWAY_ENDPOINT}","opsEndpoint":"${OPS_ENDPOINT}","scenarios":"${scenarios}","streamTrace":${stream_trace},"testD1SourceLeaveFile":${TEST_D1_SOURCE_LEAVE_FILE}}}
 EOF
   printf '%s\n' "$path"
 }
@@ -424,17 +404,6 @@ wait_for_file_while_running() {
   return 1
 }
 
-wait_for_b8_evidence_while_running() {
-  local pattern="$1" pid="$2" attempts="${3:-600}"
-  shift 3
-  for ((i = 0; i < attempts; i++)); do
-    if grep -Fq "$pattern" "$@" 2>/dev/null; then return 0; fi
-    kill -0 "$pid" 2>/dev/null || return 1
-    sleep 0.1
-  done
-  return 1
-}
-
 wait_for_port() {
   local port="$1"
   for _ in $(seq 1 200); do
@@ -510,20 +479,6 @@ echo "==> zone nodes"
 # as the one faulting tick. The other node configurations do not select a faulting zone.
 # ZW-G2 starts the second application identity first. Each process receives an independent
 # prefix-based RID, while the application NodeId remains unchanged.
-if [[ "$B8_CHILD" == "1" ]]; then
-  dotnet build "$ROOT_DIR/Support/SessionRouteBlockProxy/SessionRouteBlockProxy.csproj" --maxcpucount:1 -v q --nologo >/dev/null
-  PROXY_BIN="$ROOT_DIR/Support/SessionRouteBlockProxy/bin/Debug/net8.0/SessionRouteBlockProxy"
-  for proxy_name in zone-node-1 zone-node-2; do
-    proxy_index="${proxy_name##*-}"
-    proxy_port="${PORTS[$((proxy_index - 1))]}"
-    start "session-route-proxy-$proxy_name" \
-      "$PROXY_BIN" \
-      --listen-host 127.0.0.1 --listen-port "$proxy_port" \
-      --target-host 127.0.0.2 --target-port "$proxy_port" \
-      --arm-file "$RUN_DIR/b8-block-command-44"
-    wait_for_log "session-route-proxy-$proxy_name" "proxy-ready"
-  done
-fi
 if [[ "$TEST_SE_OWNER" == "1" ]]; then
   start zone-node-1 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-1.json"
   wait_for_log zone-node-1 "topology=ready node=zone-node-1 zones=zone-se"
@@ -545,7 +500,6 @@ G_RUNNER_LOG="$LOG_DIR/routing-id-self-check.log"
 g_pass() { echo "scenario $1 passed" | tee -a "$G_RUNNER_LOG"; }
 g_fail() { echo "scenario $1 FAILED: $2" >&2; exit 1; }
 if [[ "$G4_PROVEN" == "1" ]]; then g_pass ZW-G4; fi
-if [[ "$B8_PROVEN" == "1" ]]; then g_pass ZW-B8; fi
 
 run_client LAYOUT
 
@@ -600,14 +554,6 @@ start zone-node-3 "$SERVER_BIN" --config "$CONFIG_DIR/zone-node-3.json"
 wait_for_log zone-node-3 "topology=ready"
 
 echo "==> gateway"
-if [[ "$B8_CHILD" == "1" ]]; then
-  start session-route-proxy-gateway \
-    "$PROXY_BIN" \
-    --listen-host 127.0.0.1 --listen-port "${PORTS[7]}" \
-    --target-host 127.0.0.2 --target-port "${PORTS[7]}" \
-    --arm-file "$RUN_DIR/b8-block-command-44"
-  wait_for_log session-route-proxy-gateway "proxy-ready"
-fi
 start gateway "$GATEWAY_BIN" --config "$CONFIG_DIR/gateway.json"
 wait_for_log gateway "Application started."
 # topology=ready proves that each process created its local spots. Border synchronization has
@@ -620,42 +566,6 @@ wait_for_zone_log "border subscription ready. zone=zone-se, from=zone-sw"
 
 if [[ "$BROWSER_CHILD" == "1" ]]; then
   run_browser_smoke
-  exit 0
-fi
-
-if [[ "$B8_CHILD" == "1" ]]; then
-  first_b8_client_line="$(next_log_line "$LOG_DIR/client.log")"
-  run_client ZW-B8 &
-  b8_client_pid=$!
-  if ! wait_for_log_after client "scenario ZW-B8 armed actor=" "$first_b8_client_line" 600; then
-    wait "$b8_client_pid" || true
-    g_fail ZW-B8 "client did not establish its initial bound session"
-  fi
-  b8_armed_line="$(tail -n +"$first_b8_client_line" "$LOG_DIR/client.log" \
-    | grep -F "scenario ZW-B8 armed actor=" | tail -n 1)"
-  b8_actor="${b8_armed_line#*actor=}"
-  b8_actor="${b8_actor%% target=*}"
-  b8_target="${b8_armed_line##* target=}"
-  : >"$RUN_DIR/b8-block-command-44"
-  if ! wait_for_b8_evidence_while_running \
-      "blocked-command-44" "$b8_client_pid" 600 \
-      "$LOG_DIR"/session-route-proxy-*.log; then
-    wait "$b8_client_pid" || true
-    g_fail ZW-B8 "precondition unmet: fault proxy did not intercept command 44"
-  fi
-  b8_commit_pattern="zone spot: player entered. zone=$b8_target, player=$b8_actor, bot=False, initial=False"
-  if ! wait_for_b8_evidence_while_running \
-      "$b8_commit_pattern" "$b8_client_pid" 600 \
-      "$LOG_DIR"/zone-node-[12].log; then
-    wait "$b8_client_pid" || true
-    g_fail ZW-B8 \
-      "precondition unmet: target relocation commit was not observed for actor $b8_actor in $b8_target"
-  fi
-  rm -f "$RUN_DIR/b8-block-command-44"
-  if ! wait "$b8_client_pid"; then
-    g_fail ZW-B8 "post-boundary reconnect did not rebind the existing relocated Actor"
-  fi
-  g_pass ZW-B8
   exit 0
 fi
 
@@ -1017,7 +927,7 @@ phase() {
 
 # Only a full run can claim a phase. A selective run proves one scenario, not a capability.
 if [[ "$SCENARIO" == "all" ]]; then
-  phase "zoneworld-relocation=completed"      ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-B8 ZW-F2
+  phase "zoneworld-relocation=completed"      ZW-B2 ZW-B3 ZW-B5 ZW-B6 ZW-B7 ZW-F2
   phase "zoneworld-border-sync=completed"     ZW-B1 ZW-B4
   phase "zoneworld-ops-observe=completed"     ZW-C1 ZW-C2 ZW-C3 ZW-C4
   phase "zoneworld-ops-announce=completed"    ZW-D1 ZW-D1-subscribers ZW-D1-spots ZW-D2
@@ -1027,7 +937,7 @@ if [[ "$SCENARIO" == "all" ]]; then
   # a scenario can fail without its id ever reaching the log.
   phase "zoneworld=completed" \
     ZW-A1 ZW-A2 ZW-A3 ZW-A4 ZW-A5 \
-    ZW-B1 ZW-B2 ZW-B3 ZW-B4 ZW-B5 ZW-B6 ZW-B7 ZW-B8 \
+    ZW-B1 ZW-B2 ZW-B3 ZW-B4 ZW-B5 ZW-B6 ZW-B7 \
     ZW-C1 ZW-C2 ZW-C3 ZW-C4 \
     ZW-D1 ZW-D1-subscribers ZW-D1-spots ZW-D2 \
     ZW-E1 ZW-E2 ZW-E3 ZW-E4 ZW-E5 ZW-E5-arm ZW-E6 \

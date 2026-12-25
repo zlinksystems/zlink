@@ -225,6 +225,10 @@ bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &fro
             return matches_spot (body.case_5 ().target_spot ());
         case body_t::kCase6:
             return matches_spot (body.case_6 ().target_spot ());
+        case body_t::kCase7:
+            // A publish names no target: the participant that carries it is the target. Only a
+            // User Spot subscribes (01-spot-model).
+            return participant.kind == kind_t::user_spot;
         case body_t::kCase9:
             return matches_actor (body.case_9 ().target_actor ());
         case body_t::kCase10:

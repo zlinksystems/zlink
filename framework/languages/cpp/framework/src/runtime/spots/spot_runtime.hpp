@@ -9,6 +9,7 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/diagnostics/dispatch_events.hpp"
 #include "runtime/execution/state_lane.hpp"
@@ -1421,7 +1422,8 @@ class spot_node_runtime_t
                            runtime::handler_entry_t before_application_handler = {},
                            std::function<void ()> transfer_owner_reservation = {},
                            std::size_t transferred_owner_byte_cost = 0,
-                           const service::receive_record_t *multicast = nullptr) const;
+                           const service::receive_record_t *multicast = nullptr,
+                           std::function<void ()> on_application_export = {}) const;
     bool dispatch_mesh_record (
       const service::ready_record_t &owner,
       const service::receive_record_t &record,

@@ -686,7 +686,7 @@ FRAMEWORK_NODE_PACKAGE_REGISTRY = (
     ("framework/languages/node/packages/framework-locations-redis/package.json", "@zlink-systems/framework-locations-redis", 1),
     ("framework/languages/node/packages/framework-locations-postgresql/package.json", "@zlink-systems/framework-locations-postgresql", 1),
     ("framework/languages/node/packages/framework-locations-etcd/package.json", "@zlink-systems/framework-locations-etcd", 1),
-    ("framework/languages/node/packages/http-client/package.json", "@zlink-systems/http-client", 1),
+    ("framework/languages/node/packages/http-client/package.json", "@zlink-systems/http-client", 2),
     ("framework/languages/node/packages/nestjs/package.json", "@zlink-systems/nestjs", 2),
     ("framework/languages/node/packages/stream-connector/package.json", "@zlink-systems/stream-connector", 1),
     ("framework/languages/node/packages/stream-wire/package.json", "@zlink-systems/stream-wire", 0),
@@ -921,7 +921,7 @@ def synchronize_framework(
         node_lock,
         internal_dependency_pattern,
         lambda match, version=version: replace_version_group(match, version),
-        14,
+        15,
     )
     sync.regex(
         node_lock,
@@ -1561,12 +1561,6 @@ def synchronize(
         )
     binding_version = bindings["dotnet"]
     sync.regex(
-        "bindings/dotnet/src/Zlink/Zlink.csproj",
-        rf"Core {SEMVER} package",
-        f"Core {core_version} package",
-        7,
-    )
-    sync.regex(
         "bindings/dotnet/src/Zlink/Runtime/Native/NativeLibraryLoader.cs",
         rf"(?<![0-9.]){SEMVER}(?![0-9.])",
         core_version,
@@ -1586,6 +1580,25 @@ def synchronize(
     )
     for pattern, replacement in java_rules:
         sync.regex(java, pattern, replacement, 1)
+    for language in ("ko", "en"):
+        # guide C++ release archives
+        guide = f"bindings/doc/guide/cpp/index.{language}.md"
+        sync.regex(guide, rf"(releases/download/core/v){SEMVER}", rf"\g<1>{core_version}", 1)
+        sync.regex(
+            guide,
+            rf"(releases/download/cpp/v|zlink-cpp-){SEMVER}",
+            rf"\g<1>{bindings['cpp']}",
+            4,
+        )
+        # guide Java/Kotlin Maven coordinates
+        guide = f"bindings/doc/guide/java/index.{language}.md"
+        sync.regex(guide, rf"(systems\.zlink:zlink:){SEMVER}", rf"\g<1>{binding_version}", 1)
+        sync.regex(
+            guide,
+            rf"(<artifactId>zlink</artifactId>\s*<version>){SEMVER}(</version>)",
+            rf"\g<1>{binding_version}\2",
+            1,
+        )
 
     binding_version = bindings["node"]
     sync.regex(

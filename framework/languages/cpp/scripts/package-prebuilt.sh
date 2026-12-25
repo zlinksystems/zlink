@@ -710,9 +710,16 @@ cmake -S "$source_dir/quickstart" -B "$quickstart_build" -G Ninja \
   -DCMAKE_CXX_COMPILER="$cxx_compiler" \
   -DCMAKE_PREFIX_PATH="$archive_prefix"
 cmake --build "$quickstart_build" --parallel "$build_jobs"
-"$quickstart_build/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
+# Windows also looks for DLLs on PATH, where the build machine has an OpenSSL of its own. The user's
+# machine has none, so the programs run with the DLLs that the build copied beside them.
+quickstart_path="$PATH"
+if [[ "$platform" == windows-x64 ]]; then
+  windows_dir="$(cygpath -u "$SYSTEMROOT")"
+  quickstart_path="$windows_dir/System32:$windows_dir"
+fi
+PATH="$quickstart_path" "$quickstart_build/quickstart_server" >"$work_dir/quickstart-server.log" 2>&1 &
 quickstart_pids+=($!)
-"$quickstart_build/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
+PATH="$quickstart_path" "$quickstart_build/quickstart_client" >"$work_dir/quickstart-client.log" 2>&1 &
 quickstart_pids+=($!)
 quickstart_ok=0
 for _ in $(seq 1 60); do
@@ -727,7 +734,7 @@ done
 end_quickstart
 if ((!quickstart_ok)); then
   cat "$work_dir/quickstart-server.log" "$work_dir/quickstart-client.log" >&2
-  echo "quickstart failed against the unpacked $platform archive" >&2
+  echo "quickstart failed against the unpacked $platform archive (PATH=$quickstart_path)" >&2
   exit 1
 fi
 # An application can also add the source archive to its own build, where the library is static. Apple's

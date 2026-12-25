@@ -253,7 +253,7 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
     await ingress({
       ...decodeRouteMeshIngress(parts, true),
       sourceRoutingId: 'source', sourceNodeGeneration: 5n, requestSequence: 1n,
-      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
+      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }, 0),
       parts
     });
     await started;
@@ -332,7 +332,8 @@ test('Instance activation does not start payload put when its deadline expires d
     const owner = ApplicationIngressRecordOwner.create(
       { acquire: async () => permit },
       permit,
-      { close: closeIngress }
+      { close: closeIngress },
+      0
     );
     await ingress({
       ...decodeRouteMeshIngress(parts, false),

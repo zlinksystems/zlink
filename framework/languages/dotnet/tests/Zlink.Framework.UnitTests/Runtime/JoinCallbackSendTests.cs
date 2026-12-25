@@ -266,6 +266,7 @@ public sealed class JoinCallbackSendTests
         var manager = target.Services.GetRequiredService<IZLinkActorManager>();
         var current = Assert.NotNull(await manager.FindAsync(actorId));
         Assert.True(await manager.DestroyAsync(current));
+        await ActorDestroyTerminal.WaitAsync(targetState);
         Assert.IsType<ZLinkAuthorityReadResult.Missing>(
             await target
                 .Runtime.Registration.Locations.ResolveStore()!
@@ -455,6 +456,7 @@ public sealed class JoinCallbackSendTests
                 var manager = target.Services.GetRequiredService<IZLinkActorManager>();
                 var current = Assert.NotNull(await manager.FindAsync(actorId));
                 Assert.True(await manager.DestroyAsync(current));
+                await ActorDestroyTerminal.WaitAsync(targetState);
 
                 var command = await commandSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.True(

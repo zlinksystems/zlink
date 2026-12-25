@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { holdJobMemory } = require('./helpers/job-memory');
 const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
 const { ChannelDispatchQueue, ZLinkChannelReceiveLoop, ZLinkReceiveRoundRobinCoordinator } = require('../../packages/framework/dist/runtime/channels/channel-receive-loops');
 const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require('../../packages/framework/dist/runtime/host/application-job-queue');
@@ -54,11 +55,8 @@ test('one readiness reserves one count for two ordinary claims', async t => {
   const reservations = [];
   const reserve = queue.tryReserveCount.bind(queue);
   t.mock.method(queue, 'tryReserveCount', (...args) => {
-    const before = queue.snapshot().reservedSupplyPermits;
     const result = reserve(...args);
-    if (result !== undefined) {
-      reservations.push(Number(queue.snapshot().reservedSupplyPermits - before));
-    }
+    if (result !== undefined) reservations.push(result);
     return result;
   });
   let claims = 0;
@@ -113,10 +111,10 @@ function fixture(queue, actions, options = {}) {
 
 function unusedReturns(t, queue) {
   const counts = [];
-  const release = queue.releaseUnusedReceiveRotation.bind(queue);
-  t.mock.method(queue, 'releaseUnusedReceiveRotation', count => {
-    if (count > 0) counts.push(count);
-    release(count);
+  const release = queue.releaseReserved.bind(queue);
+  t.mock.method(queue, 'releaseReserved', (origin, count) => {
+    if (count > 1) counts.push(count);
+    release(origin, count);
   });
   return counts;
 }
@@ -128,7 +126,7 @@ function empty(queue) {
 
 test('zero permits waits once without claiming; independent completion and stop still progress', async () => {
   const queue = queueWithLimit(1);
-  const held = await queue.acquire(undefined, 'local');
+  const held = holdJobMemory(queue);
   const f = fixture(queue, ['ordinary']);
   const running = f.loop.run();
   assert.equal(queue.snapshot().capacityWaiters, 1n);
@@ -149,7 +147,7 @@ test('zero permits waits once without claiming; independent completion and stop 
 
 test('saturated owners wait for capacity without repeated round-robin attempts', async t => {
   const queue = queueWithLimit(1);
-  const held = await queue.acquire(undefined, 'local');
+  const held = holdJobMemory(queue);
   const roundRobin = new ZLinkReceiveRoundRobinCoordinator();
   const attempts = new Map();
   const tryAcquire = roundRobin.tryAcquire.bind(roundRobin);
@@ -204,37 +202,33 @@ test('denied receive turn returns its reserved count before yielding', async t =
   empty(queue);
 });
 
-test('one remaining permit claims only one ordinary record before another reservation', async t => {
+// The job count no longer limits a ClientServer Server: its clients receive PAUSED.
+test('a full job count does not shorten a ClientServer receive round', async t => {
   t.mock.method(performance, 'now', () => 0);
   const queue = queueWithLimit(2);
-  const held = await queue.acquire(undefined, 'local');
-  const reservations = [];
-  const reserve = queue.tryReserveCount.bind(queue);
-  t.mock.method(queue, 'tryReserveCount', (...args) => {
-    const before = queue.snapshot().reservedSupplyPermits;
-    const result = reserve(...args);
-    if (result !== undefined) {
-      reservations.push(Number(queue.snapshot().reservedSupplyPermits - before));
-    }
-    return result;
+  const waiting = [0, 1, 2].map(() => {
+    const permit = queue.takeResident('remote');
+    permit.markApplicationQueued(0);
+    return permit;
   });
-  const claims = [];
-  const f = fixture(queue, ['first', 'second'], { claim(action) { if (action) claims.push([...reservations]); } });
+  const f = fixture(queue, ['first', 'second']);
   await f.loop.run();
   await f.loop.stop();
-  assert.deepEqual(claims, [[1], [1, 1]]);
-  held.releaseAfterInternalProcessing();
+  assert.deepEqual(f.closes, ['first', 'second']);
+  assert.equal(queue.snapshot().capacityWaitCount, 0n);
+  assert.equal(queue.snapshot().queuedApplicationJobs, 3n);
+  waiting.forEach(permit => permit.releaseBeforeHandler());
   empty(queue);
 });
 
 test('rotation waiter shares the single FIFO with other sources', async () => {
   const queue = queueWithLimit(4);
-  const held = await Promise.all(Array.from({ length: 4 }, () => queue.acquire(undefined, 'remote')));
+  const held = await Promise.all(Array.from({ length: 4 }, () => queue.acquire(undefined, 'unpausable')));
   const order = [];
-  const first = queue.acquire(undefined, 'local').then(permit => { order.push('first'); return permit; });
-  const rotation = queue.createReceiveRotation(64, 'remote');
+  const first = queue.acquire(undefined, 'unpausable').then(permit => { order.push('first'); return permit; });
+  const rotation = queue.createReceiveRotation(64, 'unpausable');
   const batch = rotation.acquire(new AbortController().signal).then(() => { order.push('rotation'); });
-  const last = queue.acquire(undefined, 'local').then(permit => { order.push('last'); return permit; });
+  const last = queue.acquire(undefined, 'unpausable').then(permit => { order.push('last'); return permit; });
   assert.equal(queue.snapshot().capacityWaiters, 3n);
   held[0].releaseAfterInternalProcessing();
   const firstLease = await first;
@@ -346,11 +340,11 @@ test('claimed control returns its permit before blocked application dispatch com
 
 test('FIFO batch head receives a count and unused credit reaches the next source', async () => {
   const queue = queueWithLimit(4);
-  const holder = queue.createReceiveRotation(4, 'remote');
+  const holder = queue.createReceiveRotation(4, 'unpausable');
   holder.reserve();
-  const next = queue.createReceiveRotation(64, 'remote');
+  const next = queue.createReceiveRotation(64, 'unpausable');
   const granted = next.acquire(new AbortController().signal);
-  const tail = queue.acquire(undefined, 'local');
+  const tail = queue.acquire(undefined, 'unpausable');
   assert.equal(queue.snapshot().capacityWaiters, 2n);
   holder.releaseUnused();
   await granted;
