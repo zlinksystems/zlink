@@ -11,14 +11,17 @@ on:
 #     types: [opened, reopened, synchronize]
 #   merge_group:
 #     types: [checks_requested]
-  # The daily main verification dispatches this and runs every binding check.
+  # The daily main verification (03:00 KST, owner decision 2026-12-25) and manual dispatch
+  # run every binding check.
   workflow_dispatch:
+  schedule:
+    - cron: '0 18 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: bindings-pr-check-${{ github.event.pull_request.number || github.ref }}
+  group: bindings-pr-check-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -27,6 +30,7 @@ jobs:
     if: >-
       vars.ZLINK_BINDINGS_PR_CHECK_ENABLED == 'true' ||
         github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule' ||
         (github.event_name == 'pull_request' &&
           contains(github.event.pull_request.labels.*.name, 'ci-trial'))
     runs-on: ubuntu-24.04
@@ -55,7 +59,7 @@ jobs:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_EVENT_NAME" = schedule ]; then
             printf '%s=true\n' rust go python dotnet cpp c java node docs >> "$GITHUB_OUTPUT"
             exit 0
           fi
