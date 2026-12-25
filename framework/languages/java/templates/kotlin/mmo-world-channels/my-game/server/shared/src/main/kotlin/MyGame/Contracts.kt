@@ -103,6 +103,8 @@ data class WorldInfo(val worldId: String, val name: String, val sessionEndpoint:
 
 data class NodeConfig(
     val id: String,
+    val locationEndpoint: String? = null,
+    val locationNamespace: String? = null,
     val redisEndpoint: String? = null,
     val keyPrefix: String? = null,
     val meshEndpoint: String? = null,
