@@ -278,9 +278,18 @@ internal sealed class ZLinkActorOperationTarget(
 
             if (prepared.Response is { Accepted: false } rejected)
             {
-                await runtime
-                    .DiscardReservedActorAsync(operation.ActorId, reservation.ObjectGeneration)
-                    .ConfigureAwait(false);
+                try
+                {
+                    await runtime
+                        .DiscardReservedActorAsync(operation.ActorId, reservation.ObjectGeneration)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception cleanupFailure)
+                {
+                    ZLinkFrameworkDebugLog.SpotDiscovery(
+                        $"actor_create_rejected_discard_failed actor={operation.ActorId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
+                    );
+                }
                 return await CompleteAsync(
                         operation,
                         operationId,

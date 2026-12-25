@@ -319,7 +319,16 @@ internal sealed class ZLinkUserSpotOperationTarget(
         }
         if (prepared.Response is { Accepted: false } rejectedResponse)
         {
-            await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
+            try
+            {
+                await catalog.DiscardReservedAsync(prepared).ConfigureAwait(false);
+            }
+            catch (Exception cleanupFailure)
+            {
+                ZLinkFrameworkDebugLog.SpotDiscovery(
+                    $"user_spot_rejected_discard_failed spot={operation.SpotId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
+                );
+            }
             var terminal = SuccessCreate(
                 UserSpotCreateResult.Rejected,
                 operation,

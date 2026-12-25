@@ -348,11 +348,16 @@ internal sealed class ZLinkSpotRuntimeManager(
                     {
                         if (error is not ZLinkTargetReservation.OutcomeUnconfirmedException)
                             throw;
+                        var fallbackFailure = new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.Unavailable,
+                            $"User Spot '{requestedSpotId}' creation outcome could not be confirmed.",
+                            ZLinkRetryAdvice.RetryAfterBackoff
+                        );
                         var localRetained = await ZLinkObjectCreationDeadline
                             .ReadStoredResultAfterLostReplyAsync(
                                 locationStore,
                                 creationOperation,
-                                error,
+                                fallbackFailure,
                                 deadlineWallAt,
                                 ownerLeaseRenewTimeout,
                                 timeProvider,
@@ -367,11 +372,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                                 meshName,
                                 target.Rid
                             );
-                        throw new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.Unavailable,
-                            $"User Spot '{requestedSpotId}' creation outcome could not be confirmed.",
-                            ZLinkRetryAdvice.RetryAfterBackoff
-                        );
+                        throw fallbackFailure;
                     }
                     // Explicit remote failure replies (not lost answers) end immediately without
                     // reading a stored result or retrying on another target.

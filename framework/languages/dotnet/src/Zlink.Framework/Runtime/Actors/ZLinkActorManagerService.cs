@@ -548,11 +548,16 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 {
                     if (error is not ZLinkTargetReservation.OutcomeUnconfirmedException)
                         throw;
+                    var fallbackFailure = new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Unavailable,
+                        $"Actor '{actorId}' creation outcome could not be confirmed.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    );
                     var localRetained = await ZLinkObjectCreationDeadline
                         .ReadStoredResultAfterLostReplyAsync(
                             store,
                             creationOperation,
-                            error,
+                            fallbackFailure,
                             deadlineAt,
                             ownerLeaseRenewTimeout,
                             timeProvider,
@@ -567,11 +572,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                             selectedMesh,
                             target.Rid
                         );
-                    throw new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.Unavailable,
-                        $"Actor '{actorId}' creation outcome could not be confirmed.",
-                        ZLinkRetryAdvice.RetryAfterBackoff
-                    );
+                    throw fallbackFailure;
                 }
                 // Explicit remote failure replies (not lost answers) end the call without
                 // reading a stored result or trying another target.
