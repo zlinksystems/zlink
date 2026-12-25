@@ -94,6 +94,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaRawSpotNode.class.getName());
     private static final CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>
             NOTHING_TO_READ = CompletableFuture.completedFuture(Optional.empty());
+    private static final CompletableFuture<Optional<ZLinkJavaRawMeshNode.AcceptedAuthorities>>
+            NO_AUTHORITIES_TO_READ = CompletableFuture.completedFuture(Optional.empty());
     private final ZLinkJavaRawMeshNode owner;
     final ZLinkStateLane stateLane;
     private final Map<String, ZLinkJavaRawSpot> spots = new ConcurrentHashMap<>();
@@ -3729,6 +3731,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             dispatchInArrivalOrder(
                     cold.targetSpotId(),
                     NOTHING_TO_READ,
+                    header.request(),
+                    parts,
                     (ignored, refused) ->
                             (refused == null
                                             ? activateArrived(cold, envelope, received)
@@ -3770,6 +3774,8 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
         dispatchInArrivalOrder(
                 route.targetSpotId(),
                 read,
+                header.request(),
+                parts,
                 (source, readFailure) -> {
                     Throwable refusal;
                     if (readFailure != null) {
@@ -3813,9 +3819,12 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
     private void dispatchInArrivalOrder(
             String spotId,
             CompletableFuture<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>> read,
+            boolean request,
+            List<Message> parts,
             BiConsumer<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>, Throwable> message) {
         var order = owner.instanceSpotIngressOrder;
         var place = order.arrive(spotId, false, read);
+        owner.limitWait(place, read, request, parts);
         if (place == null) {
             dispatchArrived(owner.applicationDispatch, read, message);
             return;
@@ -4490,6 +4499,65 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     metadata,
                     parts);
         }
+        var place = arriveLocally(targetSpotId);
+        return place == null
+                ? sendToLocalSpot(
+                        source, targetNodeRid, targetSpotId, targetGeneration, metadata, parts)
+                : inArrivalOrder(
+                        place,
+                        parts,
+                        waiting ->
+                                sendToLocalSpot(
+                                        source,
+                                        targetNodeRid,
+                                        targetSpotId,
+                                        targetGeneration,
+                                        metadata,
+                                        waiting));
+    }
+
+    /**
+     * Takes a place behind the messages for the User Spot that arrived earlier and still wait
+     * (06-spot-address-messaging §5). A message of this host reads nothing itself, so it usually
+     * continues at once.
+     */
+    private ZLinkIngressOrder.Place<Optional<ZLinkJavaRawMeshNode.AcceptedAuthorities>>
+            arriveLocally(String spotId) {
+        return owner.spotIngressOrder.arrive(spotId, false, NO_AUTHORITIES_TO_READ);
+    }
+
+    private <T> CompletionStage<T> inArrivalOrder(
+            ZLinkIngressOrder.Place<Optional<ZLinkJavaRawMeshNode.AcceptedAuthorities>> place,
+            List<Message> parts,
+            Function<List<Message>, CompletionStage<T>> admit) {
+        var waiting = ZLinkJavaRawSpot.copy(parts);
+        var applicationJob = ZLinkApplicationJobContext.transferToQueuedJob();
+        return place.accepted()
+                .handleAsync(
+                        (ignored, refused) -> {
+                            try (var scope =
+                                    ZLinkApplicationJobContext.enterQueued(applicationJob)) {
+                                return refused == null
+                                        ? admit.apply(waiting)
+                                        : CompletableFuture.<T>failedFuture(refused);
+                            }
+                        },
+                        owner.spotIngressOrder.leaving(place, owner.applicationDispatch))
+                .whenComplete(
+                        (ignored, refused) -> {
+                            if (applicationJob != null) applicationJob.close();
+                        })
+                .thenCompose(Function.identity())
+                .whenComplete((ignored, failure) -> Message.closeAll(waiting));
+    }
+
+    private CompletionStage<Void> sendToLocalSpot(
+            ZLinkJavaRawSpot source,
+            RoutingId targetNodeRid,
+            String targetSpotId,
+            long targetGeneration,
+            MetadataFrame metadata,
+            List<Message> parts) {
         ZLinkJavaRawSpot target = localSpot(targetNodeRid, targetSpotId, targetGeneration);
         if (target == null) {
             ZLinkInternalSpotNode.SpotAdmissionResolver resolver = spotAdmissionResolver;
@@ -4562,16 +4630,44 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                     operation,
                     requestAdmission);
         }
-        return requestToLocalSpot(
-                source,
-                targetNodeRid,
-                targetSpotId,
-                targetGeneration,
-                targetNodeGeneration,
-                metadata,
-                parts,
-                operation,
-                requestAdmission);
+        var place = arriveLocally(targetSpotId);
+        if (place == null)
+            return requestToLocalSpot(
+                    source,
+                    targetNodeRid,
+                    targetSpotId,
+                    targetGeneration,
+                    targetNodeGeneration,
+                    metadata,
+                    parts,
+                    operation,
+                    requestAdmission);
+        // The caller waits on this host, so the end of its operation ends the wait.
+        operation
+                .completion()
+                .whenComplete(
+                        (reply, ended) -> {
+                            if (ended != null) place.accepted().completeExceptionally(ended);
+                        });
+        return inArrivalOrder(
+                        place,
+                        parts,
+                        waiting ->
+                                requestToLocalSpot(
+                                        source,
+                                        targetNodeRid,
+                                        targetSpotId,
+                                        targetGeneration,
+                                        targetNodeGeneration,
+                                        metadata,
+                                        waiting,
+                                        operation,
+                                        requestAdmission))
+                .whenComplete(
+                        (reply, failure) -> {
+                            if (failure != null && requestAdmission != null)
+                                requestAdmission.completeExceptionally(failure);
+                        });
     }
 
     private CompletionStage<ZLinkBackendReceived> requestToLocalSpot(

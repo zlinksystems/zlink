@@ -29,6 +29,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -335,6 +336,38 @@ final class ZLinkInstanceSpotArrivalOrderTest {
         }
     }
 
+    /** 06-spot-address-messaging §5. */
+    @Test
+    void readThatEndsAfterTheLimitOfItsMessageChangesNothing() throws Exception {
+        try (var jobs = jobQueue();
+                var fixture = new Fixture(ZLinkProcessExecutionLanes.applicationLane())) {
+            fixture.node.setDefaultRequestTimeout(Duration.ofMillis(200));
+            fixture.register("spot");
+            fixture.holdAuthority = true;
+            fixture.withPermit(jobs, () -> fixture.sendReady("spot", 1));
+            fixture.withPermit(jobs, () -> fixture.sendReady("spot", 2));
+            assertEquals(2, jobs.snapshot().queuedApplicationJobs());
+            fixture.endRead(1, false);
+            assertTrue(fixture.permitOnEntry.get(3, TimeUnit.SECONDS));
+            fixture.endRead(0, false);
+            fixture.holdAuthority = false;
+            fixture.permitOnEntry = new CompletableFuture<>();
+            fixture.withPermit(jobs, () -> fixture.sendReady("spot", 3));
+            assertTrue(fixture.permitOnEntry.get(3, TimeUnit.SECONDS));
+            assertEquals(1, fixture.failures.size());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                    assertInstanceOf(ZLinkFrameworkException.class, fixture.failures.getFirst())
+                            .kind());
+            var settled = new CompletableFuture<Void>();
+            ZLinkProcessExecutionLanes.applicationLane().execute(() -> settled.complete(null));
+            settled.get(3, TimeUnit.SECONDS);
+            assertEquals(List.of(2L, 3L), fixture.entered);
+            assertEquals(0, jobs.snapshot().queuedApplicationJobs());
+            assertTrue(fixture.order().isEmpty());
+        }
+    }
+
     /** 01-execution/04-application-job-queue-and-backpressure §3. */
     @Test
     void messageThatTheActivationRetainsReturnsItsPermit() throws Exception {
@@ -366,7 +399,7 @@ final class ZLinkInstanceSpotArrivalOrderTest {
         final List<Long> entered = new CopyOnWriteArrayList<>();
         final List<Throwable> failures = new CopyOnWriteArrayList<>();
         final CompletableFuture<Void> registered = new CompletableFuture<>();
-        final CompletableFuture<Boolean> permitOnEntry = new CompletableFuture<>();
+        volatile CompletableFuture<Boolean> permitOnEntry = new CompletableFuture<>();
         final CompletableFuture<Boolean> permitInActivation = new CompletableFuture<>();
         final Context context = Zlink.createContext();
         final ZLinkJavaRawMeshNode node;

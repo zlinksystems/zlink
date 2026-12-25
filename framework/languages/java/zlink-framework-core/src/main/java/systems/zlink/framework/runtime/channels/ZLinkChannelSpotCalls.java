@@ -654,6 +654,8 @@ final class RouteSpotRequestCall implements ZLinkSpotRequestCall, Runnable {
                         contentType,
                         metadata.values(),
                         operationId,
+                        ZLinkChannelEnvelope.deadlineAfter(
+                                runtime.operations.remainingTimeout(operationId)),
                         channelNames,
                         names);
         var request =

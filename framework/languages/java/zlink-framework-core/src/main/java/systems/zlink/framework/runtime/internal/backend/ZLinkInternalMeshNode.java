@@ -533,6 +533,9 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         // Alternate backends may not accept stateful service operations.
     }
 
+    /** Sets how long this node waits for a Store read of a message without a deadline. */
+    default void setDefaultRequestTimeout(Duration timeout) {}
+
     default void confirmLocalOwnerFence(PeerAuthorityFence confirmed) {}
 
     default CompletionStage<Void> refreshLocalAuthorityFence() {
