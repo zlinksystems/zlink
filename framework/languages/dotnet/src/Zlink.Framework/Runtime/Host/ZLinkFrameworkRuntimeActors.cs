@@ -581,13 +581,19 @@ internal sealed partial class ZLinkFrameworkRuntime
             .ToHashSet();
         foreach (var nodeReg in Registration.SpotNodes.Values)
         {
+            if (
+                nodeReg.ActorFactories.Count == 0
+                && nodeReg.SpotRelocations.Count == 0
+                && nodeReg.InstanceSpotFactories.Count == 0
+            )
+                continue;
             var meshName = nodeReg.SpotMeshChannelName ?? nodeReg.SpotNodeName;
             var descriptors = await resolver
                 .ListLiveMeshNodesAsync(meshName, cancellationToken)
                 .ConfigureAwait(false);
             var corePeers = GetMeshNodeRuntime(meshName).Node.MeshPeers();
             if (
-                descriptors.Any(candidate =>
+                !descriptors.Any(candidate =>
                     !localNodeRids.Contains(candidate.Rid)
                     && candidate.State == ZLinkFrameworkRuntimeState.Serving
                     && candidate.ObjectRole == ZLinkMeshNodeObjectRole.Server
@@ -612,10 +618,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                     )
                 )
             )
-                return true;
+                return false;
         }
 
-        return false;
+        return true;
     }
 
     // A target lookup already established TargetUnavailable before this wait.
