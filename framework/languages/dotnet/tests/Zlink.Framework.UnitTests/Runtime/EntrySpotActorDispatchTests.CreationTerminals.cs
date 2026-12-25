@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime;
@@ -21,7 +22,6 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData("before-callback")]
     [InlineData("pre-cancel")]
     [InlineData("fence")]
-    [InlineData("invalid-envelope")]
     [InlineData("callback-exception")]
     [InlineData("unencodable-accept")]
     [InlineData("unencodable-reject")]
@@ -110,13 +110,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 ZLinkPlacementObjectKind.UserSpot,
                 key,
                 stableType,
-                exit == "invalid-envelope"
-                    ? new byte[] { 1 }
-                    : ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                        ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
-                        ZLinkEnvelopeCodec.DefaultContentType,
-                        "{}"u8
-                    ),
+                ReadOnlyMemory<byte>.Empty,
                 new("entry", node.RoutingId),
                 descriptor.LifecycleGeneration,
                 owner,
@@ -134,9 +128,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 ),
                 new(0, 1, new(ZLinkPlacementObjectKind.UserSpot, stableType, 1))
             );
-            var reservation = Assert
-                .IsType<ZLinkObjectReserveResult.Reserved>(await store.ReserveAsync(request))
-                .Reservation;
+            ZLinkObjectReservation? reservation = null;
+            if (exit is "active-without-local-spot" or "fence")
+                reservation = Assert
+                    .IsType<ZLinkObjectReserveResult.Reserved>(await store.ReserveAsync(request))
+                    .Reservation;
             var operation = new UserSpotCreateOperation(
                 1,
                 new MeshOperationId(1, 1),
@@ -144,23 +140,16 @@ public sealed partial class EntrySpotActorDispatchTests
                 1,
                 spotId,
                 stableType,
-                new(
-                    exit == "fence" ? "wrong-reservation" : reservation.ReservationVersion,
-                    reservation.StoreVersion,
-                    reservation.ObjectGeneration,
-                    reservation.AuthorityOwnerGeneration,
-                    node.RoutingId,
-                    descriptor.LifecycleGeneration,
-                    owner.OwnerId,
-                    checked((ulong)owner.LeaseGeneration),
-                    1
-                ),
                 checked(
                     (ulong)
                         DateTimeOffset
                             .UtcNow.AddSeconds(exit == "late-accept" ? 0.3 : 5)
                             .ToUnixTimeMilliseconds()
-                )
+                ),
+                node.RoutingId,
+                descriptor.LifecycleGeneration,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "{}"u8.ToArray()
             );
             var operationId = new ZLinkCreationOperationId(operation.SourceNodeRid, 1, 1, 1);
             var target = node.UserSpotOperationTarget!;
@@ -172,12 +161,17 @@ public sealed partial class EntrySpotActorDispatchTests
                     var created = new UserSpotCreateCompletion(
                         UserSpotCreateResult.Created,
                         spotId,
-                        reservation.ObjectGeneration
+                        reservation?.ObjectGeneration ?? 1UL
                     );
                     if (exit == "accept-replay")
                     {
                         var accepted = await target.CreateAsync(operation, cancellation.Token);
-                        Assert.Equal(created, accepted.Completion);
+                        var acceptedCompletion = Assert.IsType<UserSpotCreateCompletion>(
+                            accepted.Completion
+                        );
+                        Assert.Equal(created.Result, acceptedCompletion.Result);
+                        Assert.Equal(created.SpotId, acceptedCompletion.SpotId);
+                        created = acceptedCompletion;
                     }
                     else
                     {
@@ -195,21 +189,40 @@ public sealed partial class EntrySpotActorDispatchTests
                         );
                         Assert.IsType<ZLinkObjectCommitResult.Committed>(
                             await store.CommitAsync(
-                                reservation,
+                                reservation!,
                                 readyPayload,
                                 DateTimeOffset.UtcNow.AddSeconds(5)
                             )
                         );
+                        Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
+                            await store.ReadCreationTerminalAsync(operationId)
+                        );
                     }
-                    Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
-                        await store.ReadCreationTerminalAsync(operationId)
-                    );
                     var restartedTarget = new ZLinkUserSpotOperationTarget(
                         store,
                         runtime.GetSpotNodeRuntime("entry").Catalog,
                         node,
                         registration,
-                        runtime.Registration.Codecs
+                        runtime.Registration.Codecs,
+                        runtime.Services.GetRequiredService<ZLinkLocationLifecycle>()
+                    );
+                    if (exit == "active-without-local-spot")
+                    {
+                        var staleActive = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                            restartedTarget
+                                .CreateAsync(operation with { Correlation = 2 }, cancellation.Token)
+                                .AsTask()
+                        );
+                        Assert.Equal(
+                            (int)Pb.FrameworkErrorCode.SpotMoving,
+                            staleActive.FrameworkFailureCode
+                        );
+                        Assert.Empty(node.CreatedSpots);
+                        Assert.False(probe.Started.Task.IsCompleted);
+                        return;
+                    }
+                    Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
+                        await store.ReadCreationTerminalAsync(operationId)
                     );
                     var acceptedReplay = await restartedTarget.CreateAsync(
                         operation with
@@ -219,25 +232,16 @@ public sealed partial class EntrySpotActorDispatchTests
                         cancellation.Token
                     );
                     Assert.Equal(created, acceptedReplay.Completion);
-                    if (exit == "accept-replay")
-                        Assert.Single(node.CreatedSpots);
-                    else
-                    {
-                        Assert.Empty(node.CreatedSpots);
-                        Assert.False(probe.Started.Task.IsCompleted);
-                    }
+                    Assert.Single(node.CreatedSpots);
                     var replaced = operation with
                     {
-                        Reservation = operation.Reservation with
-                        {
-                            ObjectGeneration = reservation.ObjectGeneration + 1,
-                        },
+                        TargetNodeGeneration = descriptor.LifecycleGeneration + 1,
                     };
                     var mismatch = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                         restartedTarget.CreateAsync(replaced, cancellation.Token).AsTask()
                     );
                     Assert.Equal(
-                        (int)Pb.FrameworkErrorCode.SpotMoving,
+                        (int)Pb.FrameworkErrorCode.RouteNotConnected,
                         mismatch.FrameworkFailureCode
                     );
                     return;
@@ -255,6 +259,11 @@ public sealed partial class EntrySpotActorDispatchTests
                     Assert.Null(
                         await runtime.GetSpotNodeRuntime("entry").Catalog.GetAsync(spotId, default)
                     );
+                    using (var waitDispose = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+                    {
+                        while (Assert.Single(node.CreatedSpots).DisposeCount < 1)
+                            await Task.Delay(10, waitDispose.Token);
+                    }
                     Assert.Equal(1, Assert.Single(node.CreatedSpots).DisposeCount);
                     Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
                         await store.ReadCreationTerminalAsync(operationId)
@@ -306,7 +315,11 @@ public sealed partial class EntrySpotActorDispatchTests
                     var missingFactory = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                         target.CreateAsync(operation, cancellation.Token).AsTask()
                     );
-                    Assert.Equal(ZLinkFrameworkErrorKind.TypeMismatch, missingFactory.Kind);
+                    Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, missingFactory.Kind);
+                    Assert.Equal(
+                        (int)Pb.FrameworkErrorCode.RouteNotConnected,
+                        missingFactory.FrameworkFailureCode
+                    );
                     Assert.False(probe.Started.Task.IsCompleted);
                     Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
                         await store.ReadCreationTerminalAsync(operationId)
@@ -325,18 +338,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
                         await store.ReadCreationTerminalAsync(operationId)
                     );
-                    Assert.NotNull(
-                        await store.ReadCreationRequestAsync(reservation.ReservationVersion)
-                    );
                     return;
-                case "invalid-envelope":
-                    var failed = await target.CreateAsync(operation, cancellation.Token);
-                    Assert.Equal(Pb.FrameworkErrorCode.SpotCreateFailed, failed.FailureCode);
-                    Assert.False(probe.Started.Task.IsCompleted);
-                    Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
-                        await store.ReadCreationTerminalAsync(operationId)
-                    );
-                    break;
                 case "callback-exception":
                     var localTarget = Assert.IsType<ZLinkUserSpotOperationTarget>(target);
                     var localFailure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -392,8 +394,16 @@ public sealed partial class EntrySpotActorDispatchTests
                     break;
             }
 
+            if (exit == "cancel")
+            {
+                using var waitAbort = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (
+                    await store.ReadAuthorityAsync(key, waitAbort.Token)
+                    is ZLinkAuthorityReadResult.Found
+                )
+                    await Task.Delay(10, waitAbort.Token);
+            }
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
-            Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
             // The same identity can reserve its slot again.
             Assert.IsType<ZLinkObjectReserveResult.Reserved>(await store.ReserveAsync(request));
         }
@@ -478,11 +488,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 ZLinkPlacementObjectKind.Actor,
                 key,
                 stableType,
-                ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                    ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
-                    ZLinkEnvelopeCodec.DefaultContentType,
-                    "{}"u8
-                ),
+                ReadOnlyMemory<byte>.Empty,
                 new("entry", node.RoutingId),
                 descriptor.LifecycleGeneration,
                 owner,
@@ -503,9 +509,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 ),
                 new(1, 0, null)
             );
-            var reservation = Assert
-                .IsType<ZLinkObjectReserveResult.Reserved>(await store.ReserveAsync(request))
-                .Reservation;
+            if (exit == "fence")
+                Assert.IsType<ZLinkObjectReserveResult.Reserved>(await store.ReserveAsync(request));
             var operation = new ActorCreateOperation(
                 1,
                 new MeshOperationId(1, 1),
@@ -513,23 +518,16 @@ public sealed partial class EntrySpotActorDispatchTests
                 1,
                 actorId,
                 stableType,
-                new(
-                    exit == "fence" ? "wrong-reservation" : reservation.ReservationVersion,
-                    reservation.StoreVersion,
-                    reservation.ObjectGeneration,
-                    reservation.AuthorityOwnerGeneration,
-                    node.RoutingId,
-                    descriptor.LifecycleGeneration,
-                    owner.OwnerId,
-                    checked((ulong)owner.LeaseGeneration),
-                    1
-                ),
                 checked(
                     (ulong)
                         DateTimeOffset
                             .UtcNow.AddSeconds(exit == "late-accept" ? 0.3 : 5)
                             .ToUnixTimeMilliseconds()
-                )
+                ),
+                node.RoutingId,
+                descriptor.LifecycleGeneration,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "{}"u8.ToArray()
             );
             var operationId = new ZLinkCreationOperationId(operation.SourceNodeRid, 1, 1, 1);
             var target = node.ActorCreateOperationTarget!;
@@ -570,9 +568,6 @@ public sealed partial class EntrySpotActorDispatchTests
                     Assert.False(probe.Started.Task.IsCompleted);
                     Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
                         await store.ReadCreationTerminalAsync(operationId)
-                    );
-                    Assert.NotNull(
-                        await store.ReadCreationRequestAsync(reservation.ReservationVersion)
                     );
                     return;
                 case "entry-unaccepted":
@@ -622,8 +617,16 @@ public sealed partial class EntrySpotActorDispatchTests
                 Assert.IsType<ZLinkCreationTerminalReadResult.Found>(retained);
             else
                 Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(retained);
+            if (exit == "cancel")
+            {
+                using var waitAbort = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                while (
+                    await store.ReadAuthorityAsync(key, waitAbort.Token)
+                    is ZLinkAuthorityReadResult.Found
+                )
+                    await Task.Delay(10, waitAbort.Token);
+            }
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
-            Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
             if (rejects)
                 await AssertBoundPushKindAsync(
                     Assert.IsAssignableFrom<IZLinkBoundSession>(retainedBoundSession),

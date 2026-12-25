@@ -125,7 +125,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var terminal = new ActorCreateOperationTerminal(
             RequestResult.Ok,
             Pb.FrameworkErrorCode.Unspecified,
-            new ActorCreateCompletion(ActorCreateResult.Rejected, default),
+            new ActorCreateCompletion(ActorCreateResult.Rejected, actor),
             (
                 new()
                 {
@@ -295,17 +295,6 @@ public sealed partial class StatefulServiceRuntimeTests
         var sourceRid = RoutingId.From("create-source");
         var targetRid = RoutingId.From("create-target");
         const string spotId = "created-spot";
-        var reservation = new ObjectReservationFence(
-            "reservation-1",
-            "store-17",
-            19,
-            23,
-            targetRid,
-            29,
-            "owner-b",
-            31,
-            1
-        );
         var create = new UserSpotCreateOperation(
             37,
             new MeshOperationId(41, 43),
@@ -313,8 +302,11 @@ public sealed partial class StatefulServiceRuntimeTests
             47,
             spotId,
             "Sample.UserSpot",
-            reservation,
-            4_102_444_800_000
+            4_102_444_800_000,
+            targetRid,
+            29,
+            ZLinkEnvelopeCodec.DefaultContentType,
+            ReadOnlyMemory<byte>.Empty
         );
 
         var encodedCreate = ZLinkServiceWireCodec.EncodeUserSpotCreate(create);
@@ -327,7 +319,16 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, createError);
         Assert.Equal(WireCommand.UserSpotCreate, decodedCreate.Command);
-        Assert.Equal(create, decodedCreate.Create);
+        Assert.Equal(
+            create with
+            {
+                Payload = default,
+            },
+            decodedCreate.Create with
+            {
+                Payload = default,
+            }
+        );
 
         var close = new UserSpotCloseOperation(
             53,
@@ -3421,51 +3422,6 @@ public sealed partial class StatefulServiceRuntimeTests
                 ZLinkEnvelopeCodec.DefaultContentType,
                 "{}"u8
             );
-            var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
-                await store.ReserveAsync(
-                    new ZLinkObjectReservationRequest(
-                        ZLinkPlacementObjectKind.UserSpot,
-                        authorityKey,
-                        stableType,
-                        creationPayload,
-                        descriptorKey,
-                        targetGeneration,
-                        owner,
-                        ZLinkUserSpotAuthorityPayloadCodec.Encode(
-                            new ZLinkUserSpotAuthorityPayload(
-                                ZLinkUserSpotAuthorityState.Creating,
-                                stableType,
-                                spotId,
-                                owner.OwnerId,
-                                checked((ulong)owner.LeaseGeneration),
-                                "objects",
-                                targetRid,
-                                targetGeneration
-                            )
-                        ),
-                        new ZLinkCapacityVector(
-                            0,
-                            1,
-                            new ZLinkSpotTypeCapacityDelta(
-                                ZLinkPlacementObjectKind.UserSpot,
-                                stableType,
-                                1
-                            )
-                        )
-                    )
-                )
-            );
-            var fence = new ObjectReservationFence(
-                reservation.Reservation.ReservationVersion,
-                reservation.Reservation.StoreVersion,
-                reservation.Reservation.ObjectGeneration,
-                reservation.Reservation.AuthorityOwnerGeneration,
-                targetRid,
-                targetGeneration,
-                owner.OwnerId,
-                checked((ulong)owner.LeaseGeneration),
-                1
-            );
             var deadline = checked(
                 (ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()
             );
@@ -3474,9 +3430,11 @@ public sealed partial class StatefulServiceRuntimeTests
                 SubmitResult.Ok,
                 source.CreateUserSpot(
                     targetRid,
+                    targetGeneration,
                     spotId,
                     stableType,
-                    fence,
+                    ZLinkEnvelopeCodec.DefaultContentType,
+                    ReadOnlyMemory<byte>.Empty,
                     deadline,
                     out var createOperation,
                     TimeSpan.FromSeconds(3)
@@ -3493,7 +3451,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 );
                 Assert.Equal(1, ProductionUserSpot.CreateCount);
                 Assert.Equal(
-                    reservation.Reservation.ObjectGeneration,
+                    createCompletion.UserSpotCreateCompletion?.ObjectGeneration,
                     ProductionUserSpot.ObjectGenerationObservedDuringCreate
                 );
                 Assert.Equal(2, replyParts.Count);
@@ -3558,7 +3516,7 @@ public sealed partial class StatefulServiceRuntimeTests
                         ZLinkPlacementObjectKind.UserSpot,
                         orphanKey,
                         stableType,
-                        creationPayload,
+                        ReadOnlyMemory<byte>.Empty,
                         descriptorKey,
                         targetGeneration,
                         owner,
@@ -3684,9 +3642,6 @@ public sealed partial class StatefulServiceRuntimeTests
         RunPublicUserSpotCreationAsync();
 
     [Theory]
-    [InlineData("missing")]
-    [InlineData("size")]
-    [InlineData("sha256")]
     [InlineData("reference")]
     [InlineData("callback")]
     public Task InvalidUserSpotCreationRequestRecordsFailed(string damage) =>
@@ -3852,24 +3807,13 @@ public sealed partial class StatefulServiceRuntimeTests
             var pending = Assert.IsType<ZLinkReservedObjectCreation>(
                 joiningPending.Snapshot.ReservedCreation
             );
-            Assert.Equal("record-v1", pending.RequestContentReference);
-            var requestRecord = Assert.IsType<ZLinkStoreReadResult.Found>(
-                await locationProvider.ReadAsync(
-                    ZLinkProviderLocationRepository.CreationRequestKey(pending.ReservationId),
-                    operationTimeout.Token
-                )
-            );
-            var expected = ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
-                ZLinkMessage.DefaultContentType,
-                []
-            );
-            Assert.Equal(expected, requestRecord.Value.Bytes.ToArray());
-            Assert.Equal(expected.Length, pending.RequestEncodedSize);
-            Assert.Equal(expected.Length, requestRecord.Value.Bytes.Length);
-            Assert.Equal(
-                System.Security.Cryptography.SHA256.HashData(expected),
-                pending.RequestSha256.ToArray()
+            Assert.NotEmpty(pending.ReservationId);
+            Assert.Empty(
+                Assert
+                    .IsType<ZLinkStoreScanResult.Page>(
+                        await locationProvider.ScanAsync(new("creation-request\0", null, 10))
+                    )
+                    .Value.Items
             );
             var joinedCreate = source
                 .GetOrCreate(joiningRid, "Tests.ProductionUserSpot")
@@ -3913,25 +3857,43 @@ public sealed partial class StatefulServiceRuntimeTests
         const string spotId = "invalid-request";
         const string stableType = "Tests.ProductionUserSpot";
         var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
-        var owner = new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration);
-        var capacity = new ZLinkCapacityVector(
-            0,
+        var node = target.GetSpotNodeRuntime(descriptor.MeshName);
+        var operationTarget = new ZLinkUserSpotOperationTarget(
+            repository,
+            node.Catalog,
+            node.Node,
+            node.Registration,
+            target.Registration.Codecs,
+            target.Services.GetRequiredService<ZLinkLocationLifecycle>()
+        );
+        var operation = new UserSpotCreateOperation(
             1,
-            new ZLinkSpotTypeCapacityDelta(ZLinkPlacementObjectKind.UserSpot, stableType, 1)
-        );
-        var original = ZLinkApplicationPayloadEnvelopeCodec.Encode(
-            ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+            new MeshOperationId(0, 1),
+            sourceRid,
+            1,
+            spotId,
+            stableType,
+            checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()),
+            descriptor.Rid,
+            descriptor.LifecycleGeneration,
             ZLinkMessage.DefaultContentType,
-            "{}"u8
+            "{}"u8.ToArray()
         );
-        var reserved = Assert
-            .IsType<ZLinkObjectReserveResult.Reserved>(
+        if (damage == "reference")
+        {
+            var owner = new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration);
+            var capacity = new ZLinkCapacityVector(
+                0,
+                1,
+                new ZLinkSpotTypeCapacityDelta(ZLinkPlacementObjectKind.UserSpot, stableType, 1)
+            );
+            Assert.IsType<ZLinkObjectReserveResult.Reserved>(
                 await repository.ReserveAsync(
                     new ZLinkObjectReservationRequest(
                         ZLinkPlacementObjectKind.UserSpot,
                         key,
                         stableType,
-                        original,
+                        ReadOnlyMemory<byte>.Empty,
                         new(descriptor.MeshName, descriptor.Rid),
                         descriptor.LifecycleGeneration,
                         owner,
@@ -3950,24 +3912,14 @@ public sealed partial class StatefulServiceRuntimeTests
                         capacity
                     )
                 )
-            )
-            .Reservation;
-        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(
-            reserved.ReservationVersion
-        );
-        Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(requestKey));
-        var storeVersion = reserved.StoreVersion;
-        if (damage == "callback")
-            ProductionUserSpot.FailNextCreate();
-        else if (damage == "reference")
-        {
+            );
             var authorityKey = ZLinkProviderLocationRepository.AuthorityMetaKey(key);
             var row = Assert.IsType<ZLinkStoreReadResult.Found>(
                 await provider.ReadAsync(authorityKey)
             );
             var json = System.Text.Json.Nodes.JsonNode.Parse(row.Value.Bytes.Span)!;
             json["pendingCreation"]!["requestContentReference"] = "unknown-reference";
-            var applied = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            Assert.IsType<ZLinkStoreWriteResult.Applied>(
                 await provider.WriteAsync(
                     new(
                         [],
@@ -3981,57 +3933,25 @@ public sealed partial class StatefulServiceRuntimeTests
                     )
                 )
             );
-            storeVersion = applied.PutVersions[authorityKey].Value;
-        }
-        else
-        {
-            var changed = ZLinkApplicationPayloadEnvelopeCodec.Encode(
-                ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
-                ZLinkMessage.DefaultContentType,
-                damage == "size" ? "0"u8 : "[]"u8
+            var dataLost = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                operationTarget.CreateAsync(operation, CancellationToken.None).AsTask()
             );
-            ZLinkStoreMutation mutation =
-                damage == "missing"
-                    ? new ZLinkStoreMutation.Delete(requestKey)
-                    : new ZLinkStoreMutation.Put(requestKey, changed, null);
-            Assert.IsType<ZLinkStoreWriteResult.Applied>(
-                await provider.WriteAsync(new([], [mutation]))
-            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DataLost, dataLost.Kind);
+            Assert.Equal(0, ProductionUserSpot.CreateCount);
+            return;
         }
-
-        var node = target.GetSpotNodeRuntime(descriptor.MeshName);
-        var operationTarget = new ZLinkUserSpotOperationTarget(
-            repository,
-            node.Catalog,
-            node.Node,
-            node.Registration,
-            target.Registration.Codecs
+        Assert.Empty(
+            await provider.ScanAsync(new("creation-request\0", null, 10))
+                is ZLinkStoreScanResult.Page p
+                ? p.Value.Items
+                : []
         );
-        var operation = new UserSpotCreateOperation(
-            1,
-            new MeshOperationId(0, 1),
-            sourceRid,
-            1,
-            spotId,
-            stableType,
-            new ObjectReservationFence(
-                reserved.ReservationVersion,
-                storeVersion,
-                reserved.ObjectGeneration,
-                reserved.AuthorityOwnerGeneration,
-                descriptor.Rid,
-                descriptor.LifecycleGeneration,
-                owner.OwnerId,
-                checked((ulong)owner.LeaseGeneration),
-                1
-            ),
-            checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds())
-        );
+        ProductionUserSpot.FailNextCreate();
         var failed = await operationTarget.CreateAsync(operation, CancellationToken.None);
         Assert.Equal(RequestResult.InternalError, failed.Result);
         Assert.Equal(Pb.FrameworkErrorCode.SpotCreateFailed, failed.FailureCode);
         Assert.Null(failed.Completion);
-        Assert.Equal(damage == "callback" ? 1 : 0, ProductionUserSpot.CreateCount);
+        Assert.Equal(1, ProductionUserSpot.CreateCount);
         Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
             await repository.ReadCreationTerminalAsync(new(sourceRid, 1, 0, 1))
         );
@@ -4087,26 +4007,17 @@ public sealed partial class StatefulServiceRuntimeTests
         var sourceGeneration = source.Status().LifecycleGeneration;
         var targetGeneration = target.Status().LifecycleGeneration;
         const string spotId = "remote-created-spot";
-        var reservation = new ObjectReservationFence(
-            "reservation-runtime",
-            "store-runtime-1",
-            71,
-            73,
-            target.RoutingId,
-            targetGeneration,
-            "target-owner",
-            79,
-            1
-        );
         var deadline = checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds());
 
         Assert.Equal(
             SubmitResult.Ok,
             source.CreateUserSpot(
                 target.RoutingId,
+                targetGeneration,
                 spotId,
                 "Sample.RemoteSpot",
-                reservation,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 out var createOperation,
                 TimeSpan.FromSeconds(3)
@@ -4122,25 +4033,22 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(MeshOperationKind.UserSpotCreate, createCompletion.OperationKind);
         Assert.Equal((int)RequestResult.Ok, createCompletion.TerminalResult);
         Assert.Equal(
-            new UserSpotCreateCompletion(
-                UserSpotCreateResult.Created,
-                spotId,
-                reservation.ObjectGeneration
-            ),
+            new UserSpotCreateCompletion(UserSpotCreateResult.Created, spotId, 101),
             createCompletion.UserSpotCreateCompletion
         );
         Assert.Equal(1, createCompletion.PartCount);
         Assert.Equal(1, operationTarget.CreateCount);
         Assert.Equal(source.RoutingId, operationTarget.LastCreate.SourceNodeRid);
         Assert.Equal(sourceGeneration, operationTarget.LastCreate.SourceNodeGeneration);
-        Assert.Equal(reservation, operationTarget.LastCreate.Reservation);
+        Assert.Equal(target.RoutingId, operationTarget.LastCreate.TargetNodeRid);
+        Assert.Equal(targetGeneration, operationTarget.LastCreate.TargetNodeGeneration);
 
         var closeFence = new UserSpotCloseFence(
             spotId,
-            reservation.ObjectGeneration,
+            101,
             target.RoutingId,
             targetGeneration,
-            reservation.AuthorityOwnerGeneration,
+            73,
             "store-runtime-2"
         );
         Assert.Equal(
@@ -4260,26 +4168,17 @@ public sealed partial class StatefulServiceRuntimeTests
         );
 
         var targetGeneration = target.Status().LifecycleGeneration;
-        var reservation = new ObjectReservationFence(
-            "actor-reservation",
-            "actor-store-version",
-            71,
-            73,
-            target.RoutingId,
-            targetGeneration,
-            "target-owner",
-            79,
-            1
-        );
         var deadline = checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds());
 
         Assert.Equal(
             SubmitResult.Ok,
             source.CreateActorRemote(
                 target.RoutingId,
+                targetGeneration,
                 "remote-actor",
                 "Sample.RemoteActor",
-                reservation,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 out var operation,
                 TimeSpan.FromSeconds(3)
@@ -4300,13 +4199,14 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(
             new ActorCreateCompletion(
                 ActorCreateResult.Created,
-                new ActorRef("remote-actor", reservation.ObjectGeneration, "mesh", target.RoutingId)
+                new ActorRef("remote-actor", 71, "mesh", target.RoutingId)
             ),
             completion.ActorCreateCompletion
         );
         Assert.Equal(1, operationTarget.CreateCount);
         Assert.Equal(source.RoutingId, operationTarget.LastOperation.SourceNodeRid);
-        Assert.Equal(reservation, operationTarget.LastOperation.Reservation);
+        Assert.Equal(target.RoutingId, operationTarget.LastOperation.TargetNodeRid);
+        Assert.Equal(targetGeneration, operationTarget.LastOperation.TargetNodeGeneration);
     }
 
     [Theory]
@@ -4397,26 +4297,17 @@ public sealed partial class StatefulServiceRuntimeTests
         await using var monitor = source.OpenMonitor();
         var targetRid = await ConnectRawReplyTargetAsync(source, target);
 
-        var reservation = new ObjectReservationFence(
-            "raw-reply-reservation",
-            "raw-reply-store",
-            17,
-            19,
-            targetRid,
-            1,
-            "raw-reply-owner",
-            23,
-            1
-        );
         var deadline = checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds());
 
         Assert.Equal(
             SubmitResult.Ok,
             source.CreateUserSpot(
                 targetRid,
+                1,
                 "raw-reply-spot",
                 "Sample.RawReplySpot",
-                reservation,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 out var createOperation,
                 TimeSpan.FromSeconds(3)
@@ -4431,11 +4322,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 createOperation.Low,
                 RequestResult.Ok,
                 Pb.FrameworkErrorCode.Unspecified,
-                new UserSpotCreateCompletion(
-                    UserSpotCreateResult.Created,
-                    "raw-reply-spot",
-                    reservation.ObjectGeneration
-                )
+                new UserSpotCreateCompletion(UserSpotCreateResult.Created, "raw-reply-spot", 17)
             )
         );
         Assert.Equal(MeshOperationKind.UserSpotCreate, create.OperationKind);
@@ -4443,10 +4330,10 @@ public sealed partial class StatefulServiceRuntimeTests
 
         var closeFence = new UserSpotCloseFence(
             "raw-reply-spot",
-            reservation.ObjectGeneration,
+            17,
             targetRid,
             1,
-            reservation.AuthorityOwnerGeneration,
+            19,
             "raw-reply-close-store"
         );
         Assert.Equal(
@@ -4478,9 +4365,11 @@ public sealed partial class StatefulServiceRuntimeTests
             SubmitResult.Ok,
             source.CreateActorRemote(
                 targetRid,
+                1,
                 "raw-reply-actor",
                 "Sample.RawReplyActor",
-                reservation,
+                ZLinkEnvelopeCodec.DefaultContentType,
+                ReadOnlyMemory<byte>.Empty,
                 deadline,
                 out var actorCreateOperation,
                 TimeSpan.FromSeconds(3)
@@ -4497,7 +4386,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 Pb.FrameworkErrorCode.Unspecified,
                 new ActorCreateCompletion(
                     ActorCreateResult.Created,
-                    new ActorRef("raw-reply-actor", reservation.ObjectGeneration, "mesh", targetRid)
+                    new ActorRef("raw-reply-actor", 17, "mesh", targetRid)
                 )
             )
         );
@@ -5471,28 +5360,23 @@ public sealed partial class StatefulServiceRuntimeTests
         );
 
         var targetGeneration = target.Status().LifecycleGeneration;
-        var reservation = new ObjectReservationFence(
-            "retention-reservation",
-            "retention-store",
-            101,
-            103,
-            target.RoutingId,
-            targetGeneration,
-            "retention-owner",
-            107,
-            1
-        );
         var deadline = checked(
             (ulong)deadlineTime.GetUtcNow().AddMilliseconds(500).ToUnixTimeMilliseconds()
         );
         const string spotId = "retention-spot";
+        var closeFence = new UserSpotCloseFence(
+            spotId,
+            101,
+            target.RoutingId,
+            targetGeneration,
+            103,
+            "retention-close-store"
+        );
         Assert.Equal(
             SubmitResult.Ok,
-            source.CreateUserSpot(
+            source.CloseUserSpot(
                 target.RoutingId,
-                spotId,
-                "Sample.RetentionSpot",
-                reservation,
+                closeFence,
                 deadline,
                 out var operationId,
                 TimeSpan.FromSeconds(2)
@@ -5500,7 +5384,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         await WaitUntilAsync(() => source.Status().PendingInfrastructureMessages > 0);
         _ = DrainRecords(source);
-        Assert.Equal(1, operationTarget.CreateCount);
+        Assert.Equal(1, operationTarget.CloseCount);
         Assert.Equal(1, target.RetainedUserSpotOperationCount);
 
         deadlineTime.Advance(
@@ -5509,11 +5393,9 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal(
             SubmitResult.Ok,
-            source.CreateUserSpot(
+            source.CloseUserSpot(
                 target.RoutingId,
-                spotId,
-                "Sample.RetentionSpot",
-                reservation,
+                closeFence,
                 deadline,
                 operationId,
                 TimeSpan.FromSeconds(2)
@@ -5522,22 +5404,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var (replayed, replayedParts) = DrainCompletion(source, operationId);
         ZLinkMessageParts.DisposeAll(replayedParts);
         Assert.Equal((int)RequestResult.Ok, replayed.TerminalResult);
-        Assert.Equal(
-            new UserSpotCreateCompletion(
-                UserSpotCreateResult.Created,
-                spotId,
-                reservation.ObjectGeneration
-            ),
-            replayed.UserSpotCreateCompletion
-        );
-        var closeFence = new UserSpotCloseFence(
-            spotId,
-            reservation.ObjectGeneration,
-            target.RoutingId,
-            targetGeneration,
-            reservation.AuthorityOwnerGeneration,
-            "retention-close-store"
-        );
+        Assert.Equal(new UserSpotCloseCompletion(true), replayed.UserSpotCloseCompletion);
         var barrierDeadline = checked(
             (ulong)deadlineTime.GetUtcNow().AddMilliseconds(250).ToUnixTimeMilliseconds()
         );
@@ -5567,8 +5434,8 @@ public sealed partial class StatefulServiceRuntimeTests
         ZLinkMessageParts.DisposeAll(replayedCloseParts);
         Assert.Equal((int)RequestResult.Ok, replayedClose.TerminalResult);
         Assert.Equal(new UserSpotCloseCompletion(true), replayedClose.UserSpotCloseCompletion);
-        Assert.Equal(1, operationTarget.CreateCount);
-        Assert.Equal(1, operationTarget.CloseCount);
+        Assert.Equal(0, operationTarget.CreateCount);
+        Assert.Equal(2, operationTarget.CloseCount);
         Assert.Equal(2, target.RetainedUserSpotOperationCount);
 
         deadlineTime.Advance(
@@ -5578,11 +5445,9 @@ public sealed partial class StatefulServiceRuntimeTests
         await WaitUntilAsync(() => target.RetainedUserSpotOperationCount == 1);
         Assert.Equal(
             SubmitResult.Ok,
-            source.CreateUserSpot(
+            source.CloseUserSpot(
                 target.RoutingId,
-                spotId,
-                "Sample.RetentionSpot",
-                reservation,
+                closeFence,
                 deadline,
                 operationId,
                 TimeSpan.FromSeconds(2)
@@ -5606,8 +5471,8 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         var expiredBarrierCompletion = DrainCompletion(source, expiredBarrier).Record;
         Assert.Equal(MeshRecordKind.Completion, expiredBarrierCompletion.Kind);
-        Assert.Equal(1, operationTarget.CreateCount);
-        Assert.Equal(2, operationTarget.CloseCount);
+        Assert.Equal(0, operationTarget.CreateCount);
+        Assert.Equal(3, operationTarget.CloseCount);
         Assert.Equal(2, target.RetainedUserSpotOperationCount);
     }
 
@@ -5639,28 +5504,23 @@ public sealed partial class StatefulServiceRuntimeTests
         );
 
         var targetGeneration = target.Status().LifecycleGeneration;
-        var reservation = new ObjectReservationFence(
-            "rollback-reservation",
-            "rollback-store",
-            109,
-            113,
-            target.RoutingId,
-            targetGeneration,
-            "rollback-owner",
-            127,
-            1
-        );
         var deadline = checked(
             (ulong)deadlineTime.GetUtcNow().AddMilliseconds(50).ToUnixTimeMilliseconds()
         );
         const string spotId = "rollback-spot";
+        var closeFence = new UserSpotCloseFence(
+            spotId,
+            101,
+            target.RoutingId,
+            targetGeneration,
+            103,
+            "rollback-close-store"
+        );
         Assert.Equal(
             SubmitResult.Ok,
-            source.CreateUserSpot(
+            source.CloseUserSpot(
                 target.RoutingId,
-                spotId,
-                "Sample.RollbackSpot",
-                reservation,
+                closeFence,
                 deadline,
                 out var operationId,
                 TimeSpan.FromSeconds(2)
@@ -5668,7 +5528,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         await WaitUntilAsync(() => source.Status().PendingInfrastructureMessages > 0);
         _ = DrainRecords(source);
-        Assert.Equal(1, operationTarget.CreateCount);
+        Assert.Equal(1, operationTarget.CloseCount);
         Assert.Equal(1, target.RetainedUserSpotOperationCount);
 
         deadlineTime.Advance(
@@ -5678,11 +5538,9 @@ public sealed partial class StatefulServiceRuntimeTests
         await WaitUntilAsync(() => target.RetainedUserSpotOperationCount == 0);
         Assert.Equal(
             SubmitResult.Ok,
-            source.CreateUserSpot(
+            source.CloseUserSpot(
                 target.RoutingId,
-                spotId,
-                "Sample.RollbackSpot",
-                reservation,
+                closeFence,
                 deadline,
                 operationId,
                 TimeSpan.FromSeconds(2)
@@ -5694,7 +5552,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal((int)RequestResult.InternalError, replay.TerminalResult);
         Assert.Equal((int)Pb.FrameworkErrorCode.WorkerTimedOut, replay.FailureErrno);
 
-        Assert.Equal(1, operationTarget.CreateCount);
+        Assert.Equal(1, operationTarget.CloseCount);
         Assert.Equal(0, target.RetainedUserSpotOperationCount);
     }
 
@@ -6079,7 +5937,7 @@ public sealed partial class StatefulServiceRuntimeTests
                     new UserSpotCreateCompletion(
                         UserSpotCreateResult.Created,
                         operation.SpotId,
-                        operation.Reservation.ObjectGeneration
+                        101
                     ),
                     [new byte[] { 0x51 }]
                 )
@@ -6131,12 +5989,7 @@ public sealed partial class StatefulServiceRuntimeTests
                     Pb.FrameworkErrorCode.Unspecified,
                     new ActorCreateCompletion(
                         ActorCreateResult.Created,
-                        new ActorRef(
-                            operation.ActorId,
-                            operation.Reservation.ObjectGeneration,
-                            meshName,
-                            operation.Reservation.TargetNodeRid
-                        )
+                        new ActorRef(operation.ActorId, 71, meshName, operation.TargetNodeRid)
                     )
                 )
             );

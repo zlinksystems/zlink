@@ -613,7 +613,7 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
                         previous.Allocation.ObjectKind,
                         key,
                         payload.StableType,
-                        content,
+                        ReadOnlyMemory<byte>.Empty,
                         previous.Allocation.Descriptor,
                         previous.Allocation.DescriptorLifecycleGeneration,
                         new ZLinkLocationOwnerToken(

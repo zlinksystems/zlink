@@ -72,13 +72,24 @@ public sealed class CreationCommitSettlementTests
         host.Store.OnReadyCommit = (_, _) =>
             throw new TimeoutException("The Store did not apply the commit.");
 
-        await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync());
-        await host.WaitForReleasedAdmissionAsync();
-        host.AssertFirstMessageNotHandled();
+        if (kind == Instance)
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => host.GetOrCreateAsync());
+            await host.WaitForReleasedAdmissionAsync();
+            host.AssertFirstMessageNotHandled();
 
+            Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
+            await host.AssertServesAsync();
+            host.AssertFirstMessageNotHandled();
+            return;
+        }
+
+        // Location runtime §7: while the reservation still stands, Actor and User Spot resubmit
+        // the decided Ready write without re-running the factory callback.
         Assert.Equal(CreatedAs.Created, await host.GetOrCreateAsync());
         await host.AssertServesAsync();
-        host.AssertFirstMessageNotHandled();
+        await host.WaitForReleasedAdmissionAsync();
+        Assert.Equal(CreatedAs.Existing, await host.GetOrCreateAsync());
     }
 
     [Theory]
@@ -837,7 +848,9 @@ internal sealed class SettlementHost : IAsyncDisposable
         async Task RenewAsync(bool host_renew)
         {
             _ = host_renew;
-            var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var renewed = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
             void OnRenewed(ZLinkOwnerLeaseRenewal _) => renewed.TrySetResult();
             _locations.OwnerLeaseRenewed += OnRenewed;
             try

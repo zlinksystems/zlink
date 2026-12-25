@@ -403,9 +403,12 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         IReadOnlyList<Message> Reply
     )> CreateUserSpotAsync(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string spotId,
         string stableType,
-        ObjectReservationFence reservation,
+        ZLinkCreationOperationId operation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -416,10 +419,12 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         IReadOnlyList<Message> Reply
     )> CreateActorRemoteAsync(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string actorId,
         string stableType,
-        ObjectReservationFence reservation,
         ZLinkCreationOperationId operation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         TimeSpan timeout,
         CancellationToken cancellationToken

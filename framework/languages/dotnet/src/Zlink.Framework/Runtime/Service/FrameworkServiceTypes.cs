@@ -243,31 +243,6 @@ internal sealed record MeshSendReadyData(
     string? ChannelName
 ) : MeshRecordPayload;
 
-internal readonly record struct ObjectReservationFence(
-    string ReservationId,
-    string ExpectedStoreVersion,
-    ulong ObjectGeneration,
-    ulong AuthorityOwnerGeneration,
-    RoutingId TargetNodeRid,
-    ulong TargetNodeGeneration,
-    string TargetOwnerId,
-    ulong TargetOwnerLeaseGeneration,
-    uint PendingCapacityDelta
-)
-{
-    internal ZLinkObjectReservation ToReservation(ZLinkAuthorityKey key, string meshName) =>
-        new(
-            key,
-            ExpectedStoreVersion,
-            ObjectGeneration,
-            AuthorityOwnerGeneration,
-            ReservationId,
-            new ZLinkMeshNodeDescriptorKey(meshName, TargetNodeRid),
-            TargetNodeGeneration,
-            new ZLinkLocationOwnerToken(TargetOwnerId, TargetOwnerLeaseGeneration)
-        );
-}
-
 internal readonly record struct UserSpotCloseFence(
     string SpotId,
     ulong ObjectGeneration,
@@ -284,8 +259,11 @@ internal readonly record struct UserSpotCreateOperation(
     ulong SourceNodeGeneration,
     string SpotId,
     string StableType,
-    ObjectReservationFence Reservation,
-    ulong DeadlineUnixMs
+    ulong DeadlineUnixMs,
+    RoutingId TargetNodeRid,
+    ulong TargetNodeGeneration,
+    string ContentType,
+    ReadOnlyMemory<byte> Payload
 );
 
 internal readonly record struct UserSpotCloseOperation(
@@ -319,8 +297,11 @@ internal readonly record struct ActorCreateOperation(
     ulong SourceNodeGeneration,
     string ActorId,
     string StableType,
-    ObjectReservationFence Reservation,
-    ulong DeadlineUnixMs
+    ulong DeadlineUnixMs,
+    RoutingId TargetNodeRid,
+    ulong TargetNodeGeneration,
+    string ContentType,
+    ReadOnlyMemory<byte> Payload
 );
 
 internal enum ActorCreateResult : byte
@@ -1286,9 +1267,11 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
     );
     SubmitResult CreateUserSpot(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string spotId,
         string stableType,
-        ObjectReservationFence reservation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         out MeshOperationId operationId,
         TimeSpan timeout = default
@@ -1302,9 +1285,11 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
     );
     SubmitResult CreateActorRemote(
         RoutingId targetNodeRid,
+        ulong targetNodeGeneration,
         string actorId,
         string stableType,
-        ObjectReservationFence reservation,
+        string contentType,
+        ReadOnlyMemory<byte> payload,
         ulong deadlineUnixMs,
         out MeshOperationId operationId,
         TimeSpan timeout = default

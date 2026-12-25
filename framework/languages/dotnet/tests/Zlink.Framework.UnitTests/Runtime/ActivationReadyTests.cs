@@ -891,7 +891,10 @@ public sealed class ActivationReadyTests
                     .Mutations.OfType<ZLinkStoreMutation.Put>()
                     .Any(put => put.Key.Value == "authority\0spot\0ready-probe")
             )
-                throw new InvalidOperationException("ready-probe commit failed");
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DataLost,
+                    "ready-probe commit failed"
+                );
             if (
                 probe.Initialized
                 && (probe.RegisterTimer || probe.HoldCommit)

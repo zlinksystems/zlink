@@ -611,7 +611,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                     ZLinkPlacementObjectKind.Actor,
                     ZLinkAuthorityKeyCodec.EncodeActor("metric-actor"),
                     "metric-actor",
-                    new byte[] { 0x01 },
+                    ReadOnlyMemory<byte>.Empty,
                     new(descriptor.MeshName, descriptor.Rid),
                     descriptor.LifecycleGeneration,
                     new(descriptor.OwnerId, descriptor.LeaseGeneration),

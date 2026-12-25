@@ -1037,7 +1037,7 @@ public sealed class LocationRuntimeQueryTests
                     ZLinkPlacementObjectKind.Actor,
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
                     "player",
-                    intent,
+                    ReadOnlyMemory<byte>.Empty,
                     new ZLinkMeshNodeDescriptorKey("play", descriptor.Rid),
                     descriptor.LifecycleGeneration,
                     owner,

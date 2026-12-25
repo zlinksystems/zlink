@@ -311,10 +311,12 @@ public sealed partial class EntrySpotActorDispatchTests
         var creates = new List<string>();
         node.ActorCreateRemoteHandler = async (
             targetRid,
+            targetGeneration,
             actorId,
             stableType,
-            fence,
             operation,
+            _,
+            _,
             deadlineUnixMs,
             _,
             _
@@ -323,21 +325,51 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(AcceptingNodeRid, targetRid);
             lock (creates)
                 creates.Add(actorId);
-            var actor = new ActorRef(actorId, fence.ObjectGeneration, "entry", targetRid);
-            var completed = await store.CompleteCreationAsync(
-                new ZLinkObjectReservation(
-                    ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
-                    fence.ExpectedStoreVersion,
-                    fence.ObjectGeneration,
-                    fence.AuthorityOwnerGeneration,
-                    fence.ReservationId,
-                    new ZLinkMeshNodeDescriptorKey("entry", targetRid),
-                    fence.TargetNodeGeneration,
-                    new ZLinkLocationOwnerToken(
-                        fence.TargetOwnerId,
-                        fence.TargetOwnerLeaseGeneration
+            var targetDescriptor = Assert.Single(
+                (await store.ListMeshNodesAsync("entry", default)).Items,
+                item => item.Rid == targetRid
+            );
+            var targetOwner = new ZLinkLocationOwnerToken(
+                targetDescriptor.OwnerId,
+                targetDescriptor.LeaseGeneration
+            );
+            var reserved = Assert
+                .IsType<ZLinkObjectReserveResult.Reserved>(
+                    await store.ReserveAsync(
+                        new ZLinkObjectReservationRequest(
+                            ZLinkPlacementObjectKind.Actor,
+                            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
+                            stableType,
+                            ReadOnlyMemory<byte>.Empty,
+                            new ZLinkMeshNodeDescriptorKey("entry", targetRid),
+                            targetGeneration,
+                            targetOwner,
+                            ZLinkActorAuthorityPayloadCodec.Encode(
+                                new ZLinkActorAuthorityPayload(
+                                    ZLinkActorAuthorityState.Creating,
+                                    stableType,
+                                    actorId,
+                                    $"entry:{targetRid}",
+                                    1,
+                                    ZLinkSpotKind.Entry,
+                                    targetOwner.OwnerId,
+                                    checked((ulong)targetOwner.LeaseGeneration),
+                                    "entry",
+                                    targetRid,
+                                    targetGeneration
+                                )
+                            ),
+                            new ZLinkCapacityVector(1, 0, null)
+                        )
+                        {
+                            OperationId = operation,
+                        }
                     )
-                ),
+                )
+                .Reservation;
+            var actor = new ActorRef(actorId, reserved.ObjectGeneration, "entry", targetRid);
+            var completed = await store.CompleteCreationAsync(
+                reserved,
                 new ZLinkObjectCreationCompletion.Created(
                     ZLinkActorAuthorityPayloadCodec.Encode(
                         new ZLinkActorAuthorityPayload(
@@ -347,11 +379,11 @@ public sealed partial class EntrySpotActorDispatchTests
                             $"entry:{targetRid}",
                             1,
                             ZLinkSpotKind.Entry,
-                            fence.TargetOwnerId,
-                            fence.TargetOwnerLeaseGeneration,
+                            targetOwner.OwnerId,
+                            checked((ulong)targetOwner.LeaseGeneration),
                             "entry",
                             targetRid,
-                            fence.TargetNodeGeneration
+                            targetGeneration
                         )
                     ),
                     new ZLinkCreationTerminalPublication(

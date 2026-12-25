@@ -533,7 +533,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 cases.Add(() => AssertPersistedAuthorityVector(operationCase));
         }
 
-        Assert.Equal(69, cases.Count);
+        Assert.Equal(77, cases.Count);
         Assert.Equal(
             32,
             operationCases.Count(item => item.GetProperty("expect").GetString() == "accept")
@@ -861,23 +861,30 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         foreach (var vector in golden.RootElement.GetProperty("canonical").EnumerateArray())
         {
             var bytes = Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
-            using var message = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, bytes);
+            var payloadHex =
+                vector.GetProperty("framesHex").GetArrayLength() > 1
+                    ? vector.GetProperty("framesHex")[1].GetString()!
+                    : string.Empty;
+            var payload = Convert.FromHexString(payloadHex);
+            using var message = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, bytes, payload);
             Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([message], out var wire));
             Assert.Equal(command, (int)wire.CommandCase);
             var encoded = wire.CommandCase switch
             {
                 Pb.ServiceRecord.CommandOneofCase.UserSpotCreate =>
                     ZLinkServiceWireCodec.EncodeUserSpotCreate(
-                        ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create
+                        ZLinkServiceWireCodec.ProjectUserSpotOperation(wire, payload).Create
                     ),
                 Pb.ServiceRecord.CommandOneofCase.UserSpotClose =>
                     ZLinkServiceWireCodec.EncodeUserSpotClose(
-                        ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close
+                        ZLinkServiceWireCodec
+                            .ProjectUserSpotOperation(wire, ReadOnlyMemory<byte>.Empty)
+                            .Close
                     ),
                 Pb.ServiceRecord.CommandOneofCase.ActorCreate =>
                     ZLinkServiceWireCodec.EncodeActorCreate(
                         ZLinkServiceWireCodec
-                            .ProjectActorCreateOperation(wire.ActorCreate)
+                            .ProjectActorCreateOperation(wire.ActorCreate, payload)
                             .Operation
                     ),
                 _ => throw new InvalidDataException(
@@ -1097,20 +1104,31 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             Pb.ServiceRecord.CommandOneofCase.UserSpotCreate =>
             [
                 ZLinkServiceWireCodec.EncodeUserSpotCreate(
-                    ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create
+                    ZLinkServiceWireCodec
+                        .ProjectUserSpotOperation(wire, frames.Length == 2 ? frames[1] : [])
+                        .Create
                 ),
+                frames.Length == 2 ? frames[1] : [],
             ],
             Pb.ServiceRecord.CommandOneofCase.UserSpotClose =>
             [
                 ZLinkServiceWireCodec.EncodeUserSpotClose(
-                    ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close
+                    ZLinkServiceWireCodec
+                        .ProjectUserSpotOperation(wire, ReadOnlyMemory<byte>.Empty)
+                        .Close
                 ),
             ],
             Pb.ServiceRecord.CommandOneofCase.ActorCreate =>
             [
                 ZLinkServiceWireCodec.EncodeActorCreate(
-                    ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation
+                    ZLinkServiceWireCodec
+                        .ProjectActorCreateOperation(
+                            wire.ActorCreate,
+                            frames.Length == 2 ? frames[1] : []
+                        )
+                        .Operation
                 ),
+                frames.Length == 2 ? frames[1] : [],
             ],
             _ => RoundTripRawApplication(
                 wire,

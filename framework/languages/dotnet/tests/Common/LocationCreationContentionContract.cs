@@ -181,12 +181,11 @@ internal static class LocationCreationContentionContract
         ZLinkObjectReservationRequest Reservation(int index)
         {
             var actorId = $"{actorIdPrefix}{index.ToString(CultureInfo.InvariantCulture)}";
-            var intent = Encoding.UTF8.GetBytes($"create:{actorId}");
             return new ZLinkObjectReservationRequest(
                 ZLinkPlacementObjectKind.Actor,
                 ZLinkAuthorityKeyCodec.EncodeActor(actorId),
                 actorType,
-                intent,
+                ReadOnlyMemory<byte>.Empty,
                 new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, rid),
                 descriptor.LifecycleGeneration,
                 owner,

@@ -111,7 +111,14 @@ internal static class ZLinkActorCreationTerminalCodec
                     ActorObjectGeneration = completion.Actor.ObjectGeneration,
                 },
             },
-            ActorCreateResult.Rejected => new() { Case3 = new() },
+            ActorCreateResult.Rejected => new()
+            {
+                Case3 = new()
+                {
+                    ActorId = completion.Actor.ActorId,
+                    ActorObjectGeneration = completion.Actor.ObjectGeneration,
+                },
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(completion)),
         };
 
@@ -128,7 +135,11 @@ internal static class ZLinkActorCreationTerminalCodec
                 created.ActorId,
                 created.ActorObjectGeneration
             ),
-            { Case3: not null } => new(ActorCreateResult.Rejected, string.Empty, 0),
+            { Case3: { } rejected } => new(
+                ActorCreateResult.Rejected,
+                rejected.ActorId,
+                rejected.ActorObjectGeneration
+            ),
             _ => null,
         };
 }

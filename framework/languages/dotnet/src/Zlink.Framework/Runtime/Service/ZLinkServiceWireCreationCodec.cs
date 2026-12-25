@@ -14,6 +14,8 @@ internal static partial class ZLinkServiceWireCodec
         if (
             !ZLinkSpotId.IsValid(operation.SpotId)
             || string.IsNullOrWhiteSpace(operation.StableType)
+            || operation.TargetNodeRid.IsEmpty
+            || operation.TargetNodeGeneration == 0
         )
             throw new ArgumentOutOfRangeException(nameof(operation));
         return EncodeCreationRequest(
@@ -31,10 +33,17 @@ internal static partial class ZLinkServiceWireCodec
                     SourceNodeGeneration = operation.SourceNodeGeneration,
                     SpotId = operation.SpotId,
                     StableType = operation.StableType,
-                    Reservation = ToWireReservation(operation.Reservation),
                     DeadlineUnixMs = operation.DeadlineUnixMs,
+                    TargetNodeRid = ByteString.CopyFrom(operation.TargetNodeRid.ToBytes()),
+                    TargetNodeGeneration = operation.TargetNodeGeneration,
+                    PayloadDescriptor = new()
+                    {
+                        PacketName = ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+                        ContentType = operation.ContentType,
+                    },
                 },
-            }
+            },
+            operation.Payload.Length
         );
     }
 
@@ -79,6 +88,8 @@ internal static partial class ZLinkServiceWireCodec
         if (
             string.IsNullOrEmpty(operation.ActorId)
             || string.IsNullOrWhiteSpace(operation.StableType)
+            || operation.TargetNodeRid.IsEmpty
+            || operation.TargetNodeGeneration == 0
         )
             throw new ArgumentOutOfRangeException(nameof(operation));
         return EncodeCreationRequest(
@@ -96,23 +107,39 @@ internal static partial class ZLinkServiceWireCodec
                     SourceNodeGeneration = operation.SourceNodeGeneration,
                     ActorId = operation.ActorId,
                     StableType = operation.StableType,
-                    Reservation = ToWireReservation(operation.Reservation),
                     DeadlineUnixMs = operation.DeadlineUnixMs,
+                    TargetNodeRid = ByteString.CopyFrom(operation.TargetNodeRid.ToBytes()),
+                    TargetNodeGeneration = operation.TargetNodeGeneration,
+                    PayloadDescriptor = new()
+                    {
+                        PacketName = ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+                        ContentType = operation.ContentType,
+                    },
                 },
-            }
+            },
+            operation.Payload.Length
         );
     }
 
-    private static byte[] EncodeCreationRequest(Pb.ServiceRecord request)
+    private static byte[] EncodeCreationRequest(Pb.ServiceRecord request, long payloadBytes = 0)
     {
-        if (ServiceWireValidator.Validate(request, new ValidatorContext()) is { } error)
+        if (
+            ServiceWireValidator.Validate(
+                request,
+                new ValidatorContext { PayloadBytes = payloadBytes }
+            ) is
+            { } error
+        )
             throw new ArgumentException(
                 $"Invalid creation request at {error.Field} ({error.Rule})."
             );
         return request.ToByteArray();
     }
 
-    internal static ActorCreateOperationRecord ProjectActorCreateOperation(Pb.ActorCreate body) =>
+    internal static ActorCreateOperationRecord ProjectActorCreateOperation(
+        Pb.ActorCreate body,
+        ReadOnlyMemory<byte> payload
+    ) =>
         new(
             new ActorCreateOperation(
                 body.Correlation,
@@ -121,12 +148,18 @@ internal static partial class ZLinkServiceWireCodec
                 body.SourceNodeGeneration,
                 body.ActorId,
                 body.StableType,
-                ProjectReservation(body.Reservation),
-                body.DeadlineUnixMs
+                body.DeadlineUnixMs,
+                RoutingId.From(body.TargetNodeRid.Span),
+                body.TargetNodeGeneration,
+                body.PayloadDescriptor.ContentType,
+                payload
             )
         );
 
-    internal static UserSpotOperationRecord ProjectUserSpotOperation(Pb.ServiceRecord wire)
+    internal static UserSpotOperationRecord ProjectUserSpotOperation(
+        Pb.ServiceRecord wire,
+        ReadOnlyMemory<byte> payload
+    )
     {
         if (wire.UserSpotCreate is { } create)
             return new(
@@ -138,8 +171,11 @@ internal static partial class ZLinkServiceWireCodec
                     create.SourceNodeGeneration,
                     create.SpotId,
                     create.StableType,
-                    ProjectReservation(create.Reservation),
-                    create.DeadlineUnixMs
+                    create.DeadlineUnixMs,
+                    RoutingId.From(create.TargetNodeRid.Span),
+                    create.TargetNodeGeneration,
+                    create.PayloadDescriptor.ContentType,
+                    payload
                 ),
                 default
             );
@@ -164,41 +200,6 @@ internal static partial class ZLinkServiceWireCodec
             )
         );
     }
-
-    private static Pb.ObjectReservationFence ToWireReservation(ObjectReservationFence value)
-    {
-        if (
-            string.IsNullOrWhiteSpace(value.ReservationId)
-            || string.IsNullOrWhiteSpace(value.ExpectedStoreVersion)
-            || string.IsNullOrWhiteSpace(value.TargetOwnerId)
-        )
-            throw new ArgumentOutOfRangeException(nameof(value));
-        return new()
-        {
-            ReservationId = value.ReservationId,
-            ExpectedStoreVersion = value.ExpectedStoreVersion,
-            ObjectGeneration = value.ObjectGeneration,
-            AuthorityOwnerGeneration = value.AuthorityOwnerGeneration,
-            TargetNodeRid = ByteString.CopyFrom(value.TargetNodeRid.ToBytes()),
-            TargetNodeGeneration = value.TargetNodeGeneration,
-            TargetOwnerId = value.TargetOwnerId,
-            TargetOwnerLeaseGeneration = value.TargetOwnerLeaseGeneration,
-            PendingCapacityDelta = value.PendingCapacityDelta,
-        };
-    }
-
-    private static ObjectReservationFence ProjectReservation(Pb.ObjectReservationFence value) =>
-        new(
-            value.ReservationId,
-            value.ExpectedStoreVersion,
-            value.ObjectGeneration,
-            value.AuthorityOwnerGeneration,
-            RoutingId.From(value.TargetNodeRid.Span),
-            value.TargetNodeGeneration,
-            value.TargetOwnerId,
-            value.TargetOwnerLeaseGeneration,
-            value.PendingCapacityDelta
-        );
 
     internal static byte[] EncodeUserSpotCreateReply(
         ulong correlation,
@@ -254,10 +255,7 @@ internal static partial class ZLinkServiceWireCodec
         long? payloadBytes = null
     )
     {
-        if (
-            completion is { } value
-            && (value.Result == ActorCreateResult.Rejected) != (value.Actor == default)
-        )
+        if (completion is { } value && value.Actor == default)
             throw new ArgumentOutOfRangeException(nameof(completion));
         return EncodeInstanceSpotReply(
             correlation,
@@ -373,9 +371,7 @@ internal static partial class ZLinkServiceWireCodec
         var value = ZLinkActorCreationTerminalCodec.ProjectCompletion(wire)!;
         return new(
             value.Result,
-            value.Result == ActorCreateResult.Rejected
-                ? default
-                : new ActorRef(value.ActorId, value.ObjectGeneration, meshName, targetNodeRid)
+            new ActorRef(value.ActorId, value.ObjectGeneration, meshName, targetNodeRid)
         );
     }
 }

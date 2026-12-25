@@ -35,6 +35,7 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private readonly IZLinkLocationRepository _store;
     private readonly TimeProvider _time;
     internal TimeProvider TimeProvider => _time;
+    internal TimeSpan OwnerLeaseRenewTimeout => _options.OwnerLeaseRenewTimeout;
     private readonly IReadOnlyList<KeyValuePair<string, string>> _metricScopes;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly ZLinkStateLane _lane = new();
