@@ -1268,7 +1268,7 @@ authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 
 |---|---|
 | 최종 결과가 있다. | 그 결과로 답한다. |
 | 최종 결과가 없고, authority가 자기 `reservationId`의 `Creating`이다. | 수용 공간 record도 다시 읽고, authority에는 자기 예약의 `StoreVersion`을, 수용 공간에는 방금 읽은 version을 조건으로 걸어 이미 정한 결과를 다시 제출한다. Callback은 다시 실행하지 않는다. |
-| 최종 결과가 없고, authority가 그 밖의 상태다. | 이 예약은 결과 없이 이미 끝났고, 앞서 제출한 batch도 이제 반영될 수 없다. 다시 제출하지 않고 `actorLocationStale`이나 `spotMoving`으로 답한다. |
+| 최종 결과가 없고, authority가 그 밖의 상태다. | 이 예약은 이미 끝났고, 앞서 제출한 batch도 이제 반영될 수 없다. 다시 제출하지 않고 `actorLocationStale`이나 `spotMoving`으로 답한다. |
 
 같은 target의 다른 생성이 수용 공간 record를 먼저 바꾸면 이 batch는 `Conflict`가 된다. 그때 그만두면 owner lease가
 유효한 동안 `Creating`과 pending 공간이 남는다. 그래서 다시 제출하는 데에는 deadline을 두지 않으며, 이 예약이 끝난 것을

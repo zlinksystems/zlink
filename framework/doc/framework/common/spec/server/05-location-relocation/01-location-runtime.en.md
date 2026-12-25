@@ -1510,7 +1510,7 @@ result. In the other order it would miss a result that takes effect between the 
 |---|---|
 | There is a final result. | Answers with that result. |
 | There is no final result, and the authority is `Creating` with its own `reservationId`. | Reads the capacity record again too, and submits the result it already decided again, on the condition of its own reservation's `StoreVersion` for the authority and of the version it just read for the capacity. It doesn't run the callback again. |
-| There is no final result, and the authority is in any other state. | This reservation has already ended without a result, and the batch submitted earlier can no longer take effect. It doesn't submit again and answers with `actorLocationStale` or `spotMoving`. |
+| There is no final result, and the authority is in any other state. | This reservation has already ended, and the batch submitted earlier can no longer take effect. It doesn't submit again and answers with `actorLocationStale` or `spotMoving`. |
 
 This batch becomes a `Conflict` when another creation on the same target changes the capacity record first. If the target
 stopped there, `Creating` and the pending capacity would stay as long as its owner lease is valid. So the resubmission has
