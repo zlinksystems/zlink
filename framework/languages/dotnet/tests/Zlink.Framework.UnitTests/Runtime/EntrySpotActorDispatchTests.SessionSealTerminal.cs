@@ -271,8 +271,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 forced = true;
                 return ValueTask.CompletedTask;
             },
-            StopAutoConnect: static () => ValueTask.CompletedTask,
-            StopLocation: static () => ValueTask.CompletedTask,
+            StopAutoConnect: static _ => ValueTask.CompletedTask,
+            StopLocation: static _ => ValueTask.CompletedTask,
             CaptureRelocationFence: static () => new ZLinkRelocationAdmissionFence(1),
             AcquireRelocationRollback: static _ => new ZLinkRelocationRollbackLease(),
             ReopenRelocationAdmissions: (_, _) =>
