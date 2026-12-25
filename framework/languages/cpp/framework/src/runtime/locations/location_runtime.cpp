@@ -574,12 +574,45 @@ void location_runtime_t::discarded_authority_t::progress (location_owner_token_t
         return;
     if (!detail::task_result_access_t::read (settled))
         return;
-    pending.emplace (store.cleanup_discarded (key, fence, std::move (owner)));
+    pending.emplace (cleanup (std::move (owner)));
     detail::observe_task_terminal (*pending,
                                    [self = shared_from_this ()] (const result_t<bool> &result) {
                                        if (result && result.value ())
                                            self->drained.complete (result_t<void>::success ());
                                    });
+}
+
+bool location_runtime_t::discarded_reservations_t::add (discarded_reservation_t reservation)
+{
+    const std::lock_guard lock (mutex);
+    auto &reservations = by_authority[reservation.authority_key.value];
+    reservations.push_back (std::move (reservation));
+    return reservations.size () == 1;
+}
+
+task_t<bool> location_runtime_t::discarded_reservations_t::cleanup (
+  std::shared_ptr<discarded_reservations_t> watched,
+  location_repository_t &store,
+  std::string key,
+  location_owner_token_t owner)
+{
+    std::vector<discarded_reservation_t> checked;
+    {
+        const std::lock_guard lock (watched->mutex);
+        checked = watched->by_authority[key];
+    }
+    auto left = co_await store.cleanup_reservations (checked, std::move (owner));
+    // A reservation can be added during the Store calls. It is appended after the checked ones.
+    const std::lock_guard lock (watched->mutex);
+    const auto found = watched->by_authority.find (key);
+    auto &reservations = found->second;
+    left.insert (left.end (), reservations.begin () + static_cast<std::ptrdiff_t> (checked.size ()),
+                 reservations.end ());
+    reservations = std::move (left);
+    if (!reservations.empty ())
+        co_return false;
+    watched->by_authority.erase (found);
+    co_return true;
 }
 
 void location_runtime_t::discarded_authority_t::stop_observation ()
@@ -1480,11 +1513,9 @@ location_runtime_t::heartbeat_attempt_t::heartbeat_attempt_t (
 {
 }
 
-location_runtime_t::discarded_authority_t::discarded_authority_t (location_repository_t &store,
-                                                                  authority_key_t key,
-                                                                  authority_snapshot_t fence,
+location_runtime_t::discarded_authority_t::discarded_authority_t (discarded_cleanup_t cleanup,
                                                                   task_t<void> settled) :
-    store (store), key (std::move (key)), fence (std::move (fence)), settled (std::move (settled))
+    cleanup (std::move (cleanup)), settled (std::move (settled))
 {
 }
 

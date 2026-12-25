@@ -182,10 +182,23 @@ struct public_host_runtime_test_access_t
     // Instance Spot activation.
 
     static task_t<void> activate (public_host_runtime_t &host,
-                                  protocol::instance_activation_recovery_t command,
+                                  protocol::instance_activation_message_t command,
                                   std::function<void (instance_spot_activation_result_t)> done)
     {
         return host.dispatch_instance_spot_activation (std::move (command), {}, std::move (done));
+    }
+
+    // The last operation that waits for the creation of this Spot. Null without one.
+    static const void *latest_activation (public_host_runtime_t &host, const std::string &spot_id)
+    {
+        return host._lifecycle_configuration_lane
+          .run ([&] () -> const void * {
+              const auto found = host._instance_spot_activation_admissions.find (spot_id);
+              return found == host._instance_spot_activation_admissions.end ()
+                       ? nullptr
+                       : found->second.get ();
+          })
+          .get ();
     }
 
     static bool expire_activation (public_host_runtime_t &host, const std::string &spot_id)

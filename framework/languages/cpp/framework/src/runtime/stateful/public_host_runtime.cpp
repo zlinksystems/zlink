@@ -1508,7 +1508,7 @@ task_t<void> public_host_runtime_t::admit_spot_application (
 }
 
 protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instance_spot (
-  const protocol::instance_activation_recovery_t &command,
+  const protocol::instance_activation_message_t &command,
   protocol::request_source_fence_t source,
   bool capture_flow)
 {
@@ -1558,7 +1558,7 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
 }
 
 task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instance_spot (
-  const protocol::instance_activation_recovery_t &command,
+  const protocol::instance_activation_message_t &command,
   const mesh::service_mailbox_t::claim_handle_t &slot,
   std::shared_ptr<const mesh::service_mailbox_reply_target_t> reply_target)
 {

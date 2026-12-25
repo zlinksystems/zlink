@@ -15,7 +15,6 @@
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
-#include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -66,7 +65,9 @@ TEST (ZLinkFrameworkInstanceSpotActivation, RecoveredRequestWithoutNativeTokenDo
 }
 } // namespace
 
-TEST (CppFrameworkInstanceSpotActivation, StartupReleasesPreviousLifecycleBeforeRecoveryRoot)
+// Location runtime §7.1: a restarted host releases what its previous process left Creating. It
+// needs no Relocation Store, and no message of that process runs.
+TEST (CppFrameworkInstanceSpotActivation, StartupReleasesTheReservationOfThePreviousLifecycle)
 {
     using namespace std::chrono_literals;
     namespace fw = zlink::framework;
@@ -98,34 +99,9 @@ TEST (CppFrameworkInstanceSpotActivation, StartupReleasesPreviousLifecycleBefore
                  .value ()
                  .status,
                fw::location_write_status_t::stored);
-    class roots_t final : public rt::stateful::relocation_store_port_t
-    {
-      public:
-        std::function<void ()> before_remove;
-        bool exists = true;
-        rt::stateful::relocation_stored_t put (const std::vector<std::uint8_t> &,
-                                               std::chrono::hours,
-                                               std::chrono::steady_clock::time_point) override
-        {
-            return {"startup-root", 0};
-        }
-        std::optional<std::vector<std::uint8_t>> get (const std::string &) override
-        {
-            ADD_FAILURE () << "Old lifecycle must not replay";
-            return std::nullopt;
-        }
-        void remove (const std::string &reference) override
-        {
-            EXPECT_EQ (reference, "startup-root");
-            before_remove ();
-            EXPECT_TRUE (exists);
-            exists = false;
-        }
-    };
-    auto roots = std::make_shared<roots_t> ();
     fw::object_reserve_request_t request;
     request.key = {fw::placement_object_kind_t::instance_spot, "startup-spot"};
-    request.intent = {"room", "startup-root", {}, 4};
+    request.intent.stable_type = "room";
     request.target = {descriptor.mesh_name, fw::node_rid_t::from_string ("startup-target"), 1,
                       owner};
     request.creating_payload = fw::test::spot_authority_fixture (request, true);
@@ -135,19 +111,6 @@ TEST (CppFrameworkInstanceSpotActivation, StartupReleasesPreviousLifecycleBefore
     const auto reserved = store->reserve (request).result ().value ();
     ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (reserved));
     const auto key = rt::spot_authority_key ("startup-spot");
-    roots->before_remove = [&] {
-        EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (
-          store->read_authority (key).result ().value ()));
-        const auto capacity = std::get<fw::store_found_t> (
-          provider
-            ->read ({std::string ("zlink:v12:capacity") + '\0' + "startup-mesh" + '\0'
-                     + descriptor.rid.to_hex () + '\0' + "spots" + '\0' + "pending"})
-            .result ()
-            .value ());
-        const auto counts =
-          nlohmann::json::parse (capacity.value.bytes.begin (), capacity.value.bytes.end ());
-        EXPECT_EQ (counts, 0);
-    };
     store->remove_mesh_node ({descriptor.mesh_name, descriptor.rid}, owner).result ().value ();
     descriptor.lifecycle_generation = 2;
     ASSERT_EQ (store->update_mesh_node (descriptor, fw::location_write_intent_t::new_claim)
@@ -163,7 +126,7 @@ TEST (CppFrameworkInstanceSpotActivation, StartupReleasesPreviousLifecycleBefore
                               .advertised_endpoint = "tcp://127.0.0.1:0"},
                .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
     target->configure_instance_spot_operations (
-      store, roots, [owner] { return owner; },
+      store, [owner] { return owner; },
       host::instance_spot_activation_materializer_t{
         [] (const auto &, const auto &, auto &) -> zlink::framework::task_t<bool> {
             ADD_FAILURE () << "Old lifecycle must not prepare";
@@ -175,13 +138,26 @@ TEST (CppFrameworkInstanceSpotActivation, StartupReleasesPreviousLifecycleBefore
             accept_activation ();
             co_return host::instance_spot_activation_result_t{};
         }});
-    ASSERT_TRUE (roots->exists);
     target->start ();
-    target->recover_instance_spot_activations ().result ().value ();
-    EXPECT_FALSE (roots->exists);
+    EXPECT_EQ (1u, target->release_ended_instance_spots ().result ().value ());
+    EXPECT_TRUE (std::holds_alternative<fw::authority_missing_t> (
+      store->read_authority (key).result ().value ()));
+    const auto capacity = std::get<fw::store_found_t> (
+      provider
+        ->read ({std::string ("zlink:v12:capacity") + '\0' + "startup-mesh" + '\0'
+                 + descriptor.rid.to_hex () + '\0' + "spots" + '\0' + "pending"})
+        .result ()
+        .value ());
+    const auto counts =
+      nlohmann::json::parse (capacity.value.bytes.begin (), capacity.value.bytes.end ());
+    EXPECT_EQ (counts, 0);
+    EXPECT_EQ (0u, target->release_ended_instance_spots ().result ().value ());
+    target->close ();
 }
 
-static void verify_ready_recovery_root_deletion (bool local_available)
+// A later request reads the Ready authority while the first handler runs. It joins the local Spot
+// behind that handler, or creates the Spot of the same generation again when it is gone.
+static void verify_request_during_first_handler (bool local_available)
 {
     using namespace std::chrono_literals;
     namespace fw = zlink::framework;
@@ -234,37 +210,6 @@ static void verify_ready_recovery_root_deletion (bool local_available)
                  .result ()
                  .value ()
                  .status);
-    auto blob_store = std::make_shared<rt::in_memory_relocation_store_t> ();
-    auto blobs = std::make_shared<rt::provider_relocation_repository_t> (*blob_store);
-
-    class observed_roots_t final : public rt::stateful::relocation_store_port_t
-    {
-      public:
-        explicit observed_roots_t (std::shared_ptr<fw::relocation_repository_t> value) :
-            inner (std::move (value))
-        {
-        }
-        rt::stateful::relocation_stored_t
-        put (const std::vector<std::uint8_t> &bytes,
-             std::chrono::hours retention,
-             std::chrono::steady_clock::time_point deadline) override
-        {
-            return inner.put (bytes, retention, deadline);
-        }
-        std::optional<std::vector<std::uint8_t>> get (const std::string &reference) override
-        {
-            return inner.get (reference);
-        }
-        void remove (const std::string &reference) override
-        {
-            inner.remove (reference);
-            deleted.store (true);
-        }
-        rt::stateful::public_relocation_store_adapter_t inner;
-        std::atomic_bool deleted{false};
-    };
-    auto relocations = std::make_shared<observed_roots_t> (blobs);
-
     auto target = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "same-target",
                               .node_routing_id = zlink::routing_id_t::from ("target").to_bytes (),
@@ -286,7 +231,7 @@ static void verify_ready_recovery_root_deletion (bool local_available)
     auto local_spots = fw::detail::spot_node_runtime_t::from (builder, "same-target");
     ASSERT_TRUE (local_spots);
     target->configure_instance_spot_operations (
-      store, relocations, [owner] { return owner; },
+      store, [owner] { return owner; },
       host::instance_spot_activation_materializer_t{
         [&] (const auto &request, const auto &snapshot, auto &) -> zlink::framework::task_t<bool> {
             const auto created = co_await local_spots->get_or_create_spot_async (
@@ -394,43 +339,33 @@ static void verify_ready_recovery_root_deletion (bool local_available)
     first_handler.complete (fw::result_t<host::instance_spot_activation_result_t>::success (
       {wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
        rt::protocol::application_payload_t{"reply", "application/json", {'1'}}}));
-    while (!relocations->deleted.load () && std::chrono::steady_clock::now () < until)
-        pump ();
-    ASSERT_TRUE (relocations->deleted.load ());
-    store->release.complete (fw::result_t<void>::success ());
-    while ((first.wait_for (0ms) != std::future_status::ready
-            || second.wait_for (0ms) != std::future_status::ready)
+    while (first.wait_for (0ms) != std::future_status::ready
            && std::chrono::steady_clock::now () < until)
         pump ();
     ASSERT_EQ (std::future_status::ready, first.wait_for (0ms));
+    store->release.complete (fw::result_t<void>::success ());
+    while (second.wait_for (0ms) != std::future_status::ready
+           && std::chrono::steady_clock::now () < until)
+        pump ();
     ASSERT_EQ (std::future_status::ready, second.wait_for (0ms));
     const auto [first_header, first_payload] = first.get ();
     const auto [second_header, second_payload] = second.get ();
     EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK, first_header.terminal_result);
     ASSERT_TRUE (first_payload);
     EXPECT_EQ (std::vector<std::uint8_t>{'1'}, first_payload->payload_bytes ());
-    if (local_available) {
-        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK, second_header.terminal_result);
-        ASSERT_TRUE (second_payload);
-        EXPECT_EQ (std::vector<std::uint8_t>{'2'}, second_payload->payload_bytes ());
-    } else {
-        const auto failure = rt::messaging::request_failure_mapper_t{}.target_failure_reply (
-          fw::framework_error_kind_t::data_lost);
-        ASSERT_TRUE (failure);
-        EXPECT_EQ (failure->terminal_result, second_header.terminal_result);
-        EXPECT_EQ (failure->failure_code, second_header.failure_code);
-        EXPECT_FALSE (second_payload);
-        EXPECT_EQ (1, entered.load ());
-    }
+    EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK, second_header.terminal_result);
+    ASSERT_TRUE (second_payload);
+    EXPECT_EQ (std::vector<std::uint8_t>{'2'}, second_payload->payload_bytes ());
+    EXPECT_EQ (2, entered.load ());
     local_spots->release_native_handles ();
 }
 
-TEST (CppFrameworkInstanceSpotActivation, ReadyLocalAdmissionSurvivesRecoveryRootDeletion)
+TEST (CppFrameworkInstanceSpotActivation, ARequestJoinsTheSpotWhoseFirstHandlerRuns)
 {
-    verify_ready_recovery_root_deletion (true);
+    verify_request_during_first_handler (true);
 }
 
-TEST (CppFrameworkInstanceSpotActivation, RecoveryWithoutLocalAdmissionRejectsMissingRoot)
+TEST (CppFrameworkInstanceSpotActivation, AReadyRecordOfThisOwnerNeedsNoStoredMessage)
 {
-    verify_ready_recovery_root_deletion (false);
+    verify_request_during_first_handler (false);
 }

@@ -52,9 +52,11 @@ class actor_destroy_store_t final : public fw::location_store_t
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
     {
         const auto authority = authority_key.load ();
+        // A Create reads the authority before it chooses a target (location runtime §6.1), at most
+        // once more to release an ended record, and once to reserve. The fourth read is a reread.
         const bool rereading = authority && key.value == authority->value
                                && authority_reads.load () >= 0
-                               && authority_reads.fetch_add (1) == 1;
+                               && authority_reads.fetch_add (1) == 3;
         auto read = inner->read (std::move (key));
         if (rereading) {
             fw::detail::observe_task_terminal (
