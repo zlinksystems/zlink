@@ -41,13 +41,157 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkLocationStoreFormatStartupTest {
     private static final ZLinkStoreKey FORMAT = new ZLinkStoreKey("zlink:v12:format");
     private static final ZLinkStoreKey FLOOR = new ZLinkStoreKey("zlink:v12:generation-floor");
     private static final String LEGACY_PREFIX = "zlink:v11:capacity:";
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "emptyStore",
+                "currentFormat",
+                "earlierVersion",
+                "unknownFormat",
+                "earlierVersionStartsMeanwhile"
+            })
+    void decidesStoreFormatAccordingToSharedFixture(String name) throws Exception {
+        var scenario = ZLinkLocationContentionFixture.scenario("storeFormatCases");
+        assertEquals(FORMAT.value(), scenario.required("key").asText());
+        var example = scenario.required("cases").required(name);
+        var store = new FormatWriteStore();
+        for (var row : example.required("rows")) {
+            put(
+                    store.inner,
+                    new ZLinkStoreKey(row.required("key").asText()),
+                    row.required("value").asText());
+        }
+        var meanwhile = example.path("writtenBeforeMarker");
+        if (!meanwhile.isMissingNode()) {
+            store.key = new ZLinkStoreKey(meanwhile.required("key").asText());
+            store.writtenBefore = meanwhile.required("value").asText();
+        }
+
+        var expected = example.required("expected");
+        String format = expected.required("format").asText();
+        try (var host = start(store)) {
+            switch (expected.required("startup").asText()) {
+                case "started" -> startup(host);
+                case "configurationError" -> {
+                    var failure =
+                            assertInstanceOf(
+                                    ZLinkConfigurationException.class, startupFailure(host));
+                    if (format.equals("converted"))
+                        assertEquals(
+                                scenario.required("earlierVersionError").asText(),
+                                failure.getMessage());
+                }
+                default -> fail("Unknown fixture outcome: " + expected);
+            }
+        }
+        assertEquals(format, value(store.inner, FORMAT));
+        if (expected.required("startup").asText().equals("configurationError")) {
+            // Only the conversion before the marker may write, and a stored marker rules it out.
+            assertEquals(
+                    meanwhile.isMissingNode() ? List.of() : List.of(FLOOR, FORMAT), store.written);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"single-store", "converted"})
+    void formatWithoutAResponseIsDecidedByTheStoredValue(String stored) throws Exception {
+        var store = new FormatWriteStore();
+        store.key = FORMAT;
+        store.writtenBefore = stored.equals("converted") ? stored : null;
+        store.loseResponse = true;
+        try (var host = start(store)) {
+            if (stored.equals("converted"))
+                assertInstanceOf(ZLinkConfigurationException.class, startupFailure(host));
+            else startup(host);
+        }
+        assertEquals(stored, value(store.inner, FORMAT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"zlink:v12:format", "zlink:v12:generation-floor"})
+    void unwrittenConversionKeyIsWrittenAgain(String key) throws Exception {
+        for (boolean lost : new boolean[] {false, true}) {
+            var store = new FormatWriteStore();
+            store.key = new ZLinkStoreKey(key);
+            store.skipWrite = true;
+            store.loseResponse = lost;
+            try (var host = start(store)) {
+                startup(host);
+            }
+            assertEquals("1", value(store.inner, FLOOR));
+            assertEquals("single-store", value(store.inner, FORMAT));
+            assertEquals(2, store.written.stream().filter(store.key::equals).count());
+        }
+    }
+
+    @Test
+    void generationFloorWrittenByAnotherNodeIsValidated() throws Exception {
+        for (boolean lost : new boolean[] {false, true}) {
+            var store = new FormatWriteStore();
+            store.key = FLOOR;
+            store.writtenBefore = "0";
+            store.loseResponse = lost;
+            try (var host = start(store)) {
+                assertInstanceOf(ZLinkConfigurationException.class, startupFailure(host));
+            }
+            assertEquals("0", value(store.inner, FLOOR));
+            assertNull(value(store.inner, FORMAT));
+        }
+    }
+
+    /** Controls the first write of one conversion key and records every key that a host writes. */
+    private static final class FormatWriteStore implements ZLinkLocationStore {
+        private final ZLinkLocationStore inner = new ZLinkInMemoryProviderLocationStore();
+        private final List<ZLinkStoreKey> written = new CopyOnWriteArrayList<>();
+        private final AtomicBoolean controlled = new AtomicBoolean();
+        private ZLinkStoreKey key;
+        private String writtenBefore;
+        private boolean skipWrite;
+        private boolean loseResponse;
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            return inner.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            var keys = request.mutations().stream().map(ZLinkStoreMutation::key).toList();
+            written.addAll(keys);
+            if (key == null || !keys.contains(key) || !controlled.compareAndSet(false, true))
+                return inner.write(request, cancellation);
+            if (writtenBefore != null) put(inner, key, writtenBefore);
+            CompletionStage<ZLinkStoreWriteResult> response =
+                    skipWrite
+                            ? CompletableFuture.completedFuture(
+                                    new ZLinkStoreWriteConflict(Instant.now()))
+                            : inner.write(request, cancellation);
+            return loseResponse
+                    ? response.thenCompose(
+                            ignored ->
+                                    CompletableFuture.failedFuture(
+                                            new IllegalStateException("no response")))
+                    : response;
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            return inner.scan(request, cancellation);
+        }
+    }
 
     @Test
     void threeHostsConvertTheSameStoreBeforeOtherWrites() throws Exception {
@@ -157,7 +301,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         try (var host = start(store)) {
             startup(host);
         }
-        assertEquals("converted", value(store.inner, FORMAT));
+        assertEquals("single-store", value(store.inner, FORMAT));
         assertEquals("1", value(store.inner, FLOOR));
         assertEquals("2", value(store.inner, capacity("61", "actors", "active")));
         assertEquals("3", value(store.inner, capacity("62", "actors", "active")));
@@ -208,7 +352,7 @@ final class ZLinkLocationStoreFormatStartupTest {
                 try (var host = start(store, mesh)) {
                     startup(host);
                 }
-                assertEquals("converted", value(store, FORMAT));
+                assertEquals("single-store", value(store, FORMAT));
                 for (var row : rows) {
                     assertNull(value(store, new ZLinkStoreKey(row.required("key").asText())));
                 }
@@ -246,7 +390,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         assertNull(value(store, legacy("a")));
         assertEquals("2", value(store, capacity("61", "actors", "active")));
         assertNull(value(store, capacity("61", "actors", "pending")));
-        assertEquals("converted", value(store, FORMAT));
+        assertEquals("single-store", value(store, FORMAT));
     }
 
     @ParameterizedTest
@@ -403,7 +547,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         try (var host = start(fit)) {
             startup(host);
         }
-        assertEquals("converted", value(fit.inner, FORMAT));
+        assertEquals("single-store", value(fit.inner, FORMAT));
         assertEquals(
                 "1", value(fit.inner, capacity("61", "spot-type\0userSpot\0type2045", "active")));
         assertNull(value(fit.inner, capacity("61", "spot-type\0userSpot\0type0", "pending")));
@@ -449,7 +593,7 @@ final class ZLinkLocationStoreFormatStartupTest {
             startup(host);
         }
         assertNull(value(store.inner, legacy("a")));
-        assertEquals("converted", value(store.inner, FORMAT));
+        assertEquals("single-store", value(store.inner, FORMAT));
     }
 
     @Test
@@ -462,7 +606,7 @@ final class ZLinkLocationStoreFormatStartupTest {
         }
         assertNull(value(store.inner, legacy("a")));
         assertNull(value(store.inner, capacity("61", "actors", "active")));
-        assertEquals("converted", value(store.inner, FORMAT));
+        assertEquals("single-store", value(store.inner, FORMAT));
     }
 
     @Test

@@ -47,7 +47,7 @@
       }
     ],
     "expected": {
-      "format": "converted",
+      "format": "single-store",
       "generationFloor": 17,
       "remainingLegacyRecords": 0,
       "writesBeforeConversion": 0

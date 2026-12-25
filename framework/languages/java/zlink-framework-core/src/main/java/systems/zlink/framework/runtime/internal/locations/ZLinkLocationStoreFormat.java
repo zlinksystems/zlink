@@ -20,8 +20,9 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Supplier;
 
-/** Converts the Location Store before the first owner claim, as required by Store §8.1. */
+/** Decides the Location Store format and converts a v11 Store before any other write (§8.1). */
 final class ZLinkLocationStoreFormat {
     static final ZLinkStoreKey FLOOR = new ZLinkStoreKey("zlink:v12:generation-floor");
     static final ZLinkStoreKey LEGACY_OBJECT_COUNTER =
@@ -30,7 +31,8 @@ final class ZLinkLocationStoreFormat {
             new ZLinkStoreKey("zlink:v11:authority-owner-counter");
 
     private static final ZLinkStoreKey FORMAT = new ZLinkStoreKey("zlink:v12:format");
-    private static final byte[] CONVERTED = "converted".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] SINGLE_STORE = "single-store".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] EARLIER_VERSION = "converted".getBytes(StandardCharsets.UTF_8);
     private static final int PAGE_SIZE = 1000;
 
     private final ZLinkLocationStore provider;
@@ -52,12 +54,7 @@ final class ZLinkLocationStoreFormat {
                 .thenCompose(this::read)
                 .thenCompose(
                         format -> {
-                            if (format instanceof ZLinkStoreReadFound found) {
-                                if (!Arrays.equals(CONVERTED, found.value().bytes()))
-                                    throw new ZLinkConfigurationException(
-                                            "Unrecognized Location Store format");
-                                return CompletableFuture.completedFuture(null);
-                            }
+                            if (isCurrent(format)) return CompletableFuture.completedFuture(null);
                             return authority
                                     .settleLegacyAggregates(cancellation)
                                     .exceptionallyCompose(
@@ -65,6 +62,21 @@ final class ZLinkLocationStoreFormat {
                                     .thenCompose(ignored -> ensureFloor())
                                     .thenCompose(ignored -> movePage(null));
                         });
+    }
+
+    /**
+     * The table of Store §8.1: true for the current format, false when the Store has none yet. Any
+     * other value stops the startup.
+     */
+    private static boolean isCurrent(ZLinkStoreReadResult format) {
+        if (!(format instanceof ZLinkStoreReadFound found)) return false;
+        byte[] value = found.value().bytes();
+        if (Arrays.equals(SINGLE_STORE, value)) return true;
+        if (Arrays.equals(EARLIER_VERSION, value))
+            throw new ZLinkConfigurationException(
+                    "The Location Store was used by Framework 0.36 or earlier. Stop every server,"
+                            + " empty the store, and start again.");
+        throw new ZLinkConfigurationException("Unrecognized Location Store format");
     }
 
     private static CompletionStage<Void> settlementFailure(Throwable failure) {
@@ -93,7 +105,12 @@ final class ZLinkLocationStoreFormat {
                                             read(LEGACY_AUTHORITY_OWNER_COUNTER),
                                             (object, owner) ->
                                                     Math.max(generation(object), generation(owner)))
-                                    .thenCompose(value -> putMissing(FLOOR, encodeCounter(value)));
+                                    .thenCompose(
+                                            value ->
+                                                    putMissing(
+                                                            FLOOR,
+                                                            encodeCounter(value),
+                                                            this::ensureFloor));
                         });
     }
 
@@ -106,7 +123,7 @@ final class ZLinkLocationStoreFormat {
                             if (cursor == null
                                     && page.items().isEmpty()
                                     && page.nextCursor() == null) {
-                                return putMissing(FORMAT, CONVERTED);
+                                return putMissing(FORMAT, SINGLE_STORE, this::convert);
                             }
                             CompletionStage<Void> moved = CompletableFuture.completedFuture(null);
                             for (var item : page.items()) {
@@ -258,7 +275,11 @@ final class ZLinkLocationStoreFormat {
                         });
     }
 
-    private CompletionStage<Void> putMissing(ZLinkStoreKey key, byte[] bytes) {
+    /**
+     * After a conflict or a lost response the stored value decides, so {@code decide} runs again.
+     */
+    private CompletionStage<Void> putMissing(
+            ZLinkStoreKey key, byte[] bytes, Supplier<CompletionStage<Void>> decide) {
         var request =
                 new ZLinkStoreWriteRequest(
                         List.of(new ZLinkStoreMissingCondition(key)),
@@ -266,26 +287,22 @@ final class ZLinkLocationStoreFormat {
         return write(request)
                 .<CompletionStage<Void>>handle(
                         (result, failure) -> {
-                            if (failure == null) {
-                                if (result instanceof ZLinkStoreWriteApplied
-                                        || result instanceof ZLinkStoreWriteConflict)
-                                    return CompletableFuture.<Void>completedFuture(null);
+                            if (failure != null) {
+                                Throwable cause = unwrap(failure);
+                                if (!(cause instanceof ZLinkLocationStoreFailure))
+                                    return CompletableFuture.<Void>failedFuture(cause);
+                            } else if (result instanceof ZLinkStoreWriteApplied) {
+                                return CompletableFuture.<Void>completedFuture(null);
+                            } else if (!(result instanceof ZLinkStoreWriteConflict)) {
                                 return CompletableFuture.<Void>failedFuture(
                                         new ZLinkConfigurationException(
                                                 "Location Store rejected conversion key "
                                                         + key.value()));
                             }
-                            Throwable cause = unwrap(failure);
-                            if (!(cause instanceof ZLinkLocationStoreFailure))
-                                return CompletableFuture.<Void>failedFuture(cause);
-                            return read(key)
-                                    .thenCompose(
-                                            read ->
-                                                    read instanceof ZLinkStoreReadFound
-                                                            ? CompletableFuture.completedFuture(
-                                                                    null)
-                                                            : CompletableFuture.failedFuture(
-                                                                    cause));
+                            return CompletableFuture.completedFuture(null)
+                                    .thenComposeAsync(
+                                            ignored -> decide.get(),
+                                            ZLinkExecutionSubmission.infrastructureExecutor());
                         })
                 .thenCompose(stage -> stage);
     }
