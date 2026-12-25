@@ -575,7 +575,6 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 new(
                     new HashSet<ZLinkAuthorityKey> { ZLinkAuthorityKeyCodec.EncodeActor("pending") }
                 ),
-                TimeSpan.Zero,
                 CancellationToken.None
             );
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));

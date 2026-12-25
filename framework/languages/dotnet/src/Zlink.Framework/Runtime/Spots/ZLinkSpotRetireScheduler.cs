@@ -499,7 +499,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                 return ZLinkRelocationUnitResult.Terminal(
                     MapFailureReason(exception, committed: false),
                     ZLinkRelocationCommitKnowledge.NotCommitted,
-                    sourceTerminalized: false
+                    sourceTerminalized: true
                 );
             }
 
