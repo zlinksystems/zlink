@@ -1,4 +1,5 @@
 use std::any::Any;
+#[cfg(unix)]
 use std::os::fd::RawFd;
 
 use crate::internal::PollerStorage;
@@ -54,7 +55,8 @@ pub enum PollSourceKind {
 pub struct PollEvent {
     /// What kind of source fired.
     pub source_kind: PollSourceKind,
-    /// The file descriptor, when the source is a raw fd.
+    /// The file descriptor, when the source is a raw fd. Unix only.
+    #[cfg(unix)]
     pub fd: RawFd,
     /// The caller token supplied when the source was registered.
     pub slot: usize,
@@ -78,6 +80,7 @@ impl Default for PollEvent {
     fn default() -> Self {
         Self {
             source_kind: PollSourceKind::Socket,
+            #[cfg(unix)]
             fd: 0,
             slot: 0,
             revents: 0,
@@ -86,7 +89,8 @@ impl Default for PollEvent {
 }
 
 /// A raw poll descriptor: a file descriptor, the events to watch, and the
-/// events that fired.
+/// events that fired. Unix only.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 pub struct PollItem {
     /// The file descriptor to poll.
@@ -163,22 +167,6 @@ impl Poller {
         self.inner.remove_monitor(monitor)
     }
 
-    /// Registers raw file descriptor `fd` to be watched for `events`; `slot` is
-    /// echoed back in the matching [`PollEvent`].
-    pub fn add_fd(&self, fd: RawFd, events: i16, slot: usize) -> Result<(), ConfigError> {
-        self.inner.add_fd(fd, events, slot)
-    }
-
-    /// Changes the watched events for an already-registered file descriptor.
-    pub fn modify_fd(&self, fd: RawFd, events: i16) -> Result<(), ConfigError> {
-        self.inner.modify_fd(fd, events)
-    }
-
-    /// Unregisters file descriptor `fd`.
-    pub fn remove_fd(&self, fd: RawFd) -> Result<(), ConfigError> {
-        self.inner.remove_fd(fd)
-    }
-
     /// Registers `timer`; its expirations surface as poll events tagged with
     /// `slot`.
     pub fn add_timer(&self, timer: &Timer, slot: usize) -> Result<(), ConfigError> {
@@ -208,7 +196,28 @@ impl Poller {
     }
 }
 
-/// Polls the file descriptors in `items` and fills their readiness flags.
+/// Raw file descriptor sources. Unix only.
+#[cfg(unix)]
+impl Poller {
+    /// Registers raw file descriptor `fd` to be watched for `events`; `slot` is
+    /// echoed back in the matching [`PollEvent`].
+    pub fn add_fd(&self, fd: RawFd, events: i16, slot: usize) -> Result<(), ConfigError> {
+        self.inner.add_fd(fd, events, slot)
+    }
+
+    /// Changes the watched events for an already-registered file descriptor.
+    pub fn modify_fd(&self, fd: RawFd, events: i16) -> Result<(), ConfigError> {
+        self.inner.modify_fd(fd, events)
+    }
+
+    /// Unregisters file descriptor `fd`.
+    pub fn remove_fd(&self, fd: RawFd) -> Result<(), ConfigError> {
+        self.inner.remove_fd(fd)
+    }
+}
+
+/// Polls the file descriptors in `items` and fills their readiness flags. Unix only.
+#[cfg(unix)]
 pub fn poll(items: &mut [PollItem], timeout_ms: i64) -> Result<i32, crate::ConfigError> {
     PollerStorage::poll(items, timeout_ms)
 }
