@@ -542,7 +542,8 @@ internal sealed class ZLinkProcessExecutionPool
                     source.Waiting = false;
                     RemoveDeadlineUnderLock(source);
                     _resuming.Remove(source);
-                    source.Woken = false;
+                    if (!source.Resuming)
+                        source.Woken = false;
                     received = source.Events.Count;
                     for (
                         var index = 0;
@@ -754,6 +755,9 @@ internal sealed class ZLinkProcessExecutionPool
         internal long Deadline;
         internal int DeadlineIndex = -1;
         internal bool Woken;
+
+        // A resume returns to the receive role only, so it leaves a wake for the next wait.
+        internal bool Resuming;
         internal bool Closing;
         internal Exception? Failure;
         internal bool IsTerminated => Closing;
@@ -818,7 +822,10 @@ internal sealed class ZLinkProcessExecutionPool
             }
         }
 
-        internal ValueTask<int> WaitAsync(ReceiveEvent[] events, TimeSpan timeout)
+        internal ValueTask<int> WaitAsync(ReceiveEvent[] events, TimeSpan timeout) =>
+            WaitAsync(events, timeout, resuming: false);
+
+        private ValueTask<int> WaitAsync(ReceiveEvent[] events, TimeSpan timeout, bool resuming)
         {
             lock (pool._gate)
             {
@@ -841,6 +848,7 @@ internal sealed class ZLinkProcessExecutionPool
                             );
                 // Inline continuations belong to the receive role, never the CLR pool.
                 Waiting = true;
+                Resuming = resuming;
                 return new ValueTask<int>(this, 0);
             }
         }
@@ -895,7 +903,7 @@ internal sealed class ZLinkProcessExecutionPool
         {
             if (ReferenceEquals(_receiving, pool))
                 return ValueTask.CompletedTask;
-            _ = WaitAsync(Array.Empty<ReceiveEvent>(), TimeSpan.Zero);
+            _ = WaitAsync(Array.Empty<ReceiveEvent>(), TimeSpan.Zero, resuming: true);
             return new ValueTask(this, 0);
         }
 

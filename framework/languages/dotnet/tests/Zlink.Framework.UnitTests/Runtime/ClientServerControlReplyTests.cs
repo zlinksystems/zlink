@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -261,6 +264,103 @@ public sealed class ClientServerControlReplyTests
     }
 
     [Fact]
+    public async Task Shutdown_ends_the_receive_loop()
+    {
+        var time = new HeldTime();
+        await using var server = new Server(time);
+        var client = await server.ConnectAsync("client");
+        await using var loop = await HeldLoop.CreateAsync(server.Identity, time);
+
+        await loop.HoldTickAsync(client);
+        await loop.HoldPreparationAsync();
+        var stopped = server.StopLoopAsync();
+        loop.ReleasePreparation();
+        loop.ReleaseReceiveThread();
+
+        await stopped.WaitAsync(Guard);
+        Assert.Empty(server.Failures.Failures);
+    }
+
+    [Fact]
+    public async Task Shutdown_ends_the_host()
+    {
+        var time = new HeldTime();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options.UseTestTimeProvider(time);
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetAdvertiseHost("127.0.0.1")
+                .AddRequestHandler<PingHandler, Ping, Pong>();
+        });
+        var host = builder.Build();
+        await host.StartAsync().WaitAsync(Guard);
+        var state = await host
+            .Services.GetRequiredService<ZLinkFrameworkRuntime>()
+            .GetStartedStateForRoutingAsync(CancellationToken.None);
+        var identity = state.ClientServerServerBundles.Values.Single().ClientServerServer!;
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var client = new Client(context, identity.AdvertisedEndpoint, "client");
+        await client.WaitForConnectionAsync();
+        await using var loop = await HeldLoop.CreateAsync(identity, time);
+
+        await loop.HoldTickAsync(client);
+        // The latest callback of a token runs first.
+        using var stopping = state.StopTokenSource.Token.Register(() =>
+            loop.HoldPreparationAsync().GetAwaiter().GetResult()
+        );
+        var stopped = host.StopAsync();
+        // The shutdown disposes the job queue after it has cancelled the token.
+        await WaitUntilAsync(() => ValueTask.FromResult(IsDisposed(state.ApplicationJobQueue)));
+        loop.ReleasePreparation();
+        loop.ReleaseReceiveThread();
+
+        await stopped.WaitAsync(Guard);
+        var result = await host
+            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .ShutdownAsync();
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+        host.Dispose();
+    }
+
+    [Fact]
+    public async Task Admitted_peer_is_probed()
+    {
+        var time = new HeldTime();
+        await using var server = new Server(time);
+        var other = await server.ConnectAsync("other");
+        var client = await server.ConnectAsync("client");
+        await using var loop = await HeldLoop.CreateAsync(server.Identity, time);
+
+        var sender = loop.HoldSender();
+        var admission = client.Hello("work", 1024);
+        await sender.Reached.WaitAsync(Guard);
+        var behind = client.Probe(9);
+        await server.WaitForProbesAsync(client, 1, other);
+        await loop.HoldTickAsync(other);
+        await loop.HoldPreparationAsync();
+        loop.ReleasePreparation();
+        sender.Release();
+        Assert.True(
+            ZLinkClientServerControlProtocol.TryDecodeAdmission(
+                await client.ReadAsync(admission),
+                out _
+            )
+        );
+        // The reply behind the admission shows that its sender is done with the admission.
+        Assert.Equal(9UL, await client.ReadAckAsync(behind));
+        loop.ReleaseReceiveThread();
+
+        await client.ReadUntilAsync(() => client.ServerProbes != 0);
+        Assert.Empty(server.Failures.Failures);
+    }
+
+    [Fact]
     public async Task Every_request_of_a_waiting_peer_is_answered()
     {
         await using var server = new Server();
@@ -471,6 +571,19 @@ public sealed class ClientServerControlReplyTests
             failures
         );
 
+    private static bool IsDisposed(ZLinkApplicationJobQueue jobs)
+    {
+        try
+        {
+            _ = jobs.TryReserveBatch(0);
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<ValueTask<bool>> condition)
     {
         using var guard = new CancellationTokenSource(Guard);
@@ -583,9 +696,12 @@ public sealed class ClientServerControlReplyTests
         public async ValueTask DisposeAsync()
         {
             var stopped = StopLoopAsync();
+            var started = Stopwatch.GetTimestamp();
             // A failed assertion can leave a reply waiting for its peer.
             while (!stopped.IsCompleted)
             {
+                if (Stopwatch.GetElapsedTime(started) > Guard)
+                    throw new TimeoutException("The receive loop has not ended.");
                 foreach (var client in _clients)
                     client.ReadAvailable();
                 await Task.Delay(1);
@@ -620,6 +736,13 @@ public sealed class ClientServerControlReplyTests
             _dealer.SetRoutingId(Rid);
             _poller.Add(_dealer, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
             _dealer.Connect(endpoint);
+        }
+
+        // An inproc connection is ready at once.
+        internal async Task WaitForConnectionAsync()
+        {
+            using var monitor = _dealer.MonitorOpen(SocketEvent.ConnectionReady);
+            await WaitUntilAsync(() => ValueTask.FromResult(monitor.Status().IsReady));
         }
 
         internal RoutingId Rid { get; }
@@ -786,6 +909,180 @@ public sealed class ClientServerControlReplyTests
                 _release.Wait();
             }
             return base.GetTimestamp();
+        }
+    }
+
+    private sealed record Ping;
+
+    private sealed record Pong;
+
+    private sealed class PingHandler : IZLinkRequestHandler<Ping, Pong>
+    {
+        public ValueTask<Pong> HandleAsync(
+            Ping request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.FromResult(new Pong());
+    }
+
+    private sealed class Hold(Func<bool> isCaller)
+    {
+        private readonly TaskCompletionSource<int> _reached = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly ManualResetEventSlim _release = new();
+
+        internal bool IsCaller => isCaller();
+
+        // The managed ID of the thread on hold.
+        internal Task<int> Reached => _reached.Task;
+
+        internal void Release() => _release.Set();
+
+        internal void Enter()
+        {
+            _reached.TrySetResult(Environment.CurrentManagedThreadId);
+            _release.Wait(Guard);
+        }
+    }
+
+    // Without an admitted peer only a liveness tick, the sender of an admission and
+    // ObserveReceivedRecordAsync of an admitted peer read this clock.
+    private sealed class HeldTime : TimeProvider
+    {
+        private readonly List<Hold> _holds = [];
+
+        internal Hold HoldNext(Func<bool> isCaller)
+        {
+            var hold = new Hold(isCaller);
+            lock (_holds)
+                _holds.Add(hold);
+            return hold;
+        }
+
+        public override long GetTimestamp()
+        {
+            Hold? hold;
+            lock (_holds)
+            {
+                hold = _holds.Find(static hold => hold.IsCaller);
+                if (hold is not null)
+                    _holds.Remove(hold);
+            }
+            hold?.Enter();
+            return base.GetTimestamp();
+        }
+    }
+
+    // Holds a server's loop at the steps of one liveness tick.
+    private sealed class HeldLoop : IAsyncDisposable
+    {
+        private static readonly RoutingId LaneHolder = RoutingId.From("lane-holder");
+        private readonly ZLinkProcessExecutionPool.ReceiveSource _source =
+            ZLinkProcessExecutionPool.CreateReceiveSource();
+        private readonly ZLinkClientServerServerIdentity _identity;
+        private readonly HeldTime _time;
+        private readonly List<Hold> _holds = [];
+        private int _receiveThread;
+        private Hold? _tick;
+        private Hold? _preparation;
+        private Hold? _receive;
+        private Task _work = Task.CompletedTask;
+
+        private HeldLoop(ZLinkClientServerServerIdentity identity, HeldTime time)
+        {
+            _identity = identity;
+            _time = time;
+        }
+
+        internal static async Task<HeldLoop> CreateAsync(
+            ZLinkClientServerServerIdentity identity,
+            HeldTime time
+        )
+        {
+            var loop = new HeldLoop(identity, time);
+            var turn = loop.HoldReceiveThread();
+            loop._receiveThread = await turn.Reached.WaitAsync(Guard);
+            turn.Release();
+            await loop._work.WaitAsync(Guard);
+            return loop;
+        }
+
+        internal Hold HoldSender() =>
+            Add(
+                _time.HoldNext(() =>
+                    !Thread.CurrentThread.IsThreadPoolThread
+                    && Environment.CurrentManagedThreadId != _receiveThread
+                )
+            );
+
+        // The tick on hold follows the last message, so nothing is left to read behind it.
+        internal async Task HoldTickAsync(Client client)
+        {
+            var expected = _identity.ReceivedLivenessProbeCount + 1;
+            _tick = HoldTick();
+            var ack = client.Probe(100);
+            await _tick.Reached.WaitAsync(Guard);
+            while (_identity.ReceivedLivenessProbeCount != expected)
+            {
+                var next = HoldTick();
+                _tick.Release();
+                _tick = next;
+                await _tick.Reached.WaitAsync(Guard);
+            }
+            Assert.Equal(100UL, await client.ReadAckAsync(ack));
+
+            Hold HoldTick() =>
+                Add(_time.HoldNext(() => Environment.CurrentManagedThreadId == _receiveThread));
+        }
+
+        // Holds the tick's work in the state lane, and the receive thread.
+        internal async Task HoldPreparationAsync()
+        {
+            var admission = await _identity.BeginAdmissionAsync(LaneHolder, 1024, 1);
+            await _identity.ReadAdmissionAsync(admission);
+            await _identity.AdmitPeerAsync(LaneHolder, admission);
+            _preparation = Add(_time.HoldNext(static () => true));
+            var held = Task.Run(async () =>
+                await _identity.ObserveReceivedRecordAsync(LaneHolder, 1)
+            );
+            await _preparation.Reached.WaitAsync(Guard);
+            var removed = _identity.RemovePeerAsync(LaneHolder).AsTask();
+            _receive = HoldReceiveThread();
+            _tick!.Release();
+            await _receive.Reached.WaitAsync(Guard);
+            _work = Task.WhenAll(_work, held, removed);
+        }
+
+        internal void ReleasePreparation() => _preparation!.Release();
+
+        internal void ReleaseReceiveThread() => _receive!.Release();
+
+        private Hold Add(Hold hold)
+        {
+            _holds.Add(hold);
+            return hold;
+        }
+
+        private Hold HoldReceiveThread()
+        {
+            var hold = Add(new Hold(static () => true));
+            _work = HoldAsync();
+            return hold;
+
+            async Task HoldAsync()
+            {
+                await _source.WaitAsync([], TimeSpan.Zero).ConfigureAwait(false);
+                hold.Enter();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var hold in _holds)
+                hold.Release();
+            await _work.WaitAsync(Guard);
+            await _source.DisposeAsync();
         }
     }
 
