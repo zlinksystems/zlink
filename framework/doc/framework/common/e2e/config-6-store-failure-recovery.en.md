@@ -558,7 +558,8 @@ Store.
 the source keeps processing, and does a new Relocate after recovery move the same state?
 
 - Starting condition: A stateful object is ready on the source, and the consumer has already sent a
-  request to this object successfully. In a separate variant, an application gate can hold the handler
+  request to this object successfully. Only the Store is stopped and the hosts keep reaching each other,
+  so that the source keeps its execution right until the follow-up request ends. In a separate variant, an application gate can hold the handler
   of a request that entered the queue before relocation and runs on the target.
 - Procedure: The Location Store is stopped, and public Relocate is called. After the terminal, a source
   request is sent. The Store is started again, a new Relocate is called, and a target request is sent.

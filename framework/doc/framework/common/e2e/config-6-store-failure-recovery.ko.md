@@ -502,7 +502,8 @@ Store에 닿지 못하는 동안 Framework는 새 relocation을 시작하지 않
 **검증 질문:** Store 장애 중 Relocate가 `Blocked/StoreUnavailable`로 끝나고 source가 계속 처리하며, 복구 뒤 새
 Relocate가 같은 state를 옮기는가.
 
-- 시작 조건: Stateful object가 source에 ready이고, consumer가 이 object에 request를 보내 성공한 적이 있다. 별도
+- 시작 조건: Stateful object가 source에 ready이고, consumer가 이 object에 request를 보내 성공한 적이 있다. Store만
+  중지하고 host 사이의 통신은 유지해, 후속 request가 끝날 때까지 source가 실행권을 잃지 않게 한다. 별도
   variant에서는 relocation 전에 queue에 들어가 target에서 실행되는 request의 handler를 application gate로 보류할 수 있다.
 - 절차: Location Store를 중지하고 public Relocate를 호출한다. Terminal 뒤 source request를 보낸다. Store를 다시
   시작하고 새 Relocate를 호출한 뒤 target request를 보낸다. 별도 variant에서는 request를 보류한 채 relocation을
