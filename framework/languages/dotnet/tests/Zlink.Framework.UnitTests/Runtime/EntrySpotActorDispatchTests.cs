@@ -12920,16 +12920,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 payload,
                 capacity
             )
-            {
-                ActivationRecovery =
-                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
-                        ? new(
-                            $"inline:{key.Value}",
-                            System.Security.Cryptography.SHA256.HashData(intent),
-                            intent.Length
-                        )
-                        : null,
-            }
         );
         if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
         {
@@ -14088,8 +14078,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             serviceCollection
                 .AddSingleton(instanceDispatchProbe)
                 .AddTransient<ColdSendInstanceHandler>()
-                .AddTransient<RecoveryRaceEventHandler>()
-                .AddTransient<RecoveryRaceRequestHandler>()
                 .AddTransient<AdmissionInstanceHandler>();
         if (dispatchProbe is not null)
         {
@@ -14462,8 +14450,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                 RoutingId.From("entry-node"),
                 1,
                 owner.OwnerId,
-                checked((ulong)owner.LeaseGeneration),
-                ActivationRecovery: null
+                checked((ulong)owner.LeaseGeneration)
             )
         );
         await ReserveAndCommitLocalAuthorityAsync(

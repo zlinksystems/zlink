@@ -47,12 +47,14 @@ public sealed partial class LocationRuntimeTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
     public async Task Recovery_BeforeAdmissionDeadline_KeepsInstanceSpotWithOnlyOwnWrites(
         bool ownWriteDuringOutage,
-        bool foreignWrite
+        bool foreignWrite,
+        bool firstHandlerRuns
     )
     {
         var time = new ControllableTimeProvider();
@@ -77,6 +79,10 @@ public sealed partial class LocationRuntimeTests
                     factory => factory.DisableRelocation()
                 );
         });
+        var handler = new RecoveryInstanceHandlerGate();
+        if (!firstHandlerRuns)
+            handler.Release.SetResult();
+        services.AddSingleton(handler);
         services.AddSingleton<IZLinkLocationRepository>(store);
         services.AddSingleton(_ => new ZLinkLocationRuntime(options, store, time));
         await using var provider = services.BuildServiceProvider();
@@ -96,7 +102,11 @@ public sealed partial class LocationRuntimeTests
                     .InstanceSpot("recovery-instance")
                     .InMesh("recovery-instance")
                     .Async<string>();
-            Assert.Equal("1", await CountAsync());
+            var first = CountAsync().AsTask();
+            if (firstHandlerRuns)
+                await handler.Entered.Task.WaitAsync(TestTimeouts.Hang);
+            else
+                Assert.Equal("1", await first);
             var catalog = runtime.GetSpotNodeRuntime("recovery-instance").Catalog;
             var activation = Assert.Single(catalog.Spots, spot => spot.SpotId == "counter");
             var discarded = new HashSet<object>();
@@ -138,10 +148,13 @@ public sealed partial class LocationRuntimeTests
             if (foreignWrite)
                 return;
             Assert.Same(activation, Assert.Single(catalog.Spots, spot => spot.SpotId == "counter"));
+            handler.Release.TrySetResult();
+            Assert.Equal("1", await first);
             Assert.Equal("2", await CountAsync());
         }
         finally
         {
+            handler.Release.TrySetResult();
             store.Fail = false;
             await hosted.StopAsync(CancellationToken.None);
         }
@@ -500,15 +513,28 @@ public sealed partial class LocationRuntimeTests
         public void Configure() => Context.Handlers.AddPacket<RecoveryInstanceHandler>();
     }
 
-    private sealed class RecoveryInstanceHandler
+    private sealed class RecoveryInstanceHandlerGate
+    {
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class RecoveryInstanceHandler(RecoveryInstanceHandlerGate gate)
         : IZLinkSpotRequestHandler<RecoveryInstanceSpot, string, string>
     {
-        public ValueTask<string> HandleAsync(
+        public async ValueTask<string> HandleAsync(
             RecoveryInstanceSpot spot,
             IZLinkMessageContext context,
             string request,
             CancellationToken ct
-        ) => ValueTask.FromResult((++spot.Requests).ToString());
+        )
+        {
+            gate.Entered.TrySetResult();
+            await gate.Release.Task.WaitAsync(ct);
+            return (++spot.Requests).ToString();
+        }
     }
 
     [Fact]
