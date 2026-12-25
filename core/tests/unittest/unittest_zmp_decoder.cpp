@@ -11,10 +11,12 @@
 #include "protocol/zmp_metadata.hpp"
 #include "protocol/zmp_protocol.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <thread>
 #include <unity.h>
+#include <utility>
 #include <vector>
 
 void setUp ()
@@ -1072,6 +1074,427 @@ void test_shared_message_allocator_shutdown_races_final_close ()
     }
 }
 
+//  Reads a stream of frames through a decoder the way the engine does: ask for
+//  a buffer, fill it with what has arrived, then decode until it is empty.
+class frame_reader_t
+{
+  public:
+    static const size_t base_read = 8192;
+    static const size_t max_read = 131072;
+    static const size_t everything = static_cast<size_t> (-1);
+
+    explicit frame_reader_t (size_t max_read_size_) :
+        largest_buffer_read (0),
+        last_buffer_read (0),
+        last_direct_read (0),
+        delivered (0),
+        refused (0),
+        _decoder (max_read_size_, -1),
+        _refuse_admission (false),
+        _pos (0)
+    {
+        _admission.allow = true;
+        _decoder.set_frame_admission_handler (&fake_frame_admission_t::reserve, NULL, &_admission);
+    }
+
+    //  Every frame is refused once before it is admitted.
+    void refuse_each_frame_once () { _refuse_admission = true; }
+
+    void append (size_t body_size_, size_t count_ = 1)
+    {
+        for (; count_ != 0; --count_) {
+            unsigned char header[zlink::zmp_header_size];
+            build_header (header, 0, static_cast<uint32_t> (body_size_));
+            _stream.insert (_stream.end (), header, header + sizeof header);
+            _bodies.push_back (std::make_pair (_stream.size (), body_size_));
+            for (size_t i = 0; i != body_size_; ++i)
+                _stream.push_back (
+                  static_cast<unsigned char> (i * 7 + i / 251 + _bodies.size () * 31));
+        }
+    }
+
+    bool pending () const { return _pos != _stream.size (); }
+
+    //  One transport read that finds arrived_ bytes. Returns the size asked for.
+    size_t read (size_t arrived_)
+    {
+        unsigned char *data = NULL;
+        size_t size = 0;
+        _decoder.get_buffer (&data, &size);
+
+        const uintptr_t target = reinterpret_cast<uintptr_t> (data);
+        const uintptr_t body = reinterpret_cast<uintptr_t> (_decoder.msg ()->data ());
+        const bool direct = target >= body && target < body + _decoder.msg ()->size ();
+        last_direct_read = 0;
+        if (direct) {
+            last_direct_read = size;
+        } else {
+            last_buffer_read = size;
+            largest_buffer_read = std::max (largest_buffer_read, size);
+        }
+
+        const size_t filled = std::min (size, std::min (arrived_, _stream.size () - _pos));
+        memcpy (data, &_stream[_pos], filled);
+        _pos += filled;
+        decode (data, filled);
+        return size;
+    }
+
+    //  Input the engine still holds in its handshake buffer. It copies what is
+    //  left into the decoder again after every message and every refusal.
+    void read_from_handshake_buffer (size_t arrived_)
+    {
+        while (arrived_ != 0) {
+            unsigned char *data = NULL;
+            size_t size = 0;
+            _decoder.get_buffer (&data, &size);
+            size = std::min (size, arrived_);
+            memcpy (data, &_stream[_pos], size);
+            _decoder.resize_buffer (size);
+            const size_t processed = decode_once (data, size);
+            _pos += processed;
+            arrived_ -= processed;
+        }
+    }
+
+    void read_all (size_t arrived_)
+    {
+        while (pending ())
+            read (arrived_);
+    }
+
+    //  Every test ends here: it also closes the messages that are still open.
+    void check_all_delivered ()
+    {
+        TEST_ASSERT_EQUAL_UINT64 (_bodies.size (), delivered);
+        TEST_ASSERT_EQUAL_UINT64 (_refuse_admission ? _bodies.size () : 0, refused);
+        while (!_held.empty ())
+            close_oldest ();
+    }
+
+    size_t largest_buffer_read;
+    size_t last_buffer_read;
+    size_t last_direct_read;
+    size_t delivered;
+    size_t refused;
+
+  private:
+    void decode (unsigned char *data_, size_t size_)
+    {
+        while (size_ != 0) {
+            const size_t processed = decode_once (data_, size_);
+            data_ += processed;
+            size_ -= processed;
+        }
+    }
+
+    size_t decode_once (unsigned char *data_, size_t size_)
+    {
+        size_t processed = 0;
+        _admission.allow = !_refuse_admission;
+        int rc = _decoder.decode (data_, size_, processed);
+        if (rc == -1) {
+            TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+            TEST_ASSERT_TRUE (_decoder.allocation_backpressured ());
+            ++refused;
+            _admission.allow = true;
+            rc = _decoder.retry_frame_admission ();
+        }
+        if (rc == 1)
+            deliver ();
+        else
+            TEST_ASSERT_EQUAL_INT (0, rc);
+        return processed;
+    }
+
+    void deliver ()
+    {
+        *_decoder.frame_reservation_slot () = NULL;
+        TEST_ASSERT_LESS_THAN_UINT64 (_bodies.size (), delivered);
+        zlink::msg_t *const msg = new zlink::msg_t ();
+        TEST_ASSERT_EQUAL_INT (0, msg->init ());
+        TEST_ASSERT_EQUAL_INT (0, msg->move (*_decoder.msg ()));
+        check_body (*msg, delivered);
+        ++delivered;
+        _held.push_back (msg);
+        if (_held.size () > 5)
+            close_oldest ();
+    }
+
+    //  A message stays open while later reads change the block, so its body is
+    //  checked again right before it closes.
+    void close_oldest ()
+    {
+        check_body (*_held.front (), delivered - _held.size ());
+        TEST_ASSERT_EQUAL_INT (0, _held.front ()->close ());
+        delete _held.front ();
+        _held.erase (_held.begin ());
+    }
+
+    void check_body (zlink::msg_t &msg_, size_t index_)
+    {
+        TEST_ASSERT_EQUAL_UINT64 (_bodies[index_].second, msg_.size ());
+        TEST_ASSERT_TRUE (msg_.size () == 0
+                          || memcmp (&_stream[_bodies[index_].first], msg_.data (), msg_.size ())
+                               == 0);
+    }
+
+    fake_frame_admission_t _admission;
+    zlink::zmp_decoder_t _decoder;
+    bool _refuse_admission;
+    std::vector<unsigned char> _stream;
+    std::vector<std::pair<size_t, size_t>> _bodies;
+    std::vector<zlink::msg_t *> _held;
+    size_t _pos;
+};
+
+const size_t frame_reader_t::base_read;
+const size_t frame_reader_t::max_read;
+const size_t frame_reader_t::everything;
+
+static void append_alternating_sizes (frame_reader_t &reader_)
+{
+    for (int i = 0; i != 2; ++i) {
+        reader_.append (0);
+        reader_.append (1000, 200);
+        reader_.append (65536, 3);
+        reader_.append (20, 600);
+        reader_.append (200000);
+        reader_.append (40000, 3);
+    }
+}
+
+//  Reads two whole 65536 byte messages, so the next read starts at a header.
+static void read_two_large_messages (frame_reader_t &reader_)
+{
+    const size_t tail = 2 * (zlink::zmp_header_size + 65536) - frame_reader_t::max_read;
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, reader_.read (frame_reader_t::everything));
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read, reader_.read (tail));
+    TEST_ASSERT_EQUAL_UINT64 (2, reader_.delivered);
+}
+
+void test_reads_without_a_large_body_always_ask_for_the_maximum ()
+{
+    const size_t arrivals[] = {frame_reader_t::everything, 1, 8191, 8192, 40000};
+    frame_reader_t reader (frame_reader_t::max_read);
+    for (int i = 0; i != 4; ++i) {
+        reader.append (0);
+        reader.append (20, 500);
+        reader.append (1000, 100);
+        reader.append (16384, 10);
+        reader.append (32767, 5);
+    }
+    for (size_t i = 0; reader.pending (); ++i)
+        TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, reader.read (arrivals[i % 5]));
+    reader.check_all_delivered ();
+}
+
+void test_large_bodies_are_read_directly_after_a_base_read ()
+{
+    frame_reader_t reader (frame_reader_t::max_read);
+    reader.append (65536, 5);
+    read_two_large_messages (reader);
+
+    while (reader.pending ()) {
+        TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read,
+                                  reader.read (frame_reader_t::everything));
+        const size_t body_left = zlink::zmp_header_size + 65536 - frame_reader_t::base_read;
+        TEST_ASSERT_EQUAL_UINT64 (body_left, reader.read (frame_reader_t::everything));
+        TEST_ASSERT_EQUAL_UINT64 (body_left, reader.last_direct_read);
+    }
+    reader.check_all_delivered ();
+}
+
+//  The block already keeps this body when the rest of it arrives.
+void test_large_body_kept_by_its_block_is_completed_directly ()
+{
+    frame_reader_t reader (frame_reader_t::max_read);
+    reader.append (40000, 2);
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, reader.read (20000));
+    const size_t body_left = zlink::zmp_header_size + 40000 - 20000;
+    TEST_ASSERT_EQUAL_UINT64 (body_left, reader.read (frame_reader_t::everything));
+    TEST_ASSERT_EQUAL_UINT64 (body_left, reader.last_direct_read);
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read, reader.read (frame_reader_t::everything));
+    reader.read_all (frame_reader_t::everything);
+    reader.check_all_delivered ();
+}
+
+void test_read_size_does_not_change_while_input_is_left ()
+{
+    zlink::zmp_decoder_t decoder (frame_reader_t::max_read, -1);
+    unsigned char *input = NULL;
+    size_t size = 0;
+    decoder.get_buffer (&input, &size);
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, size);
+    const size_t large_frame = zlink::zmp_header_size + 40000;
+    const size_t small_frame = zlink::zmp_header_size + 4;
+    memset (input, 0, large_frame + small_frame);
+    build_header (input, 0, 40000);
+    build_header (input + large_frame, 0, 4);
+    size_t processed = 0;
+    TEST_ASSERT_EQUAL_INT (1, decoder.decode (input, large_frame + small_frame, processed));
+    TEST_ASSERT_EQUAL_UINT64 (large_frame, processed);
+
+    unsigned char *next = NULL;
+    decoder.get_buffer (&next, &size);
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, size);
+
+    //  The large message keeps the first block, so its input is still there.
+    TEST_ASSERT_EQUAL_INT (1, decoder.decode (input + large_frame, small_frame, processed));
+    decoder.get_buffer (&next, &size);
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read, size);
+}
+
+void test_read_size_grows_only_after_a_full_read_of_small_messages ()
+{
+    frame_reader_t reader (frame_reader_t::max_read);
+    reader.append (65536, 2);
+    reader.append (100, 4000);
+    read_two_large_messages (reader);
+
+    //  Reads that leave room in the buffer do not grow it.
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read, reader.read (1));
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read,
+                              reader.read (frame_reader_t::base_read - 1));
+    //  A full one does, and a short read afterwards does not shrink it.
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read, reader.read (frame_reader_t::base_read));
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, reader.read (1));
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, reader.read (frame_reader_t::everything));
+    reader.read_all (frame_reader_t::everything);
+    reader.check_all_delivered ();
+}
+
+void test_short_tail_of_a_large_body_does_not_grow_the_read ()
+{
+    frame_reader_t reader (frame_reader_t::max_read);
+    reader.append (65536, 3);
+    read_two_large_messages (reader);
+
+    reader.read (frame_reader_t::everything);
+    //  All but 100 bytes of the body arrive, so the tail is a buffer read.
+    const size_t body_left = zlink::zmp_header_size + 65536 - frame_reader_t::base_read;
+    TEST_ASSERT_EQUAL_UINT64 (body_left, reader.read (body_left - 100));
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read, reader.read (100));
+    reader.append (100);
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read, reader.read (frame_reader_t::everything));
+    reader.check_all_delivered ();
+}
+
+void test_alternating_sizes_keep_content_and_order ()
+{
+    const size_t arrivals[] = {1, 7, frame_reader_t::base_read - 1, frame_reader_t::everything};
+    const size_t arrival_count = sizeof arrivals / sizeof arrivals[0];
+
+    for (int refuse = 0; refuse != 2; ++refuse) {
+        for (size_t i = 0; i != arrival_count; ++i) {
+            frame_reader_t reader (frame_reader_t::max_read);
+            if (refuse)
+                reader.refuse_each_frame_once ();
+            append_alternating_sizes (reader);
+            reader.read_all (arrivals[i]);
+            reader.check_all_delivered ();
+        }
+
+        //  Full and short reads in turn, so short ones meet both sizes.
+        frame_reader_t reader (frame_reader_t::max_read);
+        if (refuse)
+            reader.refuse_each_frame_once ();
+        append_alternating_sizes (reader);
+        size_t shrinks = 0;
+        size_t grows = 0;
+        size_t previous = 0;
+        for (size_t i = 0; reader.pending (); ++i) {
+            reader.read (i % 3 == 0 ? arrivals[i / 3 % arrival_count] : frame_reader_t::everything);
+            if (previous != 0 && reader.last_buffer_read < previous)
+                ++shrinks;
+            if (previous != 0 && reader.last_buffer_read > previous)
+                ++grows;
+            previous = reader.last_buffer_read;
+        }
+        reader.check_all_delivered ();
+        TEST_ASSERT_GREATER_THAN_UINT64 (1, shrinks);
+        TEST_ASSERT_GREATER_THAN_UINT64 (1, grows);
+    }
+}
+
+void test_base_maximum_never_changes_the_read_size ()
+{
+    frame_reader_t reader (frame_reader_t::base_read);
+    append_alternating_sizes (reader);
+    while (reader.pending ()) {
+        reader.read (frame_reader_t::everything);
+        TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::base_read, reader.last_buffer_read);
+    }
+    reader.check_all_delivered ();
+}
+
+void test_large_body_refused_in_the_handshake_buffer_keeps_the_input ()
+{
+    for (int refuse = 0; refuse != 2; ++refuse) {
+        frame_reader_t reader (frame_reader_t::max_read);
+        if (refuse)
+            reader.refuse_each_frame_once ();
+        reader.append (100, 2);
+        reader.append (65536, 2);
+        reader.append (100, 3000);
+        reader.read_from_handshake_buffer (300);
+        //  The large body has started, and it is the third frame.
+        TEST_ASSERT_EQUAL_UINT64 (refuse ? 3 : 0, reader.refused);
+        reader.read_all (frame_reader_t::everything);
+        reader.check_all_delivered ();
+        TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, reader.last_buffer_read);
+    }
+}
+
+//  The first read asks for the maximum; what it contained decides the others.
+static void check_read_size_after_body (size_t body_size_, size_t read_size_)
+{
+    frame_reader_t reader (frame_reader_t::max_read);
+    reader.append (body_size_, 12);
+    TEST_ASSERT_EQUAL_UINT64 (frame_reader_t::max_read, reader.read (frame_reader_t::everything));
+    reader.largest_buffer_read = 0;
+    reader.read_all (frame_reader_t::everything);
+    TEST_ASSERT_EQUAL_UINT64 (read_size_, reader.largest_buffer_read);
+    reader.check_all_delivered ();
+}
+
+void test_body_of_24576_keeps_the_maximum_read ()
+{
+    check_read_size_after_body (24576, frame_reader_t::max_read);
+}
+
+//  A body of a quarter of the largest read is the first large one.
+void test_body_just_below_a_quarter_of_the_maximum_keeps_the_maximum_read ()
+{
+    check_read_size_after_body (32767, frame_reader_t::max_read);
+}
+
+void test_body_of_a_quarter_of_the_maximum_uses_the_base_read ()
+{
+    check_read_size_after_body (32768, frame_reader_t::base_read);
+}
+
+//  A body of half the largest read is the first one its block cannot keep.
+void test_body_just_below_half_the_maximum_uses_the_base_read ()
+{
+    check_read_size_after_body (65535, frame_reader_t::base_read);
+}
+
+void test_body_of_half_the_maximum_uses_the_base_read ()
+{
+    check_read_size_after_body (65536, frame_reader_t::base_read);
+}
+
+void test_body_just_above_half_the_maximum_uses_the_base_read ()
+{
+    check_read_size_after_body (65537, frame_reader_t::base_read);
+}
+
+void test_body_of_the_maximum_uses_the_base_read ()
+{
+    check_read_size_after_body (131072, frame_reader_t::base_read);
+}
+
 void test_error_frame_requires_exact_reason_length ()
 {
     const unsigned char data[] = {0x05, 0x01, 0x01, 'x', 0xff};
@@ -1145,6 +1568,22 @@ int main (void)
     RUN_TEST (test_shared_message_allocator_cross_thread_recycle_is_synchronized);
     RUN_TEST (test_shared_message_allocator_state_outlives_decoder_owner);
     RUN_TEST (test_shared_message_allocator_shutdown_races_final_close);
+    RUN_TEST (test_reads_without_a_large_body_always_ask_for_the_maximum);
+    RUN_TEST (test_large_bodies_are_read_directly_after_a_base_read);
+    RUN_TEST (test_large_body_kept_by_its_block_is_completed_directly);
+    RUN_TEST (test_read_size_does_not_change_while_input_is_left);
+    RUN_TEST (test_read_size_grows_only_after_a_full_read_of_small_messages);
+    RUN_TEST (test_short_tail_of_a_large_body_does_not_grow_the_read);
+    RUN_TEST (test_alternating_sizes_keep_content_and_order);
+    RUN_TEST (test_base_maximum_never_changes_the_read_size);
+    RUN_TEST (test_large_body_refused_in_the_handshake_buffer_keeps_the_input);
+    RUN_TEST (test_body_of_24576_keeps_the_maximum_read);
+    RUN_TEST (test_body_just_below_a_quarter_of_the_maximum_keeps_the_maximum_read);
+    RUN_TEST (test_body_of_a_quarter_of_the_maximum_uses_the_base_read);
+    RUN_TEST (test_body_just_below_half_the_maximum_uses_the_base_read);
+    RUN_TEST (test_body_of_half_the_maximum_uses_the_base_read);
+    RUN_TEST (test_body_just_above_half_the_maximum_uses_the_base_read);
+    RUN_TEST (test_body_of_the_maximum_uses_the_base_read);
 
     zlink::shutdown_network ();
 
