@@ -22,6 +22,7 @@
 | Framework Node | `@zlink-systems/*` 패키지 | npm | `framework-release.yml` | `framework-node/v*` 태그 또는 `target=node`, `publish_registry=true` dispatch | npm Trusted Publishing(패키지별 등록) |
 | Framework JVM | `systems.zlink:zlink-framework-*` artifact (Kotlin 포함) | Maven Central | `framework-release.yml` | `framework-java/v*` 태그 또는 `target=java`, `publish_registry=true` dispatch | `MAVEN_CENTRAL_*`, `SIGNING_*` |
 | Framework .NET | `Zlink.Framework*`, `Zlink.HttpClient`, `Zlink.Stream.Connector` 등 | nuget.org | `release-dotnet.yml` (target `framework`) | `framework-dotnet/v*` 태그 또는 `publish_registry=true` dispatch | nuget Trusted Publishing |
+| Location 서버 | image `ghcr.io/zlinksystems/zlink-location:A.B.C`(linux/amd64, linux/arm64) | GitHub Container Registry | `location-server-release.yml` | `publish_registry=true` dispatch | `GITHUB_TOKEN` |
 | 문서 사이트 | mkdocs 정적 사이트 | GitHub Pages | `docs.yml` | dispatch | `GITHUB_TOKEN` |
 | Examples 미러 | `framework/languages/<lang>/{quickstart,tutorial,samples}`를 `scripts/tutorial/export_examples.py`로 내보낸 tree | 읽기 전용 저장소 열하나: 언어마다 `zlinksystems/zlink-<lang>-examples`(다섯)와 게임 엔진 쪽 여섯. Java와 Kotlin은 tree는 분리하지만 Java framework 릴리스를 함께 쓴다. `main` = 최신 릴리스 + 그 뒤의 수정, 태그 `vA.B.C` | `examples-mirror.yml` | 릴리스 워크플로(`framework-release.yml`·`release-dotnet.yml`)가 그 언어의 패키지 게시·tutorial 검증 뒤 `workflow_call`로 호출(미러에도 태그; 태그 push 자체는 이 워크플로를 돌리지 않는다 — 그 시점엔 패키지가 아직 없다, #884) 또는 `ref` dispatch. `main` push로는 돌지 않는다 — 릴리스 사이의 main 예제는 게시 전 API를 써서 smoke가 실패한다(#997). push 전에 `examples-smoke.yml`이 같은 tree를 checkout 없이 그 언어 lane만 빌드·실행한다 | 미러별 write deploy key(`EXAMPLES_MIRROR_KEY_<LANG>`) |
 
@@ -60,7 +61,11 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    checkout의 `VERSION`·Core 소스가 태그와
    정확히 같은지 검증하고, Core 릴리스 아카이브(`scripts/local-package/core/fetch-release.sh`)를 받아
    빌드·테스트·패키징한다. CI에서 Core를 다시 빌드하지 않는다.
-3. Framework: 대상 언어 VERSION을 갱신하고 `framework-<language>/vA.B.C` 태그를 push한다.
+3. Location 서버: `framework/location-server/VERSION`을 갱신하고 `sync-version.py --write`를 실행한다. 샘플의
+   `location-server-image.txt`와 템플릿의 `TEMPLATE_VERSIONS`가 이 값을 따른다. `location-server-release.yml`을
+   `publish_registry=true`로 띄운다. 샘플과 tutorial이 이 image를 받으므로 Framework보다 먼저 게시한다. 서버가 바뀌지
+   않았으면 건너뛴다.
+4. Framework: 대상 언어 VERSION을 갱신하고 `framework-<language>/vA.B.C` 태그를 push한다.
    네 언어를 함께 낼 때도 언어마다 태그를 하나씩 push하고, 공통 태그 `framework/vA.B.C`는 쓰지 않는다.
    workflow는 공통 태그를 받으면 C++도 함께 내는데, C++의 예제(`bootstrap.cmake`)와 설치 문서는
    `framework-cpp/vA.B.C`의 GitHub Release에서만 묶음을 받기 때문이다.
@@ -69,6 +74,7 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    검사 전에 `framework/languages/node`에서 `npm ci && node scripts/esbuild-bundle.mjs packages/stream-connector/src/index.ts --bundle --format=iife --global-name=ZlinkStreamConnectorBundle --platform=browser --target=es2019 --supported:bigint=true --outfile=packages/stream-connector/dist/browser/index.global.js`로 브라우저 IIFE 번들을 만든다.
    C++·Node·JVM은 `framework-release.yml`, .NET은 `release-dotnet.yml`이 해당 언어 패키지만
    배포한다. 워크플로우는 pin한 binding 패키지가 레지스트리에서 실제로 제공될 때까지 기다린다.
+   `framework-release.yml`은 게시할 때 그 언어의 Location 서버 image를 로그인 없이 받을 수 있는지 먼저 보고, 없으면 멈춘다.
    Framework를 게시하는 실행(태그 push, 또는 `publish_registry=true`로 띄운 `framework-release.yml`과 `release-dotnet.yml` target `framework`)은
    먼저 예제 저장소 열하나(언어 다섯, 게임 엔진 쪽 여섯) 모두에 쓸 수 있는지 `git push --dry-run`으로
    확인한다. 하나라도 안 되면 게시하는 job이 시작하지 않는다. 손으로 확인할 때는
@@ -89,22 +95,22 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    > 태그를 하나씩 push한다. 이미 셋을 넘겨 밀었다면 원격 태그를 지우고 다시 밀어야
    > 이벤트가 생긴다(0.12.0에서 실제로 겪었다).
 
-4. Conan·vcpkg(Core·binding C++): **릴리스가 끝나면 `sync-recipes` job이 `release-check.sh --write`로
+5. Conan·vcpkg(Core·binding C++): **릴리스가 끝나면 `sync-recipes` job이 `release-check.sh --write`로
    `conandata.yml`과 `portfile.cmake`를 갱신해 `release-recipes/core-vX` 브랜치를 push한다**.
    저장소 설정이 Actions의 PR 생성을 막으므로 그 브랜치를 `main`으로 PR로 여는 일은 릴리스 담당 봇이 한다
    (Issue #378, PM 판정 2026-12-14). 사람이 할 일은 그 PR의 값을 확인하고 merge하는 것이다. 값은 릴리스 자산의 해시라
-   태그가 나온 뒤에만 계산할 수 있으므로 이 단계는 3번 뒤에 온다. Framework C++ 레시피는 3번에서
+   태그가 나온 뒤에만 계산할 수 있으므로 이 단계는 4번 뒤에 온다. Framework C++ 레시피는 4번에서
    태그 전에 쓴다.
    upstream 저장소(`microsoft/vcpkg`·`conan-io/conan-center-index`)에 PR을 내는 것은 여전히
    사람이 한다. 초안 본문은 `doc/building/pr-drafts/`에 있다.
-5. Node lockfile: Framework Node를 게시한 뒤 `framework/languages/node/perf`와
+6. Node lockfile: Framework Node를 게시한 뒤 `framework/languages/node/perf`와
    `framework/languages/node`의 `tutorial`·`tutorial/StreamClient`·`tutorial/HttpClient`·
    `quickstart`에서 `npm install --package-lock-only`로 lockfile을 다시 만들어 `main`에 넣는다.
    릴리스 bump는 `package.json`만 올리며, 새 버전을 가리키는 lockfile은 패키지가 게시된 뒤에만
    만들 수 있다(#1002). 따라서 이전 릴리스의 게시 뒤 lock 재생성 여부는 새 릴리스 bump를 시작할 때
    `main`에서 `python3 scripts/local-package/sync-version.py --check --check-node-locks`로 별도 확인한다.
    이 검사는 게시 뒤 동기화 상태를 확인하므로 릴리스 준비 PR에서 실행하는 기본 `--check`에는 포함하지 않는다.
-6. 출시 가지에서만 고친 것: 게시한 날 `main`에 PR로 올리고, 다음 출시를 시작하기 전에 병합한다. 문서도 같다. 빠뜨리면
+7. 출시 가지에서만 고친 것: 게시한 날 `main`에 PR로 올리고, 다음 출시를 시작하기 전에 병합한다. 문서도 같다. 빠뜨리면
    `main`에서 내는 다음 판이 이미 고친 동작을 되돌린다. 출시를 시작할 때 `git fetch origin` 뒤 앞 출시 가지마다
    `git cherry -v origin/main origin/release/<이름>`을 돌린다. `+`로 시작하는 줄은 같은 patch가 `main`에 없는 커밋이다.
    버전 커밋과 충돌을 풀어 옮긴 커밋도 나오므로, 줄마다 그 변경이 지금의 `main`에 있는지 확인한다.
@@ -115,6 +121,7 @@ dispatch 예시:
 gh workflow run build.yml --ref core/v0.17.5 -f libzlink_version=0.17.5
 gh workflow run bindings-release.yml -f target=node -f version=0.17.7 -f create_release=true -f publish_registry=true
 gh workflow run release-dotnet.yml -f target=binding -f version=0.17.7 -f publish_registry=true
+gh workflow run location-server-release.yml --ref release/0.37.0 -f publish_registry=true
 gh workflow run framework-release.yml -f target=node -f version=0.11.1 -f publish_registry=true
 gh workflow run release-dotnet.yml -f target=framework -f version=0.11.1 -f publish_registry=true
 ```
@@ -157,6 +164,11 @@ C++는 이 실행에서도 전체 시험이 돌고, 네 플랫폼을 모두 만�
   워크플로우 파일명 `release-dotnet.yml`에 묶여 있어 다른 워크플로우에서는 push할 수 없다.
   패키지 ID는 `Zlink`·`Zlink.*`다(`Systems.` 접두어는 nuget.org에서 타인에게 예약돼 있다).
   snupkg는 패키지 검증 뒤에야 수락되므로 binding은 최대 30회, Framework는 최대 15회 재시도하고 실패해도 릴리스를 막지 않는다.
+- **ghcr.io(Location 서버)**: `location-server-release.yml`은 시험한 두 image를 그대로 올리고, 마지막에 버전 tag가 둘을
+  가리키게 한다. 중간에 실패하면 버전 tag가 없으므로 실패한 job만 다시 돌린다. 이미 있는 버전에는 아무것도 올리지
+  않는다. digest는 실행의 요약에 남는다. `publish_registry`를 켜지 않으면 만들고 시험만 한다.
+  이 버전이 없다는 답을 registry에서 받지 못하면 버전 tag를 쓰지 않고 멈춘다.
+  처음 올린 package는 비공개다. 조직 소유자가 package 설정에서 공개로 바꾼 뒤 실패한 `check-public` job을 다시 돌린다.
 - **ConanCenter·vcpkg**: 바이너리가 아니라 레시피만 등록한다. 사용자가 설치할 때 GitHub Release의
   source tarball을 받아 해시를 검증하고 직접 빌드한다. 머지는 upstream 유지관리자가 한다.
 

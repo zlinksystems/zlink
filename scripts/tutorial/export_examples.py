@@ -123,6 +123,8 @@ LANGUAGE_ROOT_FILES = {
     "dotnet": ("props/ZLink.FrameworkReference.props",),
 }
 
+LOCATION_SERVER_IMAGE = "location-server-image.txt"
+
 README_KO = """[English](./README.md) | **한국어**
 
 # ZLink {title} examples
@@ -330,6 +332,15 @@ def export_section(lang: str, section: str, ref: str, root: pathlib.Path) -> int
     return count
 
 
+def export_location_server_image(lang: str, ref: str, root: pathlib.Path) -> None:
+    """The one file that names the Location server image; the tutorial README and the sample runners read it.
+    A release that still uses Redis has no such file."""
+    src = "framework/languages/%s/%s" % (source_language(lang), LOCATION_SERVER_IMAGE)
+    if run(["git", "ls-tree", "--name-only", ref, "--", src]).strip():
+        data = run(["git", "-c", "core.autocrlf=false", "show", "%s:%s" % (ref, src)])
+        write(root / LOCATION_SERVER_IMAGE, normalize(LOCATION_SERVER_IMAGE, data), 0o644)
+
+
 def export_root_files(lang: str, ref: str, root: pathlib.Path) -> None:
     if lang in ("cpp", "java", "kotlin"):
         name = "samples/windows-process-common.ps1"
@@ -346,6 +357,7 @@ def export_root_files(lang: str, ref: str, root: pathlib.Path) -> None:
         src = "framework/languages/%s/%s" % (source_language(lang), name)
         data = run(["git", "-c", "core.autocrlf=false", "show", "%s:%s" % (ref, src)])
         write(root / name, normalize(name, data), 0o644)
+    export_location_server_image(lang, ref, root)
     title = LANGUAGE_TITLES[lang]
     write(root / "README.ko.md", README_KO.format(title=title).encode(), 0o644)
     write(root / "README.md", README_EN.format(title=title).encode(), 0o644)
