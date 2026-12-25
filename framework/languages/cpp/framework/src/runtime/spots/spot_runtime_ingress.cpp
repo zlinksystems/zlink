@@ -1039,6 +1039,10 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
     auto materialization = std::move (materialized.value ());
     auto factory = std::move (materialization.factory);
     const auto initial_location = materialization.found_location;
+    if (!initial_location && admitted_message_follow_target != nullptr) {
+        co_return result_t<std::optional<zlink::message_t>>::failure (
+          framework_error_kind_t::not_found, "actor is not hosted on this node");
+    }
 
     /* Same double-checked registration as the join paths. */
     std::shared_ptr<void> actor_instance = std::move (materialization.actor_instance);

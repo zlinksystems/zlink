@@ -449,17 +449,13 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
         if (!registration.create_context_instance) {
             registration.configure_instance (actor_instance.get (), committed, nullptr);
         }
-        // Creation submits its request as the Join that places a new Actor. The request of any other
-        // Join is not the creation request, so the Entry Spot gets the one that the gateway kept.
+        // An Actor already placed in a Spot on this node returns to the Entry Spot without
+        // invoking on_create_actor (Spot-Actor membership §4.1).
         const bool brings_known_actor =
           context._state->is_entry_spot () && !join_snapshot.source_spot_id.empty ();
-        const zlink::message_t kept_create_request =
-          brings_known_actor && actor_context._state
-            ? actor_context.create_payload ().value_or (zlink::message_t{})
-            : zlink::message_t{};
         auto leave = co_await commit_accepted_actor_join (
           key, context, committed, registration.actor_type, actor_instance.get (),
-          admission_callbacks, true, brings_known_actor ? kept_create_request : request,
+          admission_callbacks, !brings_known_actor, request,
           /* The operation id string only feeds the actor-transfer marker —
            * do not assemble it when the marker gate is off (spec 26 §4). */
           !actor_transfer_marker_enabled () || (operation_id_high == 0 && operation_id_low == 0)

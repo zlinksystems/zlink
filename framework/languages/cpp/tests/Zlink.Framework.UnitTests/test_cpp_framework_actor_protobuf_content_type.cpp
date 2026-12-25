@@ -133,6 +133,12 @@ struct evidence_service_t
     std::shared_ptr<evidence_t> evidence;
 };
 
+struct lobby_counts_t
+{
+    std::atomic<int> created = 0;
+    std::atomic<int> joined = 0;
+};
+
 // Keeps the content type of every stored creation request.
 class request_store_t final : public fw::location_store_t
 {
@@ -217,8 +223,12 @@ class member_factory_t final : public fw::actor_factory_t<member_t>
 class lobby_t final : public fw::entry_spot_t<member_t>
 {
   public:
-    lobby_t (fw::entry_spot_context_t context, std::shared_ptr<evidence_t> evidence) :
-        _context (std::move (context)), _evidence (std::move (evidence))
+    lobby_t (fw::entry_spot_context_t context,
+             std::shared_ptr<evidence_t> evidence,
+             std::shared_ptr<lobby_counts_t> counts) :
+        _context (std::move (context)),
+        _evidence (std::move (evidence)),
+        _counts (std::move (counts))
     {
     }
     fw::entry_spot_context_t &context () noexcept override { return _context; }
@@ -271,15 +281,23 @@ class lobby_t final : public fw::entry_spot_t<member_t>
     fw::task_t<fw::actor_create_response_t> on_create_actor (member_t &,
                                                              const fw::message_t &request) override
     {
+        if (_counts)
+            _counts->created.fetch_add (1);
         _evidence->keep (_evidence->create_request, request);
         co_return fw::actor_create_response_t::accept ();
     }
-    fw::task_t<void> on_actor_joined (member_t &) override { co_return; }
+    fw::task_t<void> on_actor_joined (member_t &) override
+    {
+        if (_counts)
+            _counts->joined.fetch_add (1);
+        co_return;
+    }
     fw::task_t<void> on_leave_actor (member_t &) override { co_return; }
 
   private:
     fw::entry_spot_context_t _context;
     std::shared_ptr<evidence_t> _evidence;
+    std::shared_ptr<lobby_counts_t> _counts;
 };
 
 class room_t final : public fw::spot_t<member_t>
@@ -410,14 +428,14 @@ class ActorProtobufContentType : public testing::Test
   protected:
     void SetUp () override
     {
-        auto &options = configure (owner, second_rid);
+        auto &options = configure (owner, second_rid, owner_lobby);
         options.add_stream_node (stream_node)
           .bind ("tcp://127.0.0.1:0")
           .register_session<session_t> ();
         owner.start ();
         ASSERT_TRUE (ready (owner));
         owner_services = owner.app.advanced ().services ().build_provider ();
-        configure (caller, first_rid);
+        configure (caller, first_rid, caller_lobby);
         caller.start ();
         ASSERT_TRUE (ready (caller));
         caller_services = caller.app.advanced ().services ().build_provider ();
@@ -590,6 +608,8 @@ class ActorProtobufContentType : public testing::Test
 
     std::shared_ptr<evidence_t> evidence = std::make_shared<evidence_t> ();
     std::shared_ptr<evidence_t> arriving_joins = std::make_shared<evidence_t> ();
+    std::shared_ptr<lobby_counts_t> owner_lobby = std::make_shared<lobby_counts_t> ();
+    std::shared_ptr<lobby_counts_t> caller_lobby = std::make_shared<lobby_counts_t> ();
     std::shared_ptr<request_store_t> locations = std::make_shared<request_store_t> ();
     std::shared_ptr<fw::relocation_store_t> relocations =
       std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
@@ -599,7 +619,9 @@ class ActorProtobufContentType : public testing::Test
   private:
     int _joins = 0;
 
-    fw::zlink_framework_options_t &configure (host_t &host, const std::string &rid)
+    fw::zlink_framework_options_t &configure (host_t &host,
+                                              const std::string &rid,
+                                              std::shared_ptr<lobby_counts_t> lobby_counts)
     {
         host.app.advanced ().services ().add_singleton<evidence_service_t> (
           std::make_unique<evidence_service_t> (evidence_service_t{evidence}));
@@ -612,9 +634,11 @@ class ActorProtobufContentType : public testing::Test
           .set_object_role (fw::object_role_t::server)
           .set_routing_id (zlink::routing_id_t::from (rid))
           .listen ("tcp://127.0.0.1:0")
-          .add_entry_spot<lobby_t> ([evidence = evidence] (fw::entry_spot_context_t context) {
-              return std::make_shared<lobby_t> (std::move (context), evidence);
-          })
+          .add_entry_spot<lobby_t> (
+            [evidence = evidence, lobby_counts = std::move (lobby_counts)] (
+              fw::entry_spot_context_t context) {
+                return std::make_shared<lobby_t> (std::move (context), evidence, lobby_counts);
+            })
           .add_spot_factory<room_t> (
             spot_type,
             [evidence = evidence] (fw::spot_context_t context) {
@@ -898,35 +922,53 @@ TEST_F (ActorProtobufContentType, EntryJoinWithoutARequestOmitsTheCreationReques
     ASSERT_NO_FATAL_FAILURE (expect_entry_join_from_room (id, no_request, "no request"));
 }
 
-// An Entry Spot that has no record of the Actor's creation gets the request that created the Actor,
-// not the request of the Join that brings it.
-TEST_F (ActorProtobufContentType, EntryJoinOnTheSameNodeKeepsTheCreationRequest)
+// Moving an Actor from a User Spot to the Entry Spot on the same node invokes only
+// on_actor_joined, even when the Actor was originally created on another node.
+TEST_F (ActorProtobufContentType, EntryJoinOnTheSameNodeCallsOnActorJoinedOnly)
 {
     const std::string id = "returning-member";
-    ASSERT_TRUE (create_room (room_id, wrapped<text_t> ("")));
-    const auto created =
-      owner_services.get_required<fw::detail::actor_gateway_runtime_t> ().manager ().create (
-        member_type, id, wrapped<text_t> (filled));
-    ASSERT_EQ (no_error, failure (created));
+    ASSERT_NO_FATAL_FAILURE (place_room_and_members_apart ());
+    const auto actor = create_actor (owner_services, id, wrapped<text_t> (filled));
+    ASSERT_TRUE (actor);
+    ASSERT_EQ (second_rid, actor->node_rid ().value ());
+
     ASSERT_EQ (no_error, send (owner_services, id, move_t{filled}));
     ASSERT_EQ ("joined, value:filled", evidence->next ());
+    EXPECT_EQ (0, caller_lobby->created.load ());
+    EXPECT_EQ (0, caller_lobby->joined.load ());
 
-    const auto registration =
-      fw::detail::mesh_node_runtime_t::registrations (owner.app.advanced ().zlink ()).front ();
-    const auto forgotten = registration->spot_state->lane
-                             .run ([&] {
-                                 return registration->spot_state->actor_created_keys.erase (
-                                   std::string (member_type) + ":" + id);
-                             })
-                             .get ();
-    ASSERT_EQ (1U, forgotten);
-    evidence->keep (evidence->create_request, fw::message_t{});
-
-    ASSERT_EQ (no_error, send (owner_services, id, move_t{"the Join request"}));
+    ASSERT_TRUE (place_on (caller_services, owner_services));
+    ASSERT_EQ (no_error, send (caller_services, id, move_t{"the Join request"}));
     ASSERT_EQ ("joined, no reply", evidence->next ());
-    const auto request = evidence->kept (evidence->create_request);
-    ASSERT_FALSE (request.empty ());
-    EXPECT_EQ (described (filled), described (request.decode<text_t> ().value ()));
+    EXPECT_EQ (0, caller_lobby->created.load ());
+    EXPECT_EQ (1, caller_lobby->joined.load ());
+}
+
+TEST_F (ActorProtobufContentType, MessageFollowForUnhostedActorDoesNotCreateEntryActor)
+{
+    const auto registration =
+      fw::detail::mesh_node_runtime_t::registrations (caller.app.advanced ().zlink ()).front ();
+    const std::string id = "unhosted-follow-member";
+    const auto actor = fw::detail::actor_ref_access_t::make (
+      fw::node_rid_t::from_string (first_rid), std::string (member_type), id, 1);
+    const fw::runtime::protocol::actor_route_fence_t follow_fence{
+      id, 1, zlink::routing_id_t::from (first_rid).to_bytes (), 1, 1, 1};
+    fw::serializer_registry_t serializers;
+    auto &gateway = caller_services.get_required<fw::detail::actor_gateway_runtime_t> ();
+    const auto result =
+      fw::detail::spot_node_runtime_t (registration->spot_state)
+        .relay_actor_packet (actor, gateway.actor_context (actor),
+                             fw::detail::stream_message_kind_t::send,
+                             note_t::descriptor ()->name (),
+                             zlink::message_t::from (std::string (filled)), caller_services,
+                             serializers, {}, &follow_fence)
+        .result_for (wait_budget);
+    ASSERT_TRUE (result.has_value ());
+    ASSERT_FALSE (result.value ());
+    ASSERT_TRUE (result.value ().error ());
+    EXPECT_EQ (fw::framework_error_kind_t::not_found, result.value ().error ()->kind ());
+    EXPECT_EQ (0, caller_lobby->created.load ());
+    EXPECT_EQ (0, caller_lobby->joined.load ());
 }
 } // namespace
 } // namespace zlink::framework::test::actor_maintenance_join
