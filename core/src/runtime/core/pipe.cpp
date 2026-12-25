@@ -13,6 +13,7 @@
 #include "core/flow_state_frame.hpp"
 #include "protocol/zmp_protocol.hpp"
 #include "protocol/zmp_peer_weight.hpp"
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 #include "utils/err.hpp"
 #include "utils/debug_log.hpp"
 #include "utils/heap_owner.hpp"
@@ -129,21 +130,19 @@ int zlink::pipepair (object_t *parents_[2],
       std::make_shared<transport_lifetime_t> (
         initial_connection_id, route_incarnation_id);
 
-    pipes_[0] = new (std::nothrow)
-      pipe_t (parents_[0], upipe1, upipe2, hwms_[1], hwms_[0], conflate_[0],
-              options_.session_pipe, transport_lifetime, physical_queues[0],
-              physical_queues[1],
-              resolved_queue_class != physical_queue_class_application,
-              resolved_queue_class == physical_queue_class_application
-                && options_.session_owner_index == 0);
+    pipes_[0] =
+      new (std::nothrow) pipe_t (parents_[0], upipe1, upipe2, conflate_[0], options_.session_pipe,
+                                 transport_lifetime, physical_queues[0], physical_queues[1],
+                                 resolved_queue_class != physical_queue_class_application,
+                                 resolved_queue_class == physical_queue_class_application
+                                   && options_.session_owner_index == 0);
     alloc_assert (pipes_[0]);
-    pipes_[1] = new (std::nothrow)
-      pipe_t (parents_[1], upipe2, upipe1, hwms_[0], hwms_[1], conflate_[1],
-              options_.session_pipe, transport_lifetime, physical_queues[1],
-              physical_queues[0],
-              resolved_queue_class != physical_queue_class_application,
-              resolved_queue_class == physical_queue_class_application
-                && options_.session_owner_index == 1);
+    pipes_[1] =
+      new (std::nothrow) pipe_t (parents_[1], upipe2, upipe1, conflate_[1], options_.session_pipe,
+                                 transport_lifetime, physical_queues[1], physical_queues[0],
+                                 resolved_queue_class != physical_queue_class_application,
+                                 resolved_queue_class == physical_queue_class_application
+                                   && options_.session_owner_index == 1);
     alloc_assert (pipes_[1]);
 
     pipes_[0]->set_peer (pipes_[1]);
@@ -235,8 +234,6 @@ bool zlink::test_consume_stream_packet_allocation_failpoint (
 zlink::pipe_t::pipe_t (object_t *parent_,
                        upipe_t *inpipe_,
                        upipe_t *outpipe_,
-                       uint64_t inhwm_,
-                       uint64_t outhwm_,
                        bool conflate_,
                        bool session_pipe_,
                        const std::shared_ptr<transport_lifetime_t> &transport_lifetime_,
@@ -263,16 +260,13 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _out_owner_message_start_pending (false),
     _remote_flow_epoch (0),
     _remote_flow_pause_started_ms (0),
-    _waiting_for_byte_credit (false),
     _request_correlation_recovery (false),
     _waiting_for_flow_resume (false),
-    _hwm (outhwm_),
+    _out_planned_hwm (ctx_physical_queue_registry_t::planned_hwm_atomic (out_physical_queue_)),
+    _in_planned_lwm (ctx_physical_queue_registry_t::planned_lwm_atomic (in_physical_queue_)),
     _request_correlation_bytes (0),
     _request_correlation_work (0),
     _request_correlation_count (0),
-    _lwm (compute_lwm (inhwm_)),
-    _inhwm (inhwm_),
-    _lwm_hint (0),
     _msgs_read (0),
     _msgs_written (0),
     _bytes_read (0),
@@ -282,16 +276,16 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _published_msgs_read (0),
     _published_bytes_read (0),
     _published_incomplete_bytes_read (0),
-    _published_outbound_total_bytes (0),
     _published_outbound_provisional_bytes (0),
+#ifdef ZLINK_BUILD_TESTS
+    _test_outbound_provisional_publish_count (0),
+#endif
     _last_credit_bytes_read (0),
     _in_generation (1),
     _out_generation (1),
     _in_incomplete_bytes (0),
     _out_incomplete_bytes (0),
     _out_incomplete_payload_bytes (0),
-    _out_multipart_started_empty (false),
-    _decoder_multipart_started_empty (false),
     _max_message_bytes (0),
     _oversize_message_admission_count (0),
     _oversize_message_admission_max_bytes (0),
@@ -299,6 +293,7 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _peers_bytes_read (0),
     _peer (NULL),
     _sink (NULL),
+    _published_sink (NULL),
     _state (active),
     _delay (true),
     _router_route_source_published (false),
@@ -324,6 +319,8 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _peer_socket_type (0),
     _peer_weight_connection_id (UINT64_MAX),
     _peer_weight (UINT32_MAX),
+    _initial_peer_weight_connection_id (UINT64_MAX),
+    _initial_peer_weight (UINT32_MAX),
     _transport_disconnected_event_connection_id (0),
     _pending_peer_weight (pending_peer_weight_unset),
     _pending_peer_weight_sequence (0),
@@ -573,8 +570,16 @@ void zlink::pipe_t::set_event_sink (i_pipe_events *sink_)
     // A paired transport assigns the socket-side sink before handshake so a
     // failed, not-yet-attached lane can still complete pipe termination. The
     // later validated bind may assign the same sink again.
-    zlink_assert (!_sink || _sink == sink_);
+    if (_sink == sink_)
+        return;
+    zlink_assert (!_sink);
     _sink = sink_;
+    _published_sink.store (sink_, std::memory_order_release);
+}
+
+zlink::i_pipe_events *zlink::pipe_t::published_event_sink () const
+{
+    return _published_sink.load (std::memory_order_acquire);
 }
 
 void zlink::pipe_t::set_server_socket_routing_id (uint32_t server_socket_routing_id_)
@@ -698,10 +703,23 @@ bool zlink::pipe_t::is_session_pipe () const
     return _session_pipe;
 }
 
+bool zlink::pipe_t::is_session_io_writer () const
+{
+    return _session_io_writer;
+}
+
 zlink::pipe_t *zlink::pipe_t::retain_peer_snapshot_unlocked () const
 {
     pipe_t *const peer = get_peer ();
     return peer && peer->retain_lifetime_ref () ? peer : NULL;
+}
+
+zlink::pipe_t *zlink::pipe_t::retain_unacknowledged_peer_unlocked () const
+{
+    return peer_termination_acknowledged (
+             _state.load (std::memory_order_acquire))
+             ? NULL
+             : retain_peer_snapshot_unlocked ();
 }
 
 void zlink::pipe_t::set_peer_routing_id (const unsigned char *data_, size_t size_)
@@ -710,6 +728,41 @@ void zlink::pipe_t::set_peer_routing_id (const unsigned char *data_, size_t size
     if (data_ && size_ > 0)
         routing_id.set (data_, size_);
     set_router_socket_routing_id (routing_id);
+}
+
+zlink::transport_lifetime_t::~transport_lifetime_t ()
+{
+    delete inproc_stream_outbox.load (std::memory_order_relaxed);
+}
+
+void zlink::pipe_t::set_inproc_socket_types (pipe_t *connector_,
+                                            int connector_type_,
+                                            int binder_type_)
+{
+    // STREAM does not connect. The bind-side pipe is still unpublished, but
+    // a connect-before-bind reader may already be receiving or tearing down.
+    if (binder_type_ == ZLINK_CORE_SOCKET_STREAM) {
+        scoped_lock_t lock (connector_->_out_sync);
+        stream_unreliable_outbox_t *const outbox =
+          new (std::nothrow) stream_unreliable_outbox_t;
+        alloc_assert (outbox);
+        if (connector_->is_lifecycle_active ())
+            outbox->has_pending_or_park ();
+        else
+            outbox->close ();
+        _transport_lifetime->inproc_stream_outbox.store (
+          outbox, std::memory_order_release);
+    }
+    connector_->set_peer_socket_type (binder_type_);
+    set_peer_socket_type (connector_type_);
+}
+
+zlink::stream_unreliable_outbox_t *zlink::pipe_t::stream_unreliable_outbox () const
+{
+    if (_session_pipe)
+        return engine_unreliable_outbox.get ();
+    return _transport_lifetime->inproc_stream_outbox.load (
+      std::memory_order_acquire);
 }
 
 void zlink::pipe_t::set_peer_socket_type (int socket_type_)
@@ -790,12 +843,25 @@ void zlink::pipe_t::publish_ledger_unlocked (
   std::atomic<uint64_t> *bytes_, uint64_t msgs_value_,
   uint64_t bytes_value_)
 {
+    // Single writer per ledger end: socket-side updates run inside the socket
+    // turn (acq_rel handoff between caller threads) and session-side updates
+    // run on the connection's sole I/O thread. The odd marker therefore needs
+    // no atomic RMW exchange; a relaxed odd store ordered before the payload
+    // release stores by a release fence preserves both invariants:
+    // 1. Seqlock reader (snapshot_ledger): loads seq(acquire) -> msgs/bytes
+    //    (acquire) -> seq(acquire). Any reader observing a new payload release
+    //    store synchronizes-with the release fence ([atomics.fences]/2), so
+    //    store(sequence + 1) happens-before the trailing seq(acquire) load,
+    //    guaranteeing retry on torn reads.
+    // 2. Credit-wake Dekker pair (pipe_receive.cpp:832 seq_cst fence <->
+    //    pipe_write.cpp:153-165 seq_cst fence): unchanged, because all ledger
+    //    payload stores remain sequenced-before the reader's seq_cst fence and
+    //    the odd seqlock marker was never part of that Dekker pair.
     const uint64_t sequence =
       sequence_->load (std::memory_order_relaxed);
     zlink_assert ((sequence & 1u) == 0);
-    const uint64_t prior =
-      sequence_->exchange (sequence + 1, std::memory_order_acq_rel);
-    zlink_assert (prior == sequence);
+    sequence_->store (sequence + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence (std::memory_order_release);
     msgs_->store (msgs_value_, std::memory_order_release);
     bytes_->store (bytes_value_, std::memory_order_release);
     sequence_->store (sequence + 2, std::memory_order_release);
@@ -870,6 +936,40 @@ bool zlink::pipe_t::peer_weight (uint32_t *weight_out_) const
     if (weight_out_)
         *weight_out_ = weight;
     return true;
+}
+
+bool zlink::pipe_t::initial_peer_weight (uint32_t *weight_out_) const
+{
+    const uint64_t connection_id =
+      _initial_peer_weight_connection_id.load (std::memory_order_acquire);
+    if (connection_id == UINT64_MAX
+        || connection_id != get_transport_connection_id ())
+        return false;
+    const uint32_t weight =
+      _initial_peer_weight.load (std::memory_order_acquire);
+    if (weight == UINT32_MAX)
+        return false;
+    if (weight_out_)
+        *weight_out_ = weight;
+    return true;
+}
+
+void zlink::pipe_t::set_initial_peer_weight (uint32_t weight_,
+                                             uint64_t connection_id_)
+{
+    if (weight_ > max_peer_weight || connection_id_ == 0
+        || connection_id_ == UINT64_MAX)
+        return;
+    scoped_lock_t lock (transport_sync ());
+    _initial_peer_weight.store (weight_, std::memory_order_release);
+    _initial_peer_weight_connection_id.store (connection_id_,
+                                              std::memory_order_release);
+    if (_peer_weight_connection_id.load (std::memory_order_acquire)
+        == connection_id_)
+        return;
+    _peer_weight.store (weight_, std::memory_order_release);
+    _peer_weight_connection_id.store (connection_id_,
+                                      std::memory_order_release);
 }
 
 uint64_t zlink::pipe_t::get_snd_pending_msgs () const
@@ -980,28 +1080,6 @@ uint64_t zlink::pipe_t::applied_in_hwm () const
       _in_physical_queue);
 }
 
-void zlink::pipe_t::apply_physical_queue_hwm_plan ()
-{
-    scoped_lock_t lock (_out_sync);
-    if (_transport_lane == transport_lane_completion) {
-        _hwm.store (0, std::memory_order_release);
-        _inhwm.store (0, std::memory_order_relaxed);
-        _lwm.store (0, std::memory_order_relaxed);
-        return;
-    }
-    _hwm.store (planned_out_hwm (), std::memory_order_release);
-    const uint64_t applied_in = applied_in_hwm ();
-    const uint64_t planned_in = planned_in_hwm ();
-    _inhwm.store (applied_in, std::memory_order_relaxed);
-    // The writer enforces its planned HWM immediately while a shrink can keep
-    // the physical queue's applied accounting limit temporarily higher. Base
-    // credit wakeups on that same planned window; otherwise LWM can exceed the
-    // writer's whole window and delay progress until SNDTIMEO.
-    _lwm.store (apply_lwm_hint (planned_in, compute_lwm (planned_in),
-                                _lwm_hint),
-                std::memory_order_relaxed);
-}
-
 uint64_t zlink::pipe_t::get_oversize_message_admission_count () const
 {
     return _oversize_message_admission_count.load (std::memory_order_acquire);
@@ -1039,20 +1117,15 @@ void zlink::pipe_t::refresh_write_credit (uint64_t peer_msgs_read_, uint64_t pee
 {
     scoped_lock_t lock (_out_sync);
 
-    if (peer_msgs_read_
-        > _peers_msgs_read.load (std::memory_order_acquire))
-        _peers_msgs_read.store (peer_msgs_read_, std::memory_order_release);
-    if (peer_bytes_read_
-        > _peers_bytes_read.load (std::memory_order_acquire))
-        _peers_bytes_read.store (peer_bytes_read_, std::memory_order_release);
+    apply_peer_credit_unlocked (peer_msgs_read_, peer_bytes_read_);
 
     bool expected = false;
     if (!_transport_pair_write_held && _state == active
-        && check_hwm_unlocked ()
+        && credit_wait_ready_unlocked ()
         && _out_active.compare_exchange_strong (
           expected, true, std::memory_order_acq_rel,
           std::memory_order_acquire)) {
-        _waiting_for_byte_credit.store (false, std::memory_order_release);
+        discard_credit_wait_unlocked ();
     }
 }
 

@@ -126,6 +126,15 @@ zlink::socket_base_t::socket_base_t (ctx_t *parent_, uint32_t tid_, int sid_) :
     _local_peer_weight (100),
     _ready_count1_completion_pipes (NULL),
     _public_part_receive_delivery_hold_active (false),
+    _private_inbound_possible (false),
+#ifdef ZLINK_BUILD_TESTS
+    _test_public_part_delivery_hold_begin_count (0),
+    _test_reclassify_application_head_count (0),
+    _test_admit_send_parts_scoped_count (0),
+    _test_send_attempt_part_copy_count (0),
+    _test_complete_record_fast_count (0),
+    _test_received_source_pipe_pin_count (0),
+#endif
     _public_part_receive_delivery_hold_pipe (NULL),
     _public_part_receive_delivery_hold_key (0, 0),
     _local_receive_flow_state (flow_state::receive_flow_running),
@@ -293,7 +302,6 @@ void zlink::socket_base_t::apply_physical_auto_hwm_plan (
             if (!pipe
                 || pipe->get_transport_lane () == transport_lane_completion)
                 continue;
-            pipe->apply_physical_queue_hwm_plan ();
             const uint64_t send = pipe->planned_out_hwm ();
             const uint64_t receive = pipe->planned_in_hwm ();
             planned_send = std::max (planned_send, send);
@@ -312,35 +320,41 @@ void zlink::socket_base_t::apply_physical_auto_hwm_plan (
                : recalc_reason_;
 }
 
-bool zlink::socket_base_t::auto_hwm_extend_plan_for_attached_pipe (
-  pipe_t *pipe_)
+void zlink::socket_base_t::plan_auto_hwm_for_attached_pipe (pipe_t *pipe_, bool already_attached_)
 {
     ctx_t *ctx = get_ctx ();
-    if (!ctx || !pipe_)
-        return false;
+    if (!ctx || pipe_->get_transport_lane () == transport_lane_completion)
+        return;
+    if (already_attached_ && !ctx->auto_hwm_request_pending ())
+        return;
 
     //  A pipe owns exactly two directions, so the policies live in a fixed
     //  array: the attach path allocates nothing and can throw nothing.
     physical_queue_endpoint_policy_t policies[2];
+    bool policy_enabled = false;
     {
         scoped_lock_t auto_hwm_lock (_auto_hwm_sync);
-        if (!_auto_hwm_policy_enabled)
-            return false;
+        policy_enabled = _auto_hwm_policy_enabled;
         policies[0] = make_auto_hwm_queue_policy_locked (
           pipe_->out_physical_queue (), true);
         policies[1] = make_auto_hwm_queue_policy_locked (
           pipe_->in_physical_queue (), false);
     }
+    if (!policy_enabled) {
+        ctx->schedule_auto_hwm_recalculate ();
+        return;
+    }
 
-    if (!ctx->auto_hwm_extend_plan_for_attach (policies, 2, this, pipe_))
-        return false;
+    if (!ctx->auto_hwm_extend_plan_for_attach (policies, 2, this, pipe_)) {
+        (void) ctx->auto_hwm_recalculate_now ();
+        return;
+    }
 
     //  The extension published the new level to this pipe only. Arm the
     //  debounce so the directions it did not visit converge on that level;
     //  the plan itself states that the work is owed, so this does not make a
     //  request that would push the next attach onto the full pass.
     ctx->schedule_auto_hwm_convergence ();
-    return true;
 }
 
 void zlink::socket_base_t::apply_extended_auto_hwm_plan (
@@ -348,9 +362,6 @@ void zlink::socket_base_t::apply_extended_auto_hwm_plan (
 {
     if (!pipe_)
         return;
-    //  Only the attaching pipe can have a new target: the extension leaves
-    //  every other direction's published target untouched.
-    pipe_->apply_physical_queue_hwm_plan ();
 
     scoped_lock_t auto_hwm_lock (_auto_hwm_sync);
     _auto_hwm_context_plan = context_;
@@ -546,6 +557,22 @@ int zlink::socket_base_t::xsend_selected_pipe (
     return -1;
 }
 
+int zlink::socket_base_t::xsend_request_record (zlink_msg_t *parts_,
+                                                size_t part_count_,
+                                                pipe_message_admission_t *admission_out_,
+                                                pipe_write_observer_fn observer_,
+                                                void *observer_userdata_)
+{
+    LIBZLINK_UNUSED (parts_);
+    LIBZLINK_UNUSED (part_count_);
+    LIBZLINK_UNUSED (observer_);
+    LIBZLINK_UNUSED (observer_userdata_);
+    if (admission_out_)
+        *admission_out_ = pipe_message_admission_invalid;
+    errno = ENOTSUP;
+    return -1;
+}
+
 int zlink::socket_base_t::xsend_configured_endpoint (
   const std::string &endpoint_, msg_t *msg_, int flags_, bool request_only_,
   pipe_t **pipe_out_, pipe_message_admission_t *admission_out_,
@@ -631,6 +658,17 @@ int zlink::socket_base_t::xrecv_pipe (msg_t *msg_, pipe_t **pipe_out_)
     if (pipe_out_)
         *pipe_out_ = NULL;
     return xrecv (msg_);
+}
+
+zlink::pipe_t *zlink::socket_base_t::xopen_record_source ()
+{
+    zlink_assert (false);
+    return NULL;
+}
+
+void zlink::socket_base_t::xend_record ()
+{
+    zlink_assert (false);
 }
 
 int zlink::socket_base_t::xrecv_routed (msg_t *msg_,

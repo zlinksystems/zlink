@@ -17,11 +17,6 @@
 const bool zlink::router_debug::enabled_flag =
   zlink::debug_env_enabled ("ZLINK_ROUTER_DEBUG");
 
-namespace
-{
-const int router_transport_write_batch_size = 16 * 1024;
-}
-
 zlink::router_t::router_t (class ctx_t *parent_, uint32_t tid_, int sid_) :
     routing_socket_base_t (parent_, tid_, sid_),
     _fq (fq_t::publish_receive_activity),
@@ -43,7 +38,6 @@ zlink::router_t::router_t (class ctx_t *parent_, uint32_t tid_, int sid_) :
     _last_recv_route_generation (0)
 {
     options.type = ZLINK_CORE_SOCKET_ROUTER;
-    options.out_batch_size = router_transport_write_batch_size;
     options.recv_routing_id = true;
     options.can_send_hello_msg = true;
     options.can_recv_disconnect_msg = true;
@@ -412,16 +406,14 @@ void zlink::router_t::xsocket_msg_pipe_terminated (pipe_t *pipe_)
         // dispatch fence as well; otherwise termination can race that
         // registration or leave a late partial record keyed by a dead endpoint.
         const blob_t &terminated_routing_id = pipe_->get_routing_id ();
-        const std::map<pipe_t *, blob_t>::iterator terminated_standby =
-          _standby_pipes.find (pipe_);
-        const bool was_standby = terminated_standby != _standby_pipes.end ();
-        if (was_standby) {
-            _standby_pipes.erase (terminated_standby);
-        }
+        const bool selected_route_lost = is_selected_pipe (pipe_);
+        _standby_pipes.erase (pipe_);
 
+        // A pipe learns its RID before admission, so a matching RID alone
+        // does not mean that the selected pipe ended.
         pipe_t *standby_to_promote = NULL;
         blob_t standby_routing_id;
-        if (!was_standby) {
+        if (selected_route_lost) {
             for (std::map<pipe_t *, blob_t>::iterator standby =
                    _standby_pipes.begin ();
                  standby != _standby_pipes.end (); ++standby) {
@@ -447,7 +439,6 @@ void zlink::router_t::xsocket_msg_pipe_terminated (pipe_t *pipe_)
                      static_cast<void *> (pipe_), rid_text,
                      _anonymous_pipes.count (pipe_) != 0 ? 1 : 0);
         }
-        const bool selected_route_lost = is_selected_pipe (pipe_);
         if (0 == _anonymous_pipes.erase (pipe_)) {
             // The end of a selected pipe is not a selection. Its records stay
             // receivable until a successor is selected for this RID.

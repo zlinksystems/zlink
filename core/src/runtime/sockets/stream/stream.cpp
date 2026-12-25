@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
-#ifdef ZLINK_HAVE_UDP
-#include "transports/udp/udp_stream_peer.hpp"
-#endif
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 #include "sockets/stream/stream.hpp"
 #include "sockets/stream/stream_batch_policy.hpp"
 #include "core/c_api_copy_internal.hpp"
@@ -88,6 +86,16 @@ bool stream_exact_target_identity (const zlink::pipe_t *pipe_,
     *pair_id_out_ = pair_id;
     *pair_generation_out_ = pair_generation;
     return true;
+}
+
+// A route stops taking messages when its pipe terminates or when the engine
+// clears the connection ID, which it does before it reports DISCONNECTED.
+bool stream_route_accepts_send (const zlink::pipe_t *pipe_)
+{
+    uint64_t pair_id = 0;
+    uint64_t pair_generation = 0;
+    return pipe_ && pipe_->is_lifecycle_active ()
+           && stream_exact_target_identity (pipe_, &pair_id, &pair_generation);
 }
 
 }
@@ -259,6 +267,12 @@ void zlink::stream_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
         queue_stream_notify (pipe_->get_server_socket_routing_id ());
 }
 
+bool zlink::stream_t::xreports_pipe_ready () const
+{
+    // STREAM publishes its ready edge after registering the route's public RID.
+    return false;
+}
+
 void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
 {
     zlink_assert (pipe_);
@@ -267,6 +281,10 @@ void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
     const uint32_t server_routing_id = pipe_->get_server_socket_routing_id ();
 
     pipe_->close_stream_route ();
+    //  The engine may still be tearing down on its io thread; no later
+    //  submit may queue a slot for this connection.
+    if (pipe_->engine_unreliable_outbox)
+        pipe_->engine_unreliable_outbox->close ();
 
     std::vector<route_snapshot_t> retired_snapshots;
     {
@@ -425,13 +443,19 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
     };
     const auto fail_packet = [&] (int failure_errno_) {
         state.reset ();
-        unsigned char source_rid_bytes[sizeof (source_rid_)];
-        put_uint32 (source_rid_bytes, source_rid_);
-        event_disconnected (source_pipe_->get_endpoint_pair (),
-                            ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
-                            source_rid_bytes, sizeof (source_rid_bytes));
+        // Once the pipe terminates, the engine reports this connection too.
+        // Claim the event first so that it is reported once, with this reason.
+        const bool claimed =
+          source_pipe_->try_claim_transport_disconnected_event ();
         source_pipe_->terminate (false);
         _fq.deactivate (source_pipe_);
+        if (claimed) {
+            unsigned char source_rid_bytes[sizeof (source_rid_)];
+            put_uint32 (source_rid_bytes, source_rid_);
+            event_disconnected (source_pipe_->get_endpoint_pair (),
+                                ZLINK_DISCONNECT_REASON_TRANSPORT_ERROR,
+                                source_rid_bytes, sizeof (source_rid_bytes));
+        }
         errno = failure_errno_;
         return -1;
     };
@@ -840,7 +864,7 @@ int zlink::stream_t::xsend (
         route_shard_t &shard = route_shard_for (routing_id);
 
         pipe_t *const out = find_route (shard, routing_id);
-        if (!out) {
+        if (!stream_route_accepts_send (out)) {
             errno = EHOSTUNREACH;
             return -1;
         }
@@ -971,7 +995,7 @@ int zlink::stream_t::xsend_routed (
     const uint32_t routing_id = get_uint32 (target_rid_->data);
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const out = find_route (shard, routing_id);
-    if (!out) {
+    if (!stream_route_accepts_send (out)) {
         errno = EHOSTUNREACH;
         return -1;
     }
@@ -1112,25 +1136,18 @@ bool zlink::stream_t::xhas_out ()
     return true;
 }
 
-bool zlink::stream_t::xsend_writable_target_ready (
+uint64_t zlink::stream_t::xsend_writable_target_room (
   const zlink_routing_id_t *target_rid_or_null_)
 {
     uint32_t routing_id = 0;
     if (!target_rid_or_null_ || target_rid_or_null_->size != 4)
-        return false;
+        return 0;
     routing_id = get_uint32 (target_rid_or_null_->data);
 
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const route_pipe = find_route (shard, routing_id);
-    if (!route_pipe || !route_pipe->is_lifecycle_active ())
-        return false;
-    uint64_t pair_id = 0;
-    uint64_t pair_generation = 0;
-    if (!stream_exact_target_identity (route_pipe, &pair_id,
-                                       &pair_generation))
-        return false;
-    return route_pipe->check_write_admission ()
-           == pipe_message_admission_ready;
+    return stream_route_accepts_send (route_pipe) ? route_pipe->check_write_room ()
+                                                  : 0;
 }
 
 bool zlink::stream_t::xsend_writable_target_known (
@@ -1141,8 +1158,7 @@ bool zlink::stream_t::xsend_writable_target_known (
     const uint32_t routing_id = get_uint32 (target_rid_or_null_->data);
 
     route_shard_t &shard = route_shard_for (routing_id);
-    pipe_t *const route_pipe = find_route (shard, routing_id);
-    return route_pipe && route_pipe->is_lifecycle_active ();
+    return stream_route_accepts_send (find_route (shard, routing_id));
 }
 
 bool zlink::stream_t::xsend_writable_target_for_pipe (
@@ -1164,7 +1180,6 @@ bool zlink::stream_t::xsend_writable_target_for_pipe (
     return true;
 }
 
-#ifdef ZLINK_HAVE_UDP
 int zlink::stream_t::send_unreliable (
   const zlink_routing_id_t *target_, uint8_t channel_, uint16_t generation_,
   uint16_t header_length_, const void *body_, size_t size_)
@@ -1174,32 +1189,33 @@ int zlink::stream_t::send_unreliable (
         errno = EFAULT;
         return -1;
     }
-    std::shared_ptr<udp_stream_peer_t> peer;
-    {
-        socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
-        if (is_ctx_terminated ()) {
-            errno = ETERM;
-            return -1;
-        }
-        if (!target_ || target_->size != sizeof (uint32_t)) {
-            errno = ENOTCONN;
-            return -1;
-        }
-        const uint32_t rid = get_uint32 (target_->data);
-        pipe_t *const route = find_route (route_shard_for (rid), rid);
-        if (!route || route->stream_route_closed () || !route->is_lifecycle_active ()) {
-            errno = ENOTCONN;
-            return -1;
-        }
-        peer = route->udp_stream_peer;
+    socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
+    if (process_submit_commands () != 0)
+        return -1;
+    if (!target_ || target_->size != sizeof (uint32_t)) {
+        errno = ENOTCONN;
+        return -1;
     }
-    if (!peer) {
+    const uint32_t rid = get_uint32 (target_->data);
+    pipe_t *const route = find_route (route_shard_for (rid), rid);
+    if (!route || route->stream_route_closed () || !route->is_lifecycle_active ()) {
+        errno = ENOTCONN;
+        return -1;
+    }
+    stream_unreliable_outbox_t *const outbox = route->stream_unreliable_outbox ();
+    if (!outbox) {
         errno = ENOTSUP;
         return -1;
     }
-    return peer->submit (channel_, generation_, header_length_, body_, size_);
+    //  Submit and wake inside the owner turn: the route pipe stays valid and
+    //  the wake follows the same pipe-command rules as a reliable flush.
+    bool wake = false;
+    const int rc =
+      outbox->submit (channel_, generation_, header_length_, body_, size_, &wake);
+    if (wake)
+        route->wake_peer_reader ();
+    return rc;
 }
-#endif
 
 int zlink::stream_t::xsetsockopt (int option_, const void *optval_, size_t optvallen_)
 {
@@ -1314,7 +1330,6 @@ bool zlink::stream_t::identify_peer (pipe_t *pipe_, bool locally_initiated_)
             published = publish_route_locked (routing_id_value, pipe_);
             if (published) {
                 pipe_->set_router_socket_routing_id (routing_id);
-                peer->set_router_socket_routing_id (routing_id);
                 pipe_->set_server_socket_routing_id (routing_id_value);
             }
         }

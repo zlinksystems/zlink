@@ -1,7 +1,9 @@
 #!/bin/bash
 
 # macOS build script for libzlink
-# Supports both x86_64 and arm64 architectures
+# Supports both x86_64 and arm64 architectures. A build for the other
+# architecture than the host's is a cross build: it compiles, links and
+# checks the artifact, but cannot run it (no tests, no consumer program).
 # Requires: Xcode Command Line Tools, cmake
 #
 set -euo pipefail
@@ -53,6 +55,14 @@ verify_built_macos_rpath() {
     fi
 }
 
+# True when the Mach-O file contains a slice for ${ARCH} (set below).
+has_arch() {
+    case " $(lipo -archs "$1") " in
+        *" $ARCH "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Parse arguments: ARCH RUN_TESTS
 ARCH="${1:-$(uname -m)}"
 RUN_TESTS="${2:-OFF}"
@@ -70,11 +80,23 @@ if [ "$ARCH" != "x86_64" ] && [ "$ARCH" != "arm64" ]; then
     exit 1
 fi
 
+# The host may not be able to execute a binary of another architecture, so a
+# cross build skips the tests and the clean-consumer run of verify-package.sh.
+HOST_ARCH="$(uname -m)"
+CROSS_BUILD=0
+if [ "$ARCH" != "$HOST_ARCH" ]; then
+    CROSS_BUILD=1
+    if [ "$RUN_TESTS" = "ON" ]; then
+        echo "Error: cannot run tests for ${ARCH} on a ${HOST_ARCH} host; pass RUN_TESTS=OFF" >&2
+        exit 1
+    fi
+fi
+
 echo ""
 echo "==================================="
 echo "macOS Build Configuration"
 echo "==================================="
-echo "Architecture:      ${ARCH}"
+echo "Architecture:      ${ARCH}$([ "$CROSS_BUILD" = 1 ] && echo " (cross build on ${HOST_ARCH})")"
 echo "libzlink version:    ${LIBZLINK_VERSION}"
 echo "RUN_TESTS:         ${RUN_TESTS}"
 echo "Build type:        ${BUILD_TYPE}"
@@ -120,6 +142,18 @@ if [ -z "$OPENSSL_ROOT_DIR" ]; then
     if command -v brew >/dev/null 2>&1; then
         OPENSSL_ROOT_DIR=$(brew --prefix openssl@3 2>/dev/null || brew --prefix openssl 2>/dev/null)
     fi
+fi
+
+# The OpenSSL libraries are linked into and bundled with the output, so they
+# must be built for ${ARCH}. A cross build gets them from OPENSSL_ROOT_DIR
+# (the Homebrew prefix of the host's package manager is the host's arch).
+if [ -n "$OPENSSL_ROOT_DIR" ]; then
+    for openssl_lib in "$OPENSSL_ROOT_DIR/lib/libssl.3.dylib" "$OPENSSL_ROOT_DIR/lib/libcrypto.3.dylib"; do
+        if [ -f "$openssl_lib" ] && ! has_arch "$openssl_lib"; then
+            echo "Error: $openssl_lib is $(lipo -archs "$openssl_lib"), not ${ARCH}; set OPENSSL_ROOT_DIR to an ${ARCH} OpenSSL 3 prefix" >&2
+            exit 1
+        fi
+    done
 fi
 
 CMAKE_OPENSSL_ARGS=()
@@ -221,16 +255,18 @@ if [ -n "$DYLIB_FILE" ]; then
         verify_built_macos_rpath "$binary"
     done
 
-    codesign --force --sign - "$PACKAGE_LIB/libcrypto.3.dylib"
-    codesign --force --sign - "$PACKAGE_LIB/libssl.3.dylib"
-    codesign --force --sign - "$DYLIB_FILE"
-
     ln -sfn "lib/libzlink.0.dylib" "$TARGET_DYLIB"
     echo "Packaged relocatable runtime closure in: $PACKAGE_LIB"
 else
     echo "Error: libzlink.dylib not found!"
     exit 1
 fi
+
+# Sign every packaged dylib after all install-name edits and merges. Some
+# architectures link with an ad hoc signature automatically and others do not.
+while IFS= read -r -d '' binary; do
+    codesign --force --sign - "$binary"
+done < <(find "$PACKAGE_LIB" -type f -name '*.dylib' -print0)
 
 # Copy public headers
 echo ""
@@ -253,21 +289,18 @@ if [ "$RUN_TESTS" = "ON" ]; then
     # Build test executables
     make -j"$(sysctl -n hw.ncpu)"
 
-    # Run tests with ctest. Tests labelled "serial" are run one at a time
-    # (they share ports and timing budgets); the rest run in parallel. Any
+    # ctest itself runs the tests that need the machine for themselves (RUN_SERIAL) alone.
+    # The script leaves out what core/tests/ci-exclusions.txt names for macOS. Any other
     # failure fails the build, like the Linux and Windows CI jobs.
     CTEST_JOBS="$(sysctl -n hw.ncpu)"
-    CTEST_COMMON=(--output-on-failure)
-    if [ -n "${ZLINK_CTEST_EXCLUDE_REGEX:-}" ]; then
-        echo "Excluding tests matching regex: ${ZLINK_CTEST_EXCLUDE_REGEX}"
-        CTEST_COMMON+=(--exclude-regex "${ZLINK_CTEST_EXCLUDE_REGEX}")
-    fi
-    ctest "${CTEST_COMMON[@]}" -L serial -j1 || {
-        echo "Serial tests failed (see Testing/Temporary/LastTestsFailed.log)."
-        exit 1
-    }
-    ctest "${CTEST_COMMON[@]}" -LE serial "-j${CTEST_JOBS}" || {
-        echo "Parallel tests failed (see Testing/Temporary/LastTestsFailed.log)."
+    # Default per-test limit for tests without their own TIMEOUT property: about twice the
+    # slowest passing test on the macOS Intel runner (26 s, test_router_reciprocal_handover_lanes,
+    # runs 49116722160 and 49138777834). A stalled test fails alone instead of holding the job.
+    CTEST_DEFAULT_TIMEOUT_SECONDS=60
+    python3 "$REPO_ROOT/scripts/ci/core-ctest.py" --os macos \
+        --output-on-failure --no-tests=error \
+        --timeout "$CTEST_DEFAULT_TIMEOUT_SECONDS" --parallel "$CTEST_JOBS" || {
+        echo "Tests failed (see Testing/Temporary/LastTestsFailed.log)."
         exit 1
     }
 
@@ -286,8 +319,35 @@ if [ -f "$FINAL_DYLIB" ]; then
     echo "Architecture verification:"
     lipo -info "$FINAL_DYLIB"
 
-    bash scripts/local-package/core/verify-package.sh \
-        --prefix "$REPO_ROOT/$OUTPUT_DIR"
+    if [ "$CROSS_BUILD" = 1 ]; then
+        # verify-package.sh compiles and runs a consumer, which a ${HOST_ARCH}
+        # host cannot do for ${ARCH}. Check what does not need execution: every
+        # packaged Mach-O is ${ARCH}, and its dependencies are system libraries
+        # or siblings in lib/ (the relocatable closure verify-package.sh checks).
+        for binary in "$OUTPUT_DIR"/lib/*.dylib; do
+            [ -L "$binary" ] && continue
+            if ! has_arch "$binary"; then
+                echo "Error: $binary is $(lipo -archs "$binary"), not ${ARCH}" >&2
+                exit 1
+            fi
+            install_name="$(otool -D "$binary" | tail -n +2 | head -n1)"
+            while IFS= read -r dependency; do
+                [ "$dependency" = "$install_name" ] && continue
+                case "$dependency" in
+                    /usr/lib/*|/System/Library/*|@loader_path/*) ;;
+                    *)
+                        echo "Error: non-relocatable dependency in $binary: $dependency" >&2
+                        exit 1
+                        ;;
+                esac
+            done < <(otool -L "$binary" | tail -n +2 | sed 's/^[[:space:]]*//' | cut -d' ' -f1)
+            codesign --verify --strict "$binary"
+        done
+        echo "Cross build: skipped verify-package.sh (it runs a ${ARCH} consumer); checked architecture, dependencies and signatures."
+    else
+        bash scripts/local-package/core/verify-package.sh \
+            --prefix "$REPO_ROOT/$OUTPUT_DIR"
+    fi
 
     echo ""
     echo "==================================="

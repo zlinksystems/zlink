@@ -184,8 +184,10 @@ it, it is published.
   observes that the reader went to sleep; the reader publishes that sleep on the same pointer when
   it drains the queue.
 - The running totals each end needs from the other (messages and bytes) are published as a C3
-  ledger. The single writer `exchange(acq_rel)`s the even sequence to odd, release-stores both
-  counters and release-stores the next even value. The reader acquire-loads the sequence, retries
+  ledger. The single writer relaxed-stores the odd sequence, issues a release fence, release-stores both
+  counters and release-stores the next even value. With one writer no RMW is needed. A reader that
+  observes a new counter value synchronizes with that fence, so its trailing sequence load sees at
+  least the odd value and retries. The reader acquire-loads the sequence, retries
   while it is odd, reads both counters, then re-reads the sequence and accepts the pair only when
   the two reads match.
 - The endpoint lock that remains is a cold / control lock, not a hot-path one: swapping the queue
@@ -221,6 +223,12 @@ socket's C2 state is applied inside the socket turn of [§3.1](#31-the-socket-tu
 changes a connection's engine state is applied by that connection's I/O thread
 ([I/O thread](03-io-thread.en.md)). Each mailbox's commands are applied by the owner of the
 destination state.
+
+**Progress.** Even while transport completions stay ready without pause on an I/O thread, an expired Core
+poller timer and a mailbox command that thread processes each start after a finite number of transport
+completions. The poller of the I/O thread, which owns the completion-processing boundary, keeps this
+guarantee. There is no count-limit constant or separate timer for it, and transport-side yielding (such as
+limiting consecutive work on one reader) does not replace it. (#29)
 
 Internal check condition: no wake-up is lost between waiter registration and notification — the
 queue is re-checked after registering and before sleeping, and the notification is issued after
@@ -337,7 +345,7 @@ guarding state.
 
 | Section | Order |
 |---|---|
-| Command drain | socket turn → mailbox lock (short snapshot) → submit-progress lock when a waiter exists |
+| Command drain | socket turn → mailbox lock (only while a poller or descriptor consumer is registered) → submit-progress lock when a waiter exists. Registering and ending a command-wait observation uses seq_cst atomics and a fence, not the mailbox lock |
 | First publication of an attach | socket turn → monitor lock |
 | Auto-HWM full replan | recalculation lock → state lock / socket-pin lock (released right after pinning) / option lock → socket Auto-HWM lock → monitor lock → pipe endpoint lock |
 | Auto-HWM incremental extension | recalculation lock → state lock → option lock → registry lock → (registry released) pipe endpoint lock → socket Auto-HWM lock → state lock |
@@ -349,9 +357,13 @@ The per-message hot-path cost is as follows. A steady public send takes no pipe 
 state-word CAS to acquire and one atomic to release. A steady public receive likewise takes no
 mutex in the pipe or the fair queue. A ROUTER or DEALER multipart record keeps one turn through one
 record scope, while PAIR, SUB, and STREAM acquire the turn per frame. Either way, the receive bit
-blocks another data-receive call. At each message boundary the C3 ledger writer issues one sequence exchange and three
+blocks another data-receive call. At each message boundary the C3 ledger writer issues one relaxed store, one release fence and three
 release stores. A mailbox producer takes the lock once per command and signals only on the
-transition above.
+transition above. When no poller and no descriptor consumer is registered, the command owner does not take the
+mailbox lock in `signal_pollers`. That check and poller registration are ordered by a seq_cst fence on each side
+(owner: change readiness → fence → check registration; poller: register → fence → check readiness). Before it
+sleeps, the command owner rechecks the command-arrival hint within a short bound (256 pauses) and sleeps under the
+mailbox lock only if nothing arrived.
 
 ## 7. Change procedure
 

@@ -48,13 +48,11 @@ class asio_ipc_connecter_t ZLINK_FINAL : public own_t, public io_object_t
 
     void add_connect_timer ();
     void add_reconnect_timer ();
-    int get_new_reconnect_ivl ();
 
     void create_engine (fd_t fd_, const std::string &local_address_);
 
     void close ();
 
-    boost::asio::io_context &_io_context;
     boost::asio::local::stream_protocol::socket _socket;
     boost::asio::local::stream_protocol::endpoint _endpoint;
 
@@ -69,10 +67,9 @@ class asio_ipc_connecter_t ZLINK_FINAL : public own_t, public io_object_t
     const bool _delayed_start;
     bool _reconnect_timer_started;
     bool _connect_timer_started;
+    //  True from async_connect until its completion callback runs, even after
+    //  the socket is closed
     bool _connecting;
-    bool _terminating;
-    int _linger;
-    int _current_reconnect_ivl;
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (asio_ipc_connecter_t)
 };

@@ -61,7 +61,8 @@ int send_stream_message (const socket_handle_t &handle_,
                          const zlink_routing_id_t *rid_,
                          zlink_msg_t *msg_,
                          zlink_send_flags_t flags_,
-                         bool manage_public_send_recovery_)
+                         bool manage_public_send_recovery_,
+                         std::optional<zlink::socket_public_send_scope_t> *hold_scope_)
 {
     zlink::msg_t *core_msg = reinterpret_cast<zlink::msg_t *> (msg_);
     if (!core_msg->check ()) {
@@ -91,7 +92,7 @@ int send_stream_message (const socket_handle_t &handle_,
     const zlink_send_flags_t base_flags = static_cast<zlink_send_flags_t> (flags_ & ZLINK_DONTWAIT);
     const int send_rc =
       handle_.socket->send_complete_record (
-        core_msg, base_flags, manage_public_send_recovery_);
+        core_msg, base_flags, manage_public_send_recovery_, hold_scope_);
     if (send_rc < 0) {
         const int err = errno;
         if (manage_public_send_recovery_ && err != EAGAIN)
@@ -122,7 +123,8 @@ int send_socket_unrouted_parts (const socket_handle_t &handle_,
                                 zlink_msg_t *parts_,
                                 size_t part_count_,
                                 zlink_send_flags_t flags_,
-                                bool manage_public_send_recovery_)
+                                bool manage_public_send_recovery_,
+                                std::optional<zlink::socket_public_send_scope_t> *hold_scope_)
 {
     // Hot path: PAIR/DEALER single-part public send reaches here on every
     // message. Keep this path free of extra allocation and avoid adding
@@ -138,7 +140,7 @@ int send_socket_unrouted_parts (const socket_handle_t &handle_,
         const int rc = handle_.socket->send_complete_record (
           reinterpret_cast<zlink::msg_t *> (&parts_[0]),
           static_cast<zlink_send_flags_t> (flags_ & ZLINK_DONTWAIT),
-          manage_public_send_recovery_);
+          manage_public_send_recovery_, hold_scope_);
         if (rc < 0)
             return -1;
         errno = 0;
@@ -153,7 +155,8 @@ int send_socket_routed_parts (const socket_handle_t &handle_,
                               zlink_msg_t *parts_,
                               size_t part_count_,
                               zlink_send_flags_t flags_,
-                              bool manage_public_send_recovery_)
+                              bool manage_public_send_recovery_,
+                              std::optional<zlink::socket_public_send_scope_t> *hold_scope_)
 {
     const int type = socket_type (handle_);
     if (type == ZLINK_CORE_SOCKET_STREAM) {
@@ -164,7 +167,7 @@ int send_socket_routed_parts (const socket_handle_t &handle_,
 
         const int rc = send_stream_message (
           handle_, target_rid_, &parts_[0], flags_,
-          manage_public_send_recovery_);
+          manage_public_send_recovery_, hold_scope_);
         if (rc < 0)
             return -1;
         errno = 0;
@@ -180,7 +183,7 @@ int send_socket_routed_parts (const socket_handle_t &handle_,
         const int rc = handle_.socket->send_routed_complete_record (
           target_rid_, reinterpret_cast<zlink::msg_t *> (&parts_[0]),
           static_cast<int> (flags_ & ZLINK_DONTWAIT),
-          manage_public_send_recovery_);
+          manage_public_send_recovery_, hold_scope_);
         if (rc != 0)
             return -1;
         errno = 0;
@@ -196,7 +199,8 @@ int send_socket_parts (const socket_handle_t &handle_,
                        zlink_msg_t *parts_,
                        size_t part_count_,
                        zlink_send_flags_t flags_,
-                       bool manage_public_send_recovery_ = true)
+                       bool manage_public_send_recovery_ = true,
+                       std::optional<zlink::socket_public_send_scope_t> *hold_scope_ = NULL)
 {
     if (validate_socket_send_request (handle_, parts_, part_count_, flags_) != 0)
         return -1;
@@ -211,7 +215,8 @@ int send_socket_parts (const socket_handle_t &handle_,
             if (try_extract_router_target_rid (&parts_[0], &target_rid)) {
                 const int rc = send_socket_routed_parts (handle_, &target_rid, parts_ + 1,
                                                          part_count_ - 1, flags_,
-                                                         manage_public_send_recovery_);
+                                                         manage_public_send_recovery_,
+                                                         hold_scope_);
                 zlink::request_reply::consume_send_frame (&parts_[0]);
                 if (rc != 0)
                     zlink::request_reply::consume_send_frames_from (parts_, 1, part_count_);
@@ -221,12 +226,12 @@ int send_socket_parts (const socket_handle_t &handle_,
 
         return send_socket_unrouted_parts (
           handle_, parts_, part_count_, flags_,
-          manage_public_send_recovery_);
+          manage_public_send_recovery_, hold_scope_);
     }
 
     return send_socket_routed_parts (
       handle_, target_rid_, parts_, part_count_, flags_,
-      manage_public_send_recovery_);
+      manage_public_send_recovery_, hold_scope_);
 }
 
 int publish_socket_parts (const socket_handle_t &handle_,
@@ -256,29 +261,44 @@ zlink_submit_result_t submit_public_send_record (
     if (completion_id_out_)
         *completion_id_out_ = 0;
 
-    int rc = -1;
-    if (flags_ == ZLINK_SEND_FLAGS_DONTWAIT) {
-        // The successful hot path remains a single allocation-free admission
-        // attempt. Only its retryable fallback registers a payload-free wait
-        // token for the exact logical target.
-        if (part_count_ == 1)
-            rc = send_socket_parts (handle_, target_rid_, parts_, part_count_,
-                                    flags_, false);
-        else {
-            std::optional<zlink::socket_public_send_scope_t> scope;
-            if (handle_.socket->begin_complete_send_scope (&scope))
-                rc = handle_.socket->try_send_parts_scoped_once (
-                  parts_, part_count_, target_rid_, *scope);
-        }
-    } else {
-        rc = handle_.socket->send_completion_submit_blocking (
+    if (flags_ != ZLINK_SEND_FLAGS_DONTWAIT) {
+        const int rc = handle_.socket->send_completion_submit_blocking (
           parts_, part_count_, target_rid_);
+        if (rc == 0) {
+            handle_.socket->recheck_send_writable_after_admission (target_rid_);
+            errno = 0;
+        }
+        return zlink::submit_result_internal::from_rc (rc);
     }
-    int saved_errno = rc == 0 ? 0 : errno;
-    if (rc != 0 && flags_ == ZLINK_SEND_FLAGS_DONTWAIT) {
+
+    // Admission consumes the parts; their size sizes a refused token's share
+    // of the target's credit.
+    const uint64_t record_bytes =
+      zlink::socket_completion::record_bytes (parts_, part_count_);
+    // The attempt leaves its complete-send scope here, so a refusal registers
+    // its wait token in the same socket turn.
+    std::optional<zlink::socket_public_send_scope_t> scope;
+    int rc = -1;
+    // The successful hot path remains a single allocation-free admission
+    // attempt. Only its retryable fallback registers a payload-free wait
+    // token for the exact logical target.
+    if (part_count_ == 1)
+        rc = send_socket_parts (handle_, target_rid_, parts_, part_count_,
+                                flags_, false, &scope);
+    else if (handle_.socket->begin_complete_send_scope (&scope))
+        rc = handle_.socket->try_send_parts_scoped_once (
+          parts_, part_count_, target_rid_, *scope);
+    int saved_errno = 0;
+    if (rc != 0) {
         (void) handle_.socket->register_send_writable_wait_after_failure (
-          saved_errno, target_rid_, user_context_, completion_id_out_);
+          errno, target_rid_, user_context_, completion_id_out_, scope, NULL,
+          record_bytes);
         saved_errno = errno;
+        scope.reset ();
+    } else {
+        // The admission recheck takes its own socket turn.
+        scope.reset ();
+        handle_.socket->recheck_send_writable_after_admission (target_rid_);
     }
     errno = saved_errno;
     return zlink::submit_result_internal::from_rc (rc);
@@ -394,7 +414,6 @@ zlink_submit_result_t zlink_stream_send_unreliable (
         errno = EFAULT;
         return ZLINK_SUBMIT_INVALID_HANDLE;
     }
-#ifdef ZLINK_HAVE_UDP
     try {
         return zlink::submit_result_internal::from_rc (
           static_cast<zlink::stream_t *> (handle.socket)->send_unreliable (
@@ -404,16 +423,6 @@ zlink_submit_result_t zlink_stream_send_unreliable (
         errno = ENOMEM;
         return ZLINK_SUBMIT_OUT_OF_MEMORY;
     }
-#else
-    LIBZLINK_UNUSED (target_rid_);
-    LIBZLINK_UNUSED (channel_);
-    LIBZLINK_UNUSED (binding_generation_);
-    LIBZLINK_UNUSED (header_length_);
-    LIBZLINK_UNUSED (body_);
-    LIBZLINK_UNUSED (body_size_);
-    errno = ENOTSUP;
-    return ZLINK_SUBMIT_NOT_SUPPORTED;
-#endif
 }
 
 zlink_submit_result_t zlink_publish (

@@ -10,6 +10,10 @@ SETUP_TEARDOWN_TESTCONTEXT
 
 namespace
 {
+const int auth_failure_wait_ms = 2000;
+// Reconnect is disabled, so a duplicate can only come from this one attempt.
+const int duplicate_observation_ms = 500;
+
 #if defined ZLINK_HAVE_TLS || defined ZLINK_HAVE_WSS
 void run_tls_auth_failure (const char *bind_address_, bool missing_client_cert_)
 {
@@ -65,8 +69,8 @@ void run_tls_auth_failure (const char *bind_address_, bool missing_client_cert_)
     uint64_t auth_value = 0;
     uint64_t disconnect_value = 0;
     bool disconnected = false;
-    const std::chrono::steady_clock::time_point deadline =
-      std::chrono::steady_clock::now () + std::chrono::seconds (2);
+    std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::now () + std::chrono::milliseconds (auth_failure_wait_ms);
     while (std::chrono::steady_clock::now () < deadline) {
         zlink_monitor_event_t event;
         const zlink_recv_result_t rc = zlink_socket_monitor_recv (
@@ -78,7 +82,9 @@ void run_tls_auth_failure (const char *bind_address_, bool missing_client_cert_)
         TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
         switch (event.event) {
             case ZLINK_EVENT_HANDSHAKE_FAILED_AUTH:
-                ++auth_count;
+                if (++auth_count == 1)
+                    deadline = std::chrono::steady_clock::now ()
+                               + std::chrono::milliseconds (duplicate_observation_ms);
                 auth_value = event.value;
                 break;
             case ZLINK_EVENT_HANDSHAKE_FAILED_NO_DETAIL:

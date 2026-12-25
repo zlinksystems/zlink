@@ -32,6 +32,65 @@ bool add_snapshot_counter (uint64_t *value_, uint64_t delta_)
     return true;
 }
 
+uint64_t add_saturating (uint64_t value_, uint64_t delta_)
+{
+    return UINT64_MAX - value_ < delta_ ? UINT64_MAX : value_ + delta_;
+}
+
+bool accumulate_single_pipe_oversize (const zlink::pipe_t *pipe_,
+                                      uint64_t *count_,
+                                      uint64_t *max_bytes_,
+                                      bool saturating_)
+{
+    const uint64_t pipe_count = pipe_->get_oversize_message_admission_count ();
+    if (saturating_)
+        *count_ = add_saturating (*count_, pipe_count);
+    else if (!add_snapshot_counter (count_, pipe_count))
+        return false;
+    *max_bytes_ =
+      std::max (*max_bytes_, pipe_->get_oversize_message_admission_max_bytes ());
+    return true;
+}
+
+bool accumulate_pipe_oversize_metrics (const zlink::pipe_t *pipe_,
+                                       uint64_t *count_,
+                                       uint64_t *max_bytes_,
+                                       bool saturating_)
+{
+    if (!accumulate_single_pipe_oversize (pipe_, count_, max_bytes_,
+                                          saturating_))
+        return false;
+    // Session-backed receive oversize is recorded by the I/O thread on the
+    // session-owned peer pipe. Non-session (inproc) peers belong to another
+    // socket and must never be folded into this socket's counters.
+    if (pipe_->is_session_pipe ()) {
+        zlink::pipe_t *const peer = pipe_->retain_peer_snapshot ();
+        if (peer) {
+            const bool ok =
+              !peer->is_session_io_writer ()
+              || accumulate_single_pipe_oversize (peer, count_, max_bytes_,
+                                                  saturating_);
+            peer->release_lifetime_ref ();
+            if (!ok)
+                return false;
+        }
+    }
+    return true;
+}
+
+void reset_pipe_oversize_metrics (zlink::pipe_t *pipe_)
+{
+    pipe_->reset_oversize_message_admission_metrics ();
+    if (pipe_->is_session_pipe ()) {
+        zlink::pipe_t *const peer = pipe_->retain_peer_snapshot ();
+        if (peer) {
+            if (peer->is_session_io_writer ())
+                peer->reset_oversize_message_admission_metrics ();
+            peer->release_lifetime_ref ();
+        }
+    }
+}
+
 }
 
 int zlink::socket_base_t::monitor_snapshot (zlink_monitor_status_t *out_)
@@ -80,14 +139,11 @@ int zlink::socket_base_t::monitor_snapshot (zlink_monitor_status_t *out_)
                   &out_->snd_bytes_in_flight, snd_pending_bytes)
                 || !add_snapshot_counter (
                   &out_->rcv_bytes_in_flight, rcv_pending_bytes)
-                || !add_snapshot_counter (
-                  &out_->oversize_message_admission_count,
-                  pipe->get_oversize_message_admission_count ())) {
+                || !accumulate_pipe_oversize_metrics (
+                  pipe, &out_->oversize_message_admission_count,
+                  &out_->oversize_message_admission_max_bytes, false)) {
                 return -1;
             }
-            out_->oversize_message_admission_max_bytes =
-              std::max (out_->oversize_message_admission_max_bytes,
-                        pipe->get_oversize_message_admission_max_bytes ());
 
             const uint64_t planned_send = pipe->planned_out_hwm ();
             const uint64_t planned_receive = pipe->planned_in_hwm ();
@@ -175,14 +231,9 @@ void zlink::socket_base_t::auto_hwm_queue_counters (
         if (!pipe || pipe->uses_registry_accounting ())
             continue;
         const uint64_t send = pipe->get_snd_pending_bytes ();
-        current = UINT64_MAX - current < send ? UINT64_MAX : current + send;
-        const uint64_t pipe_oversize =
-          pipe->get_oversize_message_admission_count ();
-        oversize_count = UINT64_MAX - oversize_count < pipe_oversize
-                           ? UINT64_MAX
-                           : oversize_count + pipe_oversize;
-        oversize_max = std::max (
-          oversize_max, pipe->get_oversize_message_admission_max_bytes ());
+        current = add_saturating (current, send);
+        (void) accumulate_pipe_oversize_metrics (pipe, &oversize_count,
+                                                 &oversize_max, true);
     }
     if (current_bytes_)
         *current_bytes_ = current;
@@ -201,7 +252,7 @@ void zlink::socket_base_t::reset_auto_hwm_admission_counters ()
         i != size; ++i) {
         pipe_t *pipe = endpoint_runtime ().attached_pipe (i);
         if (pipe)
-            pipe->reset_oversize_message_admission_metrics ();
+            reset_pipe_oversize_metrics (pipe);
     }
 }
 
@@ -458,7 +509,6 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
                                                uint64_t transport_pair_generation_)
 {
     uint32_t ready_count = 0;
-    bool changed = false;
     bool enqueue_disconnected = false;
     bool enqueue_ready_count = false;
     monitor_event_record_t disconnected_record;
@@ -468,7 +518,8 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
         (void) monitor_runtime ().erase_transport_pair_readiness (
           endpoint_uri_pair_, transport_pair_id_,
           transport_pair_generation_);
-        if (monitor_runtime ().events & ZLINK_EVENT_DISCONNECTED) {
+        const uint64_t events = monitor_runtime ().events;
+        if (events & ZLINK_EVENT_DISCONNECTED) {
             uint64_t values[1] = {reason_};
             enqueue_disconnected = build_monitor_event_record (
               &disconnected_record, ZLINK_EVENT_DISCONNECTED, values, 1,
@@ -481,14 +532,12 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
             }
         }
 
-        changed = monitor_runtime ().erase_ready_connection (
+        if (!monitor_runtime ().erase_ready_connection (
           endpoint_uri_pair_, routing_id_, routing_id_size_, &ready_count,
-          transport_pair_id_, transport_pair_generation_);
-        if (!changed)
+          transport_pair_id_, transport_pair_generation_))
             ready_count = monitor_runtime ().ready_count ();
 
-        LIBZLINK_UNUSED (changed);
-        if (monitor_runtime ().events & ZLINK_EVENT_CONNECTION_READY) {
+        if (events & ZLINK_EVENT_CONNECTION_READY) {
             uint64_t ready_values[1] = {ready_count};
             enqueue_ready_count = build_monitor_event_record (
               &ready_count_record, ZLINK_EVENT_CONNECTION_READY, ready_values,
@@ -596,11 +645,8 @@ void zlink::socket_base_t::event_transport_pair_lane_ready (
 
     endpoint_uri_pair_t endpoint_pair = application->get_endpoint_pair ();
     endpoint_pair.connection_id = application->get_transport_connection_id ();
-    const blob_t &application_routing_id = application->get_routing_id ();
     blob_t public_routing_id;
-    if (application_routing_id.size () > 0)
-        public_routing_id.set (application_routing_id.data (),
-                               application_routing_id.size ());
+    application->snapshot_routing_id (&public_routing_id);
     application->release_lifetime_ref ();
     event_connection_ready_changed (
       endpoint_pair,
@@ -609,16 +655,22 @@ void zlink::socket_base_t::event_transport_pair_lane_ready (
       generation_);
 }
 
+bool zlink::socket_base_t::xreports_pipe_ready () const
+{
+    return true;
+}
+
 void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
 {
-    if (!pipe_)
+    if (!pipe_ || !xreports_pipe_ready ())
         return;
 
     if (!pipe_->mark_connection_ready_event_emitted ())
         return;
 
     const endpoint_uri_pair_t &endpoint_pair = pipe_->get_endpoint_pair ();
-    const blob_t &routing_id = pipe_->get_routing_id ();
+    blob_t routing_id;
+    pipe_->snapshot_routing_id (&routing_id);
     const unsigned char *routing_id_data = routing_id.size () > 0 ? routing_id.data () : NULL;
     const uint64_t pair_id = pipe_->get_transport_pair_id ();
     if (pair_id != 0) {
@@ -674,8 +726,13 @@ void zlink::socket_base_t::emit_peer_weight_changed (
     if (!pipe_)
         return;
 
-    const blob_t &routing_id =
-      public_routing_id_ ? *public_routing_id_ : pipe_->get_routing_id ();
+    blob_t snapshot_rid;
+    const blob_t *routing_id_ptr = public_routing_id_;
+    if (!routing_id_ptr) {
+        pipe_->snapshot_routing_id (&snapshot_rid);
+        routing_id_ptr = &snapshot_rid;
+    }
+    const blob_t &routing_id = *routing_id_ptr;
     const unsigned char *routing_id_data = routing_id.size () > 0 ? routing_id.data () : NULL;
     endpoint_uri_pair_t endpoint_pair = pipe_->get_endpoint_pair ();
     endpoint_pair.connection_id = pipe_->get_transport_connection_id ();

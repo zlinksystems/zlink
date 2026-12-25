@@ -3,12 +3,9 @@
 #ifndef __ZLINK_SIGNALER_HPP_INCLUDED__
 #define __ZLINK_SIGNALER_HPP_INCLUDED__
 
-#ifdef HAVE_FORK
-#include <unistd.h>
-#endif
-
 #include "utils/fd.hpp"
 #include "utils/macros.hpp"
+#include "utils/stdint.hpp"
 
 #include <atomic>
 
@@ -42,6 +39,10 @@ class signaler_t
     void recv ();
     int recv_failable ();
 
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+    static void test_set_eventfd_read_hook (void (*hook_) (fd_t));
+#endif
+
     bool valid () const;
 
 #ifdef HAVE_FORK
@@ -69,8 +70,7 @@ class signaler_t
 #endif
 
 #ifdef HAVE_FORK
-    // the process that created this context. Used to detect forking.
-    pid_t pid;
+    uint64_t _fork_generation;
     // idempotent close of file descriptors that is safe to use by destructor
     // and forked().
     void close_internal ();

@@ -8,7 +8,7 @@ if(POLICY CMP0048)
   cmake_policy(SET CMP0048 NEW)
 endif()
 
-project(zlink VERSION 1.30.0 LANGUAGES C CXX)
+project(zlink VERSION 1.34.2 LANGUAGES C CXX)
 
 # Internal repo targets still include the public header from core/include.
 # Define a build-only macro so in-tree code can access private build-only
@@ -31,7 +31,6 @@ include(CheckCCompilerFlag)
 include(CheckCXXCompilerFlag)
 include(CheckLibraryExists)
 include(CheckCSourceCompiles)
-include(CheckCSourceRuns)
 include(CheckCXXSourceCompiles)
 include(CMakeDependentOption)
 include(CheckCXXSymbolExists)
@@ -83,7 +82,7 @@ set(ZLINK_CMAKE_MODULES_DIR ${PROJECT_SOURCE_DIR}/builds/cmake/Modules)
 list(APPEND CMAKE_MODULE_PATH ${ZLINK_CMAKE_MODULES_DIR})
 
 include(TestZLINKVersion)
-include(ZLINKSourceRunChecks)
+include(ZLINKSourceCompileChecks)
 include(ZLINKSupportMacros)
 
 find_package(PkgConfig)
@@ -110,10 +109,14 @@ if(ENABLE_TSAN)
   message(STATUS "Instrumenting with Thread Sanitizer")
   set(CMAKE_BUILD_TYPE "RelWithDebInfo")
   set(TSAN_FLAGS "-fno-omit-frame-pointer -fsanitize=thread")
+  set(TSAN_LINKER_EXTRA "")
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(TSAN_LINKER_EXTRA " -Qunused-arguments")
+  endif()
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TSAN_FLAGS} -fPIE")
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TSAN_FLAGS} -fPIE")
-  set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${TSAN_FLAGS} -pie -Qunused-arguments")
-  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${TSAN_FLAGS} -pie -Qunused-arguments")
+  set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${TSAN_FLAGS} -pie${TSAN_LINKER_EXTRA}")
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${TSAN_FLAGS} -pie${TSAN_LINKER_EXTRA}")
 endif()
 
 option(ENABLE_UBSAN "Build with undefined behavior sanitizer" OFF)
@@ -518,9 +521,7 @@ if(NOT MSVC)
   check_include_files(ifaddrs.h ZLINK_HAVE_IFADDRS)
   check_include_files(sys/uio.h ZLINK_HAVE_UIO)
   check_include_files(sys/eventfd.h ZLINK_HAVE_EVENTFD)
-  if(ZLINK_HAVE_EVENTFD AND NOT CMAKE_CROSSCOMPILING)
-    zlink_check_efd_cloexec()
-  endif()
+  check_cxx_symbol_exists(EFD_CLOEXEC sys/eventfd.h ZLINK_HAVE_EVENTFD_CLOEXEC)
 endif()
 
 if(ZLINK_HAVE_WINDOWS)
@@ -542,6 +543,16 @@ else()
   check_cxx_symbol_exists(SO_PEERCRED sys/socket.h ZLINK_HAVE_SO_PEERCRED)
   check_cxx_symbol_exists(LOCAL_PEERCRED sys/socket.h ZLINK_HAVE_LOCAL_PEERCRED)
   check_cxx_symbol_exists(SO_BUSY_POLL sys/socket.h ZLINK_HAVE_BUSY_POLL)
+  # Probe by compiling, not by running: a build for another architecture cannot run the probe,
+  # and the build machine's kernel says nothing about the machine the library runs on.
+  check_cxx_symbol_exists(SOCK_CLOEXEC sys/socket.h ZLINK_HAVE_SOCK_CLOEXEC)
+  check_cxx_symbol_exists(SO_BINDTODEVICE sys/socket.h ZLINK_HAVE_SO_BINDTODEVICE)
+  check_cxx_symbol_exists(SO_KEEPALIVE sys/socket.h ZLINK_HAVE_SO_KEEPALIVE)
+  check_cxx_symbol_exists(TCP_KEEPCNT "netinet/in.h;netinet/tcp.h" ZLINK_HAVE_TCP_KEEPCNT)
+  check_cxx_symbol_exists(TCP_KEEPIDLE "netinet/in.h;netinet/tcp.h" ZLINK_HAVE_TCP_KEEPIDLE)
+  check_cxx_symbol_exists(TCP_KEEPINTVL "netinet/in.h;netinet/tcp.h" ZLINK_HAVE_TCP_KEEPINTVL)
+  check_cxx_symbol_exists(TCP_KEEPALIVE "netinet/in.h;netinet/tcp.h" ZLINK_HAVE_TCP_KEEPALIVE)
+  check_cxx_symbol_exists(getrandom sys/random.h ZLINK_HAVE_GETRANDOM)
 endif()
 
 if(NOT MINGW)
@@ -702,20 +713,8 @@ endif()
 
 # -----------------------------------------------------------------------------
 if (NOT MSVC)
-  # Compilation checks
   zlink_check_pthread_setname()
   zlink_check_pthread_setaffinity()
-  # Execution checks
-  if(NOT CMAKE_CROSSCOMPILING)
-    zlink_check_sock_cloexec()
-    zlink_check_so_bindtodevice()
-    zlink_check_so_keepalive()
-    zlink_check_tcp_keepcnt()
-    zlink_check_tcp_keepidle()
-    zlink_check_tcp_keepintvl()
-    zlink_check_tcp_keepalive()
-    zlink_check_getrandom()
-  endif()
 endif()
 
 find_package(AsciiDoc QUIET)
@@ -1034,6 +1033,7 @@ set(utils-sources
     src/runtime/utils/mtrie.cpp
     src/runtime/utils/polling_util.cpp
     src/runtime/utils/precompiled.cpp
+    src/runtime/utils/fork_generation.cpp
     src/runtime/utils/random.cpp
     src/runtime/utils/trie.cpp)
 
@@ -1634,6 +1634,10 @@ if(WITH_UDP)
       target_link_libraries(${target} OpenSSL::Crypto)
     endif()
   endforeach()
+  if(TARGET libzlink AND UNIX AND NOT APPLE AND NOT CYGWIN)
+    # See cipher_ctx_key in udp/crypto/openssl/crypto.c.
+    target_link_options(libzlink PRIVATE "LINKER:-z,nodelete")
+  endif()
 endif()
 
 # -----------------------------------------------------------------------------

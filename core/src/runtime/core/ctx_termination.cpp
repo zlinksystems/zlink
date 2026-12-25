@@ -2,15 +2,12 @@
 
 #include "utils/precompiled.hpp"
 
-#ifndef ZLINK_HAVE_WINDOWS
-#include <unistd.h>
-#endif
-
 #include <vector>
 
 #include "core/ctx.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "utils/err.hpp"
+#include "utils/fork_generation.hpp"
 
 void zlink::ctx_t::teardown_runtime ()
 {
@@ -56,7 +53,8 @@ bool zlink::ctx_t::begin_shutdown_locked (bool allow_fork_cleanup_)
     }
 
 #ifdef HAVE_FORK
-    if (allow_fork_cleanup_ && _pid != getpid ()) {
+    if (allow_fork_cleanup_
+        && _fork_generation != fork_generation::current ()) {
         std::vector<socket_base_t *> sockets;
         _socket_registry.collect_sockets (&sockets);
         for (std::vector<socket_base_t *>::size_type i = 0, size = sockets.size (); i != size; ++i)

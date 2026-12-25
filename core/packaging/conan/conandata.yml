@@ -2,6 +2,58 @@
 # of these instead of building Core; `sources` below stays for every platform,
 # option and version that has no such build.
 binaries:
+  "1.34.1":
+    linux-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.1/libzlink-linux-x64.tar.gz"
+      sha256: "55d256b64bc385d13fa61d83f8480e343e910cccd44f3b98bafe7fc0c16ef823"
+    linux-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.1/libzlink-linux-arm64.tar.gz"
+      sha256: "c2fa6764ccb14c5828715973db90afb37ccdf5d8b80f475fdfdedeba4feaa62a"
+    macos-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.1/libzlink-macos-arm64.tar.gz"
+      sha256: "00e1ba76fd94bd9b4b7b517ae5ed68b170ef02b1f7f48b4345dd31fb7886a72d"
+    windows-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.1/libzlink-windows-x64.tar.gz"
+      sha256: "18e033d53ee24e9423cb5de1cd0335a4c1b73e1684f1b1283ec5e2371e041f33"
+  "1.33.0":
+    linux-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.33.0/libzlink-linux-x64.tar.gz"
+      sha256: "26ecfc147ae58898ff0eb7abf8fe4ca2390d4fbdcd6008bb5e7dcde4e2c4115c"
+    linux-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.33.0/libzlink-linux-arm64.tar.gz"
+      sha256: "7ad1d192e39c461cb421ca31e95c7ce48420d2313d1deab5c1db9dc05191a1ff"
+    macos-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.33.0/libzlink-macos-arm64.tar.gz"
+      sha256: "f6fb8c58eb36db6b4c278cef404d5450df9d1244a01bcbfa68d034bc19385cfb"
+    windows-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.33.0/libzlink-windows-x64.tar.gz"
+      sha256: "a56955e99b0954b220ba6cec94384a492ecc271a9ea0e6a79b1b5878579086d8"
+  "1.32.0":
+    linux-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.32.0/libzlink-linux-x64.tar.gz"
+      sha256: "92c2711487cd951882c5791ca85039f4c67e96134548365c01fab5782c94fc8f"
+    linux-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.32.0/libzlink-linux-arm64.tar.gz"
+      sha256: "30de3caa7b3e86c01b1d958f3cf3c19d3d08cd5e05431d0674498d8bd3fe196a"
+    macos-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.32.0/libzlink-macos-arm64.tar.gz"
+      sha256: "a22badcc2ee4ad609568fd2f604ebe34f73ca46f8d356a6d49e50b93cfdc836b"
+    windows-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.32.0/libzlink-windows-x64.tar.gz"
+      sha256: "1fd60225d4486cfe23defa2e6f65518d8993fe63c2780603d69cb87d6f02886d"
+  "1.31.0":
+    linux-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.31.0/libzlink-linux-x64.tar.gz"
+      sha256: "29058768c78ab1f10b0003617158caaf582aa12d336e09757f416e3bb67a5a68"
+    linux-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.31.0/libzlink-linux-arm64.tar.gz"
+      sha256: "c0e03d03915318e1caa4e3d7624b3a2fbae42b76afde1fa46e34621258c12080"
+    macos-arm64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.31.0/libzlink-macos-arm64.tar.gz"
+      sha256: "905c890e3753a01593e600836d2cd2e950f5f6e78f4e3bfe4db50aefe3e4731e"
+    windows-x64:
+      url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.31.0/libzlink-windows-x64.tar.gz"
+      sha256: "f8127d94981d1c05f8549cc433dae09196c0134a4d72a5c3ec51977d286cd6f6"
   "1.30.0":
     linux-x64:
       url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.30.0/libzlink-linux-x64.tar.gz"
@@ -381,6 +433,18 @@ binaries:
       sha256: "acd5614c43ca431fbd528cbe726d36d86ce62ee5758be671ebfe3d34637d9046"
 
 sources:
+  "1.34.1":
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.34.1/zlink-1.34.1-source.tar.gz"
+    sha256: "ebaed3dbb01a4b5efac6d792e70338891c92ec02479f181d15139f12848b68f6"
+  "1.33.0":
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.33.0/zlink-1.33.0-source.tar.gz"
+    sha256: "fd13303c3bf7992b7e8392cfa936c1129821651aebb714c732fcebadc2bc91c6"
+  "1.32.0":
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.32.0/zlink-1.32.0-source.tar.gz"
+    sha256: "35b16a92ce9f7c051ed220faec8de089db83a0c231519f46578b47d8dd5c00c5"
+  "1.31.0":
+    url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.31.0/zlink-1.31.0-source.tar.gz"
+    sha256: "313823b1611287afb66c85d5402dd5ef68b1bbd1c70b0dfd05a60d22659bbf14"
   "1.30.0":
     url: "https://github.com/zlinksystems/zlink/releases/download/core/v1.30.0/zlink-1.30.0-source.tar.gz"
     sha256: "11aaa29382634a287904b27d7647dc5f2408254dab253cde02668f432d64e16f"

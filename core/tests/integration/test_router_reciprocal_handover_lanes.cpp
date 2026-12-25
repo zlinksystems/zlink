@@ -19,8 +19,11 @@ SETUP_TEARDOWN_TESTCONTEXT
 namespace
 {
 const int wait_ms = 5000;
-const uint32_t losing_request_timeout_ms = 2000;
-const int handover_completion_limit_ms = 200;
+// A superseded request that waits for its own deadline ends at 1,000 ms.
+const int handover_completion_limit_ms = 500;
+const int losing_request_timeout_ms = 1000;
+// A late second completion comes at the request deadline: watch past it.
+const int duplicate_observation_ms = losing_request_timeout_ms + 100;
 
 typedef std::chrono::steady_clock clock_type;
 
@@ -151,6 +154,20 @@ bool has_ready_edge (const std::vector<observed_event_t> &events_)
             return true;
     }
     return false;
+}
+
+// Changes whenever this ROUTER selects another connection for the RID.
+uint64_t selected_route (void *router_, const char *rid_)
+{
+    zlink_router_route_t route;
+    size_t count = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_router_routes_snapshot (router_, &route, 1, &count));
+    if (count == 0)
+        return 0;
+    TEST_ASSERT_EQUAL_UINT8 (strlen (rid_), route.rid.size);
+    TEST_ASSERT_EQUAL_MEMORY (rid_, route.rid.data, route.rid.size);
+    return route.route_generation;
 }
 
 zlink_auto_hwm_budget_snapshot_t budget_snapshot ()
@@ -429,6 +446,9 @@ scenario_result_t run_scenario (bool tcp_, int reconnect_ivl_ms_)
     const received_request_t losing_request =
       receive_request (router_a, "Z", "losing-request");
 
+    const uint64_t losing_route = selected_route (router_a, "Z");
+    TEST_ASSERT_NOT_EQUAL (0, losing_route);
+
     // A sorts before Z, so A -> Z is the direction both ROUTERs must select.
     set_connect_routing_id (router_a, "Z");
     const clock_type::time_point arbitration_started_at = clock_type::now ();
@@ -444,7 +464,17 @@ scenario_result_t run_scenario (bool tcp_, int reconnect_ivl_ms_)
       ZLINK_SUBMIT_OK,
       reply_request (router_a, losing_request, "late-losing-reply"));
 
-    // This is the first request after A -> Z has attached, while Z -> A is
+    // The completion above shows that Z has selected A -> Z. A selects it on its
+    // own, and until then a request from A still goes out on Z -> A and ends
+    // NOT_CONNECTED (core/doc/spec/core/socket/07-router.ko.md, section 10.1).
+    const auto a_selected_winner = [&] {
+        const uint64_t route = selected_route (router_a, "Z");
+        return route != 0 && route != losing_route;
+    };
+    TEST_ASSERT_TRUE_MESSAGE (zlink_test_wait_until (wait_ms, a_selected_winner),
+                              "A did not select the reciprocal direction");
+
+    // This is the first request after A has selected A -> Z, while Z -> A is
     // still physically present. It must complete on the selected direction.
     const zlink_completion_id_t winner_id =
       submit_request (router_a, "Z", "winner-first", 3000);
@@ -522,7 +552,7 @@ scenario_result_t run_scenario (bool tcp_, int reconnect_ivl_ms_)
 
     // The original request deadline must not publish a second terminal,
     // including after the retired standby physically detaches.
-    assert_no_completion (router_z, losing_request_timeout_ms);
+    assert_no_completion (router_z, duplicate_observation_ms);
 
     scenario_result_t result;
     result.losing_completion_ms = losing_completion_elapsed_ms;
@@ -891,7 +921,7 @@ void run_same_direction_takeover (bool tcp_)
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
                            reply_request (new_peer, retry, "retry-reply"));
     assert_request_ok (requester, retry_id, "retry-reply");
-    assert_no_completion (requester, losing_request_timeout_ms);
+    assert_no_completion (requester, duplicate_observation_ms);
     printf ("RESULT same_direction transport=%s pending=%zu "
             "handover_completion_ms=%d unaffected=ok retry=ok duplicate=0\n",
             tcp_ ? "tcp" : "inproc", pending_count, elapsed_ms);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+#include "sockets/stream/stream_unreliable_outbox.hpp"
 #include <stdio.h>
 #include <new>
 #include <stddef.h>
@@ -34,7 +35,7 @@ bool zlink::pipe_t::rollback_incomplete ()
 {
     const bool incomplete =
       _out_incomplete_bytes != 0 || _out_incomplete_payload_bytes != 0
-      || _out_multipart_started_empty || _out_owner_message_started
+      || _out_owner_message_started
       || _out_owner_message_start_pending;
     if (incomplete)
         rollback_unlocked ();
@@ -120,14 +121,20 @@ void zlink::pipe_t::process_activate_write (uint64_t generation_,
                      && check_hwm_unlocked ();
         }
 
-        if (generation_ == _out_generation) {
-            //  Remember the peer's message sequence number.
-            _peers_msgs_read.store (msgs_read_, std::memory_order_release);
-            _peers_bytes_read.store (bytes_read_, std::memory_order_release);
+        if (generation_ == _out_generation.load (std::memory_order_acquire)) {
+            apply_peer_credit_unlocked (msgs_read_, bytes_read_);
+            // Re-evaluate credit wait on the writer's owner thread whenever
+            // the pipe is still blocked so an HWM change cannot race C2
+            // _byte_credit_wait fields or leave a stale required threshold.
+            if (!_out_active.load (std::memory_order_acquire)) {
+                if (_byte_credit_wait.record_bytes != 0)
+                    publish_credit_wait_unlocked ();
+                refresh_peer_credit_snapshot_unlocked ();
+            }
 
             bool expected = false;
             if (!_transport_pair_write_held && _state == active
-                && check_hwm_unlocked ()
+                && credit_wait_ready_unlocked ()
                 && _out_active.compare_exchange_strong (
                   expected, true, std::memory_order_acq_rel,
                   std::memory_order_acquire)) {
@@ -170,12 +177,10 @@ void zlink::pipe_t::process_hiccup (void *pipe_, uint64_t generation_)
         const uint64_t incomplete_bytes = _out_incomplete_bytes;
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
-        _out_multipart_started_empty = false;
         //  A hiccup discards the outbound queue, including whatever the owner
         //  had accepted for the message in progress.
         _out_owner_message_started = false;
         _out_owner_message_start_pending = false;
-        _decoder_multipart_started_empty = false;
         // A deferred command belongs to the discarded transport generation.
         // The session owner resynchronizes the current absolute policy after
         // publishing the replacement connection id.
@@ -190,13 +195,13 @@ void zlink::pipe_t::process_hiccup (void *pipe_, uint64_t generation_)
         _out_pipe = static_cast<upipe_t *> (pipe_);
         _out_active.store (!_transport_pair_write_held,
                            std::memory_order_release);
-        _out_generation = generation_;
+        _out_generation.store (generation_, std::memory_order_release);
         _out_complete_record_pending = false;
+        publish_outbound_provisional_unlocked ();
         publish_outbound_ledger_unlocked (0, 0);
         _peers_msgs_read.store (0, std::memory_order_release);
         _peers_bytes_read.store (0, std::memory_order_release);
-        _waiting_for_byte_credit.store (false, std::memory_order_release);
-        publish_outbound_accounting_unlocked (true);
+        discard_credit_wait_unlocked ();
 
         //  If appropriate, notify the user about the hiccup.
         notify = (_state == active && !_transport_pair_write_held);
@@ -210,6 +215,12 @@ void zlink::pipe_t::transition_to_inactive_state_unlocked (
   lifecycle_state_t state_)
 {
     zlink_assert (state_ != active);
+    // Either INPROC endpoint closes the shared queue before it can drain any
+    // further slots. Reliable records still follow the normal pipe teardown.
+    if (!_session_pipe) {
+        if (stream_unreliable_outbox_t *outbox = stream_unreliable_outbox ())
+            outbox->close ();
+    }
     _state.store (state_, std::memory_order_release);
 }
 
@@ -462,41 +473,6 @@ void zlink::pipe_t::terminate (bool delay_)
     pipe_debug_log (this, "terminate-end", _state, _delay, _endpoint_pair.identifier ().c_str ());
 }
 
-uint64_t zlink::pipe_t::compute_lwm (uint64_t hwm_)
-{
-    //  Compute the low water mark. Following point should be taken
-    //  into consideration:
-    //
-    //  1. LWM has to be less than HWM.
-    //  2. LWM cannot be set to very low value (such as zero) as after filling
-    //     the queue it would start to refill only after all the messages are
-    //     read from it and thus unnecessarily hold the progress back.
-    //  3. LWM cannot be set to very high value (such as HWM-1) as it would
-    //     result in lock-step filling of the queue - if a single message is
-    //     read from a full queue, writer thread is resumed to write exactly one
-    //     message to the queue and go back to sleep immediately. This would
-    //     result in low performance.
-    //
-    //  Let's make LWM 1/2 of HWM.
-    return hwm_ / 2 + hwm_ % 2;
-}
-
-uint64_t zlink::pipe_t::apply_lwm_hint (uint64_t hwm_,
-                                       uint64_t lwm_,
-                                       uint64_t lwm_hint_)
-{
-    if (hwm_ <= 0 || lwm_hint_ <= 0)
-        return lwm_;
-
-    uint64_t hinted = lwm_hint_;
-    if (hinted >= hwm_)
-        hinted = hwm_ - 1;
-    if (hinted <= 0)
-        hinted = 1;
-
-    return std::min (lwm_, hinted);
-}
-
 void zlink::pipe_t::process_delimiter ()
 {
     scoped_lock_t lock (_out_sync);
@@ -572,37 +548,47 @@ void zlink::pipe_t::set_hwms (uint64_t inhwm_, uint64_t outhwm_)
     // carry this endpoint's outbound lock into that registry path: the two
     // endpoints can receive HWM updates concurrently and would otherwise take
     // their `_out_sync` locks in opposite order.
-    get_ctx ()->_physical_queue_registry.update_hwm_target (
-      in_queue, in);
-    get_ctx ()->_physical_queue_registry.update_hwm_target (
-      out_queue, out);
+    get_ctx ()->_physical_queue_registry.update_hwm_target (in_queue, in);
+    get_ctx ()->_physical_queue_registry.update_hwm_target (out_queue, out);
+}
 
-    // Concurrent HWM updates may overlap outside the lock. Read the registry's
-    // latest values only at publication time so the last publisher cannot
-    // install a stale target captured before a newer update.
-    scoped_lock_t lock (_out_sync);
-    in = get_ctx ()->_physical_queue_registry.applied_hwm (in_queue);
-    const uint64_t planned_in =
-      get_ctx ()->_physical_queue_registry.planned_hwm (in_queue);
-    out = get_ctx ()->_physical_queue_registry.planned_hwm (out_queue);
-    _inhwm.store (in, std::memory_order_relaxed);
-    const uint64_t lwm = apply_lwm_hint (
-      planned_in, compute_lwm (planned_in), _lwm_hint);
-    _lwm.store (lwm, std::memory_order_relaxed);
-    _hwm.store (out, std::memory_order_release);
+bool zlink::pipe_t::needs_hwm_change_wake (bool hwm_grew_) const
+{
+    if (_state.load (std::memory_order_acquire) != active
+        || _out_active.load (std::memory_order_acquire))
+        return false;
+    const uint64_t required = _byte_credit_wait.required.load (std::memory_order_acquire);
+    return hwm_grew_ || (required != credit_wait_none && required != credit_wait_batched);
+}
+
+void zlink::pipe_t::notify_out_hwm_changed (bool hwm_grew_)
+{
+    if (!needs_hwm_change_wake (hwm_grew_))
+        return;
+    send_activate_write_deferred (this, _out_generation.load (std::memory_order_acquire), 0, 0);
+}
+
+void zlink::pipe_t::recheck_record_credit_wait_unlocked ()
+{
+    if (_state != active || _out_active.load (std::memory_order_acquire)
+        || _byte_credit_wait.record_bytes == 0)
+        return;
+
+    publish_credit_wait_unlocked ();
+    refresh_peer_credit_snapshot_unlocked ();
+    if (credit_wait_ready_unlocked ()) {
+        // Peer controls may commit while holding _out_sync. Let the pipe owner
+        // deliver the transition through its mailbox.
+        send_activate_write_deferred (this, _out_generation.load (std::memory_order_acquire),
+                                      _peers_msgs_read.load (std::memory_order_acquire),
+                                      _peers_bytes_read.load (std::memory_order_acquire));
+    }
 }
 
 void zlink::pipe_t::set_lwm_hint (uint64_t lwm_hint_)
 {
-    scoped_lock_t lock (_out_sync);
-    _lwm_hint = _transport_lane == transport_lane_completion
-                  ? 0
-                  : lwm_hint_;
-    const uint64_t planned_in = planned_in_hwm ();
-    _lwm.store (
-      apply_lwm_hint (planned_in, compute_lwm (planned_in),
-                      _lwm_hint),
-      std::memory_order_relaxed);
+    const uint64_t hint = _transport_lane == transport_lane_completion ? 0 : lwm_hint_;
+    get_ctx ()->_physical_queue_registry.set_lwm_hint (_in_physical_queue, hint);
 }
 
 bool zlink::pipe_t::check_hwm () const
@@ -627,7 +613,8 @@ zlink::pipe_message_admission_t zlink::pipe_t::check_publish_record_hwm ()
         // before the owner processes the matching activate_write command.
         // The generic check_hwm() probe must remain passive because its
         // callers may already have removed the pipe from their active set.
-        if (!check_hwm_with_peer_snapshot_unlocked ())
+        refresh_peer_credit_snapshot_unlocked ();
+        if (!credit_wait_ready_unlocked ())
             return pipe_message_admission_hwm_full;
         clear_hwm_credit_wait_unlocked ();
     }
@@ -646,16 +633,20 @@ void zlink::pipe_t::refresh_peer_credit_snapshot_unlocked ()
     if (!peer)
         return;
 
-    const uint64_t peer_msgs_read =
-      peer->_published_msgs_read.load (std::memory_order_acquire);
-    const uint64_t peer_bytes_read =
-      peer->_published_bytes_read.load (std::memory_order_acquire);
-    if (peer_msgs_read
-        > _peers_msgs_read.load (std::memory_order_acquire))
-        _peers_msgs_read.store (peer_msgs_read, std::memory_order_release);
-    if (peer_bytes_read
-        > _peers_bytes_read.load (std::memory_order_acquire))
-        _peers_bytes_read.store (peer_bytes_read, std::memory_order_release);
+    apply_peer_credit_unlocked (
+      peer->_published_msgs_read.load (std::memory_order_acquire),
+      peer->_published_bytes_read.load (std::memory_order_acquire));
+}
+
+void zlink::pipe_t::apply_peer_credit_unlocked (uint64_t msgs_read_,
+                                               uint64_t bytes_read_)
+{
+    // Commands can arrive after a writer has sampled a newer publication.
+    // Both sources return cumulative credit within the outbound generation.
+    if (msgs_read_ > _peers_msgs_read.load (std::memory_order_acquire))
+        _peers_msgs_read.store (msgs_read_, std::memory_order_release);
+    if (bytes_read_ > _peers_bytes_read.load (std::memory_order_acquire))
+        _peers_bytes_read.store (bytes_read_, std::memory_order_release);
 }
 
 void zlink::pipe_t::send_hwms_to_peer (uint64_t inhwm_, uint64_t outhwm_)

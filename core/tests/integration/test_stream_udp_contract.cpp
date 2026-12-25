@@ -54,15 +54,15 @@ void test_udp_message_info_size ()
     zlink_msg_t header;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&header));
 
-    zlink_stream_udp_message_info_t small = {sizeof small - 1, 1, 2, 3, 4};
+    zlink_stream_udp_message_info_t tiny = {sizeof tiny - 1, 1, 2, 3, 4};
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_INVALID_ARGUMENT,
-                           zlink_stream_get_udp_message_info (&header, &small));
+                           zlink_stream_get_udp_message_info (&header, &tiny));
     TEST_ASSERT_EQUAL_INT (EINVAL, zlink_errno ());
-    TEST_ASSERT_EQUAL_UINT32 (sizeof small - 1, small.size);
-    TEST_ASSERT_EQUAL_UINT32 (1, small.sequence);
-    TEST_ASSERT_EQUAL_UINT (2, small.binding_generation);
-    TEST_ASSERT_EQUAL_UINT (3, small.channel);
-    TEST_ASSERT_EQUAL_UINT (4, small.unreliable);
+    TEST_ASSERT_EQUAL_UINT32 (sizeof tiny - 1, tiny.size);
+    TEST_ASSERT_EQUAL_UINT32 (1, tiny.sequence);
+    TEST_ASSERT_EQUAL_UINT (2, tiny.binding_generation);
+    TEST_ASSERT_EQUAL_UINT (3, tiny.channel);
+    TEST_ASSERT_EQUAL_UINT (4, tiny.unreliable);
 
     struct extended_info_t
     {
@@ -170,11 +170,13 @@ void test_disabled_udp_bind ()
     test_context_socket_close_zero_linger (stream);
 }
 
+//  #6860: without UDP the call still serves tcp/tls/ws/wss/ipc STREAM routes,
+//  so an absent or NULL route reports NOT_CONNECTED as it does with UDP.
 void test_disabled_udp_send ()
 {
     void *stream = test_context_socket (ZLINK_SOCKET_STREAM);
-    assert_submit (ZLINK_SUBMIT_NOT_SUPPORTED, ENOTSUP, stream);
-    assert_submit (ZLINK_SUBMIT_NOT_SUPPORTED, ENOTSUP, stream, NULL, 0, NULL, 0);
+    assert_submit (ZLINK_SUBMIT_NOT_CONNECTED, ENOTCONN, stream);
+    assert_submit (ZLINK_SUBMIT_NOT_CONNECTED, ENOTCONN, stream, NULL, 0, NULL, 0);
     test_context_socket_close_zero_linger (stream);
 }
 

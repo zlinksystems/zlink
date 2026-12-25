@@ -292,10 +292,9 @@ void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
     pending_connection_.bind_pipe->set_peer_routing_id (
       pending_connection_.endpoint.options.routing_id,
       pending_connection_.endpoint.options.routing_id_size);
-    pending_connection_.connect_pipe->set_peer_socket_type (
+    pending_connection_.bind_pipe->set_inproc_socket_types (
+      pending_connection_.connect_pipe, pending_connection_.endpoint.options.type,
       bind_options_.type);
-    pending_connection_.bind_pipe->set_peer_socket_type (
-      pending_connection_.endpoint.options.type);
 
     if (paired) {
         const uintptr_t bind_instance =
@@ -325,17 +324,17 @@ void zlink::ctx_inproc_registry_t::connect_inproc_sockets (
           pending_connection_.endpoint.socket->make_auto_hwm_queue_policy (
             pending_connection_.connect_pipe->in_physical_queue (), false));
     }
-    if (completion) {
+    // Both pipes cross-share the same two physical queues, so apply the
+    // connector's HWM and conflate rule once to match the direct
+    // connect-after-bind path (socket_base_endpoint.cpp:306) and let the
+    // recorded endpoint policies resolve both sides.
+    if (completion
+        || get_effective_conflate_option (pending_connection_.endpoint.options)) {
         pending_connection_.connect_pipe->set_hwms (0, 0);
-        pending_connection_.bind_pipe->set_hwms (0, 0);
-    } else if (!get_effective_conflate_option (pending_connection_.endpoint.options)) {
-        pending_connection_.connect_pipe->set_hwms (pending_connection_.endpoint.options.rcvhwm,
-                                                    pending_connection_.endpoint.options.sndhwm);
-        pending_connection_.bind_pipe->set_hwms (bind_options_.rcvhwm, bind_options_.sndhwm);
-
     } else {
-        pending_connection_.connect_pipe->set_hwms (0, 0);
-        pending_connection_.bind_pipe->set_hwms (0, 0);
+        pending_connection_.connect_pipe->set_hwms (
+          pending_connection_.endpoint.options.rcvhwm,
+          pending_connection_.endpoint.options.sndhwm);
     }
 
     // Both inproc routing-id preambles are staged before either socket admits

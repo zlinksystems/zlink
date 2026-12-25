@@ -12,6 +12,127 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.34.2]
+
+### Fixed
+
+- A ROUTER no longer stops the process with `Assertion failed: ok (socket_base_routing.cpp)` (#1069).
+- Closing a ROUTER no longer stops the process with `Assertion failed: _pipes.empty () (fq.cpp)`, and a ROUTER no longer uses the memory of a connection that already ended (#1069).
+- A STREAM `zlink_send_rid()` that starts after the monitor delivered `DISCONNECTED` for that connection returns `ZLINK_SUBMIT_NOT_CONNECTED`. Before, it could return `ZLINK_SUBMIT_OK` and the message was lost. A connection that Core ends because of an invalid STREAM packet reports `DISCONNECTED` once; it could report it twice (#908).
+- A connection that ends right after it was accepted no longer stays in the ready count of `CONNECTION_READY` (#908).
+- On Linux and macOS, processes that bind `ipc://*` for the first time in one working directory at the same moment all succeed when `TMPDIR`, `TEMPDIR` and `TMP` are unset. Before, one of them could fail with `EEXIST` (#1024).
+- On Windows, an application that maps its configurations to one value (`CMAKE_MAP_IMPORTED_CONFIG_DEBUG=Release`) and copies `$<TARGET_RUNTIME_DLLS>` configures again. The two OpenSSL DLLs that the CMake package lists since 1.34.0 had no location for the mapped configuration, so CMake stopped (#958).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.34.1]
+
+### Fixed
+
+- A message with several parts whose total is larger than the send HWM is sent once every earlier message on that connection has been read. Before, when earlier messages were still queued as the send began, `zlink_send()` or `zlink_reply()` could stay blocked even after the peer had read them all, and later messages on that connection were blocked too (#56).
+- A message with several parts whose total is larger than the receive HWM is received once every earlier message has been received. Before, when it arrived while earlier messages were still unread, neither it nor the messages behind it on that connection were ever received. With PUB/SUB this also affected a body of one part, because the topic is a part of its own (#56).
+
+In each direction of a connection, at most one message can exceed the HWM, as before.
+
+### Known issues
+
+- When the parts before the last one already exceed the receive HWM, the sender gets success but the receiver never receives the message or the ones behind it. Send the data as one part, or raise the receive HWM.
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.34.0]
+
+### Added
+
+- A DEALER or ROUTER sends its initial weight in READY, so a new network connection takes part in selection with that weight from the start. When it is not 100, `PEER_WEIGHT_CHANGED` is reported once as the connection is attached. Core 1.33.0 and older ignore the new property, so versions can be mixed (#521).
+
+### Fixed
+
+- On macOS, `libzlink_udp_client.dylib` has the install name `@rpath/libzlink_udp_client.dylib`, like `libzlink`. With `@loader_path`, a program that links it found it only when the program was in the library's own folder (#849).
+- A ROUTER or DEALER receive that already holds the first part of a complete record now returns the whole record even when its connection ends during the call (#56).
+- The TCP keepalive options (`ZLINK_OPT_TCP_KEEPALIVE`, `_IDLE`, `_CNT`, `_INTVL`) take effect in the macOS arm64 package. Since 1.31.0 that package was built on an Intel machine, where the build could not run its feature probes and left the keepalive code out, so setting the options succeeded but did nothing. The probes now only compile, so the result no longer depends on the build machine (#799).
+- `ZLINK_OPT_BINDTODEVICE` works in the macOS arm64 package. For the same reason it was refused with `ENOTSUP` since 1.31.0 (#799).
+- On Windows, the CMake package lists the two OpenSSL DLLs that `zlink.dll` loads. An application that copies `$<TARGET_RUNTIME_DLLS>` beside its program now also starts on a machine without its own OpenSSL (#849).
+- Closing a socket while it is still connecting no longer frees a connection attempt before the operating system has finished it. The late completion could use freed memory; this affected tcp, ipc, tls and ws (#56).
+- A ROUTER that disconnects from another ROUTER and connects to it again right away no longer stays disconnected. In rare cases, the two connections of the new attempt could end up in different attempts, and Core then stopped retrying. Core now ends both connections of an attempt together and keeps retrying as long as the endpoint is connected. This also applies after a protocol error: a ROUTER or DEALER used to give up on the endpoint after the first one, and now retries at the reconnect interval (#772).
+- `ZLINK_OPT_RECONNECT_IVL_MAX` also takes effect when the peer accepts the connection but the handshake fails. Before, the interval started over after every accepted connection and never grew (#772).
+- `zlink_close()` succeeds while a `zlink_reply()` or `zlink_request()` on another thread waits for its peer to make room. Before, it failed with `ZLINK_CLOSE_BUSY` until the call ended or `ZLINK_OPT_SNDTIMEO` passed. The waiting call now ends with `ZLINK_SUBMIT_TERMINATED`, like a waiting send (#56).
+- A blocked `zlink_send()`, `zlink_send_rid()`, `zlink_request()`, or `zlink_reply()` no longer misses a close, a context shutdown, or new room that arrives just before it goes to sleep. It could then sleep until `ZLINK_OPT_SNDTIMEO`, or forever with -1. This affected contexts with `ZLINK_IO_THREADS` 0, and requests on a DEALER whose completions a poller receives (#56).
+- `zlink_reply()` no longer returns `ZLINK_SUBMIT_BACKPRESSURED` before `ZLINK_OPT_SNDTIMEO` has passed; on Windows it could return several milliseconds early. When the time is up it tries once more, so a peer that made room at the last moment gets the reply (#803).
+- On Windows, child processes no longer inherit the TCP, TLS, WebSocket and UDP sockets that Core opens or accepts. A child started with inherited handles kept a port listening after its socket was closed, and `zlink_ctx_term()` could wait until that child ended (#790).
+- The monitor's `remote_addr` keeps the endpoint given to `zlink_connect()` after a reconnect. Before, a host name could turn into the resolved address (#56).
+- Monitor and Auto-HWM statistics include the oversized messages that a network connection accepted into an empty queue. Before, only inproc ones were counted (#56).
+- With inproc, connecting before binding keeps the HWM set on the connecting socket and treats `ZLINK_OPT_CONFLATE` on the binding socket the same as the other order (#56).
+- Ending an inproc connection could use the peer socket after it was freed. It no longer does (#56).
+- Unloading the UDP client library also removes its thread cleanup function (#886).
+- The Linux package no longer contains a static UDP client library that only tests use (#56).
+
+### Changed
+
+- Multipart records are admitted, accounted, and read once per record instead of once per part (#56).
+- A `DONTWAIT` `zlink_request()` on a DEALER skips a peer that is paused, has no room, or has reached its limit of pending requests, and goes to another peer that accepts it. It is blocked only when no peer accepts it (#56).
+- Core executes fewer instructions per message when sending and receiving over inproc and when a request is answered (#56).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.33.0]
+
+### Fixed
+
+- `zlink_reply()` sends a reply only over the connection pair that carried its REQUEST. Before, a late reply could go to another connection with the same routing ID, and a different request waiting there could end with that reply as its own result. The fix is on the replying side: upgrade the process whose ROUTER calls `zlink_reply()`; upgrading only the requesting side does not fix it (#56).
+- After a reply ends with `ZLINK_SUBMIT_BACKPRESSURED`, `ZLINK_POLLOUT` follows the connection pair that the reply waits for instead of the connection currently selected for the routing ID, and it also rises when that pair ends (#56).
+
+### Changed
+
+- A reply token ends together with the connection pair that carried its REQUEST. A reply after that returns `ZLINK_SUBMIT_NOT_FOUND`; a reply that meets the end while it is being submitted returns `ZLINK_SUBMIT_NOT_CONNECTED` and consumes the token. Neither waits for the peer to reconnect, and submitting again does not succeed (#56).
+
+Public API and ABI are unchanged (`core/include/zlink/socket/api.h` changes a comment only); linker SOVERSION remains 0.
+
+## [1.32.0]
+
+### Added
+
+- STREAM unreliable submits work on INPROC routes too; an INPROC body is queued like on other non-UDP connections, within the 890 B unreliable body limit (#30).
+
+### Changed
+
+- The Core I/O thread runs one due timer between Asio handlers, so timers and mailbox commands keep progressing under a busy socket (#29).
+- A credit edge or a correlation reservation return wakes a target's WRITABLE waiters in FIFO order only while they fit, sized in accounted bytes; credit and correlation waiters wait in separate FIFOs, and a waiter that took woken records without resubmitting is rechecked when it finds its completion queue empty (#56).
+- A refused `DONTWAIT` SEND or REQUEST takes the socket's public-API sync once instead of twice (#56).
+- Auto-HWM extends a plan whose automatic directions have mixed roles (ROUTER and STREAM on one context) at attach instead of recalculating it in full (#26).
+
+### Fixed
+
+- A timed REPLY whose progress wait expired registers `POLLOUT` recovery for the source routing ID before returning `EAGAIN` (#25).
+- WebSocket read completions are bounded so a kqueue drain shutdown finishes (#29).
+- The WebSocket read immediate executor builds with MSVC (#29).
+- A multi-part ROUTER `zlink_reply()` whose last part hits the application pipe byte HWM now waits for credit within `SNDTIMEO` and resubmits the whole record, instead of ending with `EIO` after the first part's admission was kept (#56; #450).
+
+Public API and ABI are unchanged (`core/include/zlink/socket/api.h` changes a comment only); linker SOVERSION remains 0.
+
+## [1.31.0]
+
+### Added
+
+- STREAM unreliable delivery now uses the shared per-connection unreliable queue on TCP, TLS, WebSocket, secure WebSocket, and IPC routes, alongside UDP (#38, #6860, #6861).
+
+### Changed
+
+- Sending no longer calls `getpid()` on every send. A process-wide fork generation counter, advanced by a `pthread_atfork` child handler, tells a forked child that inherited sockets apart from the parent instead. A child created without the `pthread_atfork` handlers (a raw `clone` or `fork` system call) is not detected (#25; #205).
+- Reuse closed large message bodies by size class on the owning thread (#25).
+- Keep blocking receive wakeups live across command drains, acknowledge only readable Core Poller primaries, and skip finished registrations during acknowledgement (#14; #6848).
+
+### Fixed
+
+- A STREAM socket reports one `CONNECTION_READY` edge per INPROC peer, with the peer's packet routing ID and `value=1`. It used to report an extra edge with the pipe routing ID first (`value` counted 2 for one peer), and after the peer closed it published a count snapshot of 1 instead of 0. TCP and IPC were already correct (#30; #220).
+- Wake byte-credit waiters when a refused record fits again, even below the low-water mark (#110).
+- Stop reading a STREAM byte stream while the session pipe refuses writes, so receive backpressure is preserved (#85).
+- Make decoder admission a single decision, including the empty-pipe exception (#171).
+- Restore `POLLOUT` after a backpressured raw REPLY's routing ID recovers (#102).
+- Keep accepted ROUTER sessions progressing through READY and return the accepted READY lease after routing-ID delivery, so probe and close/termination paths make progress (#57, #5306).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.30.0]
 
 ### Added

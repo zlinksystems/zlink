@@ -240,9 +240,8 @@ void zlink::asio_zmp_engine_t::error (error_reason_t reason_,
     if (paired_transport () && !_options.transport_pair_initiator
         && _negotiated_transport_pair_id != 0) {
         socket ()->release_accepted_transport_pair (
-          _peer_routing_id, _peer_routing_id_size,
-          _negotiated_transport_pair_id,
-          _negotiated_transport_pair_generation);
+          session () ? session ()->socket_pipe () : NULL, _peer_routing_id, _peer_routing_id_size,
+          _negotiated_transport_pair_id, _negotiated_transport_pair_generation);
     }
 
     asio_engine_t::error (reason_, handshake_error_);
@@ -369,6 +368,10 @@ bool zlink::asio_zmp_engine_t::handshake ()
         errno_assert (push_rc == 0);
         session ()->flush ();
     }
+
+    // READY is complete on the session side: bind and peer routing-id are
+    // published, so the accepted lease may return.
+    session ()->engine_ready_finished ();
 
     if (_has_handshake_timer)
         cancel_handshake_timer ();
@@ -503,6 +506,21 @@ bool zlink::asio_zmp_engine_t::parse_hello (const unsigned char *data_, size_t s
                 error (protocol_error);
                 return false;
             }
+#ifdef ZLINK_BUILD_TESTS
+            invoke_accepted_progress_test_hook (
+              accepted_progress_test_hello_before_acquire, socket ());
+#endif
+            // The accepted session publishes its bind at READY as well.
+            if (session ()->acquire_transport_pair_owner_progress () != 0) {
+                set_last_error (zmp_error_internal,
+                                "transport lane owner unavailable");
+                error (protocol_error);
+                return false;
+            }
+#ifdef ZLINK_BUILD_TESTS
+            invoke_accepted_progress_test_hook (
+              accepted_progress_test_hello_after_acquire, socket ());
+#endif
         }
     }
 
@@ -604,6 +622,15 @@ int zlink::asio_zmp_engine_t::process_ready_message (msg_t *msg_)
     }
     session ()->set_peer_max_message_bytes (peer_max_message_bytes);
 
+    bool has_peer_weight = false;
+    uint32_t peer_weight = 100;
+    if (zmp_metadata::parse_peer_weight (properties, &has_peer_weight,
+                                         &peer_weight)
+        < 0) {
+        set_last_error (zmp_error_internal, "peer weight metadata invalid");
+        return -1;
+    }
+
     transport_lane_t lane = transport_lane_application;
     const int lane_rc =
       zmp_metadata::parse_transport_lane (properties, &lane);
@@ -668,13 +695,15 @@ int zlink::asio_zmp_engine_t::process_ready_message (msg_t *msg_)
               lane, pair_id, generation)
             != 0) {
             if (!_options.transport_pair_initiator)
-                socket ()->release_accepted_transport_pair (
-                  _peer_routing_id, _peer_routing_id_size,
-                  pair_id, generation);
+                socket ()->release_accepted_transport_pair (session ()->socket_pipe (),
+                                                            _peer_routing_id, _peer_routing_id_size,
+                                                            pair_id, generation);
             set_last_error (zmp_error_internal,
                             "transport pair identity conflict");
             return -1;
         }
+        if (has_peer_weight && lane == transport_lane_application)
+            session ()->set_peer_initial_weight (peer_weight);
         _negotiated_transport_lane = lane;
         _negotiated_transport_pair_id = pair_id;
         _negotiated_transport_pair_generation = generation;
@@ -699,6 +728,8 @@ void zlink::asio_zmp_engine_t::schedule_ready_reply (
     response_options.transport_lane = lane_;
     response_options.transport_lane_count =
       _negotiated_transport_lane_count;
+    response_options.peer_weight =
+      static_cast<int> (socket ()->local_peer_weight ());
     zmp_control::build_ready_frame (response_options, _deferred_ready_send);
     _deferred_ready_pending = true;
     if (_outsize == 0 && prepare_deferred_handshake_output ())

@@ -16,6 +16,21 @@
 
 namespace
 {
+inline void cpu_spin_pause ()
+{
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+    _mm_pause ();
+#elif defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM))
+    __yield ();
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause ();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__ ("yield" ::: "memory");
+#else
+    std::atomic_signal_fence (std::memory_order_seq_cst);
+#endif
+}
+
 zlink::socket_base_t *&async_mailbox_dispatch_socket_tls ()
 {
     static thread_local zlink::socket_base_t *socket = NULL;
@@ -431,7 +446,8 @@ int zlink::socket_base_t::process_commands (int timeout_,
                                             const uint64_t *observed_command_wait_epoch_,
                                             bool primary_poller_drain_,
                                             bool defer_to_async_executor_,
-                                            const uint64_t *observed_receive_epoch_)
+                                            const std::atomic<uint64_t> *progress_epoch_,
+                                            uint64_t observed_progress_epoch_)
 {
     receive_runtime_t &receive = receive_runtime ();
     socket_lifecycle_coordinator_t &lifecycle = lifecycle_coordinator ();
@@ -457,7 +473,7 @@ int zlink::socket_base_t::process_commands (int timeout_,
             return 0;
         }
 
-        command_wait_observation_t receive_wait;
+        command_wait_observation_t progress_wait;
         bool processed_command = false;
         bool submit_progress_tracked = false;
         uint64_t submit_progress_epoch_before = 0;
@@ -496,8 +512,8 @@ int zlink::socket_base_t::process_commands (int timeout_,
 
             // Cover any enqueue after the first drain check, even if
             // another owner consumes its hint before this thread parks.
-            if (observed_receive_epoch_ && !woke_since_last_claim)
-                receive_wait.begin (mailbox);
+            if (progress_epoch_ && !woke_since_last_claim)
+                progress_wait.begin (mailbox);
 
             bool took_command_pending_hint = false;
             if (timeout_ == 0 && throttle_ && force_if_command_pending_) {
@@ -599,7 +615,11 @@ int zlink::socket_base_t::process_commands (int timeout_,
             // Publish readiness only after the command owner applied every
             // state transition in this batch.
             if (processed_command) {
-                mailbox->signal_pollers (primary_poller_drain_);
+                // At the batch limit, the active command pipe can still hold
+                // work and need another turn after the primary was ACKed.
+                mailbox->signal_pollers (
+                  primary_poller_drain_
+                  && command_count < static_cast<size_t> (inbound_poll_rate));
                 flush_deferred_peer_controls ();
                 if (submit_progress_tracked) {
                     scoped_lock_t progress_lock (submit_progress.sync);
@@ -632,12 +652,25 @@ int zlink::socket_base_t::process_commands (int timeout_,
         int wait_timeout = 0;
         if (!wait_budget.remaining (&wait_timeout))
             return 0;
+        // Re-check the mailbox enqueue hint briefly before parking on the
+        // mutex/CV. Only an observed command skips the wait; otherwise
+        // wait_for_command_signal below re-checks every progress source under
+        // the mailbox mutex, so no wake can be lost.
+        bool command_pending = false;
+        for (int spin = 0; spin < 256; ++spin) {
+            cpu_spin_pause ();
+            if (mailbox->has_command_pending_hint ()) {
+                command_pending = true;
+                break;
+            }
+        }
+        if (command_pending) {
+            woke_since_last_claim = true;
+            continue;
+        }
         if (mailbox->wait_for_command_signal (
-              wait_timeout,
-              observed_receive_epoch_ ? receive_wait.epoch ()
-                                      : observed_command_wait_epoch_,
-              observed_receive_epoch_ ? &receive.progress_epoch : NULL,
-              observed_receive_epoch_ ? *observed_receive_epoch_ : 0)
+              wait_timeout, progress_epoch_ ? progress_wait.epoch () : observed_command_wait_epoch_,
+              progress_epoch_, observed_progress_epoch_)
             != 0) {
             if (errno == EINTR)
                 return -1;
@@ -850,7 +883,8 @@ int zlink::socket_base_t::wait_submit_progress (
                     errno = EAGAIN;
                     return -1;
                 }
-                rc = process_commands (fallback_timeout, false);
+                rc = process_commands (fallback_timeout, false, false, NULL, false, false,
+                                       &progress.epoch, observed_epoch_);
                 if (rc != 0)
                     return -1;
             }
@@ -1111,11 +1145,15 @@ int zlink::socket_base_t::ensure_async_command_processing (bool retain_)
     for (;;) {
         bool wait_for_quiescence = false;
         {
-            socket_public_api_scope_t admission (lifecycle);
-            if (!admission.acquired ())
-                return -1;
-
+            // A connecting or disconnecting inproc peer starts this executor
+            // too. That is internal command work, not a public call on this
+            // handle that can reject close. The caller keeps the socket alive.
             socket_public_api_lock_scope_t guard (lifecycle);
+            if (lifecycle.public_close_requested ()) {
+                errno = ESHUTDOWN;
+                return -1;
+            }
+
             scoped_lock_t progress_lock (
               _transport_pair_owner_progress_sync);
             if (retain_) {
@@ -1453,10 +1491,10 @@ void zlink::socket_base_t::process_bind (pipe_t *pipe_)
 
 void zlink::socket_base_t::process_term (int linger_)
 {
-    //  Closing the socket ends every paired transport. Disable reconnect
+    //  Closing the socket ends every paired transport. Retire the intents
     //  before either lane's pipe termination can reach session recovery and
     //  recreate an endpoint that the socket is already tearing down.
-    endpoint_runtime ().disable_transport_pair_reconnects ();
+    endpoint_runtime ().retire_transport_pair_intents ();
 
     //  The bound inproc endpoints were already released on the caller thread
     //  by finish_close_reap(), so no new inproc pipe can reach this socket.
@@ -1492,7 +1530,7 @@ void zlink::socket_base_t::process_term_endpoint (std::string *endpoint_, uint64
             || entry.connection_attempt->row.intent_id != intent_id_)
             continue;
         if (entry.transport_pair_state)
-            entry.transport_pair_state->disable_reconnect ();
+            entry.transport_pair_state->retire_intent ();
         if (entry.pipe)
             entry.pipe->terminate (false);
         if (entry.endpoint)
@@ -1746,7 +1784,15 @@ void zlink::socket_base_t::in_event ()
             check_destroy ();
             return;
         }
-    } while (static_cast<mailbox_t *> (_mailbox)->reschedule_if_needed ());
+    } while ([&] () {
+        // Serialize _cpipe.check_read() inside reschedule_if_needed() with a
+        // waking blocking receiver's final process_commands() turn, matching
+        // process_async_mailbox().
+        socket_public_api_lock_scope_t command_owner (
+          lifecycle_coordinator (),
+          !lifecycle_coordinator ().public_api_sync_owned_by_current_thread ());
+        return static_cast<mailbox_t *> (_mailbox)->reschedule_if_needed ();
+    } ());
 }
 
 void zlink::socket_base_t::process_async_mailbox ()
@@ -1842,7 +1888,7 @@ int zlink::socket_base_t::wait_blocking_receive (uint64_t observed_epoch_,
     if (timeout_ms_ == 0)
         return process_commands (0, false);
     return process_commands (timeout_ms_, false, false, NULL, false, false,
-                             &observed_epoch_);
+                             &receive_runtime ().progress_epoch, observed_epoch_);
 }
 
 int zlink::socket_base_t::wait_receive_progress (uint64_t observed_epoch_,

@@ -20,6 +20,9 @@ class ctx_physical_queue_registry_t;
 struct physical_queue_record_t;
 typedef std::shared_ptr<physical_queue_record_t> physical_queue_handle_t;
 
+uint64_t compute_physical_queue_lwm (uint64_t hwm_);
+uint64_t apply_physical_queue_lwm_hint (uint64_t hwm_, uint64_t lwm_, uint64_t lwm_hint_);
+
 
 struct decoder_frame_reservation_t
 {
@@ -31,7 +34,6 @@ struct decoder_frame_reservation_t
     uint64_t frame_bytes;
     uint64_t payload_bytes;
     unsigned char msg_flags;
-    bool multipart_started_empty;
     bool active;
 };
 
@@ -41,8 +43,6 @@ struct decoder_frame_reservation_request_t
 
     uint64_t payload_bytes;
     unsigned char msg_flags;
-    bool multipart_started_empty;
-    bool qualify_multipart_from_queue_state;
 };
 
 struct physical_queue_registry_snapshot_t
@@ -138,18 +138,12 @@ class ctx_physical_queue_registry_t
       const std::vector<physical_queue_endpoint_policy_t> &policies_);
     //  Attach-path fast path for plan_application_queues(). Extends the last
     //  recorded plan, which it reads from `context_`, with the directions of
-    //  exactly one attaching pipe in O(log n) instead of replanning every
-    //  direction in the context. The whole extension is derived from that
-    //  plan record; the registry keeps no second copy of it.
-    //  Succeeds while every automatic direction of the plan shares one role.
-    //  Water-filling then resolves them from one division: each gets `level`,
-    //  and the stable-ID prefix that takes the division remainder gets
-    //  `level + 1`. A direction above every planned ID is outside that prefix,
-    //  so an attaching direction always gets exactly `level` — a closed form
-    //  of the new direction count. The directions already in the plan keep
-    //  the target they were given; the caller arms the debounce
-    //  (ctx_t::schedule_auto_hwm_convergence) and that replan lowers them
-    //  (06-auto-hwm.ko.md §2, connection-growth row).
+    //  exactly one attaching pipe instead of replanning every direction in
+    //  the context. It visits only the directions whose queue ID is above the
+    //  pipe's. The whole extension is derived from that plan record; the
+    //  registry keeps only which directions the record counts.
+    //  Uses the full planner's budget and role boundaries. Existing directions
+    //  keep their targets until the debounced full pass.
     //  Returns false when the plan cannot be extended; the caller then runs
     //  the full recalculation.
     bool extend_application_plan (auto_hwm_context_plan_t *context_,
@@ -160,10 +154,15 @@ class ctx_physical_queue_registry_t
     void record_admission_attempt (bool blocked_by_target_hwm_);
     void update_hwm_target (const physical_queue_handle_t &direction_,
                             uint64_t target_hwm_);
+    void set_lwm_hint (const physical_queue_handle_t &direction_, uint64_t lwm_hint_);
     // Called only at a pipe-local credit publication boundary. This lets a
     // deferred application HWM observe the lazily sampled local ledger.
     void refresh_application_hwm_if_drained (
       const physical_queue_handle_t &direction_);
+    static std::shared_ptr<const std::atomic<uint64_t>>
+    planned_hwm_atomic (const physical_queue_handle_t &direction_);
+    static std::shared_ptr<const std::atomic<uint64_t>>
+    planned_lwm_atomic (const physical_queue_handle_t &direction_);
     uint64_t planned_hwm (const physical_queue_handle_t &direction_) const;
     uint64_t applied_hwm (const physical_queue_handle_t &direction_) const;
     uint64_t current_accounted_bytes (
@@ -189,6 +188,21 @@ class ctx_physical_queue_registry_t
     std::atomic<uint64_t> _first_blocked_admission_attempts;
     std::atomic<bool> _aggregate_overflow;
 
+    struct hwm_change_wake_t
+    {
+        pipe_t *writer;
+        bool grew;
+    };
+
+    // Requires _sync already held.
+    bool update_hwm_target_locked (const physical_queue_handle_t &direction_,
+                                   uint64_t target_hwm_,
+                                   bool *grew_out_);
+    uint64_t current_accounted_bytes_locked (const physical_queue_handle_t &direction_) const;
+    void collect_hwm_change_wake_locked (const physical_queue_handle_t &direction_,
+                                         bool grew_,
+                                         hwm_change_wake_t *wake_out_);
+    static void dispatch_hwm_change_wake (const hwm_change_wake_t &wake_);
     void erase_direction_if_retired_and_drained_unlocked (
       const physical_queue_handle_t &direction_);
     // Requires _sync already held. Returns direction_.get () if it is still

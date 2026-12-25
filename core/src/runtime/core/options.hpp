@@ -60,7 +60,7 @@ struct transport_pair_state_t
         ready_lanes (0),
         expected_lane_count (0),
         reset_active (false),
-        reconnect_enabled (true)
+        intent_retired (false)
     {
     }
 
@@ -130,21 +130,17 @@ struct transport_pair_state_t
         return count == 1u ? 1u : count == 2u ? 3u : 0u;
     }
 
-    void disable_reconnect ()
-    {
-        reconnect_enabled.store (false, std::memory_order_release);
-    }
+    // The connect intent is gone: it was disconnected, its reconnect interval
+    // allows no retry, or its socket closes. A failed attempt never retires it.
+    void retire_intent () { intent_retired.store (true, std::memory_order_release); }
 
-    bool can_reconnect () const
-    {
-        return reconnect_enabled.load (std::memory_order_acquire);
-    }
+    bool can_reconnect () const { return !intent_retired.load (std::memory_order_acquire); }
 
     std::atomic<uint64_t> generation;
     std::atomic<unsigned int> ready_lanes;
     std::atomic<unsigned char> expected_lane_count;
     std::atomic<bool> reset_active;
-    std::atomic<bool> reconnect_enabled;
+    std::atomic<bool> intent_retired;
     // Serializes a generation reset against the short socket-owner commit that
     // publishes an optional Completion child for that exact generation. Slow
     // address resolution happens before this lease is acquired.
@@ -238,8 +234,10 @@ struct options_t
     int64_t maxmsgsize;
 
     // The timeout for send/recv operations for this socket, in milliseconds.
+    // sndtimeo is read lock-free at send entry (send_timeout_ms) so sends
+    // snapshot SNDTIMEO without taking an extra socket turn.
     int rcvtimeo;
-    int sndtimeo;
+    atomic_value_t sndtimeo;
 
     // Submit retry policy for transient local send failures.
     int submit_retry_mode;

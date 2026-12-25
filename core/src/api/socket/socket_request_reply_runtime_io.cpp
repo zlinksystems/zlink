@@ -6,9 +6,7 @@
 #include "api/socket/request_reply_protocol_internal.hpp"
 #include "api/socket/request_reply_frame_buffer_internal.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
-#include "core/recv_tls_view.hpp"
 #include "sockets/common/socket_base.hpp"
-#include "sockets/router/router.hpp"
 #include "utils/routing_id.hpp"
 
 namespace zlink
@@ -209,7 +207,8 @@ struct public_part_delivery_hold_admission_t
       socket_base_t *socket_,
       public_part_delivery_hold_failure_guard_t *failure_guard_) :
         socket (socket_),
-        failure_guard (failure_guard_)
+        failure_guard (failure_guard_),
+        began (false)
     {
     }
 
@@ -221,10 +220,16 @@ struct public_part_delivery_hold_admission_t
             errno = EFAULT;
             return -1;
         }
+        // Runs in the receive attempt turn: a REQUEST admitted after this
+        // check cannot have its REPLY in the FIFO during this attempt.
+        self->began = false;
+        if (!self->socket->private_inbound_possible ())
+            return 0;
         const int rc =
           self->socket->begin_public_part_receive_delivery_hold ();
         if (rc == 0 && self->failure_guard)
             self->failure_guard->arm ();
+        self->began = rc == 0;
         return rc;
     }
 
@@ -232,15 +237,17 @@ struct public_part_delivery_hold_admission_t
     {
         public_part_delivery_hold_admission_t *self =
           static_cast<public_part_delivery_hold_admission_t *> (userdata_);
-        if (self && self->socket) {
+        if (self && self->socket && self->began) {
             self->socket->end_public_part_receive_delivery_hold ();
             if (self->failure_guard)
                 self->failure_guard->release ();
+            self->began = false;
         }
     }
 
     socket_base_t *socket;
     public_part_delivery_hold_failure_guard_t *failure_guard;
+    bool began;
 };
 
 typedef reply_target_store_t<router_reply_target_t>
@@ -340,61 +347,6 @@ void clear_router_reply_targets_locked (socket_request_reply_state_t *state_)
     }
 }
 
-class router_reply_target_publish_guard_t
-{
-  public:
-    router_reply_target_publish_guard_t () :
-        _router_token (0),
-        _active (false)
-    {
-    }
-
-    ~router_reply_target_publish_guard_t ()
-    {
-        if (!_active || !_state)
-            return;
-
-        bool erased = false;
-        {
-            std::lock_guard<std::mutex> lock (_state->mutex);
-            router_reply_target_store_t::iterator it =
-              _state->router_reply_targets.find (_router_token);
-            if (it != _state->router_reply_targets.end ()) {
-                zlink_assert (!it->second.checked_out);
-                if (!it->second.checked_out) {
-                    erase_router_reply_target_locked (_state.get (), it);
-                    erased = true;
-                }
-            }
-
-            // Close clears published targets and recomputes the slot count
-            // while holding the same mutex. A missing node therefore means
-            // close already released this slot.
-            if (erased) {
-                zlink_assert (_state->reply_target_slots > 0);
-                --_state->reply_target_slots;
-            }
-        }
-        if (erased)
-            notify_reply_target_slots_released (_state, 1);
-    }
-
-    void arm_router (const std::shared_ptr<socket_request_reply_state_t> &state_,
-                     uint64_t token_)
-    {
-        _state = state_;
-        _router_token = token_;
-        _active = state_ && token_ != 0;
-    }
-
-    void release () { _active = false; }
-
-  private:
-    std::shared_ptr<socket_request_reply_state_t> _state;
-    uint64_t _router_token;
-    bool _active;
-};
-
 class received_pipe_pin_t
 {
   public:
@@ -470,140 +422,90 @@ class routed_receive_pre_admission_t
     ZLINK_NON_COPYABLE_NOR_MOVABLE (routed_receive_pre_admission_t)
 };
 
-static void discard_received_message_tail (
-  zlink::socket_base_t *socket_, zlink::msg_t *current_,
-  bool current_has_more_, bool reinitialize_current_,
+static bool has_record_tail (const zlink::msg_t &first_)
+{
+    return (first_.flags () & zlink::msg_t::more) != 0;
+}
+
+// Drops a record whose first part was received and whose tail was counted:
+// consumes the parts still queued behind it, then closes the first part.
+static void drop_counted_record (
+  zlink::socket_base_t *socket_, zlink::msg_t *first_, size_t tail_count_,
   zlink::socket_receive_record_scope_t &record_scope_)
 {
-    if (current_) {
-        const int close_rc = current_->close ();
-        errno_assert (close_rc == 0);
-        if (reinitialize_current_) {
-            const int init_rc = current_->init ();
-            errno_assert (init_rc == 0);
-        }
-    }
-
-    bool more = current_has_more_;
-    while (more && socket_) {
-        zlink::msg_t next;
-        const int init_rc = next.init ();
-        errno_assert (init_rc == 0);
-        if (socket_->recv_record_continuation (&next, record_scope_) != 0) {
-            const int close_rc = next.close ();
-            errno_assert (close_rc == 0);
-            return;
-        }
-        more = (next.flags () & zlink::msg_t::more) != 0;
-        const int close_rc = next.close ();
-        errno_assert (close_rc == 0);
-    }
+    if (tail_count_ != 0)
+        socket_->recv_record_tail (NULL, tail_count_, record_scope_);
+    const int close_rc = first_->close ();
+    errno_assert (close_rc == 0);
 }
 
-static int collect_multipart_payload_parts (
-  zlink::socket_base_t *socket_, zlink::msg_t *current_,
-  bool reinitialize_current_,
+static void drop_record (zlink::socket_base_t *socket_, zlink::msg_t *first_,
+                         zlink::socket_receive_record_scope_t &record_scope_)
+{
+    size_t tail_count = 0;
+    if (has_record_tail (*first_))
+        (void) socket_->inspect_record_tail (&tail_count, record_scope_);
+    drop_counted_record (socket_, first_, tail_count, record_scope_);
+}
+
+// Decides where a record goes while its tail is still queued: the caller's
+// slots when they can hold every part, otherwise record_, from which the caller
+// stages it. Everything that depends on the tail and can fail, fails here; the
+// record is dropped then and NULL is returned.
+static zlink_msg_t *select_record_slots (
+  zlink::socket_base_t *socket_, zlink::msg_t *first_,
   zlink::socket_receive_record_scope_t &record_scope_,
-  zlink::pipe_t *source_pipe_, request_reply_frame_buffer_t *parts_)
+  zlink::pipe_t *source_pipe_, zlink_msg_t *parts_out_, size_t parts_capacity_,
+  request_reply_frame_buffer_t *record_, size_t *part_count_out_)
 {
-    if (!socket_ || !current_ || !parts_) {
-        errno = EFAULT;
-        return -1;
+    size_t tail_count = 0;
+    if (has_record_tail (*first_)
+        && socket_->inspect_record_tail (&tail_count, record_scope_) != 0) {
+        const int inspect_errno = errno;
+        drop_counted_record (socket_, first_, tail_count, record_scope_);
+        // Only a malformed record ends its connection.
+        if (inspect_errno == EPROTO && source_pipe_)
+            source_pipe_->terminate (false);
+        errno = inspect_errno;
+        return NULL;
     }
 
-    while (true) {
-        const bool more = (current_->flags () & zlink::msg_t::more) != 0;
-        try {
+    const size_t part_count = tail_count + 1;
+    *part_count_out_ = part_count;
+    if (part_count <= parts_capacity_)
+        return parts_out_;
+
+    try {
 #ifdef ZLINK_BUILD_TESTS
-            if (parts_->size () == inline_request_reply_frame_capacity)
-                test_throw_request_reply_allocation_failpoint (
-                  request_reply_allocation_receive_spill);
+        if (part_count > inline_request_reply_frame_capacity)
+            test_throw_request_reply_allocation_failpoint (
+              request_reply_allocation_receive_spill);
 #endif
-            parts_->append_uninitialized ();
-        } catch (...) {
-            close_request_reply_frame_buffer (parts_);
-            discard_received_message_tail (
-              socket_, current_, more, reinitialize_current_, record_scope_);
-            errno = ENOMEM;
-            return -1;
-        }
-
-        zlink_msg_init (&parts_->back ());
-        if (reinterpret_cast<zlink::msg_t *> (&parts_->back ())
-              ->move (*current_)
-            != 0) {
-            close_request_reply_frame_buffer (parts_);
-            errno = EFAULT;
-            return -1;
-        }
-        if (!more)
-            return 0;
-
-        zlink::msg_t next;
-        const int init_rc = next.init ();
-        errno_assert (init_rc == 0);
-        if (socket_->recv_record_continuation (&next, record_scope_) != 0) {
-            const int saved_errno = errno;
-            const int close_rc = next.close ();
-            errno_assert (close_rc == 0);
-            close_request_reply_frame_buffer (parts_);
-            errno = saved_errno;
-            return -1;
-        }
-
-        uint8_t later_kind = zlink::zmp_kind_data;
-        uint64_t later_sequence = 0;
-        if (zlink::request_reply::read_request_reply_metadata (
-              reinterpret_cast<const zlink_msg_t *> (&next), &later_kind,
-              &later_sequence)) {
-            const bool next_has_more =
-              (next.flags () & zlink::msg_t::more) != 0;
-            discard_received_message_tail (
-              socket_, &next, next_has_more, false, record_scope_);
-            close_request_reply_frame_buffer (parts_);
-            if (source_pipe_)
-                source_pipe_->terminate (false);
-            errno = EPROTO;
-            return -1;
-        }
-
-        if (current_->move (next) != 0) {
-            const int close_rc = next.close ();
-            errno_assert (close_rc == 0);
-            close_request_reply_frame_buffer (parts_);
-            errno = EFAULT;
-            return -1;
-        }
+        record_->reserve (part_count);
+    } catch (...) {
+        drop_counted_record (socket_, first_, tail_count, record_scope_);
+        errno = ENOMEM;
+        return NULL;
     }
+    return record_->data ();
 }
 
-static inline int export_single_payload (zlink::msg_t *part_,
-                                         zlink_msg_t **parts_out_,
-                                         size_t *part_count_out_)
+// Moves the whole record into the selected slots. Nothing here can fail, so the
+// caller's slots are written only by a receive that succeeds. The slots need
+// not be initialized: msg_t is trivially copyable, holds no pointer into itself
+// and is not registered by address, so a bitwise copy moves it, as a pipe
+// dequeue and zlink_msg_adopt do.
+static void take_record (zlink::socket_base_t *socket_, zlink::msg_t &first_,
+                         zlink::socket_receive_record_scope_t &record_scope_,
+                         zlink_msg_t *slots_, size_t part_count_,
+                         request_reply_frame_buffer_t *record_)
 {
-    *parts_out_ = NULL;
-    *part_count_out_ = 0;
-
-    int rc = -1;
-    try {
-        rc = zlink::recv_tls_view::begin (parts_out_, part_count_out_);
-        if (rc == 0)
-            rc = zlink::recv_tls_view::export_single (
-              reinterpret_cast<zlink_msg_t *> (part_), parts_out_,
-              part_count_out_);
-    } catch (...) {
-        errno = ENOMEM;
-    }
-    if (rc == 0)
-        return 0;
-
-    const int saved_errno = errno;
-    zlink::request_reply::consume_send_frame (
-      reinterpret_cast<zlink_msg_t *> (part_));
-    *parts_out_ = NULL;
-    *part_count_out_ = 0;
-    errno = saved_errno;
-    return -1;
+    zlink::msg_t *const slots = reinterpret_cast<zlink::msg_t *> (slots_);
+    slots[0] = first_;
+    if (part_count_ > 1)
+        socket_->recv_record_tail (slots + 1, part_count_ - 1, record_scope_);
+    if (slots_ == record_->data ())
+        record_->resize (part_count_);
 }
 
 static uint64_t allocate_router_reply_token_locked (
@@ -678,19 +580,10 @@ router_reply_target_take_result_t take_router_reply_target_locked (
         return router_reply_target_take_missing;
     if (it->second.checked_out)
         return router_reply_target_take_busy;
-    // Pipe termination clears this pointer in forget_router_reply_targets_for_pipe
-    // under the same state mutex before deallocation, so checkout may inspect
-    // it and retain it while this mutex is held.
-    if (it->second.pipe
-        && (it->second.pipe->get_transport_lane ()
-              != transport_lane_application
-            || it->second.pipe->get_peer_socket_type ()
-                 != it->second.source_peer_socket_type
-            || it->second.pipe->get_transport_pair_id ()
-              != it->second.transport_pair_id
-            || it->second.pipe->get_transport_pair_generation ()
-                 != it->second.transport_pair_generation
-            || !it->second.pipe->retain_lifetime_ref ()))
+    // The end of a pair erases its tokens under this mutex before the pipe
+    // is deallocated, so an available token always has a live pointer.
+    zlink_assert (it->second.pipe);
+    if (!it->second.pipe->retain_lifetime_ref ())
         it->second.pipe = NULL;
     *target_out_ = it->second;
     it->second.checked_out = true;
@@ -712,8 +605,9 @@ static bool restore_router_reply_target_locked (
     }
     zlink_assert (state_->reply_target_checkouts > 0);
     --state_->reply_target_checkouts;
-    if (state_->closing || it == state_->router_reply_targets.end ()
-        || it->second.revoked) {
+    // Without a pipe, the pair ended while this token was checked out.
+    if (state_->closing || it == state_->router_reply_targets.end () || it->second.revoked
+        || !it->second.pipe) {
         zlink_assert (state_->closing
                       || it != state_->router_reply_targets.end ());
         zlink_assert (state_->reply_target_slots > 0);
@@ -860,97 +754,59 @@ void revoke_router_reply_targets_for_rid (
     notify_reply_target_slots_released (state_, released);
 }
 
-void forget_router_reply_targets_for_pipe (
-  const std::shared_ptr<socket_request_reply_state_t> &state_,
-  zlink::pipe_t *application_pipe_)
+void end_router_reply_targets_for_pipe (const std::shared_ptr<socket_request_reply_state_t> &state_,
+                                        zlink::pipe_t *application_pipe_)
 {
     if (!state_ || !application_pipe_)
         return;
-    std::lock_guard<std::mutex> lock (state_->mutex);
-    for (router_reply_target_store_t::iterator it =
-           state_->router_reply_targets.begin ();
-         it != state_->router_reply_targets.end (); ++it) {
-        if (it->second.pipe == application_pipe_)
-            // Preserve the logical token and wire correlation. A later FINAL
-            // resolves the then-current completion route for this RID.
-            it->second.pipe = NULL;
-    }
-}
 
-static int export_payload_parts (zlink_msg_t *parts_,
-                                 size_t part_count_,
-                                 zlink_msg_t **parts_out_,
-                                 size_t *part_count_out_)
-{
-    if (!parts_ || part_count_ == 0) {
-        errno = EPROTO;
-        return -1;
-    }
-
-    *parts_out_ = NULL;
-    *part_count_out_ = 0;
-
-    int begin_rc = -1;
-    try {
-        begin_rc = zlink::recv_tls_view::begin (
-          parts_out_, part_count_out_);
-    } catch (...) {
-        errno = ENOMEM;
-    }
-    if (begin_rc != 0) {
-        const int saved_errno = errno;
-        zlink::request_reply::consume_send_frames_from (
-          parts_, 0, part_count_);
-        errno = saved_errno;
-        return -1;
-    }
-
-    for (size_t i = 0; i < part_count_; ++i) {
-        int push_rc = -1;
-        try {
-#ifdef ZLINK_BUILD_TESTS
-            test_throw_request_reply_allocation_failpoint (
-              request_reply_allocation_payload_export);
-#endif
-            push_rc = zlink::recv_tls_view::push (&parts_[i]);
-        } catch (...) {
-            errno = ENOMEM;
-        }
-        if (push_rc != 0) {
-            const int saved_errno = errno;
-            zlink::recv_tls_view::abort ();
-            for (size_t j = i; j < part_count_; ++j)
-                zlink_msg_close (&parts_[j]);
-            errno = saved_errno;
-            return -1;
+    size_t released = 0;
+    {
+        std::lock_guard<std::mutex> lock (state_->mutex);
+        for (router_reply_target_store_t::iterator it = state_->router_reply_targets.begin ();
+             it != state_->router_reply_targets.end ();) {
+            if (it->second.pipe != application_pipe_) {
+                ++it;
+                continue;
+            }
+            if (it->second.checked_out) {
+                // The submit in progress reports the end of the pair and
+                // erases this token.
+                it->second.pipe = NULL;
+                ++it;
+                continue;
+            }
+            it = erase_router_reply_target_locked (state_.get (), it);
+            zlink_assert (state_->reply_target_slots > 0);
+            --state_->reply_target_slots;
+            ++released;
         }
     }
 
-    return zlink::recv_tls_view::commit (parts_out_, part_count_out_);
+    notify_reply_target_slots_released (state_, released);
 }
 
 int recv_router_record (const socket_handle_t &handle_,
-                                const zlink_routing_id_t **source_node_rid_out_,
-                                uint64_t *reply_token_out_,
-                                zlink_msg_t **parts_out_,
-                                size_t *part_count_out_,
-                                int flags_,
-                                zlink_msg_t *terminal_part_out_,
-                                bool *terminal_part_returned_out_,
-                                uint64_t *transport_pair_id_out_,
-                                uint64_t *transport_pair_generation_out_,
-                                uint64_t *route_generation_out_,
-                                zlink::pipe_t **source_pipe_pin_out_)
+                        request_reply_frame_buffer_t *record_,
+                        const zlink_routing_id_t **source_node_rid_out_,
+                        uint64_t *reply_token_out_,
+                        zlink_msg_t *parts_out_,
+                        size_t parts_capacity_,
+                        size_t *part_count_out_,
+                        int flags_,
+                        uint64_t *transport_pair_id_out_,
+                        uint64_t *transport_pair_generation_out_,
+                        uint64_t *route_generation_out_,
+                        zlink::pipe_t **source_pipe_pin_out_)
 {
     if (source_pipe_pin_out_)
         *source_pipe_pin_out_ = NULL;
-    if (!handle_.socket || !source_node_rid_out_ || !reply_token_out_ || !parts_out_
-        || !part_count_out_) {
+    if (!handle_.socket || !record_ || !source_node_rid_out_
+        || !reply_token_out_ || !parts_out_ || !part_count_out_) {
         errno = EFAULT;
         return -1;
     }
-    if (terminal_part_returned_out_)
-        *terminal_part_returned_out_ = false;
+    zlink_assert (record_->empty ());
 
     // Capacity admission runs only after this receive attempt owns the socket,
     // and before xrecv consumes the first frame. The admission hook also
@@ -969,22 +825,9 @@ int recv_router_record (const socket_handle_t &handle_,
     routed_receive_pre_admission_t pre_admission (&receive_record_scope,
                                                    &receive_admission);
 
-    // Part receive APIs accept an uninitialised output slot. Only use the
-    // zero-copy terminal path when that slot is already a valid msg_t;
-    // otherwise receive into local storage and export through the normal
-    // move path, which initializes the caller's slot.
-    const bool receive_terminal_direct =
-      terminal_part_out_ && terminal_part_returned_out_
-      && reinterpret_cast<zlink::msg_t *> (terminal_part_out_)->check ();
-    zlink::msg_t current_storage;
-    if (!receive_terminal_direct) {
-        const int current_init_rc = current_storage.init ();
-        errno_assert (current_init_rc == 0);
-    }
-    zlink::msg_t &current =
-      receive_terminal_direct
-        ? *reinterpret_cast<zlink::msg_t *> (terminal_part_out_)
-        : current_storage;
+    zlink::msg_t first;
+    const int first_init_rc = first.init ();
+    errno_assert (first_init_rc == 0);
     zlink_routing_id_t source_rid_storage;
     uint64_t transport_pair_id = 0;
     uint64_t transport_pair_generation = 0;
@@ -993,33 +836,29 @@ int recv_router_record (const socket_handle_t &handle_,
     zlink_routing_id_t *const source_rid = &source_rid_storage;
     zlink::pipe_t *source_pipe = NULL;
     const int first_recv_rc = handle_.socket->recv_routed (
-      &current, source_rid, flags_, NULL, &source_pipe,
+      &first, source_rid, flags_, NULL, &source_pipe,
       source_pipe_pin_out_ != NULL,
       &transport_pair_id, &transport_pair_generation,
       &route_binding_token,
       &receive_record_scope, &routed_receive_pre_admission_t::admit,
-      &pre_admission, terminal_part_out_ == NULL, &source_pipe_pinned);
+      &pre_admission, parts_capacity_ == 0, &source_pipe_pinned);
     received_pipe_pin_t source_pipe_pin (source_pipe_pinned ? source_pipe
                                                            : NULL);
     if (first_recv_rc != 0)
         return -1;
 
-    const bool first_has_more =
-      (current.flags () & zlink::msg_t::more) != 0;
     uint8_t message_type = zlink::zmp_kind_data;
     uint64_t wire_sequence = 0;
     const bool has_request_reply_metadata =
       zlink::request_reply::read_request_reply_metadata (
-        reinterpret_cast<const zlink_msg_t *> (&current), &message_type,
+        reinterpret_cast<const zlink_msg_t *> (&first), &message_type,
         &wire_sequence);
     const bool is_request =
       has_request_reply_metadata
       && message_type == zlink::request_reply::request_type
       && wire_sequence != 0;
     if (has_request_reply_metadata && !is_request) {
-        discard_received_message_tail (
-          handle_.socket, &current, first_has_more, receive_terminal_direct,
-          receive_record_scope);
+        drop_record (handle_.socket, &first, receive_record_scope);
         if (source_pipe)
             source_pipe->terminate (false);
         errno = EPROTO;
@@ -1027,9 +866,7 @@ int recv_router_record (const socket_handle_t &handle_,
     }
 
     if (is_request && !source_pipe) {
-        discard_received_message_tail (
-          handle_.socket, &current, first_has_more, receive_terminal_direct,
-          receive_record_scope);
+        drop_record (handle_.socket, &first, receive_record_scope);
         errno = EPROTO;
         return -1;
     }
@@ -1039,9 +876,7 @@ int recv_router_record (const socket_handle_t &handle_,
              handle_, &state, &reply_target_reservation)
              != 0) {
         const int saved_errno = errno;
-        discard_received_message_tail (
-          handle_.socket, &current, first_has_more, receive_terminal_direct,
-          receive_record_scope);
+        drop_record (handle_.socket, &first, receive_record_scope);
         errno = saved_errno;
         return -1;
     }
@@ -1058,17 +893,15 @@ int recv_router_record (const socket_handle_t &handle_,
     // Metadata is an internal transport/runtime property. From this point the
     // wire sequence and kind live in local state and no public Message may
     // retain them.
-    current.reset_request_reply_metadata ();
+    first.reset_request_reply_metadata ();
 
-    request_reply_frame_buffer_t raw_parts;
-    if (first_has_more
-        && collect_multipart_payload_parts (
-             handle_.socket, &current, receive_terminal_direct,
-             receive_record_scope, source_pipe, &raw_parts)
-             != 0)
+    size_t part_count = 0;
+    zlink_msg_t *const slots = select_record_slots (
+      handle_.socket, &first, receive_record_scope, source_pipe, parts_out_,
+      parts_capacity_, record_, &part_count);
+    if (!slots)
         return -1;
 
-    router_reply_target_publish_guard_t published_reply_guard;
     if (is_request) {
         int publish_error = 0;
         bool duplicate_sequence = false;
@@ -1086,7 +919,6 @@ int recv_router_record (const socket_handle_t &handle_,
                 target.transport_pair_id = transport_pair_id;
                 target.transport_pair_generation =
                   transport_pair_generation;
-                target.route_binding_token = route_binding_token;
                 bool inserted = false;
                 const router_reply_alias_key_t alias_key =
                   make_router_reply_alias_key (target);
@@ -1124,18 +956,10 @@ int recv_router_record (const socket_handle_t &handle_,
                         erase_router_reply_target_locked (state.get (),
                                                           published);
                 }
-                if (!publish_error)
-                    published_reply_guard.arm_router (
-                      state, published_reply_token);
             }
         }
         if (publish_error) {
-            if (first_has_more)
-                close_request_reply_frame_buffer (&raw_parts);
-            else
-                discard_received_message_tail (
-                  handle_.socket, &current, false,
-                  receive_terminal_direct, receive_record_scope);
+            drop_record (handle_.socket, &first, receive_record_scope);
             if (duplicate_sequence && source_pipe)
                 source_pipe->terminate (false);
             errno = publish_error;
@@ -1153,47 +977,31 @@ int recv_router_record (const socket_handle_t &handle_,
     if (route_generation_out_)
         *route_generation_out_ = route_binding_token;
 
-    int export_rc = 0;
-    if (!first_has_more) {
-        if (receive_terminal_direct) {
-            *terminal_part_returned_out_ = true;
-        } else {
-            export_rc = export_single_payload (
-              &current, parts_out_, part_count_out_);
-        }
-    } else {
-        export_rc = export_payload_parts (
-          raw_parts.data (), raw_parts.size (), parts_out_, part_count_out_);
-    }
-    if (export_rc == 0) {
-        published_reply_guard.release ();
-        if (source_pipe_pin_out_)
-            *source_pipe_pin_out_ = source_pipe_pin.release ();
-    }
-    return export_rc;
+    // Nothing fails after the reply target was published, so it needs no
+    // rollback here.
+    take_record (handle_.socket, first, receive_record_scope, slots, part_count,
+                 record_);
+    *part_count_out_ = part_count;
+    if (source_pipe_pin_out_)
+        *source_pipe_pin_out_ = source_pipe_pin.release ();
+    return 0;
 }
 
-int recv_dealer_record (
-  const socket_handle_t &handle_,
-  zlink_msg_t **parts_out_,
-  size_t *part_count_out_,
-  int flags_,
-  zlink_msg_t *terminal_part_out_,
-  bool *terminal_part_returned_out_, bool public_part_receive_,
-  bool *public_part_delivery_hold_out_)
+int recv_dealer_record (const socket_handle_t &handle_,
+                        request_reply_frame_buffer_t *record_,
+                        zlink_msg_t *parts_out_,
+                        size_t parts_capacity_,
+                        size_t *part_count_out_,
+                        int flags_,
+                        bool *public_part_delivery_hold_out_)
 {
-    if (!handle_.socket || !parts_out_ || !part_count_out_) {
+    if (!handle_.socket || !record_ || !parts_out_ || !part_count_out_
+        || !public_part_delivery_hold_out_) {
         errno = EFAULT;
         return -1;
     }
-    if (terminal_part_returned_out_)
-        *terminal_part_returned_out_ = false;
-    if (public_part_delivery_hold_out_)
-        *public_part_delivery_hold_out_ = false;
-    if (public_part_receive_ && !public_part_delivery_hold_out_) {
-        errno = EFAULT;
-        return -1;
-    }
+    *public_part_delivery_hold_out_ = false;
+    zlink_assert (record_->empty ());
 
     //  The record scope must release receive.sync before an error guard wakes
     //  the suppressed head, so declare the guard first (destruction is
@@ -1203,186 +1011,86 @@ int recv_dealer_record (
     zlink::socket_receive_record_scope_t receive_record_scope;
     public_part_delivery_hold_admission_t public_delivery_hold_admission (
       handle_.socket, &public_delivery_hold_guard);
-    if (public_part_receive_) {
-        receive_record_scope.set_admission (
-          &public_part_delivery_hold_admission_t::prepare,
-          &public_part_delivery_hold_admission_t::rollback,
-          &public_delivery_hold_admission);
-    }
+    receive_record_scope.set_admission (
+      &public_part_delivery_hold_admission_t::prepare,
+      &public_part_delivery_hold_admission_t::rollback,
+      &public_delivery_hold_admission);
 
-    const bool receive_terminal_direct =
-      terminal_part_out_ && terminal_part_returned_out_
-      && reinterpret_cast<zlink::msg_t *> (terminal_part_out_)->check ();
-    zlink::msg_t current_storage;
-    if (!receive_terminal_direct) {
-        const int current_init_rc = current_storage.init ();
-        errno_assert (current_init_rc == 0);
-    }
-    zlink::msg_t &current =
-      receive_terminal_direct
-        ? *reinterpret_cast<zlink::msg_t *> (terminal_part_out_)
-        : current_storage;
+    zlink::msg_t first;
+    const int first_init_rc = first.init ();
+    errno_assert (first_init_rc == 0);
     zlink::pipe_t *source_pipe = NULL;
+    bool source_pipe_pinned = false;
     const int first_recv_rc = handle_.socket->recv_pipe (
-      &current, &source_pipe, flags_, true, &receive_record_scope);
-    received_pipe_pin_t source_pipe_pin (source_pipe);
+      &first, &source_pipe, flags_, true, &receive_record_scope,
+      false, &source_pipe_pinned);
+    received_pipe_pin_t source_pipe_pin (source_pipe_pinned ? source_pipe
+                                                           : NULL);
     if (first_recv_rc != 0)
         return -1;
-    if (public_part_receive_)
-        handle_.socket->bind_public_part_receive_delivery_hold (source_pipe);
+    first.reset_request_reply_metadata ();
 
-    const bool first_has_more =
-      (current.flags () & zlink::msg_t::more) != 0;
-    current.reset_request_reply_metadata ();
-
-    request_reply_frame_buffer_t raw_parts;
-    if (first_has_more
-        && collect_multipart_payload_parts (
-             handle_.socket, &current, receive_terminal_direct,
-             receive_record_scope, source_pipe, &raw_parts)
-             != 0)
+    size_t part_count = 0;
+    zlink_msg_t *const slots = select_record_slots (
+      handle_.socket, &first, receive_record_scope, source_pipe, parts_out_,
+      parts_capacity_, record_, &part_count);
+    if (!slots) {
+        if (public_delivery_hold_admission.began)
+            handle_.socket->bind_public_part_receive_delivery_hold (
+              source_pipe);
         return -1;
+    }
 
-    int export_rc = 0;
-    if (!first_has_more) {
-        if (receive_terminal_direct) {
-            *terminal_part_returned_out_ = true;
-        } else {
-            export_rc = export_single_payload (
-              &current, parts_out_, part_count_out_);
-        }
+    take_record (handle_.socket, first, receive_record_scope, slots, part_count,
+                 record_);
+    *part_count_out_ = part_count;
+    if (!public_delivery_hold_admission.began)
+        return 0;
+    if (record_->empty ()) {
+        //  The caller owns the complete record; release the hold inside the
+        //  retained receive turn without binding or transferring it outward.
+        handle_.socket->end_public_part_receive_delivery_hold_in_turn (
+          source_pipe);
     } else {
-        export_rc = export_payload_parts (
-          raw_parts.data (), raw_parts.size (), parts_out_, part_count_out_);
-    }
-    if (export_rc != 0)
-        return -1;
-    if (public_part_receive_) {
+        //  The caller stages the record; the hold moves out with it.
+        handle_.socket->bind_public_part_receive_delivery_hold (source_pipe);
         *public_part_delivery_hold_out_ = true;
-        public_delivery_hold_guard.release ();
     }
+    public_delivery_hold_guard.release ();
     return 0;
 }
 
-zlink::pipe_t *retain_reply_transport_pipe (
-  zlink::socket_base_t *socket_, const router_reply_target_t &target_,
-  const zlink_routing_id_t *peer_rid_)
+zlink::pipe_t *retain_reply_transport_pipe (const router_reply_target_t &target_)
 {
-    if (!socket_ || !zlink::valid_routing_id (peer_rid_)
-        || target_.transport_pair_id == 0
-        || target_.transport_pair_generation == 0
-        || (target_.source_peer_socket_type != ZLINK_CORE_SOCKET_DEALER
-            && target_.source_peer_socket_type != ZLINK_CORE_SOCKET_ROUTER)) {
-        errno = EPROTO;
-        return NULL;
-    }
-
-    const transport_lane_t lane =
-      target_.source_peer_socket_type == ZLINK_CORE_SOCKET_DEALER
-        ? transport_lane_application
-        : transport_lane_completion;
-    // A checked-out reply target already pins the Application pipe that
-    // delivered the request. In the overwhelmingly common no-reconnect case,
-    // validate that cached route in place and avoid resolving the same RID
-    // through the ROUTER map (and then the pair table) for every reply.
-    // Route publication invalidates the captured binding token before
-    // handover removes or rewrites the old route.
-    zlink::pipe_t *const cached_application = target_.pipe;
-    if (cached_application
-        && cached_application->get_transport_lane ()
-             == transport_lane_application
-        && target_.route_binding_token != 0
-        && static_cast<zlink::router_t *> (socket_)->is_selected_pipe (
-             cached_application, target_.route_binding_token)
-        && cached_application->transport_pair_application_ready_cached ()
-        && cached_application->get_peer_socket_type ()
-             == target_.source_peer_socket_type
-        && cached_application->get_transport_pair_id ()
-             == target_.transport_pair_id
-        && cached_application->get_transport_pair_generation ()
-             == target_.transport_pair_generation
-        && cached_application->get_transport_connection_id () != 0
-        && cached_application->is_lifecycle_active ()) {
-            zlink::pipe_t *const cached =
-              lane == transport_lane_application
-                ? (cached_application->retain_lifetime_ref ()
-                     ? cached_application
-                     : NULL)
-                : cached_application
-                    ->retain_transport_pair_completion_pipe ();
-            if (cached
-                && cached->get_transport_lane () == lane
-                && cached->get_peer_socket_type ()
-                     == target_.source_peer_socket_type
-                && cached->get_transport_connection_id () != 0
-                && cached->is_lifecycle_active ()) {
-                errno = 0;
-                return cached;
-            }
-            if (cached)
-                cached->release_lifetime_ref ();
+    // The requester completes a REQUEST only from the transport pair that
+    // carried it, whichever pair either ROUTER selects by now. Readiness of
+    // that pair never returns once lost, so a miss is final for this reply.
+    zlink::pipe_t *const application = target_.pipe;
+    if (application && application->is_lifecycle_active ()
+        && application->get_transport_connection_id () != 0
+        && application->transport_pair_application_ready_cached ()) {
+        zlink::pipe_t *const lane = target_.source_peer_socket_type == ZLINK_CORE_SOCKET_DEALER
+                                      ? (application->retain_lifetime_ref () ? application : NULL)
+                                      : application->retain_transport_pair_completion_pipe ();
+        if (lane && lane->is_lifecycle_active () && lane->get_transport_connection_id () != 0) {
+            errno = 0;
+            return lane;
         }
-
-    // The logical reply token survives reconnect, but the physical transport
-    // never does. Resolve every FINAL through the socket's current route
-    // owner: on ROUTER this also excludes an active duplicate-RID standby,
-    // while DEALER selects the latest ready pair for the settled peer.
-    zlink::pipe_t *const selected =
-      socket_->retain_current_transport_pair_pipe (
-        peer_rid_, target_.source_peer_socket_type, lane);
-    if (!selected) {
-        errno = ENOTCONN;
-        return NULL;
+        if (lane)
+            lane->release_lifetime_ref ();
     }
-
-    const bool current_route =
-      selected->get_transport_lane () == lane
-      && selected->get_peer_socket_type () == target_.source_peer_socket_type
-      && selected->get_transport_pair_id () != 0
-      && selected->get_transport_pair_generation () != 0
-      && selected->get_transport_connection_id () != 0
-      && selected->is_lifecycle_active ();
-    if (!current_route) {
-        selected->release_lifetime_ref ();
-        errno = ENOTCONN;
-        return NULL;
-    }
-
-    errno = 0;
-    return selected;
+    errno = ENOTCONN;
+    return NULL;
 }
 
-zlink::pipe_t *retain_reply_completion_pipe (
-  zlink::socket_base_t *socket_, zlink::pipe_t *application_pipe_,
-  const zlink_routing_id_t *peer_rid_)
+int send_completion_staged_frames_on_pipe (zlink::pipe_t *completion_,
+                                           zlink_msg_t *staged_parts_,
+                                           size_t staged_part_count_,
+                                           zlink_msg_t *final_part_,
+                                           zlink::pipe_message_admission_t *admission_out_)
 {
-    if (!socket_) {
-        errno = EFAULT;
-        return NULL;
-    }
-
-    // Both accessors return a pinned pipe. Prefer the physical source that
-    // received the REQUEST while it is still current, then resolve the latest
-    // ready completion lane for the same logical RID after reconnect.
-    zlink::pipe_t *completion =
-      application_pipe_
-        ? socket_->completion_pipe_for_application (application_pipe_)
-        : socket_->completion_pipe_for_peer (peer_rid_);
-    if (!completion && application_pipe_ && peer_rid_)
-        completion = socket_->completion_pipe_for_peer (peer_rid_);
-    if (!completion)
-        errno = ENOTCONN;
-    return completion;
-}
-
-int send_completion_staged_frames_on_pipe (
-  zlink::pipe_t *completion_, zlink_msg_t *staged_parts_,
-  size_t staged_part_count_, zlink_msg_t *final_part_,
-  bool preserve_initial_failure_,
-  zlink::pipe_message_admission_t *first_admission_out_)
-{
-    if (first_admission_out_)
-        *first_admission_out_ = zlink::pipe_message_admission_invalid;
+    if (admission_out_)
+        *admission_out_ = zlink::pipe_message_admission_invalid;
     const bool valid_staged_range =
       staged_part_count_ == 0 || staged_parts_ != NULL;
     if (!completion_ || !valid_staged_range || !final_part_
@@ -1429,9 +1137,8 @@ int send_completion_staged_frames_on_pipe (
           completion_->get_transport_connection_id ();
         if (transport_connection_id == 0
             || !completion_->is_lifecycle_active ()) {
-            if (first_admission_out_)
-                *first_admission_out_ =
-                  zlink::pipe_message_admission_inactive;
+            if (admission_out_)
+                *admission_out_ = zlink::pipe_message_admission_inactive;
             errno = EAGAIN;
             rc = -1;
         }
@@ -1453,46 +1160,39 @@ int send_completion_staged_frames_on_pipe (
 #ifdef ZLINK_BUILD_TESTS
             const bool force_failure =
               i != 0 && test_take_request_reply_write_failure_after_prefix ();
-            if (!force_failure)
+            if (!force_failure) {
 #endif
-                written = i + 1 < total_part_count
-                            ? completion_->write (
-                                msg, i == 0 ? &admission : NULL,
-                                zlink::pipe_write_complete_record)
-                          : total_part_count > 1
-                            ? completion_->write_and_flush (
-                                msg, i == 0 ? &admission : NULL,
-                                zlink::pipe_write_complete_record)
-                            : completion_->write_and_flush_if_transport_connection (
-                                msg, transport_connection_id,
-                                i == 0 ? &admission : NULL);
-            if (i == 0 && first_admission_out_)
-                *first_admission_out_ = admission;
+                if (i + 1 < total_part_count)
+                    written =
+                      completion_->write (msg, &admission, zlink::pipe_write_complete_record);
+                else if (total_part_count > 1)
+                    written = completion_->write_and_flush (msg, &admission,
+                                                            zlink::pipe_write_complete_record);
+                else
+                    written = completion_->write_and_flush_if_transport_connection (
+                      msg, transport_connection_id, &admission);
+#ifdef ZLINK_BUILD_TESTS
+            }
+#endif
             if (!written) {
                 const int write_errno = errno;
                 completion_->rollback ();
-                // Before the first frame moves, a disappearing completion
-                // route is retryable within the caller's SNDTIMEO budget.
-                // Once a prefix moved, rollback prevents wire admission.
-                // Surface the exact runtime failure while the caller's
-                // complete original reply remains retained outside this
-                // physical attempt.
-                if (preserve_initial_failure_ && i == 0) {
-                    switch (admission) {
-                        case zlink::pipe_message_admission_hwm_full:
-                        case zlink::pipe_message_admission_transport_wait:
-                        case zlink::pipe_message_admission_inactive:
-                            errno = EAGAIN;
-                            break;
-                        case zlink::pipe_message_admission_too_large:
-                            errno = EMSGSIZE;
-                            break;
-                        default:
-                            errno = write_errno != 0 ? write_errno : EIO;
-                            break;
-                    }
-                } else
-                    errno = EIO;
+                // The caller retains the whole reply for another attempt.
+                if (admission_out_)
+                    *admission_out_ = admission;
+                switch (admission) {
+                    case zlink::pipe_message_admission_hwm_full:
+                    case zlink::pipe_message_admission_transport_wait:
+                    case zlink::pipe_message_admission_inactive:
+                        errno = EAGAIN;
+                        break;
+                    case zlink::pipe_message_admission_too_large:
+                        errno = EMSGSIZE;
+                        break;
+                    default:
+                        errno = i == 0 && write_errno != 0 ? write_errno : EIO;
+                        break;
+                }
                 rc = -1;
                 break;
             }
@@ -1514,38 +1214,6 @@ int send_completion_staged_frames_on_pipe (
     const int reported_errno = errno;
     completion_->release_lifetime_ref ();
     errno = reported_errno;
-    return rc;
-}
-
-int send_completion_staged_frames (zlink::socket_base_t *socket_,
-                                   zlink::pipe_t *application_pipe_,
-                                   const zlink_routing_id_t *peer_rid_,
-                                   zlink_msg_t *staged_parts_,
-                                   size_t staged_part_count_,
-                                   zlink_msg_t *final_part_)
-{
-    std::optional<zlink::socket_public_send_scope_t> send_scope;
-    if (!socket_)
-        errno = EFAULT;
-    zlink::pipe_t *const completion =
-      socket_ && socket_->begin_complete_send_scope (&send_scope)
-        ? retain_reply_completion_pipe (socket_, application_pipe_, peer_rid_)
-        : NULL;
-    if (!completion) {
-        const int saved_errno = errno;
-        zlink::request_reply::consume_send_frames_from (
-          staged_parts_, 0, staged_part_count_);
-        zlink::request_reply::consume_send_frame (final_part_);
-        errno = saved_errno;
-        return -1;
-    }
-    const int rc = send_completion_staged_frames_on_pipe (
-      completion, staged_parts_, staged_part_count_, final_part_, false);
-    const int saved_errno = errno;
-    zlink::request_reply::consume_send_frames_from (
-      staged_parts_, 0, staged_part_count_);
-    zlink::request_reply::consume_send_frame (final_part_);
-    errno = saved_errno;
     return rc;
 }
 

@@ -132,7 +132,8 @@ struct stored_endpoint_policy_t
 
 struct physical_queue_record_t
 {
-    physical_queue_record_t (uint64_t queue_id_, uint64_t hwm_,
+    physical_queue_record_t (uint64_t queue_id_,
+                             uint64_t hwm_,
                              physical_queue_lane_t lane_,
                              uint64_t minimum_reservation_bytes_) :
         queue_id (queue_id_),
@@ -141,12 +142,15 @@ struct physical_queue_record_t
         endpoint_refs (2),
         minimum_reservation_bytes (minimum_reservation_bytes_),
         planned_hwm (hwm_),
+        planned_lwm (compute_physical_queue_lwm (hwm_)),
         applied_hwm (hwm_),
+        lwm_hint (0),
         provisional_accounted_bytes (0),
         committed_accounted_bytes (0),
         completion_pending_message_count (0),
         application_writer (NULL),
-        application_reader (NULL)
+        application_reader (NULL),
+        planned (false)
     {
     }
 
@@ -156,8 +160,13 @@ struct physical_queue_record_t
     std::atomic<uint32_t> endpoint_refs;
     const uint64_t minimum_reservation_bytes;
     std::atomic<uint64_t> planned_hwm;
+    std::atomic<uint64_t> planned_lwm;
     std::atomic<uint64_t> applied_hwm;
-    std::atomic<uint64_t> provisional_accounted_bytes;
+    std::atomic<uint64_t> lwm_hint;
+    // Separate per-message completion/monitor accounting counters from the
+    // read-mostly HWM/LWM target fields above. Application directions keep
+    // their per-message ledger on pipe_t and do not mutate these counters.
+    alignas (64) std::atomic<uint64_t> provisional_accounted_bytes;
     std::atomic<uint64_t> committed_accounted_bytes;
     std::atomic<uint64_t> completion_pending_message_count;
     // Protected by ctx_physical_queue_registry_t::_sync. These are used only
@@ -166,6 +175,9 @@ struct physical_queue_record_t
     pipe_t *application_reader;
     stored_endpoint_policy_t writer_policy;
     stored_endpoint_policy_t reader_policy;
+    //  Whether the recorded context plan counts this direction. Protected by
+    //  ctx_physical_queue_registry_t::_sync like the policies it is based on.
+    bool planned;
 };
 
 namespace
@@ -217,16 +229,6 @@ uint64_t add_snapshot_value (uint64_t current_, uint64_t amount_,
 //  A pipe contributes at most its two directions; a caller may not hand the
 //  extension more than one pipe at a time.
 const size_t extension_capacity = 2;
-
-uint64_t multiply_snapshot_value (uint64_t left_, uint64_t right_,
-                                  bool *overflow_)
-{
-    if (left_ != 0 && right_ > UINT64_MAX / left_) {
-        *overflow_ = true;
-        return UINT64_MAX;
-    }
-    return left_ * right_;
-}
 
 //  One direction's planning input, merged from the reader and writer endpoint
 //  policies the registry stores for it. Both the full replan and the attach
@@ -290,11 +292,42 @@ void resolve_direction (zlink_auto_hwm_profile_t profile_,
 }
 }
 
+uint64_t compute_physical_queue_lwm (uint64_t hwm_)
+{
+    //  Compute the low water mark. Following point should be taken
+    //  into consideration:
+    //
+    //  1. LWM has to be less than HWM.
+    //  2. LWM cannot be set to very low value (such as zero) as after filling
+    //     the queue it would start to refill only after all the messages are
+    //     read from it and thus unnecessarily hold the progress back.
+    //  3. LWM cannot be set to very high value (such as HWM-1) as it would
+    //     result in lock-step filling of the queue - if a single message is
+    //     read from a full queue, writer thread is resumed to write exactly one
+    //     message to the queue and go back to sleep immediately. This would
+    //     result in low performance.
+    //
+    //  Let's make LWM 1/2 of HWM.
+    return hwm_ / 2 + hwm_ % 2;
+}
+
+uint64_t apply_physical_queue_lwm_hint (uint64_t hwm_, uint64_t lwm_, uint64_t lwm_hint_)
+{
+    if (hwm_ <= 0 || lwm_hint_ <= 0)
+        return lwm_;
+
+    uint64_t hinted = lwm_hint_;
+    if (hinted >= hwm_)
+        hinted = hwm_ - 1;
+    if (hinted <= 0)
+        hinted = 1;
+
+    return std::min (lwm_, hinted);
+}
+
 zlink::decoder_frame_reservation_request_t::decoder_frame_reservation_request_t () :
     payload_bytes (0),
-    msg_flags (0),
-    multipart_started_empty (false),
-    qualify_multipart_from_queue_state (false)
+    msg_flags (0)
 {
 }
 
@@ -304,7 +337,6 @@ zlink::decoder_frame_reservation_t::decoder_frame_reservation_t () :
     frame_bytes (0),
     payload_bytes (0),
     msg_flags (0),
-    multipart_started_empty (false),
     active (false)
 {
 }
@@ -316,7 +348,6 @@ void zlink::decoder_frame_reservation_t::reset ()
     frame_bytes = 0;
     payload_bytes = 0;
     msg_flags = 0;
-    multipart_started_empty = false;
     active = false;
 }
 }
@@ -482,7 +513,9 @@ void zlink::ctx_physical_queue_registry_t::classify_pipepair_queues (
             direction->lane.store (queue_lane, std::memory_order_release);
             if (queue_lane == physical_queue_lane_completion) {
                 direction->planned_hwm.store (0, std::memory_order_release);
+                direction->planned_lwm.store (0, std::memory_order_release);
                 direction->applied_hwm.store (0, std::memory_order_release);
+                direction->lwm_hint.store (0, std::memory_order_release);
             }
         }
     }
@@ -681,36 +714,13 @@ int zlink::ctx_physical_queue_registry_t::reserve_decoder_frame (
         errno = ETERM;
         return -1;
     }
-    const bool multipart_started_empty =
-      request_.multipart_started_empty
-      || (request_.qualify_multipart_from_queue_state
-          && current_queue_bytes (*direction_) == 0);
+    //  The writing pipe owns byte admission. A reservation only fixes the exact
+    //  queue and generation that the frame will be charged to.
     const int lane = accounting_lane (*direction_);
-    if (lane != physical_queue_lane_application) {
-        if (lane != physical_queue_lane_completion) {
-            errno = EINVAL;
-            return -1;
-        }
-    }
-
-    if (lane == physical_queue_lane_application) {
-        const uint64_t used = current_queue_bytes (*direction_);
-        const bool more = (request_.msg_flags & msg_t::more) != 0;
-        const uint64_t hwm = direction_->applied_hwm.load (
-          std::memory_order_acquire);
-        const bool fits = hwm == 0
-                          || (used != UINT64_MAX
-                              && UINT64_MAX - used >= frame_bytes
-                              && used + frame_bytes <= hwm);
-        //  The pipe freezes this qualification immediately before its first
-        //  data frame. MORE frames never use the exception; only the final
-        //  frame may complete the one message that began on an empty origin.
-        const bool final_oversize =
-          !more && multipart_started_empty;
-        if (!fits && !final_oversize) {
-            errno = EAGAIN;
-            return -1;
-        }
+    if (lane != physical_queue_lane_application
+        && lane != physical_queue_lane_completion) {
+        errno = EINVAL;
+        return -1;
     }
 
     decoder_frame_reservation_t *const reservation = reservation_storage_;
@@ -720,7 +730,6 @@ int zlink::ctx_physical_queue_registry_t::reserve_decoder_frame (
     reservation->frame_bytes = frame_bytes;
     reservation->payload_bytes = request_.payload_bytes;
     reservation->msg_flags = request_.msg_flags;
-    reservation->multipart_started_empty = multipart_started_empty;
     reservation->active = true;
     *reservation_out_ = reservation;
     return 0;
@@ -898,26 +907,23 @@ void zlink::ctx_physical_queue_registry_t::plan_application_queues (
     context_->active_directional_queue_count = queue_plans.size ();
 
     uint64_t total_applied = 0;
-    uint64_t auto_direction_count = 0;
-    uint64_t max_queue_id = 0;
-    auto_hwm_role_t auto_role = auto_hwm_role_none;
-    bool auto_role_uniform = true;
+    std::vector<hwm_change_wake_t> wakes;
     {
         scoped_lock_t lock (_sync);
+        for (std::map<uint64_t, physical_queue_handle_t>::const_iterator it = _directions.begin ();
+             it != _directions.end (); ++it)
+            it->second->planned = false;
         for (size_t i = 0; i != queue_plans.size (); ++i) {
             physical_queue_record_t *direction = planned_inputs[i]->queue.get ();
             const uint64_t target = queue_plans[i].sndhwm;
-            update_hwm_target (planned_inputs[i]->queue, target);
-            if (direction->queue_id > max_queue_id)
-                max_queue_id = direction->queue_id;
-            if (!queue_plans[i].manual_sndhwm) {
-                ++auto_direction_count;
-                if (auto_direction_count == 1)
-                    auto_role = queue_plans[i].role;
-                else if (auto_role != queue_plans[i].role)
-                    auto_role_uniform = false;
+            bool grew = false;
+            if (update_hwm_target_locked (planned_inputs[i]->queue, target, &grew)) {
+                hwm_change_wake_t wake = {NULL, false};
+                collect_hwm_change_wake_locked (planned_inputs[i]->queue, grew, &wake);
+                if (wake.writer)
+                    wakes.push_back (wake);
             }
-
+            direction->planned = true;
             uint64_t applied = direction->applied_hwm.load (
               std::memory_order_acquire);
             if (applied == 0) {
@@ -928,184 +934,161 @@ void zlink::ctx_physical_queue_registry_t::plan_application_queues (
               total_applied, applied, &context_->aggregate_overflow);
         }
     }
+    for (size_t i = 0; i != wakes.size (); ++i)
+        dispatch_hwm_change_wake (wakes[i]);
     context_->total_applied_hwm_bytes = total_applied;
     if (context_->aggregate_overflow)
         context_->budget_insufficient = true;
-    //  Everything the attach extension needs is published into the plan
-    //  record itself. A mixed role leaves the role at `none`, which is what
-    //  makes the extension refuse the plan.
-    context_->application_auto_direction_count = auto_direction_count;
-    context_->application_auto_role =
-      auto_role_uniform ? auto_role : auto_hwm_role_none;
-    context_->max_planned_queue_id = max_queue_id;
 }
 
 bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
   auto_hwm_context_plan_t *context_,
   const physical_queue_endpoint_policy_t *policies_, size_t policy_count_)
 {
-    //  `*context_` is the plan record itself and the only description of the
-    //  last planning pass this function reads or writes. No copy of it lives
-    //  in the registry, so there is nothing to keep in step and no
-    //  invalidation rule: everything below is derived here and published
-    //  back into the same record.
+    //  `*context_` is the plan record itself. The registry adds only which
+    //  directions that record counts (`planned`), and one planning pass writes
+    //  both, here and in the full pass. Everything else below is derived here
+    //  and published back into the same record.
     if (!context_ || !policies_ || policy_count_ == 0
         || policy_count_ > extension_capacity)
         return false;
-    //  The plan must describe automatic directions that share one role, be
-    //  free of unlimited manual reservations, and carry no overflow or
-    //  shortfall. Anything else has no single water level to extend.
     if (!context_->enabled || context_->aggregate_overflow
         || context_->budget_insufficient || !context_->aggregate_hwm_valid
         || context_->unlimited_manual_queue_count != 0
-        || context_->application_auto_role == auto_hwm_role_none
-        || context_->application_auto_direction_count == 0)
+        || std::all_of (context_->application_auto_counts.begin (),
+                        context_->application_auto_counts.end (),
+                        [] (uint64_t count_) { return count_ == 0; }))
         return false;
 
-    physical_queue_handle_t extensions[extension_capacity];
-    size_t extension_count = 0;
-    uint64_t added_send = 0;
-    uint64_t added_receive = 0;
+    struct extension_t
+    {
+        physical_queue_handle_t queue;
+        auto_hwm_role_t role;
+    };
+    extension_t extensions[extension_capacity];
+    auto_hwm_context_plan_t plan = *context_;
     bool overflow = false;
+    hwm_change_wake_t wakes[extension_capacity] = {{NULL, false}, {NULL, false}};
+    size_t wake_count = 0;
 
-    scoped_lock_t lock (_sync);
-    for (size_t i = 0; i != policy_count_; ++i) {
-        const physical_queue_endpoint_policy_t &policy = policies_[i];
-        //  Anything the extension cannot resolve exactly — a manual endpoint,
-        //  a disabled or role-less policy, a queue that is not a live
-        //  application direction, a role other than the plan's — falls back
-        //  to the full replan.
-        if (!policy.queue || !policy.planning_enabled || policy.manual
-            || policy.role != context_->application_auto_role
-            || !find_locked (policy.queue)
-            || policy.queue->endpoint_refs == 0
-            || policy.queue->lane.load (std::memory_order_acquire)
-                 != physical_queue_lane_application)
-            return false;
-        //  Water-filling hands its division remainder out in stable queue-ID
-        //  order. A direction whose ID is above every direction the plan
-        //  covers is outside that prefix and is new to the plan; at or below
-        //  it, only the full replan can tell the two apart.
-        if (policy.queue->queue_id <= context_->max_planned_queue_id)
-            return false;
+    {
+        scoped_lock_t lock (_sync);
+        for (size_t i = 0; i != policy_count_; ++i) {
+            const physical_queue_endpoint_policy_t &policy = policies_[i];
+            //  The new policy must describe a live automatic application direction.
+            if (!policy.queue || !policy.planning_enabled || policy.manual
+                || policy.role == auto_hwm_role_none || !find_locked (policy.queue)
+                || policy.queue->endpoint_refs == 0
+                || policy.queue->lane.load (std::memory_order_acquire)
+                     != physical_queue_lane_application)
+                return false;
+            //  A direction the plan already counts cannot be added to it again.
+            if (policy.queue->planned)
+                return false;
 
-        physical_queue_record_t *const record = policy.queue.get ();
-        stored_endpoint_policy_t &stored =
-          policy.writer ? record->writer_policy : record->reader_policy;
-        stored.present = true;
-        stored.role = policy.role;
-        stored.manual = policy.manual;
-        stored.planning_enabled = policy.planning_enabled;
-        stored.hwm = policy.hwm;
+            physical_queue_record_t *const record = policy.queue.get ();
+            stored_endpoint_policy_t &stored =
+              policy.writer ? record->writer_policy : record->reader_policy;
+            stored.present = true;
+            stored.role = policy.role;
+            stored.manual = policy.manual;
+            stored.planning_enabled = policy.planning_enabled;
+            stored.hwm = policy.hwm;
 
-        //  Resolve the direction through the same rule the full replan uses.
-        resolved_direction_t resolved;
-        resolve_direction (context_->profile, *record, &resolved);
-        if (!resolved.planning_enabled || !resolved.auto_seen
-            || resolved.finite_manual_seen
-            || resolved.role != context_->application_auto_role)
-            return false;
+            //  Resolve the direction through the same rule the full replan uses.
+            resolved_direction_t resolved;
+            resolve_direction (context_->profile, *record, &resolved);
+            if (!resolved.planning_enabled || !resolved.auto_seen || resolved.finite_manual_seen
+                || resolved.role == auto_hwm_role_none)
+                return false;
 
-        extensions[extension_count++] = policy.queue;
-        if (resolved.writer_seen)
-            ++added_send;
-        if (resolved.reader_seen)
-            ++added_receive;
-    }
-
-    const uint64_t added_count = extension_count;
-    const uint64_t new_direction_count = add_snapshot_value (
-      context_->active_directional_queue_count, added_count, &overflow);
-    const uint64_t new_auto_count = add_snapshot_value (
-      context_->application_auto_direction_count, added_count, &overflow);
-    if (overflow)
-        return false;
-
-    //  An explicit core budget always wins; otherwise the effective cap is
-    //  re-resolved with the new count exactly as the full replan does.
-    const uint64_t new_budget =
-      context_->configured_core_budget_bytes > 0
-        ? context_->configured_core_budget_bytes
-        : auto_hwm_effective_budget_bytes (
-            context_->profile, context_->resolved_memory_limit_bytes,
-            new_direction_count);
-    if (context_->manual_reserved_hwm_bytes > new_budget)
-        return false;
-
-    //  Water-filling over one role: every automatic direction starts at the
-    //  role minimum and rises by the same share of what is left, capped at
-    //  the role maximum. The division remainder is then handed out one byte
-    //  at a time in queue-ID order, so the first `remainder` directions sit
-    //  at `level + 1` — a prefix the directions attaching now are above.
-    const uint64_t minimum = auto_hwm_profile_minimum_bytes (
-      context_->profile, context_->application_auto_role);
-    const uint64_t maximum = auto_hwm_profile_maximum_bytes (
-      context_->profile, context_->application_auto_role);
-    const uint64_t data_budget =
-      new_budget - context_->manual_reserved_hwm_bytes;
-    const uint64_t minimum_total =
-      multiply_snapshot_value (minimum, new_auto_count, &overflow);
-    if (overflow || minimum_total > data_budget)
-        return false;
-    const uint64_t remaining = data_budget - minimum_total;
-    const uint64_t share = remaining / new_auto_count;
-    const uint64_t headroom = maximum - minimum;
-    const bool saturated = share >= headroom;
-    const uint64_t level = saturated ? maximum : minimum + share;
-    const uint64_t remainder =
-      saturated ? 0 : remaining - share * new_auto_count;
-    const uint64_t auto_total = add_snapshot_value (
-      multiply_snapshot_value (level, new_auto_count, &overflow), remainder,
-      &overflow);
-    const uint64_t new_total_planned = add_snapshot_value (
-      auto_total, context_->manual_reserved_hwm_bytes, &overflow);
-    if (overflow)
-        return false;
-
-    //  Only the attaching directions are written, and each takes exactly
-    //  `level`: their IDs are above the remainder prefix. When the level fell,
-    //  the directions already in the plan keep their published target, which
-    //  is why this plan records an applied total above its planned total —
-    //  the state that tells the debounced replan there is work to finish
-    //  (ctx_auto_hwm_state_t::recalc_due). That is the deferral
-    //  06-auto-hwm.ko.md §2 grants this path for an O(log n) attach.
-    uint64_t total_applied = context_->total_applied_hwm_bytes;
-    uint64_t max_queue_id = context_->max_planned_queue_id;
-    bool aggregate_hwm_valid = context_->aggregate_hwm_valid;
-    for (size_t i = 0; i != extension_count; ++i) {
-        update_hwm_target (extensions[i], level);
-        if (extensions[i]->queue_id > max_queue_id)
-            max_queue_id = extensions[i]->queue_id;
-        uint64_t applied =
-          extensions[i]->applied_hwm.load (std::memory_order_acquire);
-        if (applied == 0) {
-            applied = maximum;
-            aggregate_hwm_valid = false;
+            extensions[i] = extension_t{policy.queue, resolved.role};
+            uint64_t &count = plan.application_auto_counts[resolved.role];
+            count = add_snapshot_value (count, 1, &overflow);
+            plan.active_send_queue_count =
+              add_snapshot_value (plan.active_send_queue_count, resolved.writer_seen, &overflow);
+            plan.active_receive_queue_count =
+              add_snapshot_value (plan.active_receive_queue_count, resolved.reader_seen, &overflow);
         }
-        total_applied = add_snapshot_value (total_applied, applied, &overflow);
-    }
-    const uint64_t new_send_count = add_snapshot_value (
-      context_->active_send_queue_count, added_send, &overflow);
-    const uint64_t new_receive_count = add_snapshot_value (
-      context_->active_receive_queue_count, added_receive, &overflow);
-    if (overflow) {
-        //  The attaching directions already carry the new level, and the
-        //  full replan the caller falls back to recomputes every aggregate
-        //  from the registry, so leaving the plan record untouched here is
-        //  safe.
-        return false;
-    }
 
-    context_->effective_core_budget_bytes = new_budget;
-    context_->active_directional_queue_count = new_direction_count;
-    context_->active_send_queue_count = new_send_count;
-    context_->active_receive_queue_count = new_receive_count;
-    context_->application_auto_direction_count = new_auto_count;
-    context_->max_planned_queue_id = max_queue_id;
-    context_->total_planned_hwm_bytes = new_total_planned;
-    context_->total_applied_hwm_bytes = total_applied;
-    context_->aggregate_hwm_valid = aggregate_hwm_valid;
-    return true;
+        plan.active_directional_queue_count =
+          add_snapshot_value (plan.active_directional_queue_count, policy_count_, &overflow);
+        if (overflow)
+            return false;
+
+        const auto_hwm_distribution_t distribution = auto_hwm_distribute (&plan);
+        if (plan.budget_insufficient)
+            return false;
+
+        //  Every registry entry weighs one, so all of the assignable remainder
+        //  is included in the plan total, even when it goes to existing queues.
+        plan.total_planned_hwm_bytes += distribution.remainder;
+        uint64_t older_unsaturated = 0;
+        for (size_t i = 0; i != context_->application_auto_counts.size (); ++i) {
+            if (distribution.base_hwm[i] < distribution.maximum_hwm[i])
+                older_unsaturated += context_->application_auto_counts[i];
+        }
+        if (policy_count_ == 2 && extensions[1].queue->queue_id < extensions[0].queue->queue_id)
+            std::swap (extensions[0], extensions[1]);
+        //  The remainder goes out in queue ID order, and connections attach only
+        //  roughly in that order. Planned directions with a higher ID rank after
+        //  the new ones, whose own two IDs are adjacent. A direction that detached
+        //  or changed its role since the plan shifts a rank, and so one leftover
+        //  byte, until the next full pass.
+        if (distribution.remainder != 0) {
+            for (std::map<uint64_t, physical_queue_handle_t>::const_reverse_iterator it =
+                   _directions.rbegin ();
+                 it != _directions.rend () && it->first > extensions[0].queue->queue_id; ++it) {
+                if (!it->second->planned)
+                    continue;
+                resolved_direction_t resolved;
+                resolve_direction (context_->profile, *it->second, &resolved);
+                if (!resolved.finite_manual_seen && resolved.auto_seen
+                    && distribution.base_hwm[resolved.role]
+                         < distribution.maximum_hwm[resolved.role])
+                    --older_unsaturated;
+            }
+        }
+        //  The first new unsaturated ID has rank older_unsaturated. The next
+        //  starts one byte later only if the preceding new ID was unsaturated.
+        uint64_t remaining =
+          distribution.remainder - std::min (distribution.remainder, older_unsaturated);
+
+        //  Only attaching directions receive their new targets here. The
+        //  debounced full pass later updates the existing directions.
+        for (size_t i = 0; i != policy_count_; ++i) {
+            const extension_t &extension = extensions[i];
+            const uint64_t maximum = distribution.maximum_hwm[extension.role];
+            uint64_t target = distribution.base_hwm[extension.role];
+            auto_hwm_take_remainder (maximum, 1, &target, &remaining);
+            bool grew = false;
+            if (update_hwm_target_locked (extension.queue, target, &grew)) {
+                hwm_change_wake_t wake = {NULL, false};
+                collect_hwm_change_wake_locked (extension.queue, grew, &wake);
+                if (wake.writer)
+                    wakes[wake_count++] = wake;
+            }
+
+            uint64_t applied = extension.queue->applied_hwm.load (std::memory_order_acquire);
+            if (applied == 0) {
+                applied = maximum;
+                plan.aggregate_hwm_valid = false;
+            }
+            plan.total_applied_hwm_bytes =
+              add_snapshot_value (plan.total_applied_hwm_bytes, applied, &overflow);
+        }
+        //  The full pass rebuilds the aggregates if the applied total
+        //  overflowed. Targets updated above still dispatch their wakes once
+        //  _sync is released so the fallback pass cannot lose them.
+        if (!overflow) {
+            for (size_t i = 0; i != policy_count_; ++i)
+                extensions[i].queue->planned = true;
+            *context_ = plan;
+        }
+    }
+    for (size_t i = 0; i != wake_count; ++i)
+        dispatch_hwm_change_wake (wakes[i]);
+    return !overflow;
 }
 
 void zlink::ctx_physical_queue_registry_t::record_endpoint_policy (
@@ -1138,19 +1121,119 @@ void zlink::ctx_physical_queue_registry_t::record_admission_attempt (
                                       &_aggregate_overflow);
 }
 
+uint64_t zlink::ctx_physical_queue_registry_t::current_accounted_bytes_locked (
+  const physical_queue_handle_t &direction_) const
+{
+    if (!direction_ || !find_locked (direction_))
+        return 0;
+    if (accounting_lane (*direction_) == physical_queue_lane_application
+        && direction_->endpoint_refs != 0) {
+        pipe_t *const writer = direction_->application_writer;
+        pipe_t *const reader = direction_->application_reader;
+        if (writer && reader) {
+            uint64_t provisional = 0;
+            uint64_t committed = 0;
+            writer->snapshot_outbound_queue_accounting (reader, &provisional, &committed);
+            return UINT64_MAX - provisional < committed ? UINT64_MAX : provisional + committed;
+        }
+    }
+    return current_queue_bytes (*direction_);
+}
+
+bool zlink::ctx_physical_queue_registry_t::update_hwm_target_locked (
+  const physical_queue_handle_t &direction_, uint64_t target_hwm_, bool *grew_out_)
+{
+    if (grew_out_)
+        *grew_out_ = false;
+    if (!direction_)
+        return false;
+    const uint64_t previous_applied = direction_->applied_hwm.load (std::memory_order_acquire);
+    const uint64_t previous_planned =
+      direction_->planned_hwm.exchange (target_hwm_, std::memory_order_acq_rel);
+    const uint64_t lwm_hint = direction_->lwm_hint.load (std::memory_order_acquire);
+    direction_->planned_lwm.store (
+      apply_physical_queue_lwm_hint (target_hwm_, compute_physical_queue_lwm (target_hwm_),
+                                     lwm_hint),
+      std::memory_order_release);
+    const bool applied_grows =
+      target_hwm_ == 0 || (previous_applied != 0 && target_hwm_ >= previous_applied);
+    if (applied_grows || current_accounted_bytes_locked (direction_) <= target_hwm_)
+        direction_->applied_hwm.store (target_hwm_, std::memory_order_release);
+
+    const bool planned_changed = previous_planned != target_hwm_;
+    if (planned_changed) {
+        // Pair this planned_hwm publication with the writer's _out_active
+        // store in arm_hwm_credit_wait_unlocked() (matching seq_cst fence).
+        std::atomic_thread_fence (std::memory_order_seq_cst);
+    }
+    if (grew_out_)
+        *grew_out_ = target_hwm_ == 0 || (previous_planned != 0 && target_hwm_ > previous_planned);
+    return planned_changed;
+}
+
+void zlink::ctx_physical_queue_registry_t::collect_hwm_change_wake_locked (
+  const physical_queue_handle_t &direction_, bool grew_, hwm_change_wake_t *wake_out_)
+{
+    wake_out_->writer = NULL;
+    wake_out_->grew = grew_;
+    if (!direction_ || !find_locked (direction_) || direction_->endpoint_refs == 0
+        || accounting_lane (*direction_) != physical_queue_lane_application)
+        return;
+    pipe_t *const writer = direction_->application_writer;
+    if (!writer || !writer->needs_hwm_change_wake (grew_))
+        return;
+    if (writer->retain_lifetime_ref ())
+        wake_out_->writer = writer;
+}
+
+void zlink::ctx_physical_queue_registry_t::dispatch_hwm_change_wake (const hwm_change_wake_t &wake_)
+{
+    if (!wake_.writer)
+        return;
+    wake_.writer->notify_out_hwm_changed (wake_.grew);
+    wake_.writer->release_lifetime_ref ();
+}
+
 void zlink::ctx_physical_queue_registry_t::update_hwm_target (
   const physical_queue_handle_t &direction_, uint64_t target_hwm_)
 {
+    hwm_change_wake_t wake = {NULL, false};
+    {
+        scoped_lock_t lock (_sync);
+        bool grew = false;
+        if (update_hwm_target_locked (direction_, target_hwm_, &grew))
+            collect_hwm_change_wake_locked (direction_, grew, &wake);
+    }
+    dispatch_hwm_change_wake (wake);
+}
+
+void zlink::ctx_physical_queue_registry_t::set_lwm_hint (const physical_queue_handle_t &direction_,
+                                                         uint64_t lwm_hint_)
+{
     if (!direction_)
         return;
-    const uint64_t previous = direction_->applied_hwm.load (
-      std::memory_order_acquire);
-    direction_->planned_hwm.store (target_hwm_, std::memory_order_release);
-    const bool grows = target_hwm_ == 0
-                       || (previous != 0 && target_hwm_ >= previous);
-    if (grows || current_accounted_bytes (direction_) <= target_hwm_)
-        direction_->applied_hwm.store (target_hwm_,
-                                       std::memory_order_release);
+    scoped_lock_t lock (_sync);
+    const uint64_t hint =
+      accounting_lane (*direction_) == physical_queue_lane_completion ? 0 : lwm_hint_;
+    direction_->lwm_hint.store (hint, std::memory_order_release);
+    const uint64_t planned = direction_->planned_hwm.load (std::memory_order_acquire);
+    direction_->planned_lwm.store (
+      apply_physical_queue_lwm_hint (planned, compute_physical_queue_lwm (planned), hint),
+      std::memory_order_release);
+}
+
+std::shared_ptr<const std::atomic<uint64_t>>
+zlink::ctx_physical_queue_registry_t::planned_hwm_atomic (const physical_queue_handle_t &direction_)
+{
+    zlink_assert (direction_);
+    return std::shared_ptr<const std::atomic<uint64_t>> (direction_, &direction_->planned_hwm);
+}
+
+std::shared_ptr<const std::atomic<uint64_t>>
+zlink::ctx_physical_queue_registry_t::planned_lwm_atomic (const physical_queue_handle_t &direction_)
+{
+    zlink_assert (direction_);
+    return std::shared_ptr<const std::atomic<uint64_t>> (direction_, &direction_->planned_lwm);
 }
 
 void zlink::ctx_physical_queue_registry_t::refresh_application_hwm_if_drained (

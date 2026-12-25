@@ -119,9 +119,12 @@ struct paired_fixture_t
     bool wait_for_applied_pause (bool expected_, void *monitor_)
     {
         const std::chrono::steady_clock::time_point deadline = deadline_in_ms (2000);
+        // Process control commands without asking ROUTER to prefetch input
+        // and return byte credit while the fixture waits for PAUSE or RESUME.
+        zlink_pollitem_t outputs[] = {{router, 0, ZLINK_POLLOUT, 0},
+                                     {dealer, 0, ZLINK_POLLOUT, 0}};
         while (!deadline_expired (deadline)) {
-            process_socket_commands (router);
-            process_socket_commands (dealer);
+            TEST_ASSERT_TRUE (zlink_poll (outputs, 2, 0, NULL) >= 0);
             if (read_monitor_status (monitor_).flow_paused_connections
                 == static_cast<uint64_t> (expected_))
                 return true;

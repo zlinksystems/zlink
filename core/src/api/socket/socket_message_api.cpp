@@ -12,7 +12,6 @@
 #include "api/socket/request_reply_protocol_internal.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
 #include "core/recv_internal.hpp"
-#include "core/scoped_msg.hpp"
 #include "sockets/router/router.hpp"
 
 namespace
@@ -130,6 +129,60 @@ class public_part_delivery_hold_owner_t
     ZLINK_NON_COPYABLE_NOR_MOVABLE (public_part_delivery_hold_owner_t)
 };
 
+// Keeps a record that did not fit the caller's slots for the retry, together
+// with its delivery hold, if it has one. Consumes parts_ either way.
+zlink_recv_result_t stage_short_record (
+  const socket_handle_t &handle_, const zlink_routing_id_t *source_rid_,
+  zlink_msg_t *parts_, size_t part_count_, size_t *part_count_out_,
+  public_part_delivery_hold_owner_t *delivery_hold_)
+{
+    // Staging never waits: admission precedes the part-helper state.
+    std::optional<zlink::socket_public_api_scope_t> admission;
+    std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state;
+    if (handle_.socket->begin_public_api_scope (&admission))
+        helper_state =
+          zlink::part_helper_internal::find_or_create_socket_state (
+            handle_.socket);
+    if (!helper_state) {
+        zlink_multipart_close (parts_, part_count_);
+        return zlink::recv_result_internal::from_errno (errno);
+    }
+    const int stage_rc = zlink::part_helper_internal::stage_recv_sequence (
+      helper_state, handle_.socket, source_rid_, 0, parts_, part_count_);
+    zlink_multipart_close (parts_, part_count_);
+    if (stage_rc != 0
+        || (delivery_hold_ && delivery_hold_->transfer_to (helper_state) != 0))
+        return zlink::recv_result_internal::from_errno (errno);
+    *part_count_out_ = part_count_;
+    errno = ENOBUFS;
+    return ZLINK_RECV_BUFFER_TOO_SMALL;
+}
+
+zlink_recv_result_t recv_dealer_message (
+  const socket_handle_t &handle_, const zlink_routing_id_t **source_rid_out_,
+  zlink_msg_t *parts_out_, size_t parts_capacity_, size_t *part_count_out_,
+  zlink_recv_flags_t flags_)
+{
+    public_part_delivery_hold_owner_t delivery_hold (handle_.socket);
+    bool delivery_hold_acquired = false;
+    zlink::socket_reqrep_internal::request_reply_frame_buffer_t record;
+    size_t part_count = 0;
+    if (zlink::socket_reqrep_internal::recv_dealer_record (
+          handle_, &record, parts_out_, parts_capacity_, &part_count,
+          static_cast<int> (flags_), &delivery_hold_acquired)
+        != 0)
+        return zlink::recv_result_internal::from_errno (errno);
+    delivery_hold.activate (delivery_hold_acquired);
+    if (!record.empty ())
+        return stage_short_record (handle_, NULL, record.data (), part_count,
+                                   part_count_out_, &delivery_hold);
+    if (source_rid_out_)
+        *source_rid_out_ = NULL;
+    *part_count_out_ = part_count;
+    errno = 0;
+    return ZLINK_RECV_OK;
+}
+
 }
 
 zlink_recv_result_t zlink_recv (
@@ -180,43 +233,19 @@ zlink_recv_result_t zlink_recv (
         }
     }
 
-    bool public_part_delivery_hold_acquired = false;
-    public_part_delivery_hold_owner_t public_delivery_hold_owner (
-      handle.socket);
+    if (type == ZLINK_CORE_SOCKET_DEALER)
+        return recv_dealer_message (handle, source_rid_out_, parts_out_,
+                                    parts_capacity_, part_count_out_, flags_);
+
     zlink_msg_t *parts = NULL;
     size_t part_count = 0;
-    // Only STREAM returns a source RID; PAIR/DEALER never use this storage.
+    // Only STREAM returns a source RID; PAIR never uses this storage.
     zlink_routing_id_t source_rid;
     if (type == ZLINK_CORE_SOCKET_STREAM)
         memset (&source_rid, 0, sizeof (source_rid));
-    int recv_rc;
-    if (type == ZLINK_CORE_SOCKET_DEALER) {
-        // Keep caller slots untouched until the complete record is accepted.
-        // A single part needs no intermediate TLS multipart export.
-        zlink::scoped_msg_t terminal_part;
-        bool terminal_part_returned = false;
-        recv_rc = zlink::socket_reqrep_internal::recv_dealer_record (
-          handle, &parts, &part_count, static_cast<int> (flags_),
-          parts_capacity_ > 0 ? terminal_part.get () : NULL,
-          &terminal_part_returned, true,
-          &public_part_delivery_hold_acquired);
-        public_delivery_hold_owner.activate (
-          public_part_delivery_hold_acquired);
-        if (recv_rc == 0 && terminal_part_returned) {
-            const int adopt_rc =
-              zlink_msg_adopt (&parts_out_[0], terminal_part.get ());
-            errno_assert (adopt_rc == 0);
-            if (source_rid_out_)
-                *source_rid_out_ = NULL;
-            *part_count_out_ = 1;
-            errno = 0;
-            return ZLINK_RECV_OK;
-        }
-    } else {
-        recv_rc = zlink_socket_recv_handle_internal (
-          handle, type == ZLINK_CORE_SOCKET_STREAM ? &source_rid : NULL,
-          &parts, &part_count, static_cast<zlink_send_flags_t> (flags_));
-    }
+    const int recv_rc = zlink_socket_recv_handle_internal (
+      handle, type == ZLINK_CORE_SOCKET_STREAM ? &source_rid : NULL, &parts,
+      &part_count, static_cast<zlink_send_flags_t> (flags_));
     if (recv_rc != 0)
         return zlink::recv_result_internal::from_errno (errno);
 
@@ -226,32 +255,10 @@ zlink_recv_result_t zlink_recv (
         return zlink::recv_result_internal::from_errno (errno);
     }
 
-    if (parts_capacity_ < part_count) {
-        // Staging never waits: admission precedes the part-helper state.
-        std::optional<zlink::socket_public_api_scope_t> admission;
-        std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state;
-        if (handle.socket->begin_public_api_scope (&admission))
-            helper_state =
-              zlink::part_helper_internal::find_or_create_socket_state (
-                handle.socket);
-        if (!helper_state) {
-            zlink_multipart_close (parts, part_count);
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-        const int stage_rc = zlink::part_helper_internal::stage_recv_sequence (
-          helper_state, handle.socket, type == ZLINK_CORE_SOCKET_STREAM ? &source_rid : NULL, 0,
-          parts, part_count);
-        zlink_multipart_close (parts, part_count);
-        if (stage_rc != 0) {
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-        if (public_delivery_hold_owner.transfer_to (helper_state) != 0) {
-            return zlink::recv_result_internal::from_errno (errno);
-        }
-        *part_count_out_ = part_count;
-        errno = ENOBUFS;
-        return ZLINK_RECV_BUFFER_TOO_SMALL;
-    }
+    if (parts_capacity_ < part_count)
+        return stage_short_record (
+          handle, type == ZLINK_CORE_SOCKET_STREAM ? &source_rid : NULL, parts,
+          part_count, part_count_out_, NULL);
 
     // Caller slots are uninitialized (the contract does not require init), so
     // adopt into them rather than move: adopt overwrites without inspecting or

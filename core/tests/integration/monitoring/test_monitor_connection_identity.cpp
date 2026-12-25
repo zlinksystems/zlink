@@ -47,22 +47,51 @@ void set_common_options (void *socket_)
       sizeof (reconnect_ivl)));
 }
 
-void *open_identity_monitor (void *socket_)
+bool is_tls_endpoint (const std::string &endpoint_)
+{
+    return endpoint_.find ("tls://") == 0 || endpoint_.find ("wss://") == 0;
+}
+
+std::string replace_loopback_with_localhost (const std::string &endpoint_)
+{
+    const std::string loopback = "127.0.0.1";
+    const size_t pos = endpoint_.find (loopback);
+    TEST_ASSERT_TRUE (pos != std::string::npos);
+    std::string result = endpoint_;
+    result.replace (pos, loopback.size (), "localhost");
+    return result;
+}
+
+void assert_event_remote_addr (const zlink_monitor_event_t &event_,
+                               const std::string &expected_remote_)
+{
+    if (expected_remote_ != event_.remote_addr) {
+        const std::string message =
+          "remote_addr mismatch on event "
+          + std::to_string (static_cast<unsigned long long> (event_.event)) + ": expected '"
+          + expected_remote_ + "', got '" + std::string (event_.remote_addr) + "'";
+        TEST_FAIL_MESSAGE (message.c_str ());
+    }
+}
+
+void *open_identity_monitor (void *socket_, bool include_connected_ = false)
 {
     zlink_socket_monitor_open_options_t options;
     memset (&options, 0, sizeof (options));
-    options.events = ZLINK_EVENT_CONNECT_DELAYED | ZLINK_EVENT_CONNECT_RETRIED
-                     | ZLINK_EVENT_CLOSED
-                     | ZLINK_EVENT_DISCONNECTED
-                     | ZLINK_EVENT_CONNECTION_READY;
+    options.events = ZLINK_EVENT_CONNECT_DELAYED | ZLINK_EVENT_CONNECT_RETRIED | ZLINK_EVENT_CLOSED
+                     | ZLINK_EVENT_DISCONNECTED | ZLINK_EVENT_CONNECTION_READY;
+    if (include_connected_)
+        options.events |= ZLINK_EVENT_CONNECTED;
     void *monitor = zlink_socket_monitor_open (socket_, &options);
     TEST_ASSERT_NOT_NULL (monitor);
     return monitor;
 }
 
-zlink_monitor_event_t await_event (void *monitor_, uint64_t expected_event_,
+zlink_monitor_event_t await_event (void *monitor_,
+                                   uint64_t expected_event_,
                                    bool require_ready_edge_ = false,
-                                   bool forbid_closed_ = false)
+                                   bool forbid_closed_ = false,
+                                   const std::string *expected_remote_ = NULL)
 {
     const int iterations = event_timeout_ms;
     for (int i = 0; i < iterations; ++i) {
@@ -75,6 +104,8 @@ zlink_monitor_event_t await_event (void *monitor_, uint64_t expected_event_,
             continue;
         }
         TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+        if (expected_remote_)
+            assert_event_remote_addr (event, *expected_remote_);
         if (forbid_closed_) {
             TEST_ASSERT_NOT_EQUAL (ZLINK_EVENT_CLOSED, event.event);
         }
@@ -134,41 +165,47 @@ void assert_same_identity_and_lane (const zlink_monitor_event_t &expected_,
 
 void bind_server (void *server_, const std::string &endpoint_)
 {
-    if (endpoint_.find ("tls://") == 0)
+    if (is_tls_endpoint (endpoint_))
         configure_tls_socket (server_, true);
     TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server_, endpoint_.c_str ()));
 }
 
 void run_connected_lifecycle (const std::string &endpoint_,
-                              void *initial_server_, bool network_transport_)
+                              void *initial_server_,
+                              bool network_transport_,
+                              const std::string *bind_endpoint_override_ = NULL,
+                              bool check_remote_addr_ = false)
 {
+    const std::string &rebind_endpoint =
+      bind_endpoint_override_ ? *bind_endpoint_override_ : endpoint_;
+    const std::string *expected_remote = check_remote_addr_ ? &endpoint_ : NULL;
+
     void *client = test_context_socket (ZLINK_SOCKET_DEALER);
     set_common_options (client);
-    if (endpoint_.find ("tls://") == 0)
+    if (is_tls_endpoint (endpoint_))
         configure_tls_socket (client, false);
     TEST_ASSERT_SUCCESS_ERRNO (
       zlink_set_routing_id (client, "monitor-client", 14));
-    void *monitor = open_identity_monitor (client);
+    void *monitor = open_identity_monitor (client, check_remote_addr_);
 
     TEST_ASSERT_SUCCESS_ERRNO (zlink_connect (client, endpoint_.c_str ()));
     zlink_monitor_event_t initial_attempt;
     memset (&initial_attempt, 0, sizeof (initial_attempt));
     if (network_transport_)
-        initial_attempt = await_event (monitor, ZLINK_EVENT_CONNECT_DELAYED);
-    const zlink_monitor_event_t first_ready =
-      await_event (monitor, ZLINK_EVENT_CONNECTION_READY, true,
-                   !network_transport_);
+        initial_attempt =
+          await_event (monitor, ZLINK_EVENT_CONNECT_DELAYED, false, false, expected_remote);
+    const zlink_monitor_event_t first_ready = await_event (
+      monitor, ZLINK_EVENT_CONNECTION_READY, true, !network_transport_, expected_remote);
     assert_ready_record (first_ready);
     if (network_transport_)
         assert_same_identity_and_lane (initial_attempt, first_ready);
 
     test_context_socket_close_zero_linger (initial_server_);
     const zlink_monitor_event_t first_disconnected =
-      await_event (monitor, ZLINK_EVENT_DISCONNECTED, false,
-                   !network_transport_);
+      await_event (monitor, ZLINK_EVENT_DISCONNECTED, false, !network_transport_, expected_remote);
     assert_same_physical_attempt (first_ready, first_disconnected);
-    TEST_ASSERT_EQUAL_UINT64 (0, await_event (
-      monitor, ZLINK_EVENT_CONNECTION_READY).value);
+    TEST_ASSERT_EQUAL_UINT64 (
+      0, await_event (monitor, ZLINK_EVENT_CONNECTION_READY, false, false, expected_remote).value);
     if (!network_transport_)
         assert_no_queued_closed (monitor);
 
@@ -176,30 +213,26 @@ void run_connected_lifecycle (const std::string &endpoint_,
     set_common_options (replacement);
     if (network_transport_) {
         const zlink_monitor_event_t delayed =
-          await_event (monitor, ZLINK_EVENT_CONNECT_DELAYED);
+          await_event (monitor, ZLINK_EVENT_CONNECT_DELAYED, false, false, expected_remote);
         TEST_ASSERT_TRUE (delayed.connection_id != first_ready.connection_id);
         const zlink_monitor_event_t closed =
-          await_event (monitor, ZLINK_EVENT_CLOSED);
+          await_event (monitor, ZLINK_EVENT_CLOSED, false, false, expected_remote);
         assert_same_physical_attempt (delayed, closed);
     }
-    bind_server (replacement, endpoint_);
-    const zlink_monitor_event_t reconnect_ready =
-      await_event (monitor, ZLINK_EVENT_CONNECTION_READY, true,
-                   !network_transport_);
+    bind_server (replacement, rebind_endpoint);
+    const zlink_monitor_event_t reconnect_ready = await_event (
+      monitor, ZLINK_EVENT_CONNECTION_READY, true, !network_transport_, expected_remote);
     assert_ready_record (reconnect_ready);
-    TEST_ASSERT_TRUE (first_ready.connection_id
-                      != reconnect_ready.connection_id);
+    TEST_ASSERT_TRUE (first_ready.connection_id != reconnect_ready.connection_id);
 
     if (network_transport_) {
-        TEST_ASSERT_SUCCESS_ERRNO (
-          zlink_disconnect (client, endpoint_.c_str ()));
-        const zlink_monitor_event_t explicit_disconnected =
-          await_event (monitor, ZLINK_EVENT_DISCONNECTED, false,
-                   !network_transport_);
-        assert_same_physical_attempt (reconnect_ready,
-                                      explicit_disconnected);
-        TEST_ASSERT_EQUAL_UINT64 (0, await_event (
-          monitor, ZLINK_EVENT_CONNECTION_READY).value);
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_disconnect (client, endpoint_.c_str ()));
+        const zlink_monitor_event_t explicit_disconnected = await_event (
+          monitor, ZLINK_EVENT_DISCONNECTED, false, !network_transport_, expected_remote);
+        assert_same_physical_attempt (reconnect_ready, explicit_disconnected);
+        TEST_ASSERT_EQUAL_UINT64 (
+          0,
+          await_event (monitor, ZLINK_EVENT_CONNECTION_READY, false, false, expected_remote).value);
     }
 
     TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&monitor));
@@ -330,7 +363,7 @@ void test_tcp_connection_identity_lifecycle ()
     char endpoint[MAX_SOCKET_STRING];
     void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
     set_common_options (server);
-    bind_loopback_ipv4 (server, endpoint, sizeof (endpoint));
+    test_bind_own_port (server, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     run_connected_lifecycle (endpoint, server, true);
 }
 
@@ -358,7 +391,7 @@ void test_tcp_failed_attempt_closed_identity ()
 {
     char endpoint[MAX_SOCKET_STRING];
     void *reservation = test_context_socket (ZLINK_SOCKET_ROUTER);
-    bind_loopback_ipv4 (reservation, endpoint, sizeof (endpoint));
+    test_bind_own_port (reservation, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
     test_context_socket_close_zero_linger (reservation);
     run_failed_connect_attempt (endpoint);
 }
@@ -448,11 +481,11 @@ void run_extra_transport (const char *transport_, int scenario_)
         tls_files = make_tls_test_files ();
     void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
     set_common_options (server);
-    bind_server (server, std::string (transport_) + "://127.0.0.1:*");
+    if (tls)
+        configure_tls_socket (server, true);
     char endpoint[MAX_SOCKET_STRING];
-    size_t length = sizeof (endpoint);
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_option (
-      server, ZLINK_OPT_LAST_ENDPOINT, endpoint, &length));
+    test_bind_own_port (server, (std::string (transport_) + "://127.0.0.1:*").c_str (), endpoint,
+                        sizeof (endpoint));
     if (scenario_ == 0)
         run_connected_lifecycle (endpoint, server, true);
     else if (scenario_ == 1) {
@@ -507,6 +540,67 @@ void test_tls_client_close_identity ()
     run_extra_transport ("tls", 3);
 }
 
+void run_reconnect_remote_addr_test (const char *transport_)
+{
+    if (!zlink_has (transport_))
+        TEST_IGNORE_MESSAGE ("transport unavailable");
+    const bool tls = strcmp (transport_, "tls") == 0 || strcmp (transport_, "wss") == 0;
+    if (tls)
+        tls_files = make_tls_test_files ();
+    void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
+    set_common_options (server);
+    if (tls)
+        configure_tls_socket (server, true);
+    char bound_endpoint[MAX_SOCKET_STRING];
+    test_bind_own_port (server, (std::string (transport_) + "://127.0.0.1:*").c_str (),
+                        bound_endpoint, sizeof (bound_endpoint));
+    const std::string bind_endpoint (bound_endpoint);
+    const std::string connect_endpoint = replace_loopback_with_localhost (bind_endpoint);
+    run_connected_lifecycle (connect_endpoint, server, true, &bind_endpoint, true);
+    if (tls)
+        cleanup_tls_test_files (tls_files);
+}
+
+void test_tcp_localhost_reconnect_remote_addr ()
+{
+    run_reconnect_remote_addr_test ("tcp");
+}
+
+void test_tls_localhost_reconnect_remote_addr ()
+{
+    run_reconnect_remote_addr_test ("tls");
+}
+
+void test_ws_localhost_reconnect_remote_addr ()
+{
+    run_reconnect_remote_addr_test ("ws");
+}
+
+void test_wss_localhost_reconnect_remote_addr ()
+{
+    run_reconnect_remote_addr_test ("wss");
+}
+
+#if defined(ZLINK_HAVE_IPC) && !defined(ZLINK_HAVE_GNU)
+void test_ipc_reconnect_remote_addr ()
+{
+    const std::string endpoint = "ipc://" + make_random_ipc_path ();
+    void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
+    set_common_options (server);
+    bind_server (server, endpoint);
+    run_connected_lifecycle (endpoint, server, true, &endpoint, true);
+}
+#endif
+
+void test_inproc_reconnect_remote_addr ()
+{
+    const std::string endpoint = "inproc://monitor-reconnect-remote-addr";
+    void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
+    set_common_options (server);
+    bind_server (server, endpoint);
+    run_connected_lifecycle (endpoint, server, false, &endpoint, true);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -540,5 +634,13 @@ int main ()
     RUN_TEST (test_tls_failed_attempt_closed_identity);
     RUN_TEST (test_tls_explicit_disconnect_identity);
     RUN_TEST (test_tls_client_close_identity);
+    RUN_TEST (test_tcp_localhost_reconnect_remote_addr);
+    RUN_TEST (test_tls_localhost_reconnect_remote_addr);
+    RUN_TEST (test_ws_localhost_reconnect_remote_addr);
+    RUN_TEST (test_wss_localhost_reconnect_remote_addr);
+#if defined(ZLINK_HAVE_IPC) && !defined(ZLINK_HAVE_GNU)
+    RUN_TEST (test_ipc_reconnect_remote_addr);
+#endif
+    RUN_TEST (test_inproc_reconnect_remote_addr);
     return UNITY_END ();
 }

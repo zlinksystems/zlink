@@ -5,7 +5,7 @@
 #include "../client/include/zlink_udp_client.h"
 #include "../server/message.hpp"
 #include "../server/fast_tick.hpp"
-#include "../channel/channel.hpp"
+#include "../../src/runtime/sockets/stream/unreliable_channel_queue.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -518,7 +518,7 @@ int server_main() {
     uint32_t last_unreliable = 0;
     std::chrono::steady_clock::time_point last_unreliable_at;
     double unreliable_gap_max_ms = 0.0;
-    zlink_udp::ChannelLayer unreliable_receiver;
+    zlink::unreliable::ChannelLayer unreliable_receiver;
     std::chrono::steady_clock::time_point completion_started;
     using SteadyClock = std::chrono::steady_clock;
     const auto base_period = std::chrono::milliseconds(tick_ms ? tick_ms : (bandwidth_bps ? 16 : 2));
@@ -573,7 +573,7 @@ int server_main() {
                             unreliable_gap_max_ms = std::max(unreliable_gap_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-last_unreliable_at).count());
                     }
                 } else {
-                    zlink_udp::UnreliableFrame frame;
+                    zlink::unreliable::UnreliableFrame frame;
                     if (unreliable_receiver.ReceiveUnreliable(bytes.data(), bytes.size(), 0, frame)) {
                         const uint32_t sequence = GameSequence(frame.body);
                         if (sequence < last_unreliable || !Send(server, 0, channel, bytes)) {
@@ -656,8 +656,8 @@ int client_main() {
     TestClient client(GetDefaultAllocator(), Address("0.0.0.0", 0), config, adapter, Now());
     const uint64_t client_id = idle_probe_ms ? ProtocolId + 1 : ProtocolId;
     if (!client.InsecureConnect(PrivateKey, client_id, Address("127.0.0.1", port))) return 8;
-    zlink_udp::ChannelLayer unreliable_sender;
-    zlink_udp::ChannelLayer unreliable_receiver;
+    zlink::unreliable::ChannelLayer unreliable_sender;
+    zlink::unreliable::ChannelLayer unreliable_receiver;
     uint32_t next_reliable = 1, reliable_received = 0, next_unreliable = 1;
     double reliable_completion_s = 0.0;
     auto reliable_started = transfer_started;
@@ -745,7 +745,7 @@ int client_main() {
                             unreliable_gap_max_ms = std::max(unreliable_gap_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-last_unreliable_at).count());
                     }
                 } else {
-                    zlink_udp::UnreliableFrame frame;
+                    zlink::unreliable::UnreliableFrame frame;
                     if (unreliable_receiver.ReceiveUnreliable(bytes.data(), bytes.size(), 0, frame)) {
                         const uint32_t sequence = GameSequence(frame.body);
                         if (sequence < last_unreliable || sequence > UnreliableCount) { client.ReleaseMessage(base); return 13; }

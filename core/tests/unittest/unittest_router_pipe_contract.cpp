@@ -3,19 +3,29 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 #include "api/socket/socket_api_internal.hpp"
+#include "core/command.hpp"
+#include "core/ctx_physical_queue_registry.hpp"
 #include "core/flow_state_frame.hpp"
+#include "core/i_mailbox.hpp"
 #include "core/object.hpp"
 #include "core/pipe.hpp"
+#include "protocol/wire.hpp"
+#include "protocol/zmp_decoder.hpp"
 #include "sockets/internal/dist.hpp"
 #include "sockets/internal/lb.hpp"
 #include "sockets/dealer/dealer.hpp"
 #include "sockets/common/socket_runtime.hpp"
 
 #include <unity.h>
+#include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 void setUp ()
@@ -26,6 +36,18 @@ void setUp ()
 void tearDown ()
 {
     teardown_test_context ();
+}
+
+namespace zlink
+{
+class session_termination_test_access_t
+{
+  public:
+    static uint64_t out_generation (const pipe_t *pipe_)
+    {
+        return pipe_->_out_generation.load (std::memory_order_acquire);
+    }
+};
 }
 
 namespace
@@ -972,7 +994,7 @@ void test_owner_held_complete_record_uses_one_empty_pipe_exception ()
     close_sync_socket (owner_handle);
 }
 
-void test_complete_record_empty_eligibility_is_fixed_before_first_frame ()
+void test_complete_record_uses_empty_pipe_exception_once_earlier_record_is_read ()
 {
     void *owner_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
     zlink::socket_base_t *socket = as_socket_handle (owner_handle).socket;
@@ -1005,14 +1027,34 @@ void test_complete_record_empty_eligibility_is_fixed_before_first_frame ()
         TEST_ASSERT_SUCCESS_ERRNO (received.init ());
         TEST_ASSERT_TRUE (pipes[1]->read (&received));
         TEST_ASSERT_SUCCESS_ERRNO (received.close ());
+        // Only this record is left, so its middle and final parts may exceed the HWM.
         zlink::msg_t middle;
         TEST_ASSERT_SUCCESS_ERRNO (middle.init_size (1024));
         middle.set_flags (zlink::msg_t::more);
-        TEST_ASSERT_FALSE (pipes[0]->write (&middle, NULL, zlink::pipe_write_complete_record));
-        TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
-        TEST_ASSERT_SUCCESS_ERRNO (middle.close ());
-        pipes[0]->rollback ();
-        pipes[0]->flush ();
+        TEST_ASSERT_TRUE (pipes[0]->write (&middle, NULL, zlink::pipe_write_complete_record));
+        TEST_ASSERT_SUCCESS_ERRNO (middle.init ());
+        zlink::msg_t last;
+        TEST_ASSERT_SUCCESS_ERRNO (last.init_size (1024));
+        TEST_ASSERT_TRUE (
+          pipes[0]->write_and_flush (&last, NULL, zlink::pipe_write_complete_record));
+        TEST_ASSERT_SUCCESS_ERRNO (last.init ());
+
+        // The next record waits until this one is read.
+        zlink::msg_t next;
+        TEST_ASSERT_SUCCESS_ERRNO (next.init_size (1));
+        zlink::pipe_message_admission_t admission = zlink::pipe_message_admission_ready;
+        TEST_ASSERT_FALSE (
+          pipes[0]->write_and_flush (&next, &admission, zlink::pipe_write_complete_record));
+        TEST_ASSERT_EQUAL_INT (zlink::pipe_message_admission_hwm_full, admission);
+        TEST_ASSERT_SUCCESS_ERRNO (next.close ());
+        const size_t sizes[] = {6, 1024, 1024};
+        for (size_t i = 0; i < 3; ++i) {
+            TEST_ASSERT_SUCCESS_ERRNO (received.init ());
+            TEST_ASSERT_TRUE (pipes[1]->read (&received));
+            TEST_ASSERT_EQUAL_UINT64 (sizes[i], received.size ());
+            TEST_ASSERT_EQUAL_INT (i != 2, (received.flags () & zlink::msg_t::more) != 0);
+            TEST_ASSERT_SUCCESS_ERRNO (received.close ());
+        }
         TEST_ASSERT_FALSE (pipes[1]->check_read ());
     }
     pipes[0]->terminate (false);
@@ -1250,9 +1292,11 @@ void test_deferred_shrink_wakes_writer_at_planned_lwm ()
     }
     TEST_ASSERT_EQUAL_UINT64 (initial_hwm, pipes[0]->get_bytes_written ());
 
-    //  Shrink only the reader's inbound target. The writer still has the
-    //  original 8C admission window, so the planned 2C credit wake can make
-    //  it writable while six frames remain in flight.
+    //  Shrink the direction's target to 4C while 8C is in flight (applied
+    //  stays 8C until drained). Both endpoints share the physical queue's
+    //  single-owner planned HWM (4C) and planned LWM (2C), so the writer stays
+    //  blocked above 4C and wakes at 2C in flight (after 6 reads = 3 * 2C),
+    //  whereas an applied-LWM cadence (4C) would not wake until frame 8.
     pipes[1]->set_hwms (shrink_target, initial_hwm);
     TEST_ASSERT_EQUAL_UINT64 (shrink_target, pipes[0]->planned_out_hwm ());
     TEST_ASSERT_EQUAL_UINT64 (initial_hwm, pipes[0]->applied_out_hwm ());
@@ -1263,25 +1307,29 @@ void test_deferred_shrink_wakes_writer_at_planned_lwm ()
     TEST_ASSERT_SUCCESS_ERRNO (blocked.init_size (1));
     TEST_ASSERT_FALSE (pipes[0]->write_and_flush (&blocked));
 
-    for (size_t i = 0; i != 2; ++i) {
+    for (size_t i = 0; i != 4; ++i) {
         zlink::msg_t received;
         TEST_ASSERT_SUCCESS_ERRNO (received.init ());
         TEST_ASSERT_TRUE (pipes[1]->read (&received));
         TEST_ASSERT_SUCCESS_ERRNO (received.close ());
     }
-    //  Two frame-charges reach planned LWM (2C), while the queue still has
-    //  six frames. The old applied-LWM calculation (4C) would not activate.
+    //  At 4 frames read, in_flight == 4C == shrink_target: applied converges
+    //  to 4C, and the writer remains blocked because in_flight is not below 4C.
+    process_socket_control_commands (owner_handle);
+    TEST_ASSERT_EQUAL_UINT64 (shrink_target, pipes[0]->applied_out_hwm ());
+    TEST_ASSERT_EQUAL_INT (0, cleanup_sink.write_activated_count);
+
+    for (size_t i = 4; i != 6; ++i) {
+        zlink::msg_t received;
+        TEST_ASSERT_SUCCESS_ERRNO (received.init ());
+        TEST_ASSERT_TRUE (pipes[1]->read (&received));
+        TEST_ASSERT_SUCCESS_ERRNO (received.close ());
+    }
+    //  Two more frame-charges reach planned LWM (2C) with two frames still in
+    //  flight (in_flight == 2C < 4C), waking the writer without draining all 8.
     TEST_ASSERT_TRUE (pipes[1]->check_read ());
     process_socket_control_commands (owner_handle);
     TEST_ASSERT_EQUAL_INT (1, cleanup_sink.write_activated_count);
-
-    for (size_t i = 2; i != 6; ++i) {
-        zlink::msg_t received;
-        TEST_ASSERT_SUCCESS_ERRNO (received.init ());
-        TEST_ASSERT_TRUE (pipes[1]->read (&received));
-        TEST_ASSERT_SUCCESS_ERRNO (received.close ());
-    }
-    TEST_ASSERT_TRUE (pipes[1]->check_read ());
 
     TEST_ASSERT_SUCCESS_ERRNO (blocked.close ());
     pipes[0]->terminate (false);
@@ -1358,6 +1406,468 @@ void test_prefetched_batch_tail_does_not_wake_blocked_writer_before_lwm ()
       zlink_get_option (owner_handle, ZLINK_OPT_EVENTS, &events, &events_size));
     TEST_ASSERT_EQUAL_INT (2, cleanup_sink.terminated_count);
     close_sync_socket (owner_handle);
+}
+
+namespace
+{
+void read_credit_test_frame (void *reader_)
+{
+    zlink::pipe_t *reader = static_cast<zlink::pipe_t *> (reader_);
+    zlink::msg_t received;
+    TEST_ASSERT_SUCCESS_ERRNO (received.init ());
+    TEST_ASSERT_TRUE (reader->read (&received));
+    TEST_ASSERT_SUCCESS_ERRNO (received.close ());
+}
+
+void read_two_credit_test_frames (void *reader_)
+{
+    read_credit_test_frame (reader_);
+    read_credit_test_frame (reader_);
+}
+
+enum credit_schedule_t
+{
+    credit_after_refusal,
+    partial_credit_after_refusal,
+    credit_before_recheck,
+    credit_before_older_command,
+    credit_after_hwm_increase
+};
+
+void run_size_credit_wait (credit_schedule_t schedule_)
+{
+    void *writer_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    void *reader_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    zlink::object_t *parents[] = {as_socket_handle (writer_handle).socket,
+                                as_socket_handle (reader_handle).socket};
+    const uint64_t hwm = 1048576;
+    const uint64_t hwms[] = {hwm, hwm};
+    const bool conflate[] = {false, false};
+    zlink::pipe_t *pipes[2];
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink::pipepair (parents, pipes, hwms, conflate));
+
+    pipe_cleanup_sink_t sink;
+    pipes[0]->set_event_sink (&sink);
+    pipes[1]->set_event_sink (&sink);
+    TEST_ASSERT_EQUAL_UINT64 (hwm, pipes[0]->planned_out_hwm ());
+
+    const size_t payload_size = 65536;
+    const bool partial_credit = schedule_ == partial_credit_after_refusal;
+    for (size_t i = 0; i != 15 + (partial_credit ? 1u : 0u); ++i) {
+        size_t size = payload_size;
+        if (partial_credit && i == 0)
+            size = 512 - sizeof (zlink::msg_t);
+        if (partial_credit && i == 15)
+            size -= 512;
+        zlink::msg_t frame;
+        TEST_ASSERT_SUCCESS_ERRNO (frame.init_size (size));
+        TEST_ASSERT_TRUE (pipes[0]->write_and_flush (&frame));
+    }
+    TEST_ASSERT_EQUAL_UINT64 (984000, pipes[0]->get_bytes_written ());
+    TEST_ASSERT_EQUAL_UINT64 (0, pipes[1]->get_bytes_read ());
+
+    zlink::msg_t blocked;
+    TEST_ASSERT_SUCCESS_ERRNO (blocked.init_size (payload_size));
+    const bool before_recheck = schedule_ == credit_before_recheck;
+    if (before_recheck)
+        zlink::test_set_pipe_credit_wait_hook (&read_credit_test_frame, pipes[1]);
+    if (schedule_ == credit_before_older_command) {
+        // The first returned frame queues a command; the second makes the
+        // snapshot newer than that command. Fill the freed space before the
+        // writer processes the old command.
+        zlink::test_set_pipe_credit_wait_hook (&read_two_credit_test_frames,
+                                               pipes[1]);
+        const bool admitted_from_snapshot = pipes[0]->write_and_flush (&blocked);
+        zlink::test_set_pipe_credit_wait_hook (NULL, NULL);
+        TEST_ASSERT_TRUE (admitted_from_snapshot);
+        TEST_ASSERT_SUCCESS_ERRNO (blocked.init_size (payload_size));
+        TEST_ASSERT_TRUE (pipes[0]->write_and_flush (&blocked));
+        TEST_ASSERT_SUCCESS_ERRNO (blocked.init_size (payload_size));
+    }
+    const bool admitted = pipes[0]->write_and_flush (&blocked);
+    const int admission_errno = errno;
+    zlink::test_set_pipe_credit_wait_hook (NULL, NULL);
+    TEST_ASSERT_EQUAL_INT (before_recheck, admitted);
+
+    if (!before_recheck) {
+        TEST_ASSERT_EQUAL_INT (EAGAIN, admission_errno);
+        if (partial_credit) {
+            read_credit_test_frame (pipes[1]);
+            TEST_ASSERT_EQUAL_UINT64 (512, pipes[1]->get_bytes_read ());
+            process_socket_control_commands (writer_handle);
+            TEST_ASSERT_EQUAL_INT (0, sink.write_activated_count);
+        }
+        if (schedule_ == credit_before_older_command) {
+            zlink::socket_base_t *writer_core =
+              as_socket_handle (writer_handle).socket;
+            zlink::command_t command;
+            TEST_ASSERT_SUCCESS_ERRNO (writer_core->get_mailbox ()->recv (
+              &command, 0));
+            TEST_ASSERT_EQUAL_INT (zlink::command_t::activate_write,
+                                   command.type);
+            TEST_ASSERT_EQUAL_UINT64 (65600,
+                                      command.args.activate_write.bytes_read);
+            command.destination->process_command (command);
+            TEST_ASSERT_EQUAL_INT (0, sink.write_activated_count);
+            uint64_t cached_in_flight = 0;
+            pipes[0]->test_flow_probe (NULL, NULL, NULL, NULL,
+                                        &cached_in_flight);
+            TEST_ASSERT_EQUAL_UINT64 (984000, cached_in_flight);
+        }
+        if (schedule_ == credit_after_hwm_increase) {
+            pipes[0]->set_hwms (hwm, 1049600);
+            TEST_ASSERT_EQUAL_UINT64 (1049600, pipes[0]->planned_out_hwm ());
+            TEST_ASSERT_EQUAL_UINT64 (0, pipes[1]->get_bytes_read ());
+        } else {
+            read_credit_test_frame (pipes[1]);
+            const uint64_t expected_credit =
+              schedule_ == credit_before_older_command ? 3 * 65600
+                : partial_credit ? 66112 : 65600;
+            TEST_ASSERT_EQUAL_UINT64 (expected_credit,
+                                      pipes[1]->get_bytes_read ());
+        }
+    } else {
+        TEST_ASSERT_EQUAL_UINT64 (65600, pipes[1]->get_bytes_read ());
+    }
+    TEST_ASSERT_TRUE (pipes[1]->check_read ());
+    process_socket_control_commands (writer_handle);
+    const int activations = sink.write_activated_count;
+    const bool resubmitted = !before_recheck && activations == 1
+                             && pipes[0]->write_and_flush (&blocked);
+    process_socket_control_commands (writer_handle);
+    const int final_activations = sink.write_activated_count;
+
+    if (!admitted && !resubmitted)
+        TEST_ASSERT_SUCCESS_ERRNO (blocked.close ());
+    pipes[0]->terminate (false);
+    pipes[1]->terminate (false);
+    process_socket_control_commands (reader_handle);
+    process_socket_control_commands (writer_handle);
+    process_socket_control_commands (reader_handle);
+    TEST_ASSERT_EQUAL_INT (2, sink.terminated_count);
+    close_sync_socket (reader_handle);
+    close_sync_socket (writer_handle);
+
+    TEST_ASSERT_EQUAL_INT (before_recheck ? 0 : 1, activations);
+    TEST_ASSERT_EQUAL_INT (activations, final_activations);
+    if (!before_recheck) {
+        TEST_ASSERT_TRUE (resubmitted);
+    }
+}
+}
+
+void test_size_credit_wait_wakes_below_lwm ()
+{
+    run_size_credit_wait (credit_after_refusal);
+}
+
+void test_size_credit_wait_ignores_insufficient_credit ()
+{
+    run_size_credit_wait (partial_credit_after_refusal);
+}
+
+void test_size_credit_wait_rechecks_after_arming ()
+{
+    run_size_credit_wait (credit_before_recheck);
+}
+
+void test_size_credit_wait_survives_an_older_command ()
+{
+    run_size_credit_wait (credit_before_older_command);
+}
+
+void test_size_credit_wait_rechecks_hwm_increase ()
+{
+    run_size_credit_wait (credit_after_hwm_increase);
+}
+
+void test_size_credit_wait_shrink_blocks_premature_reader_activate_write ()
+{
+    void *writer_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    void *reader_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    zlink::object_t *parents[] = {as_socket_handle (writer_handle).socket,
+                                  as_socket_handle (reader_handle).socket};
+    const uint64_t hwm = 1048576;
+    const uint64_t shrunk_hwm = 524288;
+    const uint64_t hwms[] = {hwm, hwm};
+    const bool conflate[] = {false, false};
+    zlink::pipe_t *pipes[2];
+    TEST_ASSERT_SUCCESS_ERRNO (zlink::pipepair (parents, pipes, hwms, conflate));
+
+    pipe_cleanup_sink_t sink;
+    pipes[0]->set_event_sink (&sink);
+    pipes[1]->set_event_sink (&sink);
+
+    const size_t payload_size = 65536;
+    for (size_t i = 0; i != 15; ++i) {
+        zlink::msg_t frame;
+        TEST_ASSERT_SUCCESS_ERRNO (frame.init_size (payload_size));
+        TEST_ASSERT_TRUE (pipes[0]->write_and_flush (&frame));
+    }
+
+    zlink::msg_t blocked;
+    TEST_ASSERT_SUCCESS_ERRNO (blocked.init_size (payload_size));
+    TEST_ASSERT_FALSE (pipes[0]->write_and_flush (&blocked));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+
+    // Reader frees one frame (65,600 B >= old required 1,024 B) and queues
+    // activate_write(bytes_read = 65,600) ahead of the HWM shrink command.
+    read_credit_test_frame (pipes[1]);
+    pipes[0]->set_hwms (hwm, shrunk_hwm);
+    TEST_ASSERT_EQUAL_UINT64 (shrunk_hwm, pipes[0]->planned_out_hwm ());
+
+    process_socket_control_commands (writer_handle);
+    const int wakes_above_shrunk_hwm = sink.write_activated_count;
+
+    // Drain 8 more frames (total 9 * 65,600 = 590,400 B >= new required
+    // 525,312 B) so in-flight + 65,600 fits within shrunk_hwm.
+    for (size_t i = 0; i != 8; ++i)
+        read_credit_test_frame (pipes[1]);
+    process_socket_control_commands (writer_handle);
+    const int wakes_after_drain = sink.write_activated_count;
+    const bool resubmitted = wakes_after_drain == 1 && pipes[0]->write_and_flush (&blocked);
+    if (!resubmitted)
+        TEST_ASSERT_SUCCESS_ERRNO (blocked.close ());
+
+    pipes[0]->terminate (false);
+    pipes[1]->terminate (false);
+    process_socket_control_commands (reader_handle);
+    process_socket_control_commands (writer_handle);
+    process_socket_control_commands (reader_handle);
+    TEST_ASSERT_EQUAL_INT (2, sink.terminated_count);
+    close_sync_socket (reader_handle);
+    close_sync_socket (writer_handle);
+
+    TEST_ASSERT_EQUAL_INT (0, wakes_above_shrunk_hwm);
+    TEST_ASSERT_EQUAL_INT (1, wakes_after_drain);
+    TEST_ASSERT_TRUE (resubmitted);
+}
+
+namespace
+{
+struct hwm_hook_ctx_t
+{
+    zlink::pipe_t *writer;
+    zlink::pipe_t *reader;
+    uint64_t in_hwm;
+    uint64_t new_out_hwm;
+    bool read_one_frame;
+};
+
+void change_hwm_in_credit_wait_hook (void *arg_)
+{
+    hwm_hook_ctx_t *const ctx = static_cast<hwm_hook_ctx_t *> (arg_);
+    ctx->writer->set_hwms (ctx->in_hwm, ctx->new_out_hwm);
+    if (ctx->read_one_frame)
+        read_credit_test_frame (ctx->reader);
+}
+}
+
+void test_size_credit_wait_rechecks_hwm_change_in_arm_hook ()
+{
+    for (int mode = 0; mode != 2; ++mode) {
+        const bool grow_mode = mode == 0;
+        void *writer_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+        void *reader_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+        zlink::object_t *parents[] = {as_socket_handle (writer_handle).socket,
+                                      as_socket_handle (reader_handle).socket};
+        const uint64_t hwm = 1048576;
+        const uint64_t hwms[] = {hwm, hwm};
+        const bool conflate[] = {false, false};
+        zlink::pipe_t *pipes[2];
+        TEST_ASSERT_SUCCESS_ERRNO (zlink::pipepair (parents, pipes, hwms, conflate));
+
+        pipe_cleanup_sink_t sink;
+        pipes[0]->set_event_sink (&sink);
+        pipes[1]->set_event_sink (&sink);
+
+        const size_t payload_size = 65536;
+        for (size_t i = 0; i != 15; ++i) {
+            zlink::msg_t frame;
+            TEST_ASSERT_SUCCESS_ERRNO (frame.init_size (payload_size));
+            TEST_ASSERT_TRUE (pipes[0]->write_and_flush (&frame));
+        }
+
+        hwm_hook_ctx_t hook_ctx = {pipes[0], pipes[1], hwm, grow_mode ? 1049600ull : 524288ull,
+                                   !grow_mode};
+        zlink::test_set_pipe_credit_wait_hook (&change_hwm_in_credit_wait_hook, &hook_ctx);
+        zlink::msg_t frame;
+        TEST_ASSERT_SUCCESS_ERRNO (frame.init_size (payload_size));
+        const bool admitted = pipes[0]->write_and_flush (&frame);
+        const int admission_errno = errno;
+        zlink::test_set_pipe_credit_wait_hook (NULL, NULL);
+        if (!admitted)
+            TEST_ASSERT_SUCCESS_ERRNO (frame.close ());
+
+        process_socket_control_commands (writer_handle);
+        const int wakes = sink.write_activated_count;
+
+        pipes[0]->terminate (false);
+        pipes[1]->terminate (false);
+        process_socket_control_commands (reader_handle);
+        process_socket_control_commands (writer_handle);
+        process_socket_control_commands (reader_handle);
+        TEST_ASSERT_EQUAL_INT (2, sink.terminated_count);
+        close_sync_socket (reader_handle);
+        close_sync_socket (writer_handle);
+
+        if (grow_mode) {
+            TEST_ASSERT_TRUE (admitted);
+        } else {
+            TEST_ASSERT_FALSE (admitted);
+            TEST_ASSERT_EQUAL_INT (EAGAIN, admission_errno);
+            TEST_ASSERT_EQUAL_INT (0, wakes);
+        }
+    }
+}
+
+namespace
+{
+bool submit_two_part_record (zlink::pipe_t *writer_, size_t first_size_, size_t final_size_,
+                             zlink::pipe_write_mode_t mode_, zlink::pipe_t *read_between_ = NULL)
+{
+    zlink::msg_t parts[2];
+    TEST_ASSERT_SUCCESS_ERRNO (parts[0].init_size (first_size_));
+    parts[0].set_flags (zlink::msg_t::more);
+    TEST_ASSERT_SUCCESS_ERRNO (parts[1].init_size (final_size_));
+    const bool first_written = writer_->write (&parts[0], NULL, mode_);
+    if (read_between_)
+        read_credit_test_frame (read_between_);
+    const bool written = first_written && writer_->write_and_flush (&parts[1], NULL, mode_);
+    if (!written) {
+        const int submit_errno = errno;
+        writer_->rollback ();
+        if (!first_written)
+            TEST_ASSERT_SUCCESS_ERRNO (parts[0].close ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[1].close ());
+        errno = submit_errno;
+    }
+    return written;
+}
+
+enum drain_point_t
+{
+    drain_between_parts,
+    drain_before_wait,
+    drain_after_refusal
+};
+
+struct drained_record_case_t
+{
+    size_t first_size;
+    size_t final_size;
+    zlink::pipe_write_mode_t mode;
+    drain_point_t drain;
+    bool admitted;
+};
+
+//  A record larger than the HWM starts while an earlier record is still queued.
+//  A reader that takes the earlier record before it can observe the writer's
+//  wait sends no wake, and nothing is left to read after that.
+void run_oversize_record_after_drain (const drained_record_case_t &case_)
+{
+    void *writer_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    void *reader_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    zlink::object_t *parents[] = {as_socket_handle (writer_handle).socket,
+                                  as_socket_handle (reader_handle).socket};
+    const uint64_t hwm = 65536;
+    const uint64_t hwms[] = {hwm, hwm};
+    const bool conflate[] = {false, false};
+    zlink::pipe_t *pipes[2];
+    TEST_ASSERT_SUCCESS_ERRNO (zlink::pipepair (parents, pipes, hwms, conflate));
+
+    pipe_cleanup_sink_t sink;
+    pipes[0]->set_event_sink (&sink);
+    pipes[1]->set_event_sink (&sink);
+
+    zlink::msg_t queued;
+    TEST_ASSERT_SUCCESS_ERRNO (queued.init_size (16));
+    TEST_ASSERT_TRUE (pipes[0]->write_and_flush (&queued));
+
+    if (case_.drain == drain_before_wait)
+        zlink::test_set_pipe_before_credit_wait_hook (&read_credit_test_frame, pipes[1]);
+    const bool admitted =
+      submit_two_part_record (pipes[0], case_.first_size, case_.final_size, case_.mode,
+                              case_.drain == drain_between_parts ? pipes[1] : NULL);
+    const int admission_errno = errno;
+    zlink::test_set_pipe_before_credit_wait_hook (NULL, NULL);
+    if (case_.drain == drain_after_refusal)
+        read_credit_test_frame (pipes[1]);
+    process_socket_control_commands (writer_handle);
+    const int wakes = sink.write_activated_count;
+
+    // Whatever became of the large record, a drained pipe takes a small one.
+    bool resubmitted = false;
+    if (admitted) {
+        read_two_credit_test_frames (pipes[1]);
+        process_socket_control_commands (writer_handle);
+    } else if (case_.mode == zlink::pipe_write_complete_record) {
+        resubmitted =
+          submit_two_part_record (pipes[0], case_.first_size, case_.final_size, case_.mode);
+        if (resubmitted) {
+            read_two_credit_test_frames (pipes[1]);
+            process_socket_control_commands (writer_handle);
+        }
+    }
+    zlink::msg_t later;
+    TEST_ASSERT_SUCCESS_ERRNO (later.init_size (16));
+    const bool later_admitted = pipes[0]->write_and_flush (&later);
+    if (!later_admitted)
+        TEST_ASSERT_SUCCESS_ERRNO (later.close ());
+
+    pipes[0]->terminate (false);
+    pipes[1]->terminate (false);
+    process_socket_control_commands (reader_handle);
+    process_socket_control_commands (writer_handle);
+    process_socket_control_commands (reader_handle);
+    TEST_ASSERT_EQUAL_INT (2, sink.terminated_count);
+    close_sync_socket (reader_handle);
+    close_sync_socket (writer_handle);
+
+    TEST_ASSERT_TRUE (later_admitted);
+    TEST_ASSERT_EQUAL_INT (case_.admitted, admitted);
+    if (!admitted) {
+        TEST_ASSERT_EQUAL_INT (EAGAIN, admission_errno);
+        TEST_ASSERT_EQUAL_INT (case_.drain == drain_after_refusal ? 1 : 0, wakes);
+        TEST_ASSERT_EQUAL_INT (case_.mode == zlink::pipe_write_complete_record, resubmitted);
+    }
+}
+}
+
+void test_oversize_final_part_is_admitted_when_the_pipe_drains_between_parts ()
+{
+    const drained_record_case_t drained = {100, 98304, zlink::pipe_write_complete_record,
+                                           drain_between_parts, true};
+    run_oversize_record_after_drain (drained);
+}
+
+void test_oversize_final_part_is_admitted_when_the_pipe_drains_before_the_wait ()
+{
+    const drained_record_case_t drained = {100, 98304, zlink::pipe_write_complete_record,
+                                           drain_before_wait, true};
+    run_oversize_record_after_drain (drained);
+}
+
+void test_oversize_first_part_is_admitted_when_the_pipe_drains_before_the_wait ()
+{
+    const drained_record_case_t drained = {98304, 100, zlink::pipe_write_complete_record,
+                                           drain_before_wait, true};
+    run_oversize_record_after_drain (drained);
+}
+
+void test_oversize_final_part_wakes_when_the_pipe_drains_later ()
+{
+    const drained_record_case_t drained = {100, 98304, zlink::pipe_write_complete_record,
+                                           drain_after_refusal, false};
+    run_oversize_record_after_drain (drained);
+}
+
+void test_refused_incremental_part_keeps_a_drained_pipe_writable ()
+{
+    const drained_record_case_t drained = {98304, 100, zlink::pipe_write_incremental,
+                                           drain_before_wait, false};
+    run_oversize_record_after_drain (drained);
 }
 
 void test_completion_pipe_does_not_apply_hwm_admission ()
@@ -2020,10 +2530,444 @@ void test_passive_hwm_probe_does_not_consume_write_activation ()
     TEST_ASSERT_EQUAL_INT (0, recovered_rc);
 }
 
-int main ()
+namespace
+{
+const uint32_t decoder_wake_payload = 64 * 1024;
+const uint64_t decoder_wake_charge = decoder_wake_payload + sizeof (zlink::msg_t);
+const uint64_t decoder_wake_hwm = 128 * 1024;
+const uint32_t decoder_wake_large_payload = 2 * decoder_wake_hwm;
+
+struct decoder_wake_gate_t
+{
+    void arrive ()
+    {
+        std::unique_lock<std::mutex> lock (mutex);
+        reached = true;
+        changed.notify_all ();
+        changed.wait (lock, [&] { return released; });
+    }
+
+    bool wait ()
+    {
+        std::unique_lock<std::mutex> lock (mutex);
+        return changed.wait_for (lock, std::chrono::seconds (5),
+                                 [&] { return reached; });
+    }
+
+    void release ()
+    {
+        std::lock_guard<std::mutex> lock (mutex);
+        released = true;
+        changed.notify_all ();
+    }
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool reached = false;
+    bool released = false;
+};
+
+//  Where the reader's drain of A falls in the decoder's refusal of B.
+enum decoder_wake_order_t
+{
+    //  A is drained before the decoder publishes its waiter.
+    drain_before_waiter,
+    //  The waiter is visible, but the last check has not run yet.
+    drain_before_last_check,
+    //  The reader has published the drain and looks at the waiter only after
+    //  the decoder finished.
+    waiter_after_ledger,
+    //  The refusal is complete.
+    drain_after_last_check
+};
+
+struct decoder_wake_turns_t
+{
+    decoder_wake_turns_t (decoder_wake_order_t order_) :
+        hold_before_waiter (order_ == drain_before_waiter
+                            || order_ == waiter_after_ledger)
+    {
+    }
+
+    static void observe (zlink::pipe_t *pipe_,
+                         zlink::pipe_decoder_credit_test_point_t point_,
+                         void *userdata_)
+    {
+        decoder_wake_turns_t &self = *static_cast<decoder_wake_turns_t *> (userdata_);
+        switch (point_) {
+            case zlink::pipe_decoder_before_waiter:
+                if (self.hold_before_waiter)
+                    self.waiter.arrive ();
+                break;
+            case zlink::pipe_decoder_after_waiter:
+                if (!self.hold_before_waiter)
+                    self.waiter.arrive ();
+                break;
+            case zlink::pipe_decoder_read_ledger_published:
+                self.ledger_bytes = pipe_->get_bytes_read ();
+                pipe_->get_peer ()->test_flow_probe (
+                  NULL, NULL, NULL, &self.waiter_at_ledger);
+                self.ledger.arrive ();
+                break;
+            case zlink::pipe_decoder_before_activate_write:
+                ++self.send_count;
+                self.before_send.arrive ();
+                break;
+        }
+    }
+
+    const bool hold_before_waiter;
+    decoder_wake_gate_t published_a;
+    decoder_wake_gate_t waiter;
+    decoder_wake_gate_t initial_b_done;
+    decoder_wake_gate_t ledger;
+    decoder_wake_gate_t before_send;
+    uint64_t ledger_bytes = 0;
+    bool waiter_at_ledger = false;
+    int send_count = 0;
+};
+
+class decoder_wake_writer_t : public pipe_cleanup_sink_t
+{
+  public:
+    explicit decoder_wake_writer_t (zlink::pipe_t *pipe_) :
+        pipe (pipe_), decoder (decoder_wake_payload, -1),
+        processed (0), result (0), error (0)
+    {
+        decoder.set_frame_admission_handler (reserve, release, this);
+    }
+
+    void publish (unsigned char value_, uint32_t payload_ = decoder_wake_payload,
+                  bool more_ = false)
+    {
+        frame.assign (zlink::zmp_header_size + payload_, value_);
+        frame[0] = zlink::zmp_magic;
+        frame[1] = zlink::zmp_version;
+        frame[2] = more_ ? zlink::zmp_flag_more : 0;
+        frame[3] = zlink::zmp_kind_data;
+        zlink::put_uint32 (frame.data () + 4, payload_);
+        result = decoder.decode (frame.data (), frame.size (), processed);
+        complete_frame ();
+    }
+
+    void write_activated (zlink::pipe_t *pipe_) ZLINK_OVERRIDE
+    {
+        pipe_cleanup_sink_t::write_activated (pipe_);
+        if (!decoder.allocation_backpressured ())
+            return;
+        result = decoder.retry_frame_admission ();
+        if (result == 0) {
+            size_t body_processed = 0;
+            result = decoder.decode (frame.data () + processed,
+                                     frame.size () - processed, body_processed);
+            processed += body_processed;
+        }
+        complete_frame ();
+    }
+
+    zlink::pipe_t *const pipe;
+    zlink::decoder_frame_reservation_t storage;
+    zlink::zmp_decoder_t decoder;
+    std::vector<unsigned char> frame;
+    size_t processed;
+    int result;
+    int error;
+
+  private:
+    static int reserve (void *subject_, uint32_t bytes_, unsigned char flags_,
+                        void **out_)
+    {
+        decoder_wake_writer_t &self = *static_cast<decoder_wake_writer_t *> (subject_);
+        zlink::decoder_frame_reservation_t *reserved = NULL;
+        const int rc = self.pipe->reserve_inbound_decoder_frame (
+          bytes_, flags_, &self.storage, &reserved);
+        *out_ = reserved;
+        return rc;
+    }
+
+    static void release (void *subject_, void *reservation_)
+    {
+        decoder_wake_writer_t &self = *static_cast<decoder_wake_writer_t *> (subject_);
+        zlink::decoder_frame_reservation_t *reserved =
+          static_cast<zlink::decoder_frame_reservation_t *> (reservation_);
+        self.pipe->release_decoder_frame_reservation (&reserved);
+    }
+
+    void complete_frame ()
+    {
+        if (result == 1) {
+            zlink::decoder_frame_reservation_t *reserved =
+              static_cast<zlink::decoder_frame_reservation_t *> (
+                *decoder.frame_reservation_slot ());
+            result = pipe->write_reserved_decoder_frame (decoder.msg (), &reserved);
+            *decoder.frame_reservation_slot () = reserved;
+            if (result == 0) {
+                decoder.msg ()->init ();
+                pipe->flush ();
+            }
+        }
+        error = result < 0 ? errno : 0;
+    }
+};
+
+bool read_decoder_wake_frame (zlink::pipe_t *pipe_, unsigned char value_,
+                              uint32_t payload_ = decoder_wake_payload)
+{
+    zlink::msg_t frame;
+    frame.init ();
+    const bool read = pipe_->read (&frame);
+    const unsigned char *data = static_cast<const unsigned char *> (frame.data ());
+    const bool matches = read && frame.size () == payload_
+                         && std::all_of (data, data + frame.size (),
+                                         [=] (unsigned char byte_) {
+                                             return byte_ == value_;
+                                         });
+    frame.close ();
+    return matches;
+}
+
+//  With large_tail_, B is the last frame of a two-part record. It is larger
+//  than the HWM and the record started while A was unread.
+void test_decoder_admission_wake (decoder_wake_order_t order_, bool shrink_,
+                                  bool large_tail_ = false)
+{
+    //  Only a drain after the refusal needs the wake to finish B. A waiter that
+    //  the reader sees before the last check still sends the command.
+    const bool refused = order_ == drain_after_last_check;
+    const bool command_sent = refused || order_ == drain_before_last_check;
+    const uint32_t b_payload =
+      large_tail_ ? decoder_wake_large_payload : decoder_wake_payload;
+    const uint64_t b_record_charge =
+      b_payload + sizeof (zlink::msg_t)
+      + (large_tail_ ? 1 + sizeof (zlink::msg_t) : 0);
+    void *writer_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    void *reader_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    zlink::socket_base_t *writer_owner = as_socket_handle (writer_handle).socket;
+    zlink::object_t *parents[] = {writer_owner, as_socket_handle (reader_handle).socket};
+    const uint64_t hwms[] = {decoder_wake_hwm, decoder_wake_hwm};
+    const bool conflate[] = {false, false};
+    zlink::pipepair_options_t options;
+    options.session_pipe = true;
+    options.session_owner_index = 0;
+    zlink::pipe_t *pipes[2];
+    TEST_ASSERT_SUCCESS_ERRNO (zlink::pipepair (parents, pipes, hwms, conflate, options));
+    zlink::pipe_t *const reader = pipes[1];
+    const uint64_t target = shrink_ ? decoder_wake_charge - 1 : decoder_wake_hwm;
+
+    decoder_wake_writer_t writer (pipes[0]);
+    pipe_cleanup_sink_t reader_sink;
+    writer.pipe->set_event_sink (&writer);
+    reader->set_event_sink (&reader_sink);
+    decoder_wake_turns_t turns (order_);
+    int a_result = -1;
+    int initial_b_result = -1;
+    int initial_b_errno = 0;
+    bool initial_b_stopped = false;
+    uint64_t planned_before = 0;
+    uint64_t applied_before = 0;
+    const uint64_t out_generation =
+      zlink::session_termination_test_access_t::out_generation (writer.pipe);
+    uint64_t wake_generation = 0;
+    uint64_t wake_bytes = 0;
+    uint64_t wake_messages = 0;
+    int processed_wakes = 0;
+    bool mailbox_empty = false;
+    std::thread session_turn ([&] {
+        writer.publish ('A');
+        a_result = writer.result;
+        if (large_tail_ && a_result == 0) {
+            writer.publish ('H', 1, true);
+            a_result = writer.result;
+        }
+        turns.published_a.arrive ();
+        if (shrink_)
+            writer.pipe->set_hwms (decoder_wake_hwm, target);
+        planned_before = writer.pipe->planned_out_hwm ();
+        applied_before = writer.pipe->applied_out_hwm ();
+
+        zlink::test_set_pipe_decoder_credit_hook (decoder_wake_turns_t::observe, &turns);
+        writer.publish ('B', b_payload);
+        zlink::test_set_pipe_decoder_credit_hook (NULL, NULL);
+        initial_b_result = writer.result;
+        initial_b_errno = writer.error;
+        initial_b_stopped = writer.decoder.allocation_backpressured ();
+        turns.initial_b_done.arrive ();
+
+        // Consume the real command from this pipe owner's mailbox.
+        zlink::command_t command;
+        zlink::i_mailbox *const mailbox = writer_owner->get_mailbox ();
+        while (mailbox->recv (&command, 0) == 0) {
+            if (command.type == zlink::command_t::activate_write
+                && command.destination == writer.pipe) {
+                ++processed_wakes;
+                wake_generation = command.args.activate_write.generation;
+                wake_messages = command.args.activate_write.msgs_read;
+                wake_bytes = command.args.activate_write.bytes_read;
+            }
+            command.destination->process_command (command);
+        }
+        mailbox_empty = errno == EAGAIN;
+    });
+
+    const bool a_published = turns.published_a.wait ();
+    if (shrink_ && a_published)
+        reader->set_hwms (target, decoder_wake_hwm);
+    turns.published_a.release ();
+    const bool waiter_reached = turns.waiter.wait ();
+    bool b_finished = false;
+    if (refused) {
+        turns.waiter.release ();
+        b_finished = turns.initial_b_done.wait ();
+    }
+
+    bool a_read = false;
+    std::thread app_turn ([&] {
+        zlink::test_set_pipe_decoder_credit_hook (decoder_wake_turns_t::observe, &turns);
+        a_read = read_decoder_wake_frame (reader, 'A');
+        zlink::test_set_pipe_decoder_credit_hook (NULL, NULL);
+    });
+    const bool ledger_reached = turns.ledger.wait ();
+    if (order_ == waiter_after_ledger) {
+        turns.waiter.release ();
+        b_finished = turns.initial_b_done.wait ();
+    }
+    turns.ledger.release ();
+    const bool before_send_reached = command_sent && turns.before_send.wait ();
+    turns.before_send.release ();
+    app_turn.join ();
+    if (order_ == drain_before_waiter || order_ == drain_before_last_check) {
+        turns.waiter.release ();
+        b_finished = turns.initial_b_done.wait ();
+    }
+    turns.initial_b_done.release ();
+    session_turn.join ();
+
+    const bool stopped = writer.decoder.allocation_backpressured ();
+    bool out_active = false, waiter = false;
+    uint64_t cached_in_flight = 0;
+    writer.pipe->test_flow_probe (&out_active, NULL, NULL, &waiter,
+                                  &cached_in_flight);
+    const uint64_t applied_after = writer.pipe->applied_out_hwm ();
+    const uint64_t written_before_read_b = writer.pipe->get_bytes_written ();
+    process_socket_control_commands (reader_handle);
+    const bool b_read = (!large_tail_ || read_decoder_wake_frame (reader, 'H', 1))
+                        && read_decoder_wake_frame (reader, 'B', b_payload);
+    const bool extra = reader->check_read ();
+    const uint64_t bytes_read = reader->get_bytes_read ();
+    char diagnostics[320];
+    snprintf (diagnostics, sizeof diagnostics,
+              "decoder remains stopped after credit and mailbox drain: order=%s shrink=%d out_active=%d waiter=%d cached_in_flight=%llu "
+              "bytes_written=%llu b_rc=%d b_errno=%d",
+              order_ == drain_before_waiter ? "a" : (refused ? "b" : "c"), shrink_, out_active, waiter,
+              static_cast<unsigned long long> (cached_in_flight),
+              static_cast<unsigned long long> (written_before_read_b),
+              writer.result, writer.error);
+
+    writer.decoder.detach_frame_admission ();
+    writer.pipe->terminate (false);
+    reader->terminate (false);
+    for (int i = 0; i != 3; ++i) {
+        process_socket_control_commands (writer_handle);
+        process_socket_control_commands (reader_handle);
+    }
+    close_sync_socket (reader_handle);
+    close_sync_socket (writer_handle);
+
+    TEST_ASSERT_TRUE (a_published && waiter_reached && b_finished && ledger_reached);
+    TEST_ASSERT_EQUAL_INT (0, a_result);
+    TEST_ASSERT_TRUE (a_read);
+    TEST_ASSERT_EQUAL_UINT64 (target, planned_before);
+    TEST_ASSERT_EQUAL_UINT64 (decoder_wake_hwm, applied_before);
+    TEST_ASSERT_EQUAL_UINT64 (target, applied_after);
+    TEST_ASSERT_EQUAL_UINT64 (decoder_wake_charge, turns.ledger_bytes);
+    TEST_ASSERT_EQUAL_INT (command_sent, turns.waiter_at_ledger);
+    TEST_ASSERT_EQUAL_INT (command_sent, before_send_reached);
+    TEST_ASSERT_EQUAL_INT (command_sent, turns.send_count);
+    TEST_ASSERT_EQUAL_INT (command_sent, processed_wakes);
+    TEST_ASSERT_EQUAL_INT (refused, writer.write_activated_count);
+    TEST_ASSERT_TRUE (mailbox_empty);
+    TEST_ASSERT_EQUAL_INT (refused ? -1 : 0, initial_b_result);
+    TEST_ASSERT_EQUAL_INT (refused ? EAGAIN : 0, initial_b_errno);
+    TEST_ASSERT_EQUAL_INT (refused, initial_b_stopped);
+    if (command_sent) {
+        TEST_ASSERT_EQUAL_UINT64 (out_generation, wake_generation);
+        TEST_ASSERT_EQUAL_UINT64 (1, wake_messages);
+        TEST_ASSERT_EQUAL_UINT64 (decoder_wake_charge, wake_bytes);
+    }
+    TEST_ASSERT_FALSE_MESSAGE (stopped, diagnostics);
+    TEST_ASSERT_EQUAL_INT (0, writer.result);
+    TEST_ASSERT_TRUE (b_read);
+    TEST_ASSERT_FALSE (extra);
+    TEST_ASSERT_EQUAL_UINT64 (decoder_wake_charge + b_record_charge, bytes_read);
+    TEST_ASSERT_EQUAL_INT (2, writer.terminated_count + reader_sink.terminated_count);
+}
+}
+
+void test_decoder_admission_drain_first ()
+{
+    test_decoder_admission_wake (drain_before_waiter, false);
+}
+
+void test_decoder_admission_waiter_first ()
+{
+    test_decoder_admission_wake (drain_after_last_check, false);
+}
+
+void test_decoder_admission_shrink_drain_first ()
+{
+    test_decoder_admission_wake (drain_before_waiter, true);
+}
+
+void test_decoder_admission_shrink_waiter_first ()
+{
+    test_decoder_admission_wake (drain_after_last_check, true);
+}
+
+void test_decoder_large_tail_drain_before_waiter ()
+{
+    test_decoder_admission_wake (drain_before_waiter, false, true);
+    test_decoder_admission_wake (drain_before_waiter, true, true);
+}
+
+void test_decoder_large_tail_drain_before_last_check ()
+{
+    test_decoder_admission_wake (drain_before_last_check, false, true);
+    test_decoder_admission_wake (drain_before_last_check, true, true);
+}
+
+void test_decoder_large_tail_waiter_after_ledger ()
+{
+    test_decoder_admission_wake (waiter_after_ledger, false, true);
+}
+
+void test_decoder_large_tail_drain_after_refusal ()
+{
+    test_decoder_admission_wake (drain_after_last_check, false, true);
+    test_decoder_admission_wake (drain_after_last_check, true, true);
+}
+
+int main (int argc, char **argv)
 {
     setup_test_environment ();
     UNITY_BEGIN ();
+    if (argc == 3 && strcmp (argv[1], "-n") == 0) {
+#define RUN_DECODER_WAKE_CASE(test_) \
+        if (strcmp (argv[2], #test_) == 0) RUN_TEST (test_);
+        RUN_DECODER_WAKE_CASE (test_decoder_admission_drain_first)
+        RUN_DECODER_WAKE_CASE (test_decoder_admission_waiter_first)
+        RUN_DECODER_WAKE_CASE (test_decoder_admission_shrink_drain_first)
+        RUN_DECODER_WAKE_CASE (test_decoder_admission_shrink_waiter_first)
+        RUN_DECODER_WAKE_CASE (test_decoder_large_tail_drain_before_waiter)
+        RUN_DECODER_WAKE_CASE (test_decoder_large_tail_drain_before_last_check)
+        RUN_DECODER_WAKE_CASE (test_decoder_large_tail_waiter_after_ledger)
+        RUN_DECODER_WAKE_CASE (test_decoder_large_tail_drain_after_refusal)
+#undef RUN_DECODER_WAKE_CASE
+        const bool matched = Unity.NumberOfTests == 1;
+        const int result = UNITY_END ();
+        return matched ? result : 1;
+    }
+    if (argc != 1)
+        return 1;
     RUN_TEST (test_peer_control_does_not_complete_open_application_multipart);
     RUN_TEST (test_connection_guarded_write_rejects_stale_generation);
     RUN_TEST (test_peer_control_slots_reject_non_dealer_router_pipe);
@@ -2035,12 +2979,24 @@ int main ()
     RUN_TEST (test_empty_pipe_incomplete_multipart_stops_at_max_message_size);
     RUN_TEST (test_empty_pipe_oversize_exception_applies_only_to_complete_message);
     RUN_TEST (test_owner_held_complete_record_uses_one_empty_pipe_exception);
-    RUN_TEST (test_complete_record_empty_eligibility_is_fixed_before_first_frame);
+    RUN_TEST (test_complete_record_uses_empty_pipe_exception_once_earlier_record_is_read);
     RUN_TEST (test_drained_pipe_oversize_multipart_uses_fresh_peer_credit);
     RUN_TEST (test_physical_queue_snapshot_accounts_multipart_once);
     RUN_TEST (test_physical_queue_deferred_shrink_applies_on_drain);
     RUN_TEST (test_deferred_shrink_wakes_writer_at_planned_lwm);
     RUN_TEST (test_prefetched_batch_tail_does_not_wake_blocked_writer_before_lwm);
+    RUN_TEST (test_size_credit_wait_wakes_below_lwm);
+    RUN_TEST (test_size_credit_wait_ignores_insufficient_credit);
+    RUN_TEST (test_size_credit_wait_rechecks_after_arming);
+    RUN_TEST (test_size_credit_wait_survives_an_older_command);
+    RUN_TEST (test_size_credit_wait_rechecks_hwm_increase);
+    RUN_TEST (test_size_credit_wait_shrink_blocks_premature_reader_activate_write);
+    RUN_TEST (test_size_credit_wait_rechecks_hwm_change_in_arm_hook);
+    RUN_TEST (test_oversize_final_part_is_admitted_when_the_pipe_drains_between_parts);
+    RUN_TEST (test_oversize_final_part_is_admitted_when_the_pipe_drains_before_the_wait);
+    RUN_TEST (test_oversize_first_part_is_admitted_when_the_pipe_drains_before_the_wait);
+    RUN_TEST (test_oversize_final_part_wakes_when_the_pipe_drains_later);
+    RUN_TEST (test_refused_incremental_part_keeps_a_drained_pipe_writable);
     RUN_TEST (test_completion_pipe_does_not_apply_hwm_admission);
     RUN_TEST (test_session_completion_control_balances_registry_charge);
     RUN_TEST (test_conflate_replacement_releases_physical_queue_charge);
@@ -2053,5 +3009,13 @@ int main ()
     RUN_TEST (test_write_failure_restores_candidate_after_recovery);
     RUN_TEST (test_dist_message_preflight_consumes_published_credit_before_owner_wake);
     RUN_TEST (test_passive_hwm_probe_does_not_consume_write_activation);
+    RUN_TEST (test_decoder_admission_drain_first);
+    RUN_TEST (test_decoder_admission_waiter_first);
+    RUN_TEST (test_decoder_admission_shrink_drain_first);
+    RUN_TEST (test_decoder_admission_shrink_waiter_first);
+    RUN_TEST (test_decoder_large_tail_drain_before_waiter);
+    RUN_TEST (test_decoder_large_tail_drain_before_last_check);
+    RUN_TEST (test_decoder_large_tail_waiter_after_ledger);
+    RUN_TEST (test_decoder_large_tail_drain_after_refusal);
     return UNITY_END ();
 }

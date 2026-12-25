@@ -176,7 +176,7 @@ admission된다. wire에 거부 사유는 없으며 connector는 자기 pair의 
 서로 반대 방향의 pipe가 충돌하면(정책과 무관하게) 두 peer의 routing id를
 비교해 양쪽이 같은 방향 하나를 선택하고, 물러나는 방향의 pipe는 닫지 않고 standby로 둔다
 ([ROUTER §5](07-router.ko.md)). 그 선택으로 물러나는 방향에서 이미 admit된
-request는 선택된 방향으로 이어지지 않는다. Reply는 제출 시점 transport pair로만 전달되며
+request는 선택된 방향으로 이어지지 않는다. Reply는 REQUEST가 들어온 transport pair로만 전달되며
 새 방향을 통해 request를 완료하지 않는다. 해당 pair가 선택에서 물러날 때의 request completion은
 [Request와 reply](#request와-reply)를 따른다. RID마다 어느 pipe가 선택됐는지는
 [ROUTER §10.1](07-router.ko.md#101-선택-route-관찰)의 snapshot으로 관찰한다.
@@ -447,8 +447,10 @@ message를 HWM이 작다는 이유만으로 모두 거절하지 않는다. 이 m
 `ZLINK_OPT_MAXMSGSIZE`가 무제한인 방향에서도 admission 시점에 전체 accounted 크기를 아는
 complete message 한 건, 즉 single-part 또는 total-known message에만 이 예외를 적용한다.
 Multipart record는 한 번의 호출로 제출되므로 caller가 나눠 보내며 쌓이는 public 조립 buffer는
-없다. Core가 그 record의 frame들을 pipe에 admission할 때 byte HWM을 frame 단위로 판정하며, frame이
-제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
+없다. Core는 그 record 전체가 byte HWM 안에 들면 한 번에 pipe에 admission할 수 있고, 아니면 frame 단위로
+판정한다([Auto HWM](../systems/06-auto-hwm.ko.md#message-처리-순서)). frame 단위로 판정하는 record에는 앞의
+message가 모두 빠져 그 record만 남았을 때 마지막 frame에 이 예외를 적용한다. 가운데 frame까지의 합이
+받는 쪽의 HWM을 넘으면 보내는 쪽은 성공을 받아도 받는 쪽은 받지 못한다. 한 part로 보내거나 받는 쪽의 HWM을 키운다. 어느 쪽이든 frame이 제한 없이 누적되지 않는다. 이 예외를 위해 known-total metadata나 transaction 전체 reservation을
 추가하지 않는다.
 
 admission은 frame 단위로 charge한다. 일반 frame의 charge는 payload byte 수에
@@ -1258,32 +1260,37 @@ FIFO를 사용한다. DEALER가 앞선 DATA를 dequeue하지 않거나 local PAU
 앞지르지 못하며 request timeout이 먼저 terminal completion을 만들 수 있다.
 
 `zlink_reply()`는 flags, timeout, context와 completion ID가 없는 synchronous admission 함수다.
-한 번의 호출이 reply record 전체(`parts_` 배열)를 제출하고 모든 입력 슬롯을 소비한다. 호출은
-RID·token과 REQUEST가 완결된 상태인지 검증한 뒤 `SNDTIMEO`를 snapshot해 같은 logical source RID의
-reply route admission을 기다린다. Source peer가 DEALER이면 현재 ready Application pipe를, ROUTER이면
-현재 ready Completion pipe를 사용한다. 성공한 제출만 token을 소비하며 requester application의 수신이나 수락을 보장하지 않는다. Reply 제출은 completion ID나 completion record를 만들지 않는다.
+한 번의 호출이 reply record 전체(`parts_` 배열)를 제출하고 모든 입력 슬롯을 소비한다.
+Reply는 [REQUEST가 들어온 transport pair](#rid-중복-정책)로만 간다. Source peer가 DEALER이면 그 pair의
+Application pipe를, ROUTER이면 Completion pipe를 사용한다. 그 pair가 선택에서 물러났어도 끝나지 않았으면
+그대로 사용한다. 호출은 RID·token과 REQUEST가 완결된 상태인지 검증한 뒤 `SNDTIMEO`를 snapshot해 그 pipe의
+HWM·PAUSED가 풀리기를 기다린다. 같은 RID의 재연결이나 다른 pair는 기다리지 않는다. 성공한 제출은 token을
+소비하며 requester application의 수신이나 수락을 보장하지 않는다. Reply 제출은 completion ID나 completion record를 만들지 않는다.
 
 Reply wait 만료는 `ZLINK_SUBMIT_BACKPRESSURED`+`EAGAIN`, allocation failure는
 `ZLINK_SUBMIT_OUT_OF_MEMORY`+`ENOMEM`, 다른 runtime failure는
 `ZLINK_SUBMIT_INTERNAL_ERROR`+`EIO`, context termination은
 `ZLINK_SUBMIT_TERMINATED`+`ETERM`, socket shutdown은
-`ZLINK_SUBMIT_TERMINATED`+`ESHUTDOWN`이다. RID 제거, 없는·소비된·RID 불일치 token은
+`ZLINK_SUBMIT_TERMINATED`+`ESHUTDOWN`이다. RID 제거, 없는·소비된·pair와 함께 끝난·RID 불일치 token은
 `ZLINK_SUBMIT_NOT_FOUND`+`ENOENT`, REQUEST가 완결되기 전의 reply는
-`ZLINK_SUBMIT_INVALID_STATE`+`EBUSY`다. 실패한 제출은 입력 슬롯을 소비하지만, RID와 socket
-lifecycle이 유지되는 token은 caller가 보관한 전체 reply로 처음부터 다시 제출할 수 있다(whole-record
-재시도).
+`ZLINK_SUBMIT_INVALID_STATE`+`EBUSY`다. Pair가 끝나는 중에 냈거나 기다리는 동안 pair가 끝난 제출은
+`ZLINK_SUBMIT_NOT_CONNECTED`+`ENOTCONN`이고 token을 소비한다. Pair가 끝나서 받은 `NOT_FOUND`와
+`NOT_CONNECTED`는 모두 reply가 갈 곳이 없다는 뜻이며 다시 제출해도 성공하지 않는다. 실패한 제출은 입력 슬롯을 소비한다. Token이 아직
+끝나지 않았으면 caller가 보관한 전체 reply로 처음부터 다시 제출할 수 있다(whole-record 재시도).
 
-Reply token은 `(responder ROUTER socket, source logical RID)` 범위의 opaque nonzero capability다.
-Application은 값을 해석·생성·변경하지 않는다. Physical disconnect, generation 변경과 requester
-timeout은 token을 무효화하지 않는다. 성공한 reply 제출, logical RID 제거, responder socket
-close와 context termination만 token을 무효화한다. Public abandon·cancel API는 없다. Responder
+Reply token은 REQUEST가 들어온 transport pair에 속하는 opaque nonzero capability이고 그 pair와 함께 끝난다.
+Application은 값을 해석·생성·변경하지 않는다. 같은 requester socket이 스스로 다시 연결해도 새 pair이므로
+이전 token은 끝난다. 선택에서 물러난 것은 pair의 종료가 아니며 requester timeout도 token을 끝내지 않는다.
+성공한 reply 제출, pair의 종료, logical RID 제거, responder socket close와 context termination이 token을
+끝낸다. Public abandon·cancel API는 없다. Responder
 application은 받은 REQUEST를 성공한 reply 제출로 닫고, payload가 필요 없으면 길이 0 part 하나를
 담은 record를 유효한 reply로 보낸다. reply를 제출하지 않고 token을 버리면 그 token의 slot은
-logical RID 제거 또는 responder socket close까지 남는다.
+pair의 종료, logical RID 제거 또는 responder socket close까지 남는다. 연결이 끊겼어도 아직 꺼내지 않은 record가
+있으면 그 pair는 끝나는 중이고, 그 record를 꺼내거나 버리면 pair와 token이 끝난다.
 Responder ROUTER의 live token registry는 socket당 65,536개다. 포화하면 새 REQUEST를 application queue로
 꺼내지 않고 해당 source pipe의 read·credit을 멈춘다. 다른 pipe의 DATA와 이미 admission된
 record는 진행할 수 있지만 같은 pipe에서 REQUEST 뒤의 DATA는 앞지르지 않는다. Slot이 해제되면
-paused pipe를 round-robin으로 다시 진행하며 token을 자동 제거하거나 REQUEST를 버리지 않는다.
+paused pipe를 round-robin으로 다시 진행한다. 포화를 이유로 token을 제거하거나 REQUEST를 버리지 않는다.
 
 ### Completion pull과 ownership
 

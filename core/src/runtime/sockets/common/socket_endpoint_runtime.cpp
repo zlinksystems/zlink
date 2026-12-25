@@ -40,13 +40,13 @@ const zlink::pipe_t *zlink::socket_endpoint_runtime_t::attached_pipe (size_t ind
     return attached_pipes[index_];
 }
 
-void zlink::socket_endpoint_runtime_t::disable_transport_pair_reconnects ()
+void zlink::socket_endpoint_runtime_t::retire_transport_pair_intents ()
 {
     for (socket_endpoints_t::iterator it = endpoints.begin (),
                                       end = endpoints.end ();
          it != end; ++it) {
         if (it->second.transport_pair_state)
-            it->second.transport_pair_state->disable_reconnect ();
+            it->second.transport_pair_state->retire_intent ();
     }
 }
 
@@ -58,7 +58,18 @@ void zlink::socket_endpoint_runtime_t::store_last_recv_source_rid (
         return;
     }
 
-    last_recv_source_rid = *source_rid_;
+    const uint8_t size = source_rid_->size;
+    last_recv_source_rid.size = size;
+    if (size > 0)
+        memcpy (last_recv_source_rid.data, source_rid_->data, size);
+    //  Invariant: bytes in [last_recv_source_rid_dirty_size, 255) are already
+    //  zero from construction. Clear only the shrinking tail [size, dirty_size)
+    //  so every published view keeps data[size..254] == 0 without rewriting
+    //  the full 256-byte struct on every receive.
+    if (last_recv_source_rid_dirty_size > size)
+        memset (last_recv_source_rid.data + size, 0,
+                last_recv_source_rid_dirty_size - size);
+    last_recv_source_rid_dirty_size = size;
     last_recv_source_rid_valid = true;
 }
 
@@ -67,19 +78,29 @@ void zlink::socket_endpoint_runtime_t::clear_last_recv_source_rid ()
     if (!last_recv_source_rid_valid)
         return;
 
-    memset (&last_recv_source_rid, 0, sizeof (last_recv_source_rid));
+    //  Keep last_recv_source_rid_dirty_size so the next store zeroes any
+    //  shrinking tail; clearing only size and validity avoids a 256-byte
+    //  memset on every recv entry while invalidating the borrowed view.
+    last_recv_source_rid.size = 0;
     last_recv_source_rid_valid = false;
 }
 
 bool zlink::socket_endpoint_runtime_t::copy_last_recv_source_rid (zlink_routing_id_t *out_) const
 {
-    if (out_)
-        memset (out_, 0, sizeof (*out_));
-
-    if (!last_recv_source_rid_valid || !out_)
+    if (!out_)
         return false;
 
-    *out_ = last_recv_source_rid;
+    if (!last_recv_source_rid_valid) {
+        memset (out_, 0, sizeof (*out_));
+        return false;
+    }
+
+    const size_t size = last_recv_source_rid.size;
+    out_->size = static_cast<uint8_t> (size);
+    if (size > 0)
+        memcpy (out_->data, last_recv_source_rid.data, size);
+    if (size < sizeof (out_->data))
+        memset (out_->data + size, 0, sizeof (out_->data) - size);
     return true;
 }
 
@@ -140,7 +161,7 @@ void zlink::socket_inprocs_t::collect_attempts (std::set<connection_attempt_resu
 int zlink::socket_inprocs_t::erase_pipes (const std::string &endpoint_uri_str_,
                                           socket_base_t *owner_,
                                           std::vector<pipe_t *> *terminating_pipes_,
-                                          std::vector<pipe_t *> *peer_progress_pipes_)
+                                          std::vector<socket_base_t *> *progress_peers_)
 {
     const std::pair<map_t::iterator, map_t::iterator> range =
       _inprocs.equal_range (endpoint_uri_str_);
@@ -164,7 +185,7 @@ int zlink::socket_inprocs_t::erase_pipes (const std::string &endpoint_uri_str_,
     // The context's existing helper gives them an owner before we terminate.
     (void) owner_->get_ctx ()->materialize_pending_inproc (endpoint_uri_str_, owner_);
     for (size_t i = 0; i != pipes.size (); ++i) {
-        owner_->begin_inproc_pipe_termination (pipes[i], peer_progress_pipes_);
+        owner_->begin_inproc_pipe_termination (pipes[i], progress_peers_);
         terminating_pipes_->push_back (pipes[i]);
     }
     return 0;

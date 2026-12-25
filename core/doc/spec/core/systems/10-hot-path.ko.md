@@ -32,11 +32,11 @@ path다. 이 표는 규범이다: 표의 함수(또는 그 callee)를 고치는 
 
 | 진입점 | 경로 |
 |---|---|
-| `zlink_send` (PAIR·DEALER) | `submit_completion_aware_part` → blocking은 `send_completion_submit_blocking`, DONTWAIT 거절은 `register_send_writable_wait_after_failure` → `try_admit_send_parts_scoped` → `xsend_selected_pipe` / `xsend_configured_endpoint` / `send_direct_with_retry` → `lb_t::sendpipe_to` → `pipe_t::write_*` |
-| `zlink_send_rid` (ROUTER·STREAM) | 위와 같되 `send_direct_with_retry` 분기 |
+| `zlink_send` (PAIR·DEALER) | `submit_completion_aware_part` → blocking은 `send_completion_submit_blocking`, DONTWAIT 거절은 `register_send_writable_wait_after_failure` → `try_admit_send_parts_scoped` → `xsend_selected_pipe` / `xsend_configured_endpoint` / `send_direct_with_retry` → `lb_t::sendpipe_to` → `pipe_t::write_*`; part가 둘 이상이면 먼저 `xtry_send_complete_record` → `pipe_t::try_write_complete_record_and_flush` → `write_admitted_record_unlocked`로 record 전체를 한 번에 받아들이고, 거절되면 위 경로로 part마다 쓴다 |
+| `zlink_send_rid` (ROUTER·STREAM) | 위와 같되 `send_direct_with_retry` 분기; ROUTER는 part가 둘 이상이면 먼저 `xtry_send_complete_record` → `pipe_t::try_write_complete_record_and_flush` → `write_admitted_record_unlocked`로 record 전체를 한 번에 받아들이고, 거절되면 위 경로로 part마다 쓴다 |
 | `zlink_request` (DEALER·ROUTER) | `request_part_common` → `submit_pull_blocking_request` → `request_admission_submit_blocking` → `try_admit_send_parts_scoped` → `arm_socket_pending_request_timeout` |
-| `zlink_reply` (ROUTER) | `public_router_reply_submit` → `checkout_router_reply_target` → `send_public_router_reply_with_wait` → `retain_reply_transport_pipe` → `router_t::is_selected_pipe` → `send_completion_staged_frames_on_pipe` |
-| `zlink_recv` / `zlink_router_recv` | `recv_dealer_record` / `recv_router_record` → `recv_common` / `recv_routed` (`routed_receive_pre_admission_t::admit`) → DEALER는 `fq_t::recvpipe` → `pipe_t::read`, ROUTER는 `router_t::recv_selected` → `fq_t::recvpipe_with_record_admission` → `selected_receive_candidate_t::allow` → `router_t::is_selected_pipe` → `pipe_t::read_with_record_admission` / `pipe_t::read` → `reclassify_transport_pair_application_head` → `end_public_part_receive_delivery_hold` |
+| `zlink_reply` (ROUTER) | `public_router_reply_submit` → `checkout_router_reply_target` → `send_public_router_reply_with_wait` → `retain_reply_transport_pipe` → `send_completion_staged_frames_on_pipe` |
+| `zlink_recv` / `zlink_router_recv` | `recv_dealer_record` / `recv_router_record` → `recv_common` / `recv_routed` (`routed_receive_pre_admission_t::admit`) → DEALER는 `fq_t::recvpipe` → `pipe_t::read` (첫 part), ROUTER는 `router_t::recv_selected` → `fq_t::recvpipe_with_record_admission` → `selected_receive_candidate_t::allow` → `router_t::is_selected_pipe` → `pipe_t::read_with_record_admission` / `pipe_t::read` (첫 part) → `select_record_slots` (뒤 part가 있으면 `socket_base_t::inspect_record_tail` → `pipe_t::inspect_record_tail`) → `take_record` (뒤 part가 있으면 `socket_base_t::recv_record_tail` → `pipe_t::read_record_tail` → `fq_t::end_record`) → `reclassify_transport_pair_application_head` → `end_public_part_receive_delivery_hold` |
 | `zlink_completion_recv` | `process_submit_commands` → blocking이고 timeout이 0이 아니면 `prepare_completion_pull` → `socket_completion::recv` |
 | `zlink_poll` / `zlink_poller_wait` | `get_events_internal` → `process_commands` → `xhas_in` / `xhas_out`; ROUTER의 `ZLINK_POLLROUTE`는 `router_t::has_route_change` |
 | `pipe_t::write_*` / `pipe_t::read` (PUB·SUB, `ZLINK_OPT_CONFLATE=1`) | `write_message_unlocked` / `write_reserved_decoder_frame` → `publish_outbound_frame_unlocked` → `ypipe_conflate_t::write_with_replacement_accounting` → `dbuffer_t<msg_t>::write_with_replacement_accounting`; `pipe_t::read` → `ypipe_conflate_t::read` → `dbuffer_t<msg_t>::read` → `dbuffer_t<msg_t>::read_if` (`pipe_t::read_with_record_admission`은 `ypipe_conflate_t::read_if`를 거친다) |
@@ -83,6 +83,7 @@ Message 경로가 필요로 하는 socket 단위 상태는 상태가 바뀌는 �
 | 이 pipe는 ready한 transport pair의 Application lane인가 | `pipe_t::transport_pair_application_ready_cached()` | pair admission에서 set, 첫 physical detach에서 clear |
 | 이 pipe는 lifecycle active인가 | `pipe_t::is_lifecycle_active()` (`_state` 미러) | `_state`가 `active`를 떠나는 모든 전이 |
 | Public whole-message receive에 delivery hold가 걸려 있는가 | `_public_part_receive_delivery_hold_active` (atomic) | hold begin/end |
+| 이 DEALER의 수신 FIFO에 비공개 head(REPLY, 오류 응답, network control frame)가 올 수 있는가 | `socket_base_t::private_inbound_possible()` (한 번 켜면 계속 켜져 있는 atomic) | socket turn 안에서 첫 REQUEST를 admission할 때, 또는 network pipe나 peer 없는 pipe를 attach할 때. 꺼져 있으면 public receive는 delivery hold와 head 재분류를 하지 않는다 |
 
 캐시로 답하지 못하는 경우(선택한 pipe가 그 사이 detach됨, backpressure로 재시도 대기가 필요함)
 에만 일반 경로로 후퇴한다. 후퇴 경로는 다음을 지킨다.

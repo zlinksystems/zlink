@@ -98,6 +98,14 @@ The thread rule applies per handle. A single `zlink_msg_t` instance must not be 
 concurrently from multiple threads. If concurrent access is required, create a separate handle
 with `zlink_msg_copy()`.
 
+**Relocating a handle.** An initialized `zlink_msg_t` may be moved byte for byte to other storage
+(relocation). The new location owns the content; the original storage is not used or closed again but
+is discarded or initialized anew. The result equals `zlink_msg_move`. After the move, get the data
+address again from the new location with [`zlink_msg_data`](#zlink_msg_data) — an inline payload lives
+inside the handle, so the old address is not valid after the move. This property lets a binding move
+a handle into its own object without a native call; reading or changing handle fields is still not
+allowed (§5).
+
 ## 4. Multipart
 
 This section applies to sockets that support multipart. STREAM uses
@@ -508,6 +516,9 @@ Verify the following only through the public surface: the `zlink_msg_*` and
   adopted payload.
 - If `zlink_msg_adopt` fails, `src_` continues to own the original payload, and `dest_` remains
   uninitialized.
+- After an inline, large, or zero-copy message is moved byte for byte to other storage, `zlink_msg_data`
+  and `zlink_msg_size` at the new location return the original content, and closing the new location
+  releases the content exactly once (§3, relocating a handle).
 
 **Refcount and threads**
 - It is safe to copy and close different `zlink_msg_t` handles that share the same storage from

@@ -97,7 +97,45 @@ static inline void add_basic_properties (const options_t &options_,
         const unsigned char lane =
           options_.transport_lane == transport_lane_completion ? 1u : 0u;
         append_property (buf_, "Zlink-Lane", &lane, sizeof (lane));
+        unsigned char peer_weight[4];
+        const uint32_t clamped_weight =
+          options_.peer_weight < 0
+            ? 0u
+            : (static_cast<uint32_t> (options_.peer_weight) > max_peer_weight
+                 ? max_peer_weight
+                 : static_cast<uint32_t> (options_.peer_weight));
+        put_uint32 (peer_weight, clamped_weight);
+        append_property (buf_, "Zlink-Weight", peer_weight,
+                         sizeof (peer_weight));
     }
+}
+
+static inline int parse_peer_weight (const properties_t &properties_,
+                                     bool *has_weight_out_,
+                                     uint32_t *peer_weight_out_)
+{
+    if (has_weight_out_)
+        *has_weight_out_ = false;
+    if (peer_weight_out_)
+        *peer_weight_out_ = 100u;
+    const properties_t::const_iterator it = properties_.find ("Zlink-Weight");
+    if (it == properties_.end ())
+        return 0;
+    if (it->second.size () != 4) {
+        errno = EPROTO;
+        return -1;
+    }
+    const uint32_t weight =
+      get_uint32 (reinterpret_cast<const unsigned char *> (it->second.data ()));
+    if (weight > max_peer_weight) {
+        errno = EPROTO;
+        return -1;
+    }
+    if (has_weight_out_)
+        *has_weight_out_ = true;
+    if (peer_weight_out_)
+        *peer_weight_out_ = weight;
+    return 1;
 }
 
 static inline int parse_transport_lane_count (const properties_t &properties_,
