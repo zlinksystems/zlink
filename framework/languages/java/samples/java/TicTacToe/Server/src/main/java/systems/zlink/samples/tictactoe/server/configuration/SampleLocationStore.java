@@ -16,7 +16,8 @@ public final class SampleLocationStore {
         return create(settings.locationEndpoint(), settings.locationNamespace());
     }
 
-    private static ZLinkEtcdLocationStore create(String locationEndpoint, String locationNamespace) {
+    private static ZLinkEtcdLocationStore create(
+            String locationEndpoint, String locationNamespace) {
         return new ZLinkEtcdLocationStore(
                 new ZLinkEtcdLocationOptions()
                         .setEndpoints(List.of(locationEndpoint))

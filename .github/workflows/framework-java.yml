@@ -259,14 +259,9 @@ jobs:
         working-directory: framework/languages/node
         run: bash ../../../scripts/ci/framework-node-install.sh
 
-      # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
-      - name: Start Redis for Redis-backed tests
-        if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
-        uses: ./.github/actions/test-redis
-
-      - name: Start PostgreSQL for PostgreSQL-backed tests
-        if: ${{ steps.plan.outputs.postgres == 'true' }}
-        uses: ./.github/actions/test-postgres
+      - name: Start etcd for the tests that need a real one
+        if: ${{ steps.plan.outputs.etcd == 'true' }}
+        uses: ./.github/actions/test-etcd
 
       # STREAM connect token tests issue tokens with the Core UDP issuer. Without
       # ZLINK_UDP_NATIVE_DIR they skip and the TLS/WSS stream node cannot start, so build the
@@ -278,8 +273,7 @@ jobs:
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           # --no-upgrade: the image has libssl-dev, and a newer one is most of the download.
-          sudo apt-get install --yes --no-upgrade libssl-dev redis-server
-          redis-server --version
+          sudo apt-get install --yes --no-upgrade libssl-dev
           native="${RUNNER_TEMP}/zlink-udp-native"
           bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
           echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
@@ -292,7 +286,6 @@ jobs:
         env:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
           ZLINK_CI_TEST_PROGRESS: "true"
-          ZLINK_POSTGRESQL_FAILOVER_TEST: ${{ startsWith(matrix.target.name, 'linux-') && '1' || '0' }}
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}" "${{ matrix.group }}"
 
       # The samples are compiled on another machine, or after the save. Without this the cache lacks
@@ -377,16 +370,12 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
-      - name: Collect diagnostics and stop Redis
-        if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        uses: ./.github/actions/test-redis-cleanup
-        with:
-          job-status: ${{ job.status }}
-
-      - name: Stop PostgreSQL test container
-        if: always() && env.ZLINK_TEST_POSTGRES_CONTAINER != ''
+      - name: Stop the Store clock and etcd
+        if: always() && env.ZLINK_TEST_ETCD_CONTAINER != ''
         shell: bash
-        run: docker rm -f "${ZLINK_TEST_POSTGRES_CONTAINER}"
+        run: |
+          kill "${ZLINK_TEST_ETCD_CLOCK_PID}" || true
+          docker rm -f "${ZLINK_TEST_ETCD_CONTAINER}"
 
   framework-java-compare:
     name: Compare Linux and Windows Java results

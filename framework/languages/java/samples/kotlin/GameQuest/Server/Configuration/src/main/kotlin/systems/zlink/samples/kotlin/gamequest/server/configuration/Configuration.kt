@@ -68,10 +68,7 @@ data class SampleTopology(
         )
 
     fun redis(): Redis =
-        Redis(
-            required(redisEndpoint, "redisEndpoint"),
-            required(redisKeyPrefix, "redisKeyPrefix"),
-        )
+        Redis(required(redisEndpoint, "redisEndpoint"), required(redisKeyPrefix, "redisKeyPrefix"))
 
     data class GameApi(
         val instanceName: String,

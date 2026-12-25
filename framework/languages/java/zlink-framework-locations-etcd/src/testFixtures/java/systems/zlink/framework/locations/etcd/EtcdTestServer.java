@@ -30,6 +30,9 @@ import java.util.function.UnaryOperator;
  */
 public final class EtcdTestServer implements AutoCloseable {
     public static final String NAMESPACE = "test";
+    // Real etcd defaults configured by scripts/etcd/constants.mjs and the Location server.
+    static final int MAX_TXN_OPS = 4096;
+    static final int MAX_REQUEST_BYTES = 16 * 1024 * 1024;
     // Older revisions are compacted, as in a real cluster, while the clock keeps writing.
     private static final int RUNNING_HISTORY = 2000;
 
@@ -55,8 +58,7 @@ public final class EtcdTestServer implements AutoCloseable {
     }
 
     EtcdTestServer(io.grpc.netty.shaded.io.netty.handler.ssl.SslContext tls) throws Exception {
-        // Unbounded here so that only the provider's own transport bounds reject a message.
-        var builder = NettyServerBuilder.forPort(0).maxInboundMessageSize(Integer.MAX_VALUE);
+        var builder = NettyServerBuilder.forPort(0).maxInboundMessageSize(MAX_REQUEST_BYTES);
         if (tls != null) builder.sslContext(tls);
         server =
                 builder.addService(
@@ -230,6 +232,13 @@ public final class EtcdTestServer implements AutoCloseable {
 
     synchronized void transact(TxnRequest request, StreamObserver<TxnResponse> out) {
         try {
+            if (request.getCompareCount() > MAX_TXN_OPS
+                    || request.getSuccessCount() > MAX_TXN_OPS
+                    || request.getFailureCount() > MAX_TXN_OPS) {
+                throw Status.INVALID_ARGUMENT
+                        .withDescription("etcdserver: too many operations in txn request")
+                        .asRuntimeException();
+            }
             boolean succeeded = request.getCompareList().stream().allMatch(this::compare);
             var ops = succeeded ? request.getSuccessList() : request.getFailureList();
             boolean writing =

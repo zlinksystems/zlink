@@ -36,8 +36,8 @@ import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locations.ZLinkPageRequest;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
+import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationStore;
 import systems.zlink.framework.monitoring.ZLinkFrameworkRuntimeStatus;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
@@ -61,6 +61,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -165,24 +166,26 @@ public final class Program {
 
     @Bean
     ZLinkLocationStore relocationLocationStore(HostArgs args, EventSink sink) {
-        String redisEndpoint =
+        if (args.option("redis-endpoint", null) != null) {
+            throw new IllegalArgumentException(
+                    "--redis-endpoint was removed; pass --etcd-endpoints and --etcd-namespace");
+        }
+        String endpoints =
                 ActorDestroyScenario.enabled(args)
-                        ? args.require("redis-endpoint")
-                        : args.option("redis-endpoint", null);
-        if (redisEndpoint == null || redisEndpoint.isBlank()) {
+                        ? args.require("etcd-endpoints")
+                        : args.option("etcd-endpoints", null);
+        if (endpoints == null || endpoints.isBlank()) {
             return null;
         }
-        ZLinkRedisLocationStore redis =
-                new ZLinkRedisLocationStore(
-                        new ZLinkRedisLocationOptions()
-                                .setConnectionString(redisEndpoint)
-                                .setKeyPrefix(
-                                        args.option("redis-key-prefix", "zlink-cross-relocation")
-                                                + ":location"));
-        if (ActorDestroyScenario.enabled(args)) return new ActorDestroyStore(redis, args, sink);
-        if (args.option("outage-control-prefix", null) == null) return redis;
+        var store =
+                new ZLinkEtcdLocationStore(
+                        new ZLinkEtcdLocationOptions()
+                                .setEndpoints(List.of(endpoints.split(",")))
+                                .setNamespace(args.require("etcd-namespace")));
+        if (ActorDestroyScenario.enabled(args)) return new ActorDestroyStore(store, args, sink);
+        if (args.option("outage-control-prefix", null) == null) return store;
         return new CrossLanguageOutageStore(
-                redis,
+                store,
                 args.require("mesh-name"),
                 args.require("node-rid"),
                 args.option("actor-id", "cross-lang-user-spot-actor"));
@@ -193,7 +196,7 @@ public final class Program {
             HostArgs args,
             SealedJoinObservation sealedJoin,
             ObjectProvider<ZLinkLocationStore> locationStoreProvider) {
-        // The store bean is null in modes without --redis-endpoint
+        // The store bean is null in modes without --etcd-endpoints
         // (spot-route, channel); ObjectProvider keeps it optional so those
         // modes can still wire this configurer.
         ZLinkLocationStore locationStore = locationStoreProvider.getIfAvailable();

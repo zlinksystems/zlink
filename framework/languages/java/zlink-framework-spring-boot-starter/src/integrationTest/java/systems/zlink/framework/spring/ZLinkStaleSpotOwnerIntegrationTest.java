@@ -16,7 +16,7 @@ import systems.zlink.framework.actors.*;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.*;
 import systems.zlink.framework.locationprovider.*;
-import systems.zlink.framework.locations.redis.*;
+import systems.zlink.framework.locations.etcd.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.host.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
@@ -27,7 +27,6 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.testsupport.ZLinkHostServing;
-import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.time.Duration;
 import java.util.*;
@@ -293,13 +292,12 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
 
     private static final class Fixture implements AutoCloseable {
         final CompletableFuture<Void> steadyInstance = new CompletableFuture<>();
-        final ZLinkRedisLocationStore store =
-                new ZLinkRedisLocationStore(
-                        new ZLinkRedisLocationOptions()
-                                .setConnectionString(ZLinkTestRedis.endpoint())
-                                .setKeyPrefix("stale-spot-1618-" + UUID.randomUUID() + ":"));
+        final EtcdTestServer etcd = EtcdTestServer.running();
+        final ZLinkEtcdLocationStore store = new ZLinkEtcdLocationStore(etcd.options());
         final ZLinkProviderLocationRepository repository =
                 new ZLinkProviderLocationRepository(store);
+
+        Fixture() throws Exception {}
 
         ZLinkLocationStore frameworkStore() {
             // The fixture owns the backing Store across both hosts and the snapshot restore.
@@ -387,8 +385,10 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
             assertEquals(generation, member.currentSpotGeneration());
         }
 
-        public void close() {
-            store.close();
+        public void close() throws Exception {
+            try (etcd) {
+                store.close();
+            }
         }
     }
 

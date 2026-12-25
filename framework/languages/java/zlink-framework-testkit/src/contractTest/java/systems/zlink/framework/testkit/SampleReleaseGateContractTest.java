@@ -514,7 +514,8 @@ final class SampleReleaseGateContractTest {
                                     + " lifecycle helper");
                     assertEquals(
                             ownsRedisData,
-                            powerShellRunner.contains("Start-ZlinkSampleRedis \"zlink-redis" + scope)
+                            powerShellRunner.contains(
+                                            "Start-ZlinkSampleRedis \"zlink-redis" + scope)
                                     && powerShellRunner.contains("Remove-ZlinkSampleRedis"),
                             language
                                     + "/"
