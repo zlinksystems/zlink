@@ -925,11 +925,6 @@ public sealed class ContractSurfaceCoverage
             DeclarationKind.Member,
             "System.Private.CoreLib::System.Void AddRelocationStore(Zlink.Framework.Provider.Abstractions::Zlink.Framework.LocationProvider.IZLinkRelocationStore store)"
         ),
-        (
-            "Zlink.Framework::Zlink.Framework.Contracts.Locations.ZLinkLocationOptions",
-            DeclarationKind.Member,
-            "System.Private.CoreLib::System.Boolean StoreOutageRetention{get;set;}"
-        ),
     ];
 
     private static bool IsPendingIssue624DocumentedMember(ContractDeclaration declaration) =>
