@@ -1506,6 +1506,10 @@ request identifier.
 batch is a `Conflict` or its response isn't received, the target reads the authority again and **after that** the final
 result. In the other order it would miss a result that takes effect between the two reads.
 
+**When the target's owner lease or lifecycle ends before it confirmed the result, the target sends no answer**, because it
+doesn't know whether the result was recorded. This also holds when a read already in progress returns the final result after
+that. The source treats this as a lost answer. The table below applies when the target finished both reads before then.
+
 | What it read again | What the target does |
 |---|---|
 | There is a final result. | Answers with that result. |
@@ -1515,8 +1519,7 @@ result. In the other order it would miss a result that takes effect between the 
 This batch becomes a `Conflict` when another creation on the same target changes the capacity record first. If the target
 stopped there, `Creating` and the pending capacity would stay as long as its owner lease is valid. So the resubmission has
 no deadline and goes on until the target confirmed that this reservation has ended, or until its owner lease or lifecycle
-ends. In the latter case the [§6.1](#61-read-and-cas) release applies and the target sends no answer, because it doesn't know
-whether the result was recorded. The source treats this as a lost answer. Once the retention of the final result has passed, the target
+ends. In the latter case the [§6.1](#61-read-and-cas) release applies. Once the retention of the final result has passed, the target
 submits the rest without that record. A batch that only cancels the reservation, without a final result, is finished the
 same way.
 
@@ -2659,6 +2662,7 @@ store record golden fixture. Each item maps to one test.
   source builds from the stored result all have the same `SpotRef` and reply.
 - When the response to the request that records the final result is lost and the target's owner lease ends before the target
   confirms it, the target sends no answer and the source doesn't send the request to another target.
+- In the same situation, the result is the same when only the target lifecycle ends and the owner lease is still valid.
 - When another creation on the same target changes the capacity record first after the callback finished, and the batch that
   records the result becomes a `Conflict`, the callback still runs only once, that result is recorded, and neither
   `Creating` nor pending capacity stays.

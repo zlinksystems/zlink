@@ -1264,6 +1264,10 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은
 authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 순서를 바꾸면 두 읽기 사이에 반영된 결과를 놓친다.
 
+**결과를 확인하기 전에 target의 owner lease나 lifecycle이 끝나면 target은 답을 보내지 않는다.** 결과가 기록됐는지 모르기
+때문이다. 진행 중이던 읽기가 그 뒤에 최종 결과를 가져와도 같다. Source는 답을 잃은 것으로 다룬다. 아래 표는 그 전에 두
+읽기를 마친 경우에 적용한다.
+
 | 다시 읽은 것 | Target이 하는 일 |
 |---|---|
 | 최종 결과가 있다. | 그 결과로 답한다. |
@@ -1272,8 +1276,7 @@ authority를 다시 읽고, **그다음에** 최종 결과를 다시 읽는다. 
 
 같은 target의 다른 생성이 수용 공간 record를 먼저 바꾸면 이 batch는 `Conflict`가 된다. 그때 그만두면 owner lease가
 유효한 동안 `Creating`과 pending 공간이 남는다. 그래서 다시 제출하는 데에는 deadline을 두지 않으며, 이 예약이 끝난 것을
-확인하거나 target의 owner lease나 lifecycle이 끝날 때까지 한다. 뒤의 경우는 [§6.1](#61-read와-cas)의 해제를 따르며,
-target은 답을 보내지 않는다. 결과가 기록됐는지 모르기 때문이다. Source는 답을 잃은 것으로 다룬다.
+확인하거나 target의 owner lease나 lifecycle이 끝날 때까지 한다. 뒤의 경우는 [§6.1](#61-read와-cas)의 해제를 따른다.
 최종 결과의 보관 기한이 지났으면 그 record 없이 나머지만 제출한다. 최종 결과 없이 예약만 취소하는 batch도 같은
 방법으로 끝낸다.
 
@@ -2256,6 +2259,7 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
   reply가 모두 같다.
 - 최종 결과를 기록하는 요청의 응답을 잃고 확인하기 전에 target의 owner lease가 끝나면, target은 답을 보내지 않고 source는
   다른 target에 요청을 보내지 않는다.
+- 같은 상황에서 owner lease는 유효하고 target lifecycle만 끝나도 결과가 같다.
 - Callback이 끝난 뒤 같은 target의 다른 생성이 수용 공간 record를 먼저 바꿔 결과를 기록하는 batch가 `Conflict`가 돼도,
   callback은 한 번만 실행되고 그 결과가 기록되며 `Creating`과 pending 공간이 남지 않는다.
 - 최종 결과가 저장된 operation의 요청이 deadline 안에 다른 target에 도착하면 factory를 실행하지 않고 그 결과로 답한다. 만든
