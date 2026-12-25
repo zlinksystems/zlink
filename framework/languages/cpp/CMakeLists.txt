@@ -2473,7 +2473,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
   add_zlink_framework_test(test_cpp_framework_actor_protobuf_content_type
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_protobuf_content_type.cpp
-    "framework-unit;framework-contract;actor;protobuf" contract)
+    "framework-unit;framework-contract;actor;serializer" contract)
   target_use_zlink_gtest_main(test_cpp_framework_actor_protobuf_content_type)
   target_link_libraries(test_cpp_framework_actor_protobuf_content_type PRIVATE
     zlink::stream_connector)
