@@ -100,8 +100,27 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
             supply.close ();
             return false;
         }
-        rotate ();
-        return true;
+        return rotate ();
+    }
+
+    bool stop_receiving (std::exception_ptr failure)
+    {
+        if (failure)
+            host._runtime_failures->report_diagnostic (std::move (failure));
+        if (pending_management && pending_management->armed)
+            pending_management->armed->store (false, std::memory_order_release);
+        pending_management.reset ();
+        readiness.reset ();
+        ready_batch.reset ();
+        if (receive_permit)
+            receive_permit->reset ();
+        supply.close ();
+        node->native_node ().transport ().mailbox ().close ();
+        if (host._listener_statuses)
+            host._runtime_failures->capture ([&] {
+                host._listener_statuses->remove (listener_kind_t::route_mesh, node->mesh_name ());
+            });
+        return false;
     }
 
     bool publish () override
@@ -113,7 +132,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         return published;
     }
 
-    void rotate ()
+    bool rotate ()
     {
         auto &application_permit = *receive_permit;
         auto &native_node = node->native_node ();
@@ -160,7 +179,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         terminal_callback_guard_t receive_turn (
           [&mailbox] { mailbox.end_application_receive_turn (); });
 
-        const auto count =
+        auto dispatch_result =
           std::move (
             node->dispatch_hosted_ready (
               [&] (const host::ready_record_t &owner, host::receive_record_t &record,
@@ -314,13 +333,15 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                   });
               },
               accept_application_receive, next_application_receive, readiness))
-            .result ()
-            .value ();
+            .result ();
         ready_batch = mailbox.take_application_receive_turn ();
         receive_turn.dismiss ();
         application_permit.reset ();
         application_permit_budget.release_without_handler ();
         readiness.reset ();
+        if (!dispatch_result)
+            return stop_receiving (dispatch_result.exception ());
+        const auto count = dispatch_result.value ();
         if (count != 0 && pending_management) {
             if (pending_management->armed)
                 pending_management->armed->store (false, std::memory_order_release);
@@ -350,7 +371,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                 pending_management.reset ();
                 // A wake may already have been consumed while management was in flight.
                 if (stale)
-                    return;
+                    return true;
                 local_pending = activity.first && accept_application_receive;
                 next_activity = activity.second;
             }
@@ -365,7 +386,12 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
 #endif
             readiness = native_node.wait_for_hosted_dispatch_activity (
               std::chrono::milliseconds (-1), accept_application_receive, next_activity);
+            if (!readiness) {
+                if (auto failure = transport.take_receive_poll_failure ())
+                    return stop_receiving (std::move (failure));
+            }
         }
+        return true;
     }
 
     struct pending_management_t

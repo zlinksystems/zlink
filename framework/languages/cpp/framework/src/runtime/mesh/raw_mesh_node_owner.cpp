@@ -2824,7 +2824,7 @@ raw_mesh_node_owner_t::begin_receive_turn (std::optional<zlink::poll_event_flag_
                                .value_or (zlink::poll_event_flag_t::none);
     }
     catch (...) {
-        return {std::move (port), std::nullopt};
+        return {std::move (port), std::nullopt, std::current_exception ()};
     }
     // POLLROUTE stays ready until a snapshot sees every change; the host
     // wakes on it and this observer reads the snapshot (Core ROUTER §10.1).
@@ -3087,8 +3087,22 @@ raw_mesh_node_owner_t::wait_for_activity_impl (std::chrono::milliseconds timeout
         return port->poll (timeout, accept_application_receive);
     }
     catch (...) {
+        if constexpr (Hosted)
+            store_receive_poll_failure (std::current_exception ());
         return std::nullopt;
     }
+}
+
+void raw_mesh_node_owner_t::store_receive_poll_failure (std::exception_ptr failure) noexcept
+{
+    std::lock_guard lock (_lifecycle_mutex);
+    _receive_poll_failure = std::move (failure);
+}
+
+std::exception_ptr raw_mesh_node_owner_t::take_receive_poll_failure () noexcept
+{
+    std::lock_guard lock (_lifecycle_mutex);
+    return std::exchange (_receive_poll_failure, {});
 }
 
 void raw_mesh_node_owner_t::signal_activity () noexcept

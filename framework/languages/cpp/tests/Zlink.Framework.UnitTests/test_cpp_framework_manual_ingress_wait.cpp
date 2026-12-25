@@ -3,11 +3,13 @@
 #include "runtime/protocol/record_envelope.hpp"
 #include "runtime/utils/available_processor_count.hpp"
 #include "../support/application_job_queue_configurations.hpp"
+#include "../support/location_runtime_mesh_host_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
 #include "test_completion_poller_driver.hpp"
 #include "test_runtime_options_owner_pause.hpp"
 #include "runtime/channels/channel_host_service.hpp"
+#include "runtime/channels/channel_host_service_test_access.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/client_server/client_server_location_runtime.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
@@ -15,6 +17,7 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
@@ -645,6 +648,9 @@ TEST (ReceiveInterestFailure, ManualServerStopsReceivingWhenPollinStaysOn)
     fail_next_change (failed_change_t::disable);
     client.send (4);
     ASSERT_TRUE (observe_until ([] { return failed_changes >= 1 && diagnostics >= 1; }));
+    EXPECT_TRUE (fw::runtime::manual_channel_server_test_access_t::wait_for_receive_exit (
+      *source.host, std::chrono::steady_clock::now () + 2s))
+      << "manual server receive role did not exit and close its mailbox";
     expect_one_failed_change ();
 }
 
@@ -660,6 +666,9 @@ TEST (ReceiveInterestFailure, ManualServerStopsReceivingWhenPollinStaysOff)
     fail_next_change (failed_change_t::enable);
     memory.held.reset ();
     ASSERT_TRUE (observe_until ([] { return failed_changes >= 1 && diagnostics >= 1; }));
+    EXPECT_TRUE (fw::runtime::manual_channel_server_test_access_t::wait_for_receive_exit (
+      *source.host, std::chrono::steady_clock::now () + 2s))
+      << "manual server receive role did not exit and close its mailbox";
     expect_one_failed_change ();
 }
 
@@ -692,5 +701,94 @@ TEST (ReceiveInterestFailure, StoreServerIsClosedWhenPollinStaysOff)
     memory.held.reset ();
     ASSERT_TRUE (observe_until ([] { return failed_changes >= 1 && diagnostics >= 1; }));
     EXPECT_TRUE (server.closed ());
+    expect_one_failed_change ();
+}
+
+namespace
+{
+struct mesh_source_t
+{
+    fw::completion_owner_t completion_owner;
+    std::string mesh_name;
+    std::shared_ptr<fw::detail::mesh_node_builder_state_t> registration;
+    fw::serializer_registry_t serializers;
+    fw::service_collection_t services;
+    fw::service_provider_t provider = services.build_provider ();
+    std::shared_ptr<fw::runtime::listener_status_registry_t> listeners =
+      std::make_shared<fw::runtime::listener_status_registry_t> ();
+    std::unique_ptr<fw::runtime::mesh_node_host_service_t> host;
+
+    explicit mesh_source_t (std::shared_ptr<jobs_t> jobs,
+                            failed_change_t initial_failure = failed_change_t::none)
+    {
+        static std::atomic_uint64_t sequence{0};
+        mesh_name = "mesh-ingress-wait-" + std::to_string (++sequence);
+        reset_observation ();
+        fail_next_change (initial_failure);
+        registration =
+          fw::test::runtime_failure_fixture<fw::detail::mesh_node_builder_state_t> (mesh_name);
+        registration->core_context = std::make_shared<zlink::context_t> ();
+        registration->listen_endpoint = "tcp://127.0.0.1:0";
+        registration->listen_port.reset ();
+        registration->routing_id = zlink::routing_id_t::from (mesh_name + "-node");
+        registration->spot_state->runtime_failures ()->bind_runtime_reporter (
+          [] (std::exception_ptr) {
+              std::lock_guard lock (observed_mutex);
+              ++diagnostics;
+              observed_changed.notify_all ();
+          });
+        host = std::make_unique<fw::runtime::mesh_node_host_service_t> (
+          registration->spot_state->runtime_failures (), std::vector{registration}, serializers,
+          fw::dispatch_options_t{}, listeners, std::move (jobs));
+        host->start (provider).result ().value ();
+    }
+    ~mesh_source_t () { host->stop (); }
+    auto listener () const
+    {
+        return listeners->find (fw::listener_kind_t::route_mesh, mesh_name);
+    }
+    bool closed () const
+    {
+        const auto until = std::chrono::steady_clock::now () + 5s;
+        while (listener () && std::chrono::steady_clock::now () < until)
+            std::this_thread::sleep_for (1ms);
+        return !listener ();
+    }
+    bool mailbox_closed () const
+    {
+        return host->nodes ().front ()->native_node ().transport ().mailbox ().is_closed ();
+    }
+    bool receive_idle () const
+    {
+        return fw::runtime::mesh_node_host_service_test_access_t::wait_for_receive_idle (
+          *host, std::chrono::steady_clock::now () + 2s);
+    }
+};
+}
+
+TEST (ReceiveInterestFailure, MeshNodeStopsReceivingWhenPollinStaysOn)
+{
+    full_memory_t memory;
+    ASSERT_NO_FATAL_FAILURE (memory.fill ());
+    mesh_source_t source (memory.jobs, failed_change_t::disable);
+    ASSERT_TRUE (observe_until ([] { return failed_changes >= 1 && diagnostics >= 1; }));
+    EXPECT_TRUE (source.receive_idle ()) << "route mesh receive role did not exit";
+    EXPECT_TRUE (source.mailbox_closed ()) << "route mesh mailbox was not closed";
+    EXPECT_TRUE (source.closed ()) << "route mesh listener status was not removed";
+    expect_one_failed_change ();
+}
+
+TEST (ReceiveInterestFailure, MeshNodeStopsReceivingWhenPollinStaysOff)
+{
+    full_memory_t memory;
+    ASSERT_NO_FATAL_FAILURE (memory.fill ());
+    mesh_source_t source (memory.jobs);
+    ASSERT_TRUE (observe_until ([] { return disabled_changes >= 1; }));
+    fail_next_change (failed_change_t::enable);
+    memory.held.reset ();
+    ASSERT_TRUE (observe_until ([] { return failed_changes >= 1 && diagnostics >= 1; }));
+    EXPECT_TRUE (source.receive_idle ()) << "route mesh receive role did not exit";
+    EXPECT_TRUE (source.mailbox_closed ()) << "route mesh mailbox was not closed";
+    EXPECT_TRUE (source.closed ()) << "route mesh listener status was not removed";
     expect_one_failed_change ();
 }

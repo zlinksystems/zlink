@@ -520,6 +520,7 @@ class raw_mesh_node_owner_t
     {
         std::shared_ptr<detail::backend::raw_route_port_t> port;
         std::optional<zlink::poll_event_flag_t> readiness;
+        std::exception_ptr poll_failure;
         explicit operator bool () const noexcept { return readiness.has_value (); }
         zlink::poll_event_flag_t operator* () const noexcept { return *readiness; }
     };
@@ -538,6 +539,8 @@ class raw_mesh_node_owner_t
     std::optional<zlink::poll_event_flag_t>
     wait_for_hosted_activity (std::chrono::milliseconds timeout,
                               bool accept_application_receive = true) noexcept;
+    // Distinct failure recorded when the last hosted wait failed in port->poll().
+    std::exception_ptr take_receive_poll_failure () noexcept;
     template <bool Hosted>
     std::optional<zlink::poll_event_flag_t>
     wait_for_activity_impl (std::chrono::milliseconds timeout,
@@ -580,6 +583,7 @@ class raw_mesh_node_owner_t
 
   private:
     std::shared_ptr<detail::backend::raw_route_port_t> lease_receive_port ();
+    void store_receive_poll_failure (std::exception_ptr failure) noexcept;
     void connect_peer_intent_owned (const std::string &endpoint,
                                     std::optional<zlink::routing_id_t> expected,
                                     std::uint64_t expected_lifecycle_generation,
@@ -766,6 +770,7 @@ class raw_mesh_node_owner_t
     application_job_queue_t::receive_flow_registration_t _receive_flow_registration;
     std::unique_ptr<zlink::poller_t> _ingress_poller;
     std::shared_ptr<detail::backend::raw_route_port_t> _port;
+    std::exception_ptr _receive_poll_failure;
     std::atomic<std::uint64_t> _activity_sequence{0};
     service_liveness_registry_t _liveness;
     service_topology_registry_t _topology;

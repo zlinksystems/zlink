@@ -755,6 +755,18 @@ std::size_t manual_channel_server_test_access_t::peer_count () const
     return _loop->_source->router ().routes_snapshot ().size ();
 }
 
+bool manual_channel_server_test_access_t::wait_for_receive_exit (
+  const channel_host_service_t &service, std::chrono::steady_clock::time_point deadline)
+{
+    for (const auto &loop : service._loops) {
+        if (!loop->_handler_executor->wait_for_idle_until (deadline))
+            return false;
+        if (!loop->_source || !loop->_source->mailbox ().is_closed ())
+            return false;
+    }
+    return !service._loops.empty ();
+}
+
 class channel_host_service_t::subscriber_loop_t
 {
   public:

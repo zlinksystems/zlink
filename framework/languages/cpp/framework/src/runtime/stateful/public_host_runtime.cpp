@@ -879,6 +879,8 @@ task_t<std::size_t> public_host_runtime_t::dispatch_ready_impl (
     // One poll per receive turn; the turn then reads records until the ROUTER
     // reports none or the budget ends (08-messaging-hot-path I2).
     const auto readiness = _transport->begin_receive_turn (waited, accept_application_receive, now);
+    if (readiness.poll_failure)
+        std::rethrow_exception (readiness.poll_failure);
     if (readiness
         && (static_cast<short> (*readiness)
             & static_cast<short> (zlink::poll_event_flag_t::pollcompletion))
