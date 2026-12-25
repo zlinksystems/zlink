@@ -399,6 +399,7 @@ void test_client_reads_the_last_message_and_the_end ()
             term_ms = elapsed_ms (start);
         });
 
+    const size_t before_post_close = client.completed;
     if (case_client_sends == client_sends_after_close)
         client.send_for (client_pause_ms);
     else
@@ -409,6 +410,11 @@ void test_client_reads_the_last_message_and_the_end ()
     //  A failed check leaves this function, so join first.
     if (term.joinable ())
         term.join ();
+    if (case_client_sends == client_sends_after_close) {
+        const std::string detail = "send: " + client.write_error.message ();
+        TEST_ASSERT_FALSE_MESSAGE (static_cast<bool> (client.write_error), detail.c_str ());
+        TEST_ASSERT_GREATER_THAN_UINT64 (before_post_close, client.completed);
+    }
     check_last_message_and_end (client);
     TEST_ASSERT_LESS_THAN_INT (bounded_ms, term_ms);
 
@@ -547,11 +553,14 @@ void test_peer_that_keeps_sending_is_cut_off ()
     const steady::time_point start = steady::now ();
     const std::vector<char> data (16 * 1024, 'c');
     boost::system::error_code ec;
+    size_t sent = 0;
     while (!ec && elapsed_ms (start) < step_deadline_ms)
-        net::write (peers[0], net::buffer (data), ec);
+        sent += net::write (peers[0], net::buffer (data), ec);
     const int took = elapsed_ms (start);
     peers.clear ();
     close_and_term (server);
+    TEST_ASSERT_TRUE_MESSAGE (static_cast<bool> (ec), "the peer was not cut off");
+    TEST_ASSERT_GREATER_THAN_UINT64 (0, sent);
     TEST_ASSERT_LESS_THAN_INT (bounded_ms, took);
 }
 
@@ -563,7 +572,8 @@ const size_t reply_size = 1400 * 1024;
 const size_t request_size = 4096;
 //  The sockets between the ROUTER and the relay hold much less than 4 MiB. So
 //  until this much has passed, the ROUTER still has replies to write.
-const size_t checked_reply_bytes = reply_count * reply_size - 4 * 1024 * 1024;
+const size_t reply_margin_bytes = 4 * 1024 * 1024;
+const size_t checked_reply_bytes = reply_count * reply_size - reply_margin_bytes;
 const int small_buffer = 64 * 1024;
 const int peer_type_of_case[] = {ZLINK_SOCKET_DEALER, ZLINK_SOCKET_ROUTER};
 int case_peer_type;
@@ -609,6 +619,7 @@ class relay_t
         _replies (NULL),
         _application (NULL),
         _reply_bytes (0),
+        _router_rcvbuf_bytes (0),
         _application_ended_first (false)
     {
         const std::string scheme = router_endpoint_.substr (0, router_endpoint_.find (':'));
@@ -694,6 +705,27 @@ class relay_t
         return bytes;
     }
 
+    size_t reply_bytes ()
+    {
+        size_t bytes = 0;
+        run ([this, &bytes] () { bytes = _reply_bytes; });
+        return bytes;
+    }
+
+    std::string setup_error ()
+    {
+        std::string error;
+        run ([this, &error] () { error = _setup_error; });
+        return error;
+    }
+
+    int router_rcvbuf_bytes ()
+    {
+        int bytes = 0;
+        run ([this, &bytes] () { bytes = _router_rcvbuf_bytes; });
+        return bytes;
+    }
+
     //  The ROUTER ended the Application connection with replies still to write.
     bool application_ended_first ()
     {
@@ -737,6 +769,12 @@ class relay_t
         socket_->shutdown (socket_t::shutdown_send, ignored);
     }
 
+    void record_setup_error (const char *step_, const boost::system::error_code &ec_)
+    {
+        if (_setup_error.empty ())
+            _setup_error = std::string (step_) + ": " + ec_.message ();
+    }
+
     template <typename acceptor_t> void accept_next (acceptor_t &acceptor_)
     {
         const std::shared_ptr<link_t> link = std::make_shared<link_t> (_io);
@@ -747,10 +785,28 @@ class relay_t
               accept_next (acceptor_);
               boost::system::error_code ec;
               link->router.open (_router.protocol (), ec);
-              link->router.set_option (net::socket_base::receive_buffer_size (small_buffer), ec);
-              link->router.connect (_router, ec);
-              if (ec)
+              if (ec) {
+                  record_setup_error ("open", ec);
                   return;
+              }
+              link->router.set_option (net::socket_base::receive_buffer_size (small_buffer), ec);
+              if (ec) {
+                  record_setup_error ("set receive buffer", ec);
+                  return;
+              }
+              net::socket_base::receive_buffer_size actual_rcvbuf;
+              link->router.get_option (actual_rcvbuf, ec);
+              if (ec) {
+                  record_setup_error ("get receive buffer", ec);
+                  return;
+              }
+              if (actual_rcvbuf.value () > _router_rcvbuf_bytes)
+                  _router_rcvbuf_bytes = actual_rcvbuf.value ();
+              link->router.connect (_router, ec);
+              if (ec) {
+                  record_setup_error ("connect", ec);
+                  return;
+              }
               boost::system::error_code ignored;
               link->router.set_option (tcp::no_delay (true), ignored);
               link->peer.set_option (tcp::no_delay (true), ignored);
@@ -816,8 +872,9 @@ class relay_t
     {
         const bool was_checked = checked ();
         _reply_bytes += size_;
-        if (!was_checked && checked () && _application && !_application->router_ended)
-            _application_ended_first = is_at_end (&_application->router);
+        if (!was_checked && checked () && _application && !_application->router_ended
+            && is_at_end (&_application->router))
+            _application_ended_first = true;
     }
 
     bool checked () const { return _reply_bytes >= checked_reply_bytes; }
@@ -826,22 +883,21 @@ class relay_t
     {
         boost::system::error_code ec;
         char byte;
-        socket_->non_blocking (true);
+        socket_->non_blocking (true, ec);
+        ec.clear ();
         socket_->receive (net::buffer (&byte, 1), net::socket_base::message_peek, ec);
         return ec && ec != net::error::would_block && ec != net::error::try_again;
     }
 
-    //  The ends of two connections can show up here in either order. The ROUTER
-    //  ends the replies first, so the peer gets to see the ends in that order.
+    //  Forwards each end in the order it is observed. If Application ends while
+    //  Completion still has unread data or no EOF yet, the order is wrong.
     void on_router_end (link_t *link_)
     {
         link_->router_ended = true;
-        if (link_ == _application && !checked ())
+        if (link_ == _application && _replies && !_replies->router_ended
+            && !is_at_end (&_replies->router))
             _application_ended_first = true;
-        if (link_ != _application || _application_ended_first || _replies->router_ended)
-            end_sending (&link_->peer);
-        if (link_ == _replies && _application && _application->router_ended)
-            end_sending (&_application->peer);
+        end_sending (&link_->peer);
     }
 
     net::io_context _io;
@@ -858,6 +914,8 @@ class relay_t
     link_t *_replies;
     link_t *_application;
     size_t _reply_bytes;
+    int _router_rcvbuf_bytes;
+    std::string _setup_error;
     bool _application_ended_first;
     std::thread _thread;
 };
@@ -939,7 +997,13 @@ void test_zlink_peer_receives_every_accepted_reply ()
     }
 
     const size_t connections = case_peer_type == ZLINK_SOCKET_DEALER ? 1 : 2;
-    TEST_ASSERT_EQUAL_UINT (connections, relay.hold_replies ());
+    const size_t accepted = relay.hold_replies ();
+    const std::string relay_error = relay.setup_error ();
+    TEST_ASSERT_TRUE_MESSAGE (relay_error.empty (), relay_error.c_str ());
+    TEST_ASSERT_EQUAL_UINT (connections, accepted);
+    const int rcvbuf = relay.router_rcvbuf_bytes ();
+    TEST_ASSERT_GREATER_THAN_INT (0, rcvbuf);
+    TEST_ASSERT_LESS_THAN_INT (static_cast<int> (reply_margin_bytes / 2), rcvbuf);
     for (size_t i = 0; i != reply_count; ++i) {
         zlink_msg_t reply;
         TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init_size (&reply, reply_size));
@@ -1013,12 +1077,104 @@ void run_every_zlink_peer ()
 }
 }
 
+void test_relay_reports_application_ending_first ()
+{
+    net::io_context io;
+    tcp::acceptor router (io, tcp::endpoint (net::ip::address_v4::loopback (), 0));
+    relay_t relay ("tcp://127.0.0.1:" + std::to_string (router.local_endpoint ().port ()));
+    const char *const colon = strrchr (relay.endpoint ().c_str (), ':');
+    TEST_ASSERT_NOT_NULL (colon);
+    const tcp::endpoint relay_addr (net::ip::address_v4::loopback (),
+                                    static_cast<unsigned short> (atoi (colon + 1)));
+
+    tcp::socket peer_replies (io);
+    tcp::socket router_replies (io);
+    peer_replies.connect (relay_addr);
+    router.accept (router_replies);
+
+    tcp::socket peer_application (io);
+    tcp::socket router_application (io);
+    peer_application.connect (relay_addr);
+    router.accept (router_application);
+
+    const std::vector<char> request (request_size, 'q');
+    std::vector<char> request_in (request_size);
+    net::write (peer_application, net::buffer (request));
+    net::read (router_application, net::buffer (request_in));
+    const steady::time_point id_start = steady::now ();
+    while (relay.bytes_from_peer () < request_size && elapsed_ms (id_start) < step_deadline_ms)
+        msleep (1);
+    TEST_ASSERT_EQUAL_UINT (request_size, relay.bytes_from_peer ());
+
+    const std::string relay_error = relay.setup_error ();
+    TEST_ASSERT_TRUE_MESSAGE (relay_error.empty (), relay_error.c_str ());
+    TEST_ASSERT_EQUAL_UINT (2, relay.hold_replies ());
+    const int rcvbuf = relay.router_rcvbuf_bytes ();
+    TEST_ASSERT_GREATER_THAN_INT (0, rcvbuf);
+    TEST_ASSERT_LESS_THAN_INT (static_cast<int> (reply_margin_bytes / 2), rcvbuf);
+    relay.release_replies ();
+
+    //  Push past the checked byte mark first, then hold further reply bytes and
+    //  end Application before Completion.
+    const size_t initial_bytes = checked_reply_bytes + 64 * 1024;
+    std::thread writer ([&router_replies, initial_bytes] () {
+        const std::vector<char> chunk (64 * 1024, 'r');
+        boost::system::error_code ec;
+        for (size_t sent = 0; sent < initial_bytes && !ec;) {
+            const size_t take = std::min (chunk.size (), initial_bytes - sent);
+            sent += net::write (router_replies, net::buffer (chunk.data (), take), ec);
+        }
+    });
+    std::vector<char> sink (64 * 1024);
+    for (size_t got = 0; got < initial_bytes;) {
+        const size_t take = std::min (sink.size (), initial_bytes - got);
+        got += net::read (peer_replies, net::buffer (sink.data (), take));
+    }
+    writer.join ();
+    const steady::time_point count_start = steady::now ();
+    while (relay.reply_bytes () < initial_bytes && elapsed_ms (count_start) < step_deadline_ms)
+        msleep (1);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64 (initial_bytes, relay.reply_bytes ());
+    TEST_ASSERT_FALSE (relay.application_ended_first ());
+
+    TEST_ASSERT_EQUAL_UINT (2, relay.hold_replies ());
+    boost::system::error_code ec;
+    net::write (router_replies, net::buffer (sink), ec);
+    TEST_ASSERT_FALSE_MESSAGE (static_cast<bool> (ec), ec.message ().c_str ());
+    router_application.shutdown (tcp::socket::shutdown_send, ec);
+    TEST_ASSERT_FALSE_MESSAGE (static_cast<bool> (ec), ec.message ().c_str ());
+
+    char byte;
+    boost::system::error_code end_ec;
+    bool ended = false;
+    peer_application.async_read_some (
+      net::buffer (&byte, 1), [&end_ec, &ended] (const boost::system::error_code &ec_, size_t) {
+          end_ec = ec_;
+          ended = true;
+      });
+    const steady::time_point wait_start = steady::now ();
+    while (!ended && elapsed_ms (wait_start) < step_deadline_ms) {
+        io.restart ();
+        io.run_for (std::chrono::milliseconds (10));
+    }
+    boost::system::error_code ignored;
+    router_replies.close (ignored);
+    router_application.close (ignored);
+    peer_replies.close (ignored);
+    peer_application.close (ignored);
+    TEST_ASSERT_TRUE_MESSAGE (ended, "application EOF was not forwarded");
+    TEST_ASSERT_TRUE_MESSAGE (end_ec == net::error::eof, end_ec.message ().c_str ());
+    TEST_ASSERT_TRUE_MESSAGE (relay.application_ended_first (),
+                              "relay did not report application ending first");
+}
+
 int main ()
 {
     setup_test_environment ();
     UNITY_BEGIN ();
     run_every_case ();
     run_every_zlink_peer ();
+    RUN_TEST (test_relay_reports_application_ending_first);
     RUN_TEST (test_linger_zero_ends_when_peers_never_close);
     RUN_TEST (test_short_linger_bounds_the_wait_for_peers);
     RUN_TEST (test_long_linger_waits_for_peers_no_longer_than_the_limit);
