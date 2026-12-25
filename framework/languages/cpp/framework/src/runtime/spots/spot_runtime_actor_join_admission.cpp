@@ -425,7 +425,10 @@ task_t<spot_actor_join_result_t> spot_node_runtime_t::admit_remote_actor_to_spot
                   .source_spot_id = source_spot_id,
                   .target_spot_id = target_spot_id,
                   .canonical_application_join =
-                    actor_type_from_authority_only && !target->is_instance_spot (),
+                    (actor_type_from_authority_only
+                     || (target_spot_generation != 0
+                         && target_spot_authority_owner_generation != 0))
+                    && !target->is_instance_spot (),
                   .deadline = std::chrono::steady_clock::now () + admission_timeout,
                   .completion_operation_id_high = completion_operation_id_high,
                   .completion_operation_id_low = completion_operation_id_low,
