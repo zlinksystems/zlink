@@ -6027,6 +6027,8 @@ internal sealed class ProbedBackendRuntimeContext(
 
     public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
 
+    public void Shutdown() => inner.Shutdown();
+
     public IPubSocket CreatePublisherSocket() => inner.CreatePublisherSocket();
 
     public ISubSocket CreateSubscriberSocket() => inner.CreateSubscriberSocket();

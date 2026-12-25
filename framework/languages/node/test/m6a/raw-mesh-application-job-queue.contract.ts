@@ -48,7 +48,8 @@ function descriptor(): ServiceNodeDescriptor {
 
 test('raw receive waits for the host permit before touching the binding', async () => {
   const applicationJobs = queue();
-  const occupied = await applicationJobs.acquire(undefined, 'remote');
+  const occupied = applicationJobs.takeResident('local');
+  occupied.markApplicationQueued(512 * 1024 * 1024);
   let receives = 0;
   const router = {
     setRoutingId() {},
@@ -92,7 +93,8 @@ test('raw receive waits for the host permit before touching the binding', async 
 
 test('raw shutdown cancels a pre-receive capacity wait without touching the binding', async () => {
   const applicationJobs = queue();
-  const occupied = await applicationJobs.acquire(undefined, 'remote');
+  const occupied = applicationJobs.takeResident('local');
+  occupied.markApplicationQueued(512 * 1024 * 1024);
   let receives = 0;
   const router = {
     setRoutingId() {},
@@ -193,13 +195,14 @@ test('raw protocol drop closes its retained Core record and permit exactly once'
   }
 });
 
-test('logical 1:N children acquire sequential permits and share one Framework ingress record', async () => {
+test('logical 1:N children count one job each and share one Framework ingress record', async () => {
   const applicationJobs = queue();
   let retainedCloseCount = 0;
   const owner = ApplicationIngressRecordOwner.create(
     applicationJobs,
     await applicationJobs.acquire(undefined, 'remote'),
-    { close: () => (retainedCloseCount += 1) }
+    { close: () => (retainedCloseCount += 1) },
+    100
   );
   let drained = 0;
   let resolveDrained!: () => void;
@@ -217,8 +220,9 @@ test('logical 1:N children acquire sequential permits and share one Framework in
     });
   });
 
-  for (const child of ['spot:first', 'spot:second']) {
-    const applicationJob = await owner.acquire('application');
+  // The queue admits one job, yet the second target of a received record does not wait.
+  for (const [index, child] of ['spot:first', 'spot:second'].entries()) {
+    const applicationJob = owner.acquire('application');
     assert.equal(
       mailbox.tryEnqueue({
         owner: child,
@@ -228,13 +232,14 @@ test('logical 1:N children acquire sequential permits and share one Framework in
       }),
       true
     );
-    assert.equal(applicationJobs.snapshot().permitsInUse, 1n);
+    assert.equal(applicationJobs.snapshot().queuedApplicationJobs, BigInt(index + 1));
+    assert.equal(applicationJobs.jobMemoryBytes, (index + 1) * (4096 + 200));
   }
   owner.close();
   await allDrained;
   assert.equal(retainedCloseCount, 1);
   assert.equal(applicationJobs.snapshot().permitsInUse, 0n);
-  assert.equal(applicationJobs.snapshot().peakPermitsInUse, 1n);
+  assert.equal(applicationJobs.jobMemoryBytes, 0);
 });
 
 test('mailbox shutdown closes queued permits and ingress records without a leak', async () => {
@@ -243,9 +248,10 @@ test('mailbox shutdown closes queued permits and ingress records without a leak'
   const owner = ApplicationIngressRecordOwner.create(
     applicationJobs,
     await applicationJobs.acquire(undefined, 'remote'),
-    { close: () => (retainedCloseCount += 1) }
+    { close: () => (retainedCloseCount += 1) },
+    0
   );
-  const applicationJob = await owner.acquire('application');
+  const applicationJob = owner.acquire('application');
   const mailbox = new ServiceMailbox();
   assert.equal(
     mailbox.tryEnqueue({

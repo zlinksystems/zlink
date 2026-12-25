@@ -59,10 +59,11 @@ test(
     const owner = ApplicationIngressRecordOwner.create(
       queue,
       await queue.acquire(undefined, 'remote'),
-      { close() {} }
+      { close() {} },
+      0
     );
     const initial = owner.takeInitial('application');
-    initial.markApplicationQueued();
+    initial.markApplicationQueued(0);
     const q = runWithApplicationJobPermit(initial, () =>
       mailbox.execute(() => {
         releaseApplicationJobPermitBeforeHandler();
