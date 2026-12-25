@@ -889,6 +889,11 @@ for (const first of ['source', 'target']) {
       assert.deepEqual(await rows(provider, aggregatePrefix), []);
       assert.deepEqual(await inventoryKeys(provider), []);
       const reader = new ZLinkLocationStoreRepository(provider);
+      // Wait for Rule 4 stall confirmation on source after advancing the clock past the stall limit.
+      await source.host.locationOwner.currentRuntime.renewOwnerLeaseOnce();
+      for (let i = 0; i < 40 && !source.host.locationOwner.currentRuntime.ownerAdmissionOpen; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       for (const id of members) {
         const authority = await reader.readAuthority(encodeAuthorityKey('actor', id));
         assert.equal(authority.kind, 'snapshot');

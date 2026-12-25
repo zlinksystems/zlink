@@ -19,7 +19,7 @@ type LeaseTimes = Pick<
 >;
 
 /** How long a host that reaches neither the Store nor another object host keeps running. */
-function isolationTimeoutMs(options: LeaseTimes): number {
+export function isolationTimeoutMs(options: LeaseTimes): number {
   return options.ownerIsolationTimeoutMs ?? options.ownerLeaseTtlMs + ISOLATION_BEYOND_LEASE_TTL_MS;
 }
 

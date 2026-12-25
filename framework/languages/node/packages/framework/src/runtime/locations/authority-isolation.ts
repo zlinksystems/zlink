@@ -81,7 +81,16 @@ interface UnconfirmedLeases {
 export interface IsolationHost {
   readonly releaseWaitMs: number;
   /** Closes local admission and returns the keys whose cleanup has not ended yet. */
-  close(keys: ReadonlySet<string>): ReadonlySet<string>;
+  close(keys: ReadonlySet<string>, attempt?: number, deadlineMs?: number): ReadonlySet<string>;
+  /** False when a newer renewal superseded this scan or its deadline has passed. */
+  canApply?(attempt?: number, deadlineMs?: number): boolean;
+}
+
+class StaleIsolationScanError extends Error {
+  constructor() {
+    super('Isolation scan is no longer current.');
+    this.name = 'StaleIsolationScanError';
+  }
 }
 
 function markerKey(key: ZLinkStoreKey): ZLinkStoreKey {
@@ -375,11 +384,17 @@ export class AuthorityIsolation {
     return conditionFor(revisionKey, before);
   }
 
-  private async scan(host: IsolationHost | undefined, signal?: AbortSignal) {
+  private async scan(
+    host: IsolationHost | undefined,
+    signal?: AbortSignal,
+    attempt?: number,
+    deadlineMs?: number
+  ) {
     const { before, markers } = await this.markerSnapshot(signal);
+    if (host?.canApply?.(attempt, deadlineMs) === false) throw new StaleIsolationScanError();
     const closed = new Set(markers.map(({ key }) => key.value));
     if (host === undefined && closed.size > 0) throw unavailable();
-    const unfinished = host?.close(closed) ?? new Set<string>();
+    const unfinished = host?.close(closed, attempt, deadlineMs) ?? new Set<string>();
     signal?.throwIfAborted();
     return { before, markers, closed, unfinished };
   }
@@ -602,10 +617,27 @@ export class AuthorityIsolation {
     owner: ZLinkLocationOwnerToken,
     request: ZLinkStoreWriteRequest,
     host: IsolationHost | undefined,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    attempt?: number,
+    deadlineMs?: number
   ) {
     for (;;) {
-      const { before, markers, closed, unfinished } = await this.scan(host, signal);
+      let scanned: Awaited<ReturnType<AuthorityIsolation['scan']>>;
+      try {
+        scanned = await this.scan(host, signal, attempt, deadlineMs);
+      } catch (error) {
+        if (error instanceof StaleIsolationScanError) {
+          return {
+            result: { kind: 'conflict' as const, storeNow: new Date(0) },
+            before: { kind: 'missing' as const, storeNow: new Date(0) },
+            markers: [] as readonly Isolation[],
+            closed: new Set<string>(),
+            staleScan: true
+          };
+        }
+        throw error;
+      }
+      const { before, markers, closed, unfinished } = scanned;
       const fence = conditionFor(revisionKey, before);
       const conditions = [...request.conditions, fence];
       const missing: ZLinkStoreMutation[] = [];
@@ -617,6 +649,15 @@ export class AuthorityIsolation {
         if (ack.kind === 'missing')
           missing.push({ kind: 'put', key, bytes: Buffer.from(JSON.stringify(record)) });
         else if (!confirms(record, ack.value.bytes)) throw unavailable();
+      }
+      if (host?.canApply?.(attempt, deadlineMs) === false) {
+        return {
+          result: { kind: 'conflict' as const, storeNow: new Date(0) },
+          before,
+          markers,
+          closed,
+          staleScan: true
+        };
       }
       const batch = { conditions, mutations: [...request.mutations, ...missing] };
       try {
@@ -637,7 +678,7 @@ export class AuthorityIsolation {
         }
       }
       if (result.kind !== 'conflict' || (await this.revisionUnchanged(before, signal)))
-        return { result, before, markers, closed };
+        return { result, before, markers, closed, staleScan: false };
     }
   }
 }

@@ -150,7 +150,10 @@ export class ZLinkEntrySpotActivation {
     const executionAllowed = {
       executionFailure: () => options.admission!.executionFailure(),
       executionDecision: (owner: object | undefined, wake?: () => void) =>
-        options.admission?.executionDecision(owner, wake)
+        // Entry Spot has no authority of its own: check only host open state (§5.1 / answers #1).
+        owner === undefined || owner === this.entrySpot
+          ? options.admission?.executionDecision(undefined, wake)
+          : options.admission?.executionDecision(owner, wake)
     };
     this.spotSerialExecutor.setActorExecutionPolicy(
       () => executionAllowed,

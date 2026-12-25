@@ -89,7 +89,7 @@ async function fixture(
     const meshNode = {
         meshName: 'mesh',
         rid,
-        lifecycleGeneration: 1n,
+        lifecycleGeneration: ownerId === 'new-owner-a' ? 2n : 1n,
         descriptorRevision: 1n,
         endpoint: 'tcp://node',
         objectRole: framework.ZLinkObjectRole.Server,
@@ -199,14 +199,14 @@ async function fixture(
     const runtime = new ServiceStatefulRuntime(
       { setServiceIngress() {}, topology: { localDescriptor: () => undefined } },
       rid,
-      1n
+      rid === 'node-a' ? 2n : 1n
     );
     runtimes.push(runtime);
     const target = {
       targetSpotId: 'ended-room',
       stableType: 'room',
       targetNodeRid: rid,
-      targetNodeGeneration: 1n,
+      targetNodeGeneration: rid === 'node-a' ? 2n : 1n,
       targetMeshName: 'mesh',
       descriptorVersion: '1'
     };
@@ -370,7 +370,7 @@ for (const provider of [false, true]) {
       const target = (nodeRid, sourceNodeRid) => ({
         meshName: 'mesh',
         nodeRid,
-        nodeGeneration: 1n,
+        nodeGeneration: nodeRid === 'node-a' ? 2n : 1n,
         entrySpotId: nodeRid + '-entry',
         owner: f.owners[nodeRid],
         isLocal: nodeRid === sourceNodeRid,

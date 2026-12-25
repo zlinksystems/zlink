@@ -74,6 +74,24 @@ export class ZLinkStoreChangedError extends Error {
   }
 }
 
+/** Checks an existing format marker before identifying the Store so nothing is written on refusal. */
+export async function validateStoreFormatMarker(
+  provider: ZLinkLocationStore,
+  signal?: AbortSignal
+): Promise<void> {
+  const marker = await provider.read(FORMAT_KEY, signal);
+  if (marker.kind === 'found') validateFormatMarker(marker.value.bytes);
+}
+
+function validateFormatMarker(bytes: Uint8Array): void {
+  if (SINGLE_STORE.equals(bytes)) return;
+  throw new ZLinkConfigurationException(
+    EARLIER_VERSION.equals(bytes)
+      ? EARLIER_VERSION_ERROR
+      : 'The Location Store format is unrecognized.'
+  );
+}
+
 /** Owns the one-time startup conversion over the opaque Location Store SPI (§8.2). */
 export class ZLinkLocationStoreFormat {
   private readonly descriptorRids = new Map<string, Map<string, Set<string>>>();

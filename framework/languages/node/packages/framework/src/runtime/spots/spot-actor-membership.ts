@@ -10,6 +10,10 @@ import {
   ZLinkFrameworkException,
   ZLinkFrameworkErrorKind
 } from '../../contracts';
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
 
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
@@ -162,6 +166,14 @@ export class ZLinkSpotActorMembership {
   ): Promise<void> {
     throwIfAborted(signal);
     const activation = this.requireActivation(spotId, meshName);
+    const barrier = (activation as { executionBarrier?: { allowsExecution(): boolean } })
+      .executionBarrier;
+    if (barrier?.allowsExecution() === false) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        `Spot '${String(spotId)}' LeaveActor was rejected because execution right is closed.`
+      );
+    }
     await this.runLifecycleOperation(
       activation,
       () => this.leaveActorCore(activation, actor, undefined, meshName),

@@ -3990,8 +3990,17 @@ export class ZLinkFrameworkRuntimeHost
                   candidate.lifecycleGeneration === expectedLifecycleGeneration
               );
               return descriptor?.state;
+            },
+            () => this.locationOwner.currentRuntime?.isStoreReachable ?? true,
+            (storeTime) => {
+              const runtime = this.locationOwner.currentRuntime as
+                { hasStoreTimeReached?(time: Date): boolean } | undefined;
+              return runtime?.hasStoreTimeReached?.(storeTime) ?? false;
             }
           );
+    if (resolver instanceof ZLinkAuthoritySpotRouteResolver) {
+      this.locationOwner.currentRuntime?.onStoreReplaced(() => resolver.clearCache());
+    }
     this.cachedLocationSpotRouteResolver = resolver;
     this.locationOwner.setSpotRouteInvalidator(
       resolver === undefined ? undefined : (spotId) => resolver.invalidate?.(spotId)

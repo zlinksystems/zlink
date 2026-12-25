@@ -63,6 +63,7 @@ import {
   type ZLinkStoreKey,
   type ZLinkStoreMutation,
   type ZLinkStoreReadResult,
+  type ZLinkStoreScanResult,
   type ZLinkStoreScanCursor,
   type ZLinkStoreScanItem,
   type ZLinkStoreValue,
@@ -109,6 +110,7 @@ import {
   GENERATION_FLOOR_KEY,
   ZLinkLocationStoreFormat,
   ZLinkStoreChangedError,
+  validateStoreFormatMarker,
   type FormatWrite
 } from './location-store-format';
 import {
@@ -130,7 +132,8 @@ import {
 import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent,
-  type ZLinkStoreFormatResult
+  type ZLinkStoreFormatResult,
+  type ZLinkStoreObservationSink
 } from './domain-store-contract';
 import {
   ZLinkOwnerLeaseReleaseDelayPendingError,
@@ -276,6 +279,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private generationFloor?: Promise<bigint>;
   private storeFormatConverted = false;
   private storeId?: ZLinkStoreId;
+  private confirmedOwnerCounter?: bigint;
+  private readonly replacedOwnerIds = new Set<string>();
+  private storeObserver?: ZLinkStoreObservationSink;
+  private storeReachableValue = true;
   private readonly writerLease: ZLinkWriterLease;
   protected override readonly aggregateInventory: ZLinkAggregateInventoryStore;
   readonly relocationReplies: RelocationReplyStore;
@@ -286,23 +293,34 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     private readonly metrics?: ZLinkRuntimeMetrics,
     monotonicNowMs: () => number = () => performance.now(),
     ownerLeaseFencingMarginMs = zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs,
-    lifetime?: StoreProviderLifetime
+    lifetime?: StoreProviderLifetime,
+    ownerLeaseReleaseDelayMs?: number
   ) {
-    super(nowProvider, monotonicNowMs, ownerLeaseFencingMarginMs);
+    super(nowProvider, monotonicNowMs, ownerLeaseFencingMarginMs, ownerLeaseReleaseDelayMs);
+    const repository = this;
     // Classify only failures of the opaque SPI, before interpreting its records.
     this.provider = {
       async read(key, signal) {
+        const capturedStoreId = repository.storeId;
         let result: ZLinkStoreReadResult;
         try {
           result = await (lifetime === undefined
             ? provider.read(key, signal)
             : lifetime.invoke(provider.read, [key], signal));
         } catch (error) {
-          throw locationStoreProviderFailure(error, signal);
+          const classified = locationStoreProviderFailure(error, signal);
+          repository.recordProviderFailure(classified, signal);
+          throw classified;
         }
+        repository.setStoreReachable(true);
+        repository.reportStoreAnswered(
+          capturedStoreId,
+          result.kind === 'found' ? result.value.storeNow : result.storeNow
+        );
         return result;
       },
       async write(request, signal) {
+        const capturedStoreId = repository.storeId;
         let result;
         try {
           const fencedRequest = fenceAuthorityWrites(request);
@@ -310,24 +328,37 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             ? provider.write(fencedRequest, signal)
             : lifetime.invoke(provider.write, [fencedRequest], signal));
         } catch (error) {
-          throw locationStoreProviderFailure(error, signal);
+          const classified = locationStoreProviderFailure(error, signal);
+          repository.recordProviderFailure(classified, signal);
+          throw classified;
         }
+        repository.setStoreReachable(true);
         if (result.kind === 'corrupt') {
           throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.DataLost,
             'Location Store counter is corrupt.'
           );
         }
+        repository.reportStoreAnswered(capturedStoreId, result.storeNow);
         return result;
       },
       async scan(request, signal) {
+        const capturedStoreId = repository.storeId;
+        let result: ZLinkStoreScanResult;
         try {
-          return await (lifetime === undefined
+          result = await (lifetime === undefined
             ? provider.scan(request, signal)
             : lifetime.invoke(provider.scan, [request], signal));
         } catch (error) {
-          throw locationStoreProviderFailure(error, signal);
+          const classified = locationStoreProviderFailure(error, signal);
+          repository.recordProviderFailure(classified, signal);
+          throw classified;
         }
+        repository.setStoreReachable(true);
+        if (result.kind === 'page') {
+          repository.reportStoreAnswered(capturedStoreId, result.value.storeNow);
+        }
+        return result;
       }
     };
     this.isolation = new AuthorityIsolation(
@@ -350,9 +381,66 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     this.relocationReplies = new RelocationReplyStore(this.provider, holdsLease);
   }
 
+  get storeReachable(): boolean {
+    return this.storeReachableValue;
+  }
+
+  setStoreObserver(observer?: ZLinkStoreObservationSink): void {
+    this.storeObserver = observer;
+    if (this.storeId !== undefined) {
+      observer?.storeIdentified(Buffer.from(this.storeId).toString('hex'));
+    }
+  }
+
+  private setStoreReachable(reachable: boolean): void {
+    if (this.storeReachableValue === reachable) return;
+    this.storeReachableValue = reachable;
+    this.storeObserver?.storeReachabilityChanged?.(reachable);
+  }
+
+  private recordProviderFailure(error: unknown, signal?: AbortSignal): void {
+    if (signal?.aborted === true) {
+      const reason = signal.reason;
+      if (reason instanceof Error && reason.name === 'OwnerLeaseRenewTimeoutError') {
+        this.setStoreReachable(false);
+      }
+      return;
+    }
+    if (
+      error instanceof ZLinkFrameworkException &&
+      error.kind === ZLinkFrameworkErrorKind.Unavailable
+    ) {
+      this.setStoreReachable(false);
+    }
+  }
+
+  private reportStoreAnswered(capturedStoreId: ZLinkStoreId | undefined, storeNow: Date): void {
+    if (capturedStoreId === undefined) return;
+    this.storeObserver?.storeAnswered(Buffer.from(capturedStoreId).toString('hex'), storeNow);
+  }
+
+  private checkOwnerCounter(
+    capturedStoreId: ZLinkStoreId | undefined,
+    baseline: bigint | undefined,
+    counter: ZLinkStoreReadResult
+  ): boolean {
+    if (capturedStoreId === undefined || this.storeId !== capturedStoreId) return true;
+    const observed = counter.kind === 'missing' ? 0n : counterNextValue(counter);
+    if (baseline !== undefined && observed < baseline) {
+      this.storeObserver?.storeReplaced();
+      return false;
+    }
+    if (this.confirmedOwnerCounter === undefined || observed > this.confirmedOwnerCounter) {
+      this.confirmedOwnerCounter = observed;
+    }
+    return true;
+  }
+
   /** Drops every value read from the previous Store, before this host joins the new one (§5.1). */
-  forgetStore(): void {
+  forgetStore(replacedOwnerId?: string): void {
+    if (replacedOwnerId !== undefined) this.replacedOwnerIds.add(replacedOwnerId);
     this.storeId = undefined;
+    this.confirmedOwnerCounter = undefined;
     this.storeFormatConverted = false;
     this.generationFloor = undefined;
     this.confirmedCapacities.clear();
@@ -365,7 +453,15 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   private async identifyStore(signal?: AbortSignal): Promise<ZLinkStoreId> {
     if (this.storeId !== undefined) return this.storeId;
     const id = await readOrCreateStoreId(this.provider, signal);
-    return (this.storeId ??= id);
+    return this.assignStoreIdIfMissing(id);
+  }
+
+  private assignStoreIdIfMissing(id: ZLinkStoreId): ZLinkStoreId {
+    if (this.storeId === undefined) {
+      this.storeId = id;
+      this.storeObserver?.storeIdentified(Buffer.from(id).toString('hex'));
+    }
+    return this.storeId;
   }
 
   [inspectRuntime]() {
@@ -407,6 +503,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   async ensureStoreFormat(signal?: AbortSignal): Promise<ZLinkStoreFormatResult> {
     // The conversion runs once per repository; later lease renewals skip it (§8.2).
     if (this.storeFormatConverted) return 'ready';
+    // Judge format marker before creating/reading store-id so refused stores receive zero writes (§8.2).
+    await validateStoreFormatMarker(this.provider, signal);
     const format = new ZLinkLocationStoreFormat(
       this.provider,
       await this.identifyStore(signal),
@@ -498,7 +596,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     const due = await this.isolation.due(scan);
     if (due.length === 0) return;
     // Claims advance OWNER_COUNTER_KEY. A concurrent claim invalidates the holder snapshot.
+    const capturedStoreId = this.storeId;
+    const baseline = this.confirmedOwnerCounter;
     const counter = await this.provider.read(OWNER_COUNTER_KEY, signal);
+    if (!this.checkOwnerCounter(capturedStoreId, baseline, counter)) return;
     if (counter.kind === 'missing') return;
     const nextGeneration = counterNextValue(counter);
     const leases: IsolationLease[] = [];
@@ -2811,10 +2912,14 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     if (host !== undefined) this.ownerLeaseReleaseDelay.configure(host.releaseWaitMs);
     const storeId = await this.identifyStore(signal);
     for (;;) {
+      const baseline = this.confirmedOwnerCounter;
       const [owner, counter] = await Promise.all([
         this.provider.read(ownerKey(ownerId), signal),
         this.provider.read(OWNER_COUNTER_KEY, signal)
       ]);
+      if (!this.checkOwnerCounter(storeId, baseline, counter)) {
+        return { kind: 'storeChanged' };
+      }
       if (owner.kind === 'found') return { kind: 'conflict' };
       const generation = counterNextValue(counter);
       // Counters retain the next value to issue. Issuing MAX_GENERATION would
@@ -2895,10 +3000,12 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     token: ZLinkLocationOwnerToken,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseRenewResult> {
     return this.observeStore('lease_renew', () =>
-      this.renewOwnerLeaseRequest(token, leaseTtlMs, signal, host)
+      this.renewOwnerLeaseRequest(token, leaseTtlMs, signal, host, attempt, deadlineMs)
     );
   }
 
@@ -2906,14 +3013,26 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     token: ZLinkLocationOwnerToken,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseRenewResult> {
     requireOwnerInput(token.ownerId, leaseTtlMs);
+    const capturedStoreId = this.storeId;
     const key = ownerKey(token.ownerId);
     const current = await this.provider.read(key, signal);
-    if (current.kind === 'missing') return { kind: 'stale' };
-    const record = decodeOwnerRecord(current.value.bytes);
-    if (BigInt(record.leaseGeneration) !== token.leaseGeneration) return { kind: 'stale' };
+    if (
+      current.kind === 'missing' ||
+      BigInt(decodeOwnerRecord(current.value.bytes).leaseGeneration) !== token.leaseGeneration
+    ) {
+      if (
+        capturedStoreId !== undefined &&
+        !(await isCurrentStoreId(this.provider, capturedStoreId, signal))
+      ) {
+        return { kind: 'storeChanged' };
+      }
+      return { kind: 'stale' };
+    }
     const scan = await this.isolation.writeLease(
       token,
       {
@@ -2928,10 +3047,29 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         ]
       },
       host,
-      signal
+      signal,
+      attempt,
+      deadlineMs
     );
+    if (scan.staleScan) return { kind: 'unresolved' };
     const { result } = scan;
-    if (result.kind === 'conflict') return { kind: 'stale' };
+    if (result.kind === 'conflict') {
+      // Exact read distinguishes a real lease loss from a self-conflict of this same token (§5.1).
+      const after = await this.provider.read(key, signal);
+      if (
+        after.kind === 'missing' ||
+        BigInt(decodeOwnerRecord(after.value.bytes).leaseGeneration) !== token.leaseGeneration
+      ) {
+        if (
+          capturedStoreId !== undefined &&
+          !(await isCurrentStoreId(this.provider, capturedStoreId, signal))
+        ) {
+          return { kind: 'storeChanged' };
+        }
+        return { kind: 'stale' };
+      }
+      return { kind: 'unresolved' };
+    }
     if (host !== undefined) this.scheduleIsolationRelease(scan);
     return {
       kind: 'renewed',
@@ -3043,15 +3181,32 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     return this.observeStore('read', () => this.listMeshNodesRequest(meshName, page, signal));
   }
 
-  private async listMeshNodesRequest(
+  async listAllMeshNodes(
+    page: ZLinkPageRequest = {},
+    signal?: AbortSignal
+  ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> {
+    return this.observeStore('read', () =>
+      this.scanMeshNodesByPrefix(opaqueRecordPreimage('mesh-node', ''), page, signal)
+    );
+  }
+
+  private listMeshNodesRequest(
     meshName: string,
+    page: ZLinkPageRequest = {},
+    signal?: AbortSignal
+  ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> {
+    return this.scanMeshNodesByPrefix(meshPrefix(meshName), page, signal);
+  }
+
+  private async scanMeshNodesByPrefix(
+    prefix: string,
     page: ZLinkPageRequest = {},
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> {
     signal?.throwIfAborted();
     const result = await this.provider.scan(
       {
-        prefix: meshPrefix(meshName),
+        prefix,
         cursor:
           page.continuationToken === undefined
             ? undefined
@@ -3686,9 +3841,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         return { status: WriteStatus.Stored, generation, updatedAt: current.value.storeNow };
       const currentLease = await this.provider.read(ownerKey(stored.ownerId), signal);
       const currentLeaseGeneration = liveOwnerLeaseGeneration(currentLease);
+      const sameExecution =
+        stored.lifecycleGeneration === descriptor.lifecycleGeneration &&
+        this.replacedOwnerIds.has(stored.ownerId);
       if (
         intent === ZLinkInternalMeshNodeWriteIntent.FixedRidNewClaim &&
         stored.ownerId !== descriptor.ownerId &&
+        !sameExecution &&
         currentLeaseGeneration !== stored.leaseGeneration &&
         !this.ownerLeaseReleaseDelay.allows(
           { ownerId: stored.ownerId, leaseGeneration: stored.leaseGeneration },
@@ -3702,7 +3861,8 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         stored.leaseGeneration,
         descriptor.ownerId,
         descriptor.leaseGeneration,
-        currentLeaseGeneration
+        currentLeaseGeneration,
+        sameExecution
       );
       const renew =
         (intent === ZLinkLocationWriteIntent.Renew ||
@@ -5656,7 +5816,8 @@ function canTakeOverStoredLocation(
   currentLeaseGeneration: bigint,
   nextOwnerId: string,
   nextLeaseGeneration: bigint,
-  liveLeaseGeneration: bigint | undefined
+  liveLeaseGeneration: bigint | undefined,
+  sameExecution = false
 ): boolean {
   if (intent === ZLinkLocationWriteIntent.Takeover) {
     // Takeover is an explicit handoff operation. The provider CAS still
@@ -5671,6 +5832,8 @@ function canTakeOverStoredLocation(
   ) {
     return false;
   }
+  // Same node execution republishing under a new OwnerId after Store replacement (§5.1).
+  if (sameExecution) return true;
   // Recovery replaces only this owner's row from an earlier lease generation.
   if (liveLeaseGeneration === undefined) return !recovery;
   return (

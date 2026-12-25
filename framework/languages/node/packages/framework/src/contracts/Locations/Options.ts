@@ -15,7 +15,6 @@ export interface ZLinkLocationOptions {
   ownerLeaseRenewIntervalMs(value: number): this;
   ownerLeaseTtlMs(value: number): this;
   ownerIsolationTimeoutMs(value: number): this;
-  storeOutageRetention(value: boolean): this;
   pollingIntervalMs(value: number): this;
   storeFailureGraceMs(value: number): this;
   ownerLeaseFencingMarginMs(value: number): this;
@@ -44,7 +43,6 @@ export const zlinkRuntimeDefaultLocationOptions: Readonly<
 > = {
   ownerLeaseRenewIntervalMs,
   ownerLeaseTtlMs,
-  storeOutageRetention: false,
   pollingIntervalMs: 1000,
   listPageSize: 100,
   storeFailureGraceMs: 30000,

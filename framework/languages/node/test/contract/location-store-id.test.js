@@ -114,7 +114,7 @@ for (const [name, storeId] of [
     await buildAgain(store, storeId);
 
     assert.deepEqual(await repository.renewOwnerLease(claimed.token, LEASE_TTL_MS), {
-      kind: 'stale'
+      kind: 'storeChanged'
     });
     assert.deepEqual(await repository.claimOwnerLease('owner', LEASE_TTL_MS), {
       kind: 'storeChanged'
@@ -150,7 +150,7 @@ test('a format conversion does not write to a Store that changed under it', asyn
 
   repository.forgetStore();
   assert.equal(await repository.ensureStoreFormat(), 'ready');
-  assert.equal(Buffer.from((await store.read(FORMAT)).value.bytes).toString(), 'converted');
+  assert.equal(Buffer.from((await store.read(FORMAT)).value.bytes).toString(), 'single-store');
 });
 
 test('only claims and format batches name the Store ID', async (t) => {

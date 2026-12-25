@@ -139,10 +139,11 @@ export class ZLinkInMemoryLocationStore
   constructor(
     private readonly now: () => Date = () => new Date(),
     monotonicNowMs: () => number = () => performance.now(),
-    ownerLeaseFencingMarginMs = zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs
+    ownerLeaseFencingMarginMs = zlinkRuntimeDefaultLocationOptions.ownerLeaseFencingMarginMs,
+    ownerLeaseReleaseDelayMs?: number
   ) {
     this.ownerLeaseReleaseDelay = new ZLinkOwnerLeaseReleaseDelay(
-      defaultOwnerLeaseReleaseWaitMs(ownerLeaseFencingMarginMs),
+      ownerLeaseReleaseDelayMs ?? defaultOwnerLeaseReleaseWaitMs(ownerLeaseFencingMarginMs),
       monotonicNowMs
     );
     const isOwnerLive = (owner: ZLinkLocationOwnerToken): boolean =>

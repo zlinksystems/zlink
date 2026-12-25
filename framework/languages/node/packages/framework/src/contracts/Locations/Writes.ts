@@ -39,7 +39,11 @@ export type ZLinkOwnerLeaseRenewResult =
       readonly leaseExpiresAt: Date;
       readonly storeNow: Date;
     }
-  | { readonly kind: 'stale' };
+  | { readonly kind: 'stale' }
+  /** Exact read after a conflict confirmed the token is still held; outcome stays unknown. */
+  | { readonly kind: 'unresolved' }
+  /** The Store no longer holds the Store ID this process remembers. */
+  | { readonly kind: 'storeChanged' };
 
 export type ZLinkOwnerLeaseReleaseResult = 'released' | 'stale';
 

@@ -58,11 +58,22 @@ export type ZLinkMeshNodeWriteIntent = ZLinkLocationWriteIntent | ZLinkInternalM
 /** `storeChanged`: the Store no longer holds the Store ID this process remembers (§5.1). */
 export type ZLinkStoreFormatResult = 'ready' | 'storeChanged';
 
+/** Receives Store observations captured from the same Store ID the request targeted (§5.1). */
+export interface ZLinkStoreObservationSink {
+  storeIdentified(storeIdHex: string): void;
+  storeAnswered(storeIdHex: string, storeNow: Date): void;
+  storeReplaced(): void;
+  storeReachabilityChanged?(reachable: boolean): void;
+}
+
 /**
  * Framework-private domain repository. Provider implementations never
  * implement this interface; the framework maps it to the opaque Store SPI.
  */
 export interface ZLinkDomainLocationStore {
+  readonly storeReachable?: boolean;
+  setStoreObserver?(observer?: ZLinkStoreObservationSink): void;
+  forgetStore?(replacedOwnerId?: string): void;
   ensureStoreFormat?(signal?: AbortSignal): Promise<ZLinkStoreFormatResult>;
   readonly relocationReplies?: RelocationReplyStore;
   confirmedCapacity?(
@@ -82,6 +93,10 @@ export interface ZLinkDomainLocationStore {
   ): Promise<ZLinkLocationWriteStatus>;
   listMeshNodes(
     meshName: string,
+    page?: ZLinkPageRequest,
+    signal?: AbortSignal
+  ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>;
+  listAllMeshNodes?(
     page?: ZLinkPageRequest,
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>;
@@ -132,7 +147,9 @@ export interface ZLinkDomainLocationStore {
     token: ZLinkLocationOwnerToken,
     leaseTtlMs: number,
     signal?: AbortSignal,
-    host?: IsolationHost
+    host?: IsolationHost,
+    attempt?: number,
+    deadlineMs?: number
   ): Promise<ZLinkOwnerLeaseRenewResult>;
   releaseOwnerLease(
     token: ZLinkLocationOwnerToken,

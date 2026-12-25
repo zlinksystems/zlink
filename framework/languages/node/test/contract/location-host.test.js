@@ -2871,7 +2871,7 @@ for (const fault of ['error', 'noAnswer']) {
         },
         {
           ownerLeaseUsable: true,
-          ownerAdmissionOpen: true,
+          ownerAdmissionOpen: false,
           ownerLeaseRecoveryRecorded: false
         }
       );
@@ -2894,7 +2894,7 @@ for (const fault of ['error', 'noAnswer']) {
         {
           retryFailureTask: 'startup descriptor publication',
           ownerLeaseUsable: true,
-          ownerAdmissionOpen: true,
+          ownerAdmissionOpen: false,
           ownerLeaseRecoveryRecorded: false,
           state: framework.ZLinkFrameworkRuntimeState.Preparing
         }

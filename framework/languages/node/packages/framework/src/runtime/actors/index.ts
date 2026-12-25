@@ -618,7 +618,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
         this.detachedTaskRunner.runDetached('Discard Actor execution', () => disposal);
         return disposal;
       },
-      encodeAuthorityKey('actor', state.actorId)
+      encodeAuthorityKey('actor', state.actorId),
+      state.createdInTerm
     );
     this.options.locationLifecycle?.bindActorExecution(state.actorId, actor);
   }
@@ -1037,6 +1038,9 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       },
       this.options.projectBoundSession
     );
+    const lifecycle = this.options.locationLifecycle as
+      { captureExecutionTerm?(): number | undefined } | undefined;
+    state.createdInTerm = lifecycle?.captureExecutionTerm?.();
     const remembered = this.actorMeshNames.get(actorId);
     if (remembered !== undefined) {
       state.rememberMeshName(remembered);

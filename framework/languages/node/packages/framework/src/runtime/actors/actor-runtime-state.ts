@@ -203,6 +203,7 @@ export class ZLinkActorRuntimeState {
   private movingValue = false;
   private deferredJoinPendingValue = false;
   private destroyTask: ZLinkActorDestroyOperation | undefined;
+  createdInTerm?: number;
 
   constructor(
     readonly actorId: string,

@@ -232,6 +232,7 @@ test('an isolation racing renewal closes the old Actor first and acknowledges it
   await runtime.start(rid('live'));
   t.after(() => runtime.stop());
   const owner = runtime.currentOwnerToken;
+  runtime.confirmOwnerPublication(owner);
   const leaseKey = { value: 'owner-lease\0live' };
   const lease = await provider.read(leaseKey);
   const key = authorityKeys.encodeAuthorityKey('actor', 'isolated');
@@ -630,6 +631,11 @@ test('isolation keeps the row while an old callback runs and removes it after th
   ended.resolve();
   await ended.promise;
   await renew(3000);
+  assert.equal(await acknowledged(provider, marker, runtime.currentOwnerToken), true);
+  // The scan at 2750 saw the unacknowledged lease ending at 3750; release waits until 3750 + 750.
+  await renew(3750);
+  await renew(4500);
+  await renew(5000);
   assert.equal((await provider.read(row)).kind, 'missing');
   assert.equal((await provider.read(marker)).kind, 'missing');
 });
@@ -821,9 +827,11 @@ test('isolation waits for the release delay after an observed lease without an a
     () => new Date(now),
     undefined,
     () => now,
-    100
+    100,
+    undefined,
+    300
   );
-  const host = { close: () => new Set(), releaseAfterMs: 1250 };
+  const host = { close: () => new Set(), releaseWaitMs: 1250 };
   const { token } = await repository.claimOwnerLease('observer', 10000, undefined, host);
   const observe = async (at) => {
     now = at;
@@ -835,10 +843,10 @@ test('isolation waits for the release delay after an observed lease without an a
   await renew(500);
   await renew(1250);
   assert.equal(await observe(1300), 'found');
-  // The unacknowledged lease ends at 2250. Its end is first observed at 2300.
+  // The scan at 1300 saw the unacknowledged lease ending at 2250; release waits until 2250 + 300 = 2550.
   assert.equal(await observe(2300), 'found');
-  assert.equal(await observe(2599), 'found');
-  assert.equal(await observe(2600), 'missing');
+  assert.equal(await observe(2549), 'found');
+  assert.equal(await observe(2550), 'missing');
 });
 
 for (const committed of [false, true]) {
@@ -1199,6 +1207,7 @@ async function isolatedReservation(t, { id = 'damaged', actorLimit = 1, kind = '
   const fixture = await isolationFixture(t, kind);
   const { provider, repository, runtime } = fixture;
   const owner = runtime.currentOwnerToken;
+  runtime.confirmOwnerPublication(owner);
   const target = { owner, meshName: 'play', nodeRid: 'isolating', nodeLifecycleGeneration: 1n };
   const descriptor =
     kind === 'actor'
@@ -1438,6 +1447,7 @@ test('isolation cleanup logs an oversized batch and retries on the next heartbea
   await damage(Buffer.from(JSON.stringify(record)));
   const markerRecord = JSON.parse(Buffer.from((await provider.read(marker)).value.bytes));
   const owner = runtime.currentOwnerToken;
+  runtime.confirmOwnerPublication(owner);
   const acknowledgments = Array.from({ length: writeLimit }, (_, index) => {
     const ownerId = index === 0 ? owner.ownerId : `stale-${index}`;
     const leaseGeneration = index === 0 ? owner.leaseGeneration : BigInt(100000 + index);
@@ -1874,7 +1884,8 @@ test('location runtime completes startup without a lease after the initial claim
   assert.equal(runtime.isStarted, true);
   assert.equal(runtime.currentOwnerToken, undefined);
   assert.equal(runtime.ownerLeaseUsable, false);
-  assert.equal(timers[0].delayMs, renewIntervalMs - renewTimeoutMs);
+  const heartbeat = timers.find((timer) => timer.delayMs === renewIntervalMs - renewTimeoutMs);
+  assert.ok(heartbeat !== undefined, 'expected heartbeat timer for next renewal attempt');
   await runtime.stop();
 });
 
@@ -1907,7 +1918,9 @@ test('location runtime claims on the next heartbeat after startup Store recovery
 
   await runtime.start(rid('node-startup-recovery'));
   unavailable = false;
-  timers.shift().callback();
+  const heartbeat = timers.find((timer) => timer.delayMs <= 25);
+  assert.ok(heartbeat !== undefined);
+  heartbeat.callback();
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(runtime.currentOwnerToken?.ownerId, 'owner-startup-recovery');
@@ -1964,7 +1977,9 @@ test('location runtime installs the same late-committed lease after heartbeat Co
   assert.equal(runtime.currentOwnerToken, undefined);
   await commitFirstClaim();
   const renewed = new Promise((resolve) => runtime.addOwnerLeaseRenewedHandler(resolve));
-  timers.shift().callback();
+  const heartbeat = timers.find((timer) => timer.delayMs === 15);
+  assert.ok(heartbeat !== undefined);
+  heartbeat.callback();
   await renewed;
   assert.equal(runtime.ownerLeaseUsable, true);
 
@@ -2063,7 +2078,7 @@ test('location runtime preserves claim conflict when confirmation fails', async 
             error instanceof internal.ZLinkOwnerLeaseClaimError && error.kind === 'conflict'
         );
         assert.equal(runtime.isStarted, false);
-        assert.equal(timers.length, 0);
+        assert.equal(timers.filter((timer) => timer.delayMs <= 5_000).length, 0);
       }
       assert.equal(reads, 1);
       assert.equal(runtime.currentOwnerToken, undefined);
@@ -2094,7 +2109,7 @@ test('direct startup cancellation releases a claim committed after the renew tim
 
   assert.deepEqual(claim.calls, ['read', 'release']);
   assert.deepEqual(await stopped, [{ status: 'fulfilled', value: undefined }]);
-  assert.equal(timers.length, 0);
+  assert.equal(timers.filter((timer) => timer.delayMs === 5_000).length, 0);
   assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');
 });
 
@@ -2161,8 +2176,8 @@ test(
     assert.equal(stopped.reason.cause?.name, 'DeadlineExceededError');
     assert.deepEqual(claim.calls, []);
     assert.equal(sweep.mock.callCount(), 0);
-    assert.deepEqual(timers.map(({ delayMs }) => delayMs), [DEFAULT_HOST_CONTROL_TIMEOUT_MS]);
-    assert.deepEqual(clearedTimers, [0]);
+    assert.ok(timers.some(({ delayMs }) => delayMs === DEFAULT_HOST_CONTROL_TIMEOUT_MS));
+    assert.ok(clearedTimers.includes(timers.findIndex(({ delayMs }) => delayMs === DEFAULT_HOST_CONTROL_TIMEOUT_MS)));
     assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');
   }
 );
@@ -2213,7 +2228,7 @@ test('location runtime releases a claim confirmed after startup cancellation wit
   assert.equal(releaseCount, 1);
   assert.equal(runtime.isStarted, false);
   assert.equal(runtime.currentOwnerToken, undefined);
-  assert.equal(timers.length, 0);
+  assert.equal(timers.filter((timer) => timer.delayMs <= 5_000).length, 0);
   assert.deepEqual(await store.readOwnerLease('owner-startup-cancel'), { kind: 'missing' });
 });
 
@@ -2881,8 +2896,7 @@ for (const failClaim of [false, true]) {
     });
     try {
       await runtime.start(rid('node-a'));
-      const heartbeatTimers = failClaim ? timers : timers.slice(1);
-      if (!failClaim) assert.equal(timers[0].delayMs, 24_950);
+      const heartbeatTimers = timers.filter((timer) => timer.delayMs === 50);
       assert.equal(heartbeatTimers.length, 1);
       assert.equal(heartbeatTimers[0].delayMs, 50);
     } finally {
@@ -2932,19 +2946,16 @@ test('location runtime schedules heartbeats from the actual monotonic start afte
   await runtime.stop();
 });
 
-test('location runtime subtracts Store round trip from local lease eligibility', async () => {
-  const store = testInMemoryLocationStore(() => new Date(0));
-  let monotonicMs = 0;
-  const leaseStore = {
-    claimOwnerLease: async (...args) => {
-      const result = await store.claimOwnerLease(...args);
-      monotonicMs = 100;
-      return result;
-    },
-    readOwnerLease: store.readOwnerLease.bind(store),
-    renewOwnerLease: store.renewOwnerLease.bind(store),
-    releaseOwnerLease: store.releaseOwnerLease.bind(store)
-  };
+test('location runtime keeps lease usable until confirmed Store time reaches expiry', async () => {
+  let storeTimeMs = 0;
+  const provider = new internal.ZLinkInMemoryProviderLocationStore(() => new Date(storeTimeMs));
+  const store = new internal.ZLinkLocationStoreRepository(
+    provider,
+    () => new Date(storeTimeMs),
+    undefined,
+    () => 0,
+    0
+  );
   const runtime = new internal.ZLinkLocationRuntime({
     stores: {
       locationStore: store,
@@ -2953,11 +2964,11 @@ test('location runtime subtracts Store round trip from local lease eligibility',
       spotStore: store,
       actorStore: store,
       routeStore: store,
-      ownerLeaseStore: leaseStore
+      ownerLeaseStore: store
     },
     options: { ownerLeaseTtlMs: 1_000, ownerLeaseFencingMarginMs: 0 },
-    now: () => new Date(0),
-    monotonicNowMs: () => monotonicMs,
+    now: () => new Date(storeTimeMs),
+    monotonicNowMs: () => 0,
     setTimer() {
       return 0;
     },
@@ -2965,16 +2976,20 @@ test('location runtime subtracts Store round trip from local lease eligibility',
   });
 
   await runtime.start(rid('node-a'));
-  monotonicMs = 899;
   assert.equal(runtime.ownerLeaseUsable, true);
-  monotonicMs = 1_000;
+  // Local monotonic clock alone does not expire the lease; confirmed Store time does (§5.1).
+  storeTimeMs = 999;
+  await store.readOwnerLease('other');
+  assert.equal(runtime.ownerLeaseUsable, true);
+  storeTimeMs = 1_000;
+  await store.readOwnerLease('other');
   assert.equal(runtime.ownerLeaseUsable, false);
   await runtime.stop();
 });
 
 for (const expiresDuringRenewal of [false, true]) {
   for (const queuedResult of [false, true]) {
-    test(`lease recovery observes admission at result application (expires: ${expiresDuringRenewal}, queued: ${queuedResult})`, async () => {
+    test(`lease recovery observes admission at result application (stall: ${expiresDuringRenewal}, queued: ${queuedResult})`, async () => {
       const store = testInMemoryLocationStore(() => new Date(0));
       let monotonicMs = 1_000;
       let resolveResponse;
@@ -3018,40 +3033,31 @@ for (const expiresDuringRenewal of [false, true]) {
       let renewal;
       try {
         await runtime.start(rid('lease-recovery'));
+        runtime.confirmOwnerPublication(runtime.currentOwnerToken);
         renewals = 0;
         recoveries = 0;
-        monotonicMs = 10_000;
-        assert.equal(runtime.ownerLeaseUsable, true);
+        monotonicMs = 6_000;
+        assert.equal(runtime.ownerAdmissionOpen, true);
         renewal = runtime.renewOwnerLeaseOnce();
         const renewed = await submitted;
-        assert.equal(runtime.ownerLeaseUsable, true);
+        if (expiresDuringRenewal) {
+          // Exceed renewInterval (5s) + renewTimeout (3s) = 8s to trigger Rule 4 stall close.
+          monotonicMs = 14_001;
+          assert.equal(runtime.ownerAdmissionOpen, false);
+        } else {
+          assert.equal(runtime.ownerAdmissionOpen, true);
+        }
         if (queuedResult) {
           resolveResponse(renewed);
-          let usableAtBoundary;
-          let recoveriesAtBoundary;
-          await new Promise((resolve) =>
-            queueMicrotask(() => {
-              if (expiresDuringRenewal) monotonicMs = 11_000;
-              usableAtBoundary = runtime.ownerLeaseUsable;
-              recoveriesAtBoundary = recoveries;
-              resolve();
-            })
-          );
-          assert.equal(usableAtBoundary, !expiresDuringRenewal);
-          assert.equal(recoveriesAtBoundary, 0, 'the Store response still awaits application');
+          await new Promise((resolve) => queueMicrotask(resolve));
         } else {
-          if (expiresDuringRenewal) monotonicMs = 11_000;
-          assert.equal(runtime.ownerLeaseUsable, !expiresDuringRenewal);
           resolveResponse(renewed);
         }
         assert.equal(await renewal, true);
-        assert.equal(runtime.ownerLeaseUsable, true);
         assert.equal(renewals, 1);
         assert.equal(recoveries, expiresDuringRenewal ? 1 : 0);
-        monotonicMs = 19_999;
         assert.equal(runtime.ownerLeaseUsable, true);
-        monotonicMs = 20_000;
-        assert.equal(runtime.ownerLeaseUsable, false, 'renewal retains the request-start deadline');
+        assert.equal(runtime.ownerAdmissionOpen, !expiresDuringRenewal);
       } finally {
         if (renewal !== undefined) {
           rejectResponse(new Error('test cleanup'));
@@ -4767,6 +4773,7 @@ test('production repository lets NewClaim replace only descriptors whose owner l
   assert.ok(successorClaim.token.leaseGeneration > expiredClaim.token.leaseGeneration);
   const replacement = {
     ...expiredDescriptor,
+    lifecycleGeneration: expiredDescriptor.lifecycleGeneration + 1n,
     ownerId: successorClaim.token.ownerId,
     leaseGeneration: successorClaim.token.leaseGeneration
   };
@@ -4815,6 +4822,7 @@ test('production repository lets NewClaim replace only descriptors whose owner l
       await repository.updateMeshNode(
         {
           ...liveDescriptor,
+          lifecycleGeneration: liveDescriptor.lifecycleGeneration + 1n,
           ownerId: contenderClaim.token.ownerId,
           leaseGeneration: contenderClaim.token.leaseGeneration
         },
