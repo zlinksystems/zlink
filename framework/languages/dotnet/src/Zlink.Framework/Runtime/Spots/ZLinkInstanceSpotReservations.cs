@@ -16,6 +16,7 @@ internal sealed class ZLinkInstanceSpotReservations(
     private readonly ConcurrentDictionary<string, Submission> _unsettled = new(
         StringComparer.Ordinal
     );
+    private int _settling;
 
     /// <summary>
     /// Reserves the object. When an answer is lost, the authority decides: its own reservation goes
@@ -105,11 +106,23 @@ internal sealed class ZLinkInstanceSpotReservations(
 
     internal bool HasUnsettled => !_unsettled.IsEmpty;
 
-    /// <summary>Runs at each owner lease renewal, so this needs no timer of its own.</summary>
+    /// <summary>
+    /// Runs at each owner lease renewal, so this needs no timer of its own. A renewal during a run
+    /// leaves the rest to the next one.
+    /// </summary>
     internal async ValueTask SettleAsync()
     {
-        foreach (var submission in _unsettled.Values)
-            await SettleAsync(submission).ConfigureAwait(false);
+        if (Interlocked.Exchange(ref _settling, 1) != 0)
+            return;
+        try
+        {
+            foreach (var submission in _unsettled.Values)
+                await SettleAsync(submission).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _settling, 0);
+        }
     }
 
     private async ValueTask SettleAsync(Submission submission)

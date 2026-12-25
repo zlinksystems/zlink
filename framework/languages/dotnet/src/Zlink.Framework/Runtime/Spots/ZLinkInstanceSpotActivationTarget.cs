@@ -431,6 +431,8 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             using var arrival = new Arrival(operation, metadata, payload, _time, cancellationToken);
             if (operation.IsRequest)
                 arrival.StartDeadline();
+            // Runs beside the operations before this one, so its turn only takes the result.
+            arrival.CheckSource(AcceptSourceAsync(arrival));
             // The turn can outlast the operation, for example while a failed activation cleans up.
             _ = operationGate.RunAsync(
                 operation.Target.TargetSpotId,
@@ -485,7 +487,9 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         ValidateTarget(arrival.Operation);
         if (arrival.Operation.Target.StableType != activation.StableType)
             throw TypeMismatch(arrival.Operation);
-        var requestSource = await AcceptSourceAsync(arrival).ConfigureAwait(false);
+        // The queue opens after this operation, so its deadline bounds what it waits for.
+        arrival.StartDeadline();
+        var requestSource = await arrival.SourceAsync().ConfigureAwait(false);
         await arrival.TakeAsync().ConfigureAwait(false);
         await AdmitAsync(arrival, activation.Spot, requestSource, activation.Ready)
             .ConfigureAwait(false);
@@ -504,20 +508,24 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 ZLinkFrameworkErrorKind.TypeMismatch,
                 $"Instance Spot type '{operation.Target.StableType}' is not registered."
             );
-        var requestSource = await AcceptSourceAsync(arrival).ConfigureAwait(false);
 
+        var snapshot = (read as ZLinkAuthorityReadResult.Found)?.Snapshot;
+        var owned = snapshot is null ? null : ReadOwnAuthority(snapshot);
+        // One-way activation deadline applies only to the activation, not to
+        // admission against an already-Ready owner (spec §5).
+        if (owned is null)
+            arrival.StartDeadline();
+        var requestSource = await arrival.SourceAsync().ConfigureAwait(false);
         if (
-            read is ZLinkAuthorityReadResult.Found { Snapshot: var snapshot }
-            && await FindReadyAsync(operation, snapshot).ConfigureAwait(false) is { } spot
+            owned is not null
+            && await FindReadyAsync(operation, owned, snapshot!).ConfigureAwait(false) is { } spot
         )
         {
             await arrival.TakeAsync().ConfigureAwait(false);
-            await AdmitAsync(arrival, spot, requestSource, snapshot).ConfigureAwait(false);
+            await AdmitAsync(arrival, spot, requestSource, snapshot!).ConfigureAwait(false);
             return null;
         }
 
-        // One-way activation deadline applies only to the activation, not to
-        // admission against an already-Ready owner (spec §5).
         arrival.StartDeadline();
         arrival.Ended.ThrowIfCancellationRequested();
         var activation = new Activation(catalog, operation);
@@ -542,25 +550,31 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         return activation;
     }
 
-    private async ValueTask<ZLinkSpotActivation?> FindReadyAsync(
-        InstanceSpotActivationOperation operation,
-        ZLinkAuthoritySnapshot snapshot
-    )
+    // Null when no created Instance Spot of this node run holds the authority.
+    private ZLinkInstanceSpotAuthorityPayload? ReadOwnAuthority(ZLinkAuthoritySnapshot snapshot)
     {
         var lifecycleGeneration = node.MeshStatus().LifecycleGeneration;
-        if (
-            snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.InstanceSpot
-            || snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
-            || snapshot.Allocation.Descriptor.Rid != node.RoutingId
-            || snapshot.Allocation.DescriptorLifecycleGeneration != lifecycleGeneration
-            || !ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
+        return
+            snapshot.Allocation.ObjectKind == ZLinkPlacementObjectKind.InstanceSpot
+            && snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
+            && snapshot.Allocation.Descriptor.Rid == node.RoutingId
+            && snapshot.Allocation.DescriptorLifecycleGeneration == lifecycleGeneration
+            && ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(
                 snapshot.Payload.Span,
                 out var authority
             )
-            || authority.NodeRid != node.RoutingId
-            || authority.NodeGeneration != lifecycleGeneration
-        )
-            return null;
+            && authority.NodeRid == node.RoutingId
+            && authority.NodeGeneration == lifecycleGeneration
+            ? authority
+            : null;
+    }
+
+    private async ValueTask<ZLinkSpotActivation?> FindReadyAsync(
+        InstanceSpotActivationOperation operation,
+        ZLinkInstanceSpotAuthorityPayload authority,
+        ZLinkAuthoritySnapshot snapshot
+    )
+    {
         if (authority.StableType != operation.Target.StableType)
             throw TypeMismatch(operation);
         return await catalog
@@ -941,6 +955,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         private readonly CancellationTokenRegistration _cancellation;
+        private Task<ZLinkServiceWireCodec.RequestSourceFence> _source = null!;
         private ITimer? _deadline;
 
         internal Arrival(
@@ -978,7 +993,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
 
         internal void StartDeadline()
         {
-            if (_deadline is not null)
+            if (_deadline is not null || _decision.Task.IsCompleted)
                 return;
             var remaining =
                 DateTimeOffset.FromUnixTimeMilliseconds(checked((long)Operation.DeadlineUnixMs))
@@ -994,6 +1009,21 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                 );
         }
 
+        internal void CheckSource(ValueTask<ZLinkServiceWireCodec.RequestSourceFence> check)
+        {
+            _source = check.AsTask();
+            Observe(_source);
+        }
+
+        /// <summary>The accepted source, or the end of the operation if that comes first.</summary>
+        internal async ValueTask<ZLinkServiceWireCodec.RequestSourceFence> SourceAsync()
+        {
+            await Task.WhenAny(_source, _decision.Task).ConfigureAwait(false);
+            if (!_source.IsCompleted)
+                _ = await _answer.Task.ConfigureAwait(false);
+            return await _source.ConfigureAwait(false);
+        }
+
         /// <summary>Takes the message, or fails with the end that came first.</summary>
         internal async ValueTask TakeAsync()
         {
@@ -1005,14 +1035,17 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
         {
             // Nobody else observes the result once the operation has ended.
             if (!_answer.TrySetResult(terminal))
-                _ = terminal.ContinueWith(
-                    static ended => _ = ended.Exception,
-                    CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted
-                        | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default
-                );
+                Observe(terminal);
         }
+
+        private static void Observe(Task task) =>
+            _ = task.ContinueWith(
+                static ended => _ = ended.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted
+                    | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default
+            );
 
         internal void Drop() => _answer.TrySetResult(null);
 

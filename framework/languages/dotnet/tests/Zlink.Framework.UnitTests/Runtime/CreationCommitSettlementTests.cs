@@ -887,6 +887,9 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
         set => Volatile.Write(ref _nextAuthorityRead, value);
     }
 
+    /// <summary>Runs before each read of an object's authority.</summary>
+    internal Func<Task>? BeforeAuthorityRead { get; set; }
+
     /// <summary>Runs after each read, before its caller has the answer.</summary>
     internal Action<ZLinkStoreKey>? OnRead { get; set; }
 
@@ -927,6 +930,11 @@ internal sealed class ReadyCommitStore(IZLinkLocationStore inner) : IZLinkLocati
             throw new TimeoutException("The Store read was lost.");
         }
         ThrowIfOwnerLeaseFails(key);
+        if (
+            BeforeAuthorityRead is { } before
+            && key.Value.StartsWith("authority\0", StringComparison.Ordinal)
+        )
+            await before();
         var result = await inner.ReadAsync(key, cancellationToken);
         if (key.Value.StartsWith("authority\0", StringComparison.Ordinal))
             Interlocked.Exchange(ref _nextAuthorityRead, null)?.TrySetResult();

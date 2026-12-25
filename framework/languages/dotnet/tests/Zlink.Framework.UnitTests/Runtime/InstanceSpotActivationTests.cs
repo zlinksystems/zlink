@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
@@ -61,6 +62,80 @@ public sealed class InstanceSpotActivationTests
         await AssertOkAsync(second, third);
         Assert.Equal(["a", "b", "c"], host.Handled);
         Assert.Single(host.State.InitializedGenerations);
+    }
+
+    /// <summary>
+    /// Spot messaging §4.1: the deadline of a one-way message covers the activation it joined. The
+    /// check of its source runs beside that activation and holds nobody after the message ended.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_joined_message_whose_source_check_does_not_end_holds_nobody(bool deadline)
+    {
+        await using var host = await ActivationHost.StartAsync();
+        using var caller = new CancellationTokenSource();
+        var initialization = host.HoldInitialization();
+        var first = host.Arrive("a", request: false);
+        await initialization.Entered;
+        var (source, check) = host.HoldSourceCheck();
+        var second = host.Arrive(
+            "b",
+            request: false,
+            source: source,
+            timeout: Short,
+            cancellationToken: caller.Token
+        );
+        var third = host.Arrive("c");
+        await check.Entered;
+        initialization.Release();
+        if (deadline)
+            host.Time.Advance(Short);
+        else
+            caller.Cancel();
+
+        await AssertEndedAsync(second, deadline);
+        await AssertOkAsync(first, third);
+        Assert.Equal(["a", "c"], host.Handled);
+    }
+
+    [Fact]
+    public async Task A_joined_message_in_the_queue_outlives_its_deadline()
+    {
+        await using var host = await ActivationHost.StartAsync();
+        var initialization = host.HoldInitialization();
+        var first = host.Arrive("a", request: false);
+        await initialization.Entered;
+        var second = host.Arrive("b", request: false, operation: 7, timeout: Short);
+        // This one is dropped after the turn of the message that it repeats.
+        var repeated = host.Arrive("b", request: false, operation: 7);
+        var (source, check) = host.HoldSourceCheck();
+        var third = host.Arrive("c", source: source);
+        initialization.Release();
+        Assert.Null(await repeated.WaitAsync(TestTimeouts.Hang));
+
+        host.Time.Advance(Short);
+        Assert.Empty(host.Handled);
+        check.Release();
+
+        await AssertOkAsync(first, second, third);
+        Assert.Equal(["a", "b", "c"], host.Handled);
+    }
+
+    [Fact]
+    public async Task The_activation_deadline_covers_the_source_check_of_the_first_message()
+    {
+        await using var host = await ActivationHost.StartAsync();
+        var (source, check) = host.HoldSourceCheck();
+        var first = host.Arrive("a", request: false, source: source, timeout: Short);
+        await check.Entered;
+        var second = host.Arrive("b");
+
+        host.Time.Advance(Short);
+
+        await AssertEndedAsync(first, deadline: true);
+        await AssertOkAsync(second);
+        Assert.Equal(["b"], host.Handled);
     }
 
     [Theory]
@@ -469,6 +544,17 @@ internal sealed class ActivationHost : IAsyncDisposable
         return held;
     }
 
+    /// <summary>Holds the check of one other source, which ignores its cancellation.</summary>
+    internal (RoutingId Source, HeldStep Check) HoldSourceCheck()
+    {
+        var check = Hold();
+        var source = RoutingId.From("held-source");
+        ((IZLinkBackendRequestSourceFenceObserver)_node.Node).SetRequestSourceAcceptance(
+            new HeldSourceAcceptance(source, check)
+        );
+        return (source, check);
+    }
+
     /// <summary>Holds the next Ready commit, and then lets it fail if a failure is given.</summary>
     internal HeldStep HoldReadyCommit(Exception? failure = null)
     {
@@ -530,6 +616,22 @@ internal sealed class ActivationHost : IAsyncDisposable
         foreach (var held in _held)
             held.Release();
         return _host.DisposeAsync();
+    }
+
+    private sealed class HeldSourceAcceptance(RoutingId held, HeldStep check)
+        : IZLinkBackendRequestSourceAcceptance
+    {
+        public async ValueTask<ZLinkServiceWireCodec.RequestSourceFence?> AcceptAsync(
+            ZLinkServiceWireCodec.RequestSourceFence? polled,
+            RoutingId sourceNodeRid,
+            ulong sourceNodeGeneration,
+            CancellationToken cancellationToken
+        )
+        {
+            if (sourceNodeRid == held)
+                await check.PassAsync();
+            return polled ?? new("source-owner", 1, sourceNodeRid, sourceNodeGeneration);
+        }
     }
 
     internal sealed class HeldStep

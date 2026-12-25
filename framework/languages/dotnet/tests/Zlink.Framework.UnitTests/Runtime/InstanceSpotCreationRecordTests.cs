@@ -55,6 +55,43 @@ public sealed class InstanceSpotCreationRecordTests
         Assert.False(submitted);
     }
 
+    /// <summary>
+    /// Location runtime §7.1: the owner lease renewal asks again for the reservations that are not
+    /// settled. A renewal during a slow answer adds no second reader.
+    /// </summary>
+    [Fact]
+    public async Task A_renewal_during_a_settlement_starts_no_other()
+    {
+        var store = new ReadyCommitStore(new ZLinkInMemoryProviderLocationStore());
+        var repository = new ZLinkProviderLocationRepository(store);
+        var reservation = await ReserveAsync(repository, "spot", "node", 1, "owner");
+        var reservations = new ZLinkInstanceSpotReservations(
+            repository,
+            () => reservation.TargetOwner
+        );
+        using var reads = new SemaphoreSlim(0);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.BeforeAuthorityRead = () =>
+        {
+            reads.Release();
+            return answer.Task;
+        };
+        var release = reservations.ReleaseAsync(reservation).AsTask();
+        Assert.True(await reads.WaitAsync(TestTimeouts.Hang));
+        var settlement = reservations.SettleAsync().AsTask();
+        Assert.True(await reads.WaitAsync(TestTimeouts.Hang));
+
+        await reservations.SettleAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(0, reads.CurrentCount);
+        answer.SetResult();
+        await Task.WhenAll(release, settlement).WaitAsync(TestTimeouts.Hang);
+        Assert.False(reservations.HasUnsettled);
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+            await repository.ReadAuthorityAsync(reservation.Key)
+        );
+    }
+
     [Fact]
     public async Task The_record_of_the_java_framework_is_read_as_this_reservation()
     {
