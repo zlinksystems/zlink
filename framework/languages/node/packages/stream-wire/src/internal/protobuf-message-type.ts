@@ -131,21 +131,28 @@ export function isProtobufReflectionTypeLike(value: unknown): value is ProtobufR
 }
 
 /** Fails when `ofValue` found a message in a value to encode. */
-export function rejectProtobufEncode(type: ProtobufMessageConstructor | undefined): void {
+export function rejectProtobufEncode(
+  type: ProtobufMessageConstructor | undefined,
+  codec = 'framework-json-v1'
+): void {
   if (type === undefined) return;
   throw new TypeError(
-    `framework-json-v1 does not accept Protobuf message '${protobufMessageName(type)}'. ` +
+    `${codec} does not accept Protobuf message '${protobufMessageName(type)}'. ` +
       'If it is inside another value, send it as the message itself. ' +
       'If it is the whole value, send it with the Protobuf codec.'
   );
 }
 
 /** Fails when `ofDeclaredType` found a message class to decode into. */
-export function rejectProtobufDecode(type: ProtobufMessageConstructor | undefined): void {
+export function rejectProtobufDecode(
+  type: ProtobufMessageConstructor | undefined,
+  codec = 'framework-json-v1',
+  format = 'JSON'
+): void {
   if (type === undefined) return;
   throw new TypeError(
-    `framework-json-v1 cannot decode Protobuf message '${protobufMessageName(type)}'. ` +
-      'The payload or reply arrived as JSON; ' +
+    `${codec} cannot decode Protobuf message '${protobufMessageName(type)}'. ` +
+      `The payload or reply arrived as ${format}; ` +
       'its sender must send the message itself with the Protobuf codec.'
   );
 }
