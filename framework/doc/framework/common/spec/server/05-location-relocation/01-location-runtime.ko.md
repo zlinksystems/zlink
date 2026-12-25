@@ -1283,10 +1283,10 @@ RID, source host 실행 세대와 128-bit `OperationId`를 요청 식별자로 �
 | 보관 기한 | 최초 deadline에서 5분 뒤까지다. Provider가 반환한 Store 시각을 사용한다. |
 | 재응답 | 같은 요청만 읽을 수 있다. 현재 connection의 correlation과 reply route로 응답을 새로 만든다. |
 
-**Application reply를 넣은 최종 결과가 이 크기를 넘으면 target은 그 생성을 실패로 끝낸다.** 크기는 결과를 제출하기 전에
-확인한다. 넘으면 위의 callback exception과 같이 `Creating`을 삭제하고 공간을 반환하며 typed `Failed`를 기록하고, 만든
-object를 버린다. 호출은 `InternalFailure`로 끝난다. Callback이 승인했을 때와 거절했을 때, Actor와 User Spot, local 생성과
-remote 생성이 모두 같다. Reply만 빼고 `Created`를 기록하면 답을 잃은 source가 다른 결과를 읽게 된다.
+**Application reply를 encode하지 못하거나 reply를 넣은 최종 결과가 이 크기를 넘으면 target은 그 생성을 실패로 끝낸다.**
+Encode와 크기 확인은 결과를 제출하기 전에 한다. 어느 쪽이든 위의 callback exception과 같이 `Creating`을 삭제하고 공간을
+반환하며 typed `Failed`를 기록하고, 만든 object를 버린다. 호출은 `InternalFailure`로 끝난다. Callback이 승인했을 때와
+거절했을 때, Actor와 User Spot, local 생성과 remote 생성이 모두 같다. Reply만 빼고 `Created`를 기록하면 답을 잃은 source가 다른 결과를 읽게 된다.
 
 **최종 결과는 target만 쓴다.** Target은 `Ready` 변경이나 `Creating` 삭제와 같은 batch에서, 같은 operation의 최종
 결과가 `Missing`인 조건으로 쓴다. Source는 읽기만 한다. 이 batch가 `Conflict`이거나 응답을 받지 못하면 target은
@@ -2302,8 +2302,9 @@ provider conformance test가 store record golden fixture로 관찰하는 key·va
 - 생성이 끝나면 `Ready`, 수용 공간과 최종 결과를 한 번에 기록하거나, record 삭제와 공간
   반환과 실패 결과를 한 번에 기록한다.
 - 같은 요청은 최초 deadline에서 5분 동안 저장한 최종 결과를 다시 읽을 수 있다.
-- Actor와 User Spot에서 승인과 거절의 application reply 때문에 최종 결과가 1,048,576 bytes를 넘으면 `Failed`가 한 번
-  기록되고 호출은 `InternalFailure`로 끝난다. Object와 pending 공간이 남지 않고, 같은 ID의 다음 `GetOrCreate`가 새로 만든다.
+- Actor와 User Spot에서 승인과 거절의 application reply를 encode하지 못하거나 그 reply 때문에 최종 결과가
+  1,048,576 bytes를 넘으면 `Failed`가 한 번 기록되고 호출은 `InternalFailure`로 끝난다. Object와 pending
+  공간이 남지 않고, 같은 ID의 다음 `GetOrCreate`가 새로 만든다.
 - 한 언어의 source가 보낸 command 47·49로 다른 언어의 target이 예약하고 끝내며, 그 사이 Store에는 authority record와
   최종 결과 record 외의 생성 record가 생기지 않는다.
 - 여러 source가 한 target에 동시에 만들 때 그 target의 수용 공간을 확보하는 batch는 모두 그 target이 제출한다.
