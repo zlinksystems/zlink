@@ -112,15 +112,46 @@ export class ZLinkRuntimeAdmissionGate {
     };
   }
 
+  private get hasCurrentMembershipClaim(): boolean {
+    return membershipTrackingContext.getStore()?.get(this)?.active === true;
+  }
+
   async runMembershipOperation<T>(operation: string, work: () => Promise<T> | T): Promise<T> {
+    if (this.hasCurrentMembershipClaim) return await work();
     const active = membershipTrackingContext.getStore();
-    if (active?.get(this)?.active === true) return await work();
     const release = this.claimMembershipOperation(operation);
     const token = { active: true };
     const next = new Map<ZLinkRuntimeAdmissionGate, { active: boolean }>(active);
     next.set(this, token);
     try {
       return await membershipTrackingContext.run(next, work);
+    } finally {
+      token.active = false;
+      next.delete(this);
+      release();
+    }
+  }
+
+  async runMembershipOperationIfOpen<T>(
+    operation: string,
+    work: () => Promise<T> | T
+  ): Promise<
+    | { readonly admitted: true; readonly value: T }
+    | { readonly admitted: false; readonly refusalKind: ZLinkFrameworkInternalErrorKind }
+  > {
+    if (this.hasCurrentMembershipClaim) {
+      return { admitted: true, value: await work() };
+    }
+    if (!this.membershipOpen) {
+      return { admitted: false, refusalKind: this.membershipRefusalKind };
+    }
+    const active = membershipTrackingContext.getStore();
+    const release = this.claimMembershipOperation(operation);
+    const token = { active: true };
+    const next = new Map<ZLinkRuntimeAdmissionGate, { active: boolean }>(active);
+    next.set(this, token);
+    try {
+      return { admitted: true, value: await membershipTrackingContext.run(next, work) };
     } finally {
       token.active = false;
       next.delete(this);
@@ -383,18 +414,38 @@ export class ZLinkRuntimeAdmissionGate {
   }
 
   requireActorCreate(actorId: string, meshName?: string): void {
+    this.requireObjectCreate(`Actor '${actorId}' create`, meshName);
+  }
+
+  requireSpotCreate(operation: string, meshName?: string): void {
+    this.requireObjectCreate(operation, meshName);
+  }
+
+  private requireObjectCreate(operation: string, meshName?: string): void {
+    // Call misuse (such as calling before start) takes precedence over create admission closure.
     this.requireCall();
+    // Relocation/shutdown membership closure takes precedence over paused execution right.
+    if (!this.membershipOpen && !this.hasCurrentMembershipClaim) {
+      this.requireMembershipAdmission(operation);
+    }
     if (meshName === undefined) {
       if (this.acceptsNewWork) return;
-    } else if (this.accepts(meshName)) {
+    } else if (this.meshes.has(meshName)) {
+      if (this.accepts(meshName)) return;
+    } else if (this.ownerAdmissionOpen()) {
       return;
     }
-    const reason = this.refusalReason(meshName);
+    const reason =
+      meshName !== undefined && this.meshes.has(meshName)
+        ? this.refusalReason(meshName)
+        : this.firstSealedReason();
     throw createInternalFrameworkException(
       reason === ZLinkFrameworkInternalErrorKind.RuntimeShutdown
         ? ZLinkFrameworkInternalErrorKind.RuntimeShutdown
-        : ZLinkFrameworkInternalErrorKind.ActorCreateRejected,
-      `Actor '${actorId}' create request was rejected because framework admission is closed.`
+        : reason === ZLinkFrameworkInternalErrorKind.SpotMoving
+          ? ZLinkFrameworkInternalErrorKind.SpotMoving
+          : ZLinkFrameworkInternalErrorKind.ActorRouteUnavailable,
+      `${operation} request was rejected because framework admission is closed.`
     );
   }
 

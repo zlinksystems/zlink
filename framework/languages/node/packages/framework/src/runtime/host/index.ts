@@ -2807,29 +2807,30 @@ export class ZLinkFrameworkRuntimeHost
           },
           signal
         )) ?? false,
-      placementCreate: async (actorId, actorType, createOnly, call, signal) => {
-        const placement = this.actorPlacement;
-        if (placement === undefined) {
-          throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
-        }
-        const requestPayload = encodeOutboundCreationPayload(
-          call.request,
-          this.options.registration.messageSerializers,
-          this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
-          ZLinkDispatchErrorSurface.SpotActor,
-          actorId,
-          call.meshName
-        );
-        return await placement.create(
-          actorId,
-          actorType,
-          createOnly,
-          call.meshName,
-          requestPayload,
-          call.timeoutMs,
-          signal
-        );
-      }
+      placementCreate: async (actorId, actorType, createOnly, call, signal) =>
+        await this.admission.runMembershipOperation('Actor create', async () => {
+          const placement = this.actorPlacement;
+          if (placement === undefined) {
+            throw new ZLinkConfigurationException('Actor placement runtime is not initialized.');
+          }
+          const requestPayload = encodeOutboundCreationPayload(
+            call.request,
+            this.options.registration.messageSerializers,
+            this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink),
+            ZLinkDispatchErrorSurface.SpotActor,
+            actorId,
+            call.meshName
+          );
+          return await placement.create(
+            actorId,
+            actorType,
+            createOnly,
+            call.meshName,
+            requestPayload,
+            call.timeoutMs,
+            signal
+          );
+        })
     };
   }
 
@@ -3138,90 +3139,100 @@ export class ZLinkFrameworkRuntimeHost
         const node = runtime.meshNode(meshName);
         if (node === undefined) continue;
         node.registerUserSpotOperationHandler({
-          create: (record, signal) =>
-            this.admission.runMembershipOperation('User Spot create', async () => {
-              const coordinated = await coordinator.handleRemoteCreate(
-                { ...record, meshName },
-                async (requestPayload, authority, createSignal) => {
-                  const selected = factories.get(meshName)?.get(record.stableType);
-                  if (selected === undefined) {
-                    throw creationPreparationError(
-                      new ZLinkConfigurationException(
-                        `User Spot factory '${record.stableType}' is not registered on RouteMesh '${meshName}'.`
-                      )
+          create: async (record, signal) => {
+            const attempt = await this.admission.runMembershipOperationIfOpen(
+              'User Spot create',
+              async () =>
+                await coordinator.handleRemoteCreate(
+                  { ...record, meshName },
+                  async (requestPayload, authority, createSignal) => {
+                    const selected = factories.get(meshName)?.get(record.stableType);
+                    if (selected === undefined) {
+                      throw creationPreparationError(
+                        new ZLinkConfigurationException(
+                          `User Spot factory '${record.stableType}' is not registered on RouteMesh '${meshName}'.`
+                        )
+                      );
+                    }
+                    const request = readFrameworkCreationPayload(
+                      requestPayload,
+                      this.options.registration.messageSerializers
                     );
-                  }
-                  const request = readFrameworkCreationPayload(
-                    requestPayload,
-                    this.options.registration.messageSerializers
-                  );
-                  local.beginUserSpotPublication(meshName, record.spotId as never);
-                  try {
-                    const result = await local.getOrCreateWithAuthority(
-                      meshName,
-                      selected.implementation as never,
-                      record.spotId as never,
-                      request,
-                      {
-                        stableType: record.stableType,
-                        objectGeneration: authority.objectGeneration,
-                        authorityOwnerGeneration: authority.authorityOwnerGeneration
-                      },
-                      createSignal
-                    );
-                    return {
-                      ...result,
-                      publication: {
-                        publish: () => local.publishUserSpot(meshName, record.spotId as never),
-                        abort: () =>
-                          local.abortUserSpotPublication(meshName, record.spotId as never)
-                      }
-                    };
-                  } catch (error) {
-                    await local.abortUserSpotPublication(
-                      meshName,
-                      record.spotId as never,
-                      createSignal
-                    );
-                    throw error;
-                  }
-                },
-                async (cleanupSignal) => {
-                  await local.close(meshName, record.spotId as never, cleanupSignal);
-                },
-                signal
-              );
-              const reply = coordinated.result.reply;
-              const bytes =
-                coordinated.encodedReply ??
-                (reply !== undefined && coordinated.result.state !== ZLinkSpotCreateState.Existing
-                  ? encodeUserSpotCreationReply(reply)
-                  : undefined);
-              const payload =
-                bytes === undefined
-                  ? undefined
-                  : {
-                      packetName: 'ZLinkFrameworkUserSpotReply',
-                      contentType: ZlinkStreamContentType.Raw,
-                      payload: Buffer.from(bytes)
-                    };
-              return {
-                terminalResult: RequestResult.Ok,
-                failureCode: ServiceWireFrameworkErrorCode.none,
-                tail: {
-                  kind: 'userSpotCreate' as const,
-                  createResult:
-                    coordinated.result.state === ZLinkSpotCreateState.Existing
-                      ? ('existing' as const)
-                      : coordinated.result.state === ZLinkSpotCreateState.Created
-                        ? ('created' as const)
-                        : ('rejected' as const),
-                  spotId: String(coordinated.spot.spotId),
-                  objectGeneration: coordinated.spot.objectGeneration
-                },
-                ...(payload === undefined ? {} : { payload })
-              };
-            }),
+                    local.beginUserSpotPublication(meshName, record.spotId as never);
+                    try {
+                      const result = await local.getOrCreateWithAuthority(
+                        meshName,
+                        selected.implementation as never,
+                        record.spotId as never,
+                        request,
+                        {
+                          stableType: record.stableType,
+                          objectGeneration: authority.objectGeneration,
+                          authorityOwnerGeneration: authority.authorityOwnerGeneration
+                        },
+                        createSignal
+                      );
+                      return {
+                        ...result,
+                        publication: {
+                          publish: () => local.publishUserSpot(meshName, record.spotId as never),
+                          abort: () =>
+                            local.abortUserSpotPublication(meshName, record.spotId as never)
+                        }
+                      };
+                    } catch (error) {
+                      await local.abortUserSpotPublication(
+                        meshName,
+                        record.spotId as never,
+                        createSignal
+                      );
+                      throw error;
+                    }
+                  },
+                  async (cleanupSignal) => {
+                    await local.close(meshName, record.spotId as never, cleanupSignal);
+                  },
+                  signal
+                )
+            );
+            const coordinated = attempt.admitted
+              ? attempt.value
+              : await coordinator.handleNonServingRemoteCreate(
+                  { ...record, meshName },
+                  signal,
+                  attempt.refusalKind
+                );
+            const reply = coordinated.result.reply;
+            const bytes =
+              coordinated.encodedReply ??
+              (reply !== undefined && coordinated.result.state !== ZLinkSpotCreateState.Existing
+                ? encodeUserSpotCreationReply(reply)
+                : undefined);
+            const payload =
+              bytes === undefined
+                ? undefined
+                : {
+                    packetName: 'ZLinkFrameworkUserSpotReply',
+                    contentType: ZlinkStreamContentType.Raw,
+                    payload: Buffer.from(bytes)
+                  };
+            return {
+              terminalResult: RequestResult.Ok,
+              failureCode: ServiceWireFrameworkErrorCode.none,
+              tail: {
+                kind: 'userSpotCreate' as const,
+                createResult:
+                  coordinated.result.state === ZLinkSpotCreateState.Existing
+                    ? ('existing' as const)
+                    : coordinated.result.state === ZLinkSpotCreateState.Created
+                      ? ('created' as const)
+                      : ('rejected' as const),
+                spotId: String(coordinated.spot.spotId),
+                objectGeneration: coordinated.spot.objectGeneration
+              },
+              ...(payload === undefined ? {} : { payload })
+            };
+          },
           destroyActor: (fence) => {
             const actors = this.actorManager;
             const completions = runtime.meshCompletionTable(meshName);
@@ -3231,16 +3242,18 @@ export class ZLinkFrameworkRuntimeHost
               );
             }
           },
-          createActor: (record, signal) =>
-            this.admission.runMembershipOperation('Actor create', async () => {
-              const actorPlacement = this.actorPlacement;
-              const actors = this.actorManager;
-              if (actorPlacement === undefined || actors === undefined) {
-                throw new ZLinkConfigurationException(
-                  'Actor placement target runtime is not initialized.'
-                );
-              }
-              return await actorPlacement.handleRemoteCreate(
+          createActor: async (record, signal) => {
+            const actorPlacement = this.actorPlacement;
+            const actors = this.actorManager;
+            if (actorPlacement === undefined || actors === undefined) {
+              throw new ZLinkConfigurationException(
+                'Actor placement target runtime is not initialized.'
+              );
+            }
+            const attempt = await this.admission.runMembershipOperationIfOpen(
+              'Actor create',
+              async () =>
+                await actorPlacement.handleRemoteCreate(
                 record,
                 async (requestPayload, authority, createSignal) => {
                   const registration = this.options.registration.spotNodes.get(meshName);
@@ -3366,8 +3379,16 @@ export class ZLinkFrameworkRuntimeHost
                   };
                 },
                 signal
-              );
-            }),
+              )
+            );
+            return attempt.admitted
+              ? attempt.value
+              : await actorPlacement.handleNonServingRemoteCreate(
+                  record,
+                  signal,
+                  attempt.refusalKind
+                );
+          },
           close: async (record, signal) => {
             return {
               terminalResult: RequestResult.Ok,
